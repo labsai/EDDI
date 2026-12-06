@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.slack;
 
 import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.internal.TurnNotStored;
+import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.modules.output.model.OutputItem;
@@ -81,8 +82,7 @@ public final class SlackHitlSupport {
      * Only the conversation's own user reaches it by writing in the thread; a
      * message from anyone else opens their own conversation.
      */
-    public static final String UNKNOWN_PAUSE_NOTE = "The pause could not be read yet, so this card has no buttons. The conversation's user "
-            + "can send another message in its thread to get a card with buttons, or approve or reject via the API (REST or MCP).";
+    public static final String UNKNOWN_PAUSE_NOTE = ChatHitlNotices.UNKNOWN_PAUSE_NOTE;
 
     /**
      * The group counterpart of {@link #UNKNOWN_PAUSE_NOTE}: a reply in the
@@ -92,16 +92,16 @@ public final class SlackHitlSupport {
             + "via the API (REST or MCP).";
 
     /** In-thread notice posted when a conversation enters AWAITING_HUMAN. */
-    public static final String PAUSE_NOTICE = "⏸️ This conversation is awaiting human approval.";
+    public static final String PAUSE_NOTICE = ChatHitlNotices.PAUSE_NOTICE;
 
     /** Notice when the user keeps messaging a paused conversation. */
-    public static final String STILL_AWAITING_NOTICE = "⏸️ Still awaiting approval — a reviewer must decide before I can continue.";
+    public static final String STILL_AWAITING_NOTICE = ChatHitlNotices.STILL_AWAITING_NOTICE;
 
     /**
      * Notice when a message was dropped because the conversation is not currently
      * accepting input (busy processing another turn, ended, or interrupted).
      */
-    public static final String CONVERSATION_NOT_ACTIVE_NOTICE = "⚠️ I couldn't process that just now — the conversation is busy or no longer active. Please try again.";
+    public static final String CONVERSATION_NOT_ACTIVE_NOTICE = ChatHitlNotices.CONVERSATION_NOT_ACTIVE_NOTICE;
 
     private SlackHitlSupport() {
         // Utility class
@@ -474,6 +474,13 @@ public final class SlackHitlSupport {
     // ─── Response-text extraction (shared with SlackEventHandler) ───
 
     /**
+     * What {@link #extractSlackResponseText} answers when the turn produced no
+     * text: a placeholder, never the agent's words. Compare with it, not with a
+     * leading {@code _}, which an answer in italics starts with too.
+     */
+    public static final String NO_RESPONSE_TEXT = "_No response from agent._";
+
+    /**
      * Extract the text response from a conversation snapshot, returning a
      * Slack-friendly placeholder (never null) when no meaningful output exists.
      * Handles output items stored as {@link OutputItem} POJOs (live memory callback
@@ -484,7 +491,7 @@ public final class SlackHitlSupport {
      */
     public static String extractSlackResponseText(SimpleConversationMemorySnapshot snapshot) {
         if (snapshot == null) {
-            return "_No response from agent._";
+            return NO_RESPONSE_TEXT;
         }
         if (TurnNotStored.isNotStored(snapshot.getError())) {
             // The turn ran but is not in the conversation: say so instead of "no response".
@@ -492,12 +499,12 @@ public final class SlackHitlSupport {
         }
         var outputs = snapshot.getConversationOutputs();
         if (outputs == null || outputs.isEmpty()) {
-            return "_No response from agent._";
+            return NO_RESPONSE_TEXT;
         }
 
         var lastOutput = outputs.get(outputs.size() - 1);
         if (lastOutput == null) {
-            return "_No response from agent._";
+            return NO_RESPONSE_TEXT;
         }
 
         var texts = new ArrayList<String>();

@@ -1828,7 +1828,7 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation; ending or cancelling it withdraws the next turn. Docs
   "long-jobs".
-- Channel integrations: channelType "slack", "webhook" or "email". A webhook
+- Channel integrations: channelType "slack", "webhook", "email" or "discord". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -1879,6 +1879,11 @@ your tool schemas do not cover it, not as a routine first step:
   "email-integration": sections "Every key" (every platformConfig field),
   addressing, "Routing order", "Per-target senders", "Conversation mode",
   "Operations" (metrics), "Helpdesk recipe".
+- Discord (channelType "discord"): /eddi answers in a thread; the same user's command there
+  continues it. No command = not registered (channel page); endpoint not verified = wrong
+  Interactions URL or publicKey; no threads = missing thread permissions; answers stop =
+  401/403 paused it (bot token). Only hitlApproverUserIds can use approval cards; a paused
+  group discussion is decided, and read, outside Discord.
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
 read whole and stays in your context for the rest of the turn, and a few are
@@ -1898,6 +1903,7 @@ nothing smaller does.
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
+- Discord channel (slash command, threads, setup): "discord"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"
 - memory: "conversation-memory", "user-memory", "properties"
 - embedding the chat widget in another site (the /chat/embed.js launcher,

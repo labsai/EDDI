@@ -18,6 +18,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
+import ai.labs.eddi.integrations.discord.rest.IRestDiscordCommands;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
@@ -1492,8 +1493,15 @@ public class McpAdminTools {
             + "are refused blocked:target_not_allowed, never rerouted. mentions, addresses and allowedSenders are email-only. "
             + "Email only, next to platformConfig: emailControl "
             + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>}} — S/MIME-signs "
-            + "the mail the integration sends; 'required' holds mail rather than send it unsigned. Returns the new resource ID and URI, "
-            + "for a webhook "
+            + "the mail the integration sends; 'required' holds mail rather than send it unsigned. "
+            + "Or 'discord': a Discord application over HTTP interactions (Interactions Endpoint URL "
+            + "POST /integrations/discord/interactions/{applicationId}). platformConfig holds no secret: applicationId (required), "
+            + "publicKey (required, the 64-hex public key), connection (required: a SERVICE STATIC connection sending "
+            + "'Authorization: Bot ${vault:...}' with baseUrlAllowlist https://discord.com; saving asks Discord which application "
+            + "the token belongs to and refuses a mismatch), allowedGuildIds (required, comma-separated server ids; other servers "
+            + "are refused), channelId (required, a text channel in an allowed server), commandName ('eddi'), mode ('interactions'). "
+            + "Then call register_discord_commands. "
+            + "Returns the new resource ID and URI, for a webhook "
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.smime-no-certificate, "
             + "email.smime-certificate-unusable, email.smime-certificate-expiring, email.smime-untrusted-chain) when there are any.")
@@ -1735,6 +1743,30 @@ public class McpAdminTools {
             // A server-built response (in-process, or a test): its entity is the object.
         }
         return response.getEntity();
+    }
+
+    @McpAudited(refusalsOnly = true, target = 0)
+    @Tool(name = "register_discord_commands", description = "Register a Discord channel integration's slash command "
+            + "(platformConfig.commandName, default 'eddi', with one required 'message' option) in each server listed in its "
+            + "allowedGuildIds. Creates or updates that one command per server and never replaces the server's other commands. "
+            + "Run it after creating the integration and whenever commandName or allowedGuildIds change. Needs edit access to the "
+            + "integration; Discord allows 200 command creates per server per day. Returns one result per server: guildId, HTTP "
+            + "status, commandId, and an error text when it failed (e.g. the app is not installed there with applications.commands).")
+    public String registerDiscordCommands(
+                                          @ToolArg(description = "Discord channel integration resource ID (required)") String resourceId) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("register_discord_commands"));
+        if (resourceId == null || resourceId.isBlank())
+            return errorJson("resourceId is required");
+        try {
+            var registration = getRestStore(IRestDiscordCommands.class).registerCommands(resourceId);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("resourceId", resourceId);
+            result.put("commandName", registration.commandName());
+            result.put("guilds", registration.guilds());
+            return resultJson("registered", result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "register_discord_commands", "Failed to register the Discord commands", e);
+        }
     }
 
     @McpAudited(refusalsOnly = true, target = 0)

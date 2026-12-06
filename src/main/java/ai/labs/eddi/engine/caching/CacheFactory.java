@@ -37,6 +37,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @ApplicationScoped
 public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Announcer {
+
+    /**
+     * Discord interaction and webhook-event de-duplication (Discord retries an
+     * event it saw no 2xx for, and an interaction id must never run twice).
+     */
+    public static final String DISCORD_INTERACTION_DEDUP = "discord-interaction-dedup";
+
+    /**
+     * Discord thread → group conversation id, so a command in a group thread
+     * continues that thread's discussion on any node.
+     */
+    public static final String DISCORD_GROUP_THREADS = "discord-group-threads";
+
     private final ConcurrentHashMap<String, Cache<?, ?>> caches = new ConcurrentHashMap<>();
 
     // ---- cluster mode (eddi.messaging.type=nats) ----
@@ -48,21 +61,25 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     /**
      * Caches that hold state rather than copies, and are therefore shared by every
      * node through a KV bucket (name → bucket): replay nonces, A2A task mappings,
-     * paginated tool responses, Slack and webhook event de-duplication, channel
-     * thread locks, and knowledge-base ingestion statuses, which a poll may ask any
-     * node for.
+     * paginated tool responses, Slack, webhook and Discord event de-duplication,
+     * channel thread locks, and knowledge-base ingestion statuses, which a poll may
+     * ask any node for.
      */
-    static final Map<String, String> SHARED_BUCKETS = Map.of(
-            "nonce-replay-protection", "NONCES",
-            "a2aTaskMapping", "A2A_TASKS",
-            "a2aTaskMapping:context", "A2A_CONTEXTS",
-            "a2aTaskMapping:erasing", "A2A_ERASING",
-            "a2aTaskMapping:index", "A2A_INDEX",
-            "paginated-tool-responses", "TOOL_PAGES",
-            "slack-event-dedup", "DEDUP",
-            "webhook-event-dedup", "DEDUP",
-            "channel-thread-locks", "CHANNEL",
-            "rag-ingestion-status", "RAG_INGESTION");
+    static final Map<String, String> SHARED_BUCKETS = Map.ofEntries(
+            Map.entry("nonce-replay-protection", "NONCES"),
+            Map.entry("a2aTaskMapping", "A2A_TASKS"),
+            Map.entry("a2aTaskMapping:context", "A2A_CONTEXTS"),
+            Map.entry("a2aTaskMapping:erasing", "A2A_ERASING"),
+            Map.entry("a2aTaskMapping:index", "A2A_INDEX"),
+            Map.entry("paginated-tool-responses", "TOOL_PAGES"),
+            Map.entry("slack-event-dedup", "DEDUP"),
+            Map.entry("webhook-event-dedup", "DEDUP"),
+            Map.entry(DISCORD_INTERACTION_DEDUP, "DEDUP"),
+            // Its own bucket: a bucket's age is the first registrant's, and these links
+            // live a week while channel-thread-locks live a day.
+            Map.entry(DISCORD_GROUP_THREADS, "DISCORD_GROUPS"),
+            Map.entry("channel-thread-locks", "CHANNEL"),
+            Map.entry("rag-ingestion-status", "RAG_INGESTION"));
 
     /**
      * Node-local copies of database state that the other nodes must drop when this
@@ -133,7 +150,10 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // generic-hmac schemes — a node-local fallback let a captured delivery be
             // replayed
             // against another node while NATS was down.
-            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name))
+            // Discord's interaction de-duplication too: a redelivered interaction that
+            // reached another node would otherwise run a second agent turn.
+            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name)
+                    || DISCORD_INTERACTION_DEDUP.equals(name))
                     && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
             return (ICache<K, V>) sharedWrappers.computeIfAbsent(localKey,
                     k -> new SharedKvCache<>(local, natsSharedState.get().bucket(new SharedBucket(bucket, bucketTtl, -1)), failClosed));
@@ -295,6 +315,13 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // deliveries in the 10-minute window from one tenant's integration
             // evicted another's keys, and a captured request then ran again.
             Map.entry("webhook-event-dedup", 10_000L),
+
+            // One key per verified Discord interaction or event for its 10-minute window,
+            // shared by every Discord integration of the deployment.
+            Map.entry(DISCORD_INTERACTION_DEDUP, 10_000L),
+
+            // One key per Discord thread that runs a group discussion, kept for a week.
+            Map.entry(DISCORD_GROUP_THREADS, 10_000L),
 
             // Floor only, like the webhook cache - the real capacity is derived from
             // the TTL, see RATE_SIZED_CACHES. Every event of every Slack app takes a

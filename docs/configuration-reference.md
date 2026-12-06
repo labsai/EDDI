@@ -695,6 +695,18 @@ Full guide: [slack-integration.md](slack-integration.md).
 | `eddi.slack.max-body-bytes` | `1048576` | Largest body, in bytes, the Slack webhooks (`POST /integrations/slack/events`, `/interactive`) accept (413 above). A declared length over it is refused before the body is read; otherwise at most this much is read, before the signature is checked. Slack's own payloads are a few KB |
 | `eddi.webhook.max-body-bytes` | `262144` | Largest body, in bytes, the signed inbound webhook endpoint (`POST /integrations/webhook/{integrationId}`) reads before answering 413. The cap is applied to the raw bytes before the signature is checked, so it also bounds what an unauthenticated caller can make EDDI buffer |
 
+### Discord
+
+Full guide: [discord.md](discord.md).
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `eddi.discord.max-body-bytes` | `262144` | Largest body, in bytes, `POST /integrations/discord/interactions/{applicationId}` and `/events/{applicationId}` read before answering 413, applied before the Ed25519 signature is checked |
+| `eddi.discord.request-timeout-seconds` | `300` | How long one Discord turn may run before EDDI stops waiting and posts a timeout notice in the thread |
+| `eddi.discord.group-completion-timeout-seconds` | `900` | How long a Discord thread running a group discussion waits for it to complete, pause or fail before posting that it is still running; the discussion itself is not stopped |
+| `eddi.discord.max-concurrent-turns` | `32` | Discord turns running at once on a node; a further command gets a private "try again" answer instead of a background task |
+| `eddi.discord.erase-on-deauthorize` | `false` | Erase the EDDI data of `discord:<userId>` when Discord sends `APPLICATION_DEAUTHORIZED` for that user, after Discord confirms the signing key. Off by default: the identity is shared by every Discord application of the deployment |
+
 ### Email
 
 These settings govern the **system mailer** — the deployment's one SMTP sender, used for

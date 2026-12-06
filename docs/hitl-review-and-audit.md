@@ -204,7 +204,7 @@ raw map: it reads schema 1 and 2 into `HitlDecisionUnit`s.
 | `verdict` | legacy: `APPROVED` \| `REJECTED` \| `CANCELLED` (group human turns write `HUMAN_*`) |
 | `decisionOutcome` | the units' common outcome, `MIXED` when they differ, absent when there are no units |
 | `decidedBy`, `automated` | legacy |
-| `channel` | `REST` \| `MANAGER` \| `MCP` \| `SLACK` \| `TIMEOUT` \| `SYSTEM` — from the `decidedBy` prefix (`slack:`, `mcp:`, `system:timeout`, other `system:*`), else the `X-EDDI-Client: manager` request header (a client's claim, an analytics hint, never used for authorization), else `REST` |
+| `channel` | `REST` \| `MANAGER` \| `MCP` \| `SLACK` \| `DISCORD` \| `TIMEOUT` \| `SYSTEM` — from the `decidedBy` prefix (`slack:`, `discord:`, `mcp:`, `system:timeout`, other `system:*`), else the `X-EDDI-Client: manager` request header (a client's claim, an analytics hint, never used for authorization), else `REST` |
 | `automationReason` | for `system:*` deciders: `TIMEOUT_POLICY`, `NO_PROGRESS`, `PENDING_MAX_AGE`, `MEMBER_PAUSE_IN_GROUP`, or the decider's suffix upper-cased |
 | `timeoutPolicy` | the pause's effective timeout policy |
 | `approvalCategory`, `approvalCategorySource` | the pause's category; `CONFIG` \| `DERIVED` |

@@ -1205,6 +1205,38 @@ key, not on every refresh. A credential refusal means the connection changed
 after the integration was saved, for example it was switched to `PER_USER` or
 its allowlist no longer covers the platform.
 
+### Discord Channel Metrics
+
+```text
+eddi_discord_requests_refused_total         # Inbound Discord requests refused before the body was acted on; tag: reason (bad_signature|missing_header|malformed|stale_timestamp|unknown_application|application_mismatch|too_large)
+eddi_discord_interactions_total             # Verified interactions; tag: outcome (handled|ping|duplicate|guild_refused|user_install_refused|dm_refused|channel_not_served|unsupported_channel|unknown_command|unsupported_type|help|busy)
+eddi_discord_thread_created_total           # Conversation threads; tag: source (deferred_response|own_message|existing|failed)
+eddi_discord_api_requests_total             # Outbound Discord calls; tags: route (followup|edit_original|get_original|create_message|start_thread_from_message|get_application|get_channel|upsert_command|edit_channel|other), outcome (ok|client_error|unauthorized|rate_limited|server_error|network|circuit_open)
+eddi_discord_circuit_opened_total           # Per-integration breakers opened after five consecutive 401/403 answers to bot-token calls
+eddi_discord_app_events_total               # Webhook events; tags: event (application_authorized|application_deauthorized|other), outcome (allowed|guild_not_allowed|user_install|erased|erasure_disabled|erasure_unproven|erasure_failed|key_disagreement|ignored)
+eddi_discord_key_disagreement_total         # Requests for an application whose integrations carry different public keys
+eddi_discord_group_runs_total               # Group discussions in a Discord thread; tag: outcome (started|continued|busy|not_owner|failed|start_failed|timeout)
+eddi_discord_hitl_total                     # Discord approval cards; tag: outcome (card_posted|modal_opened|decision_accepted|decision_refused|plan_changed|decision_failed)
+```
+
+`bad_signature` at a low, steady rate is Discord itself: it probes the
+interactions endpoint with invalid signatures and removes the URL if one is
+accepted. `thread_created_total{source}` answers the D1 spike on a live
+system: `deferred_response` means Discord let EDDI start the thread from its
+deferred reply, `own_message` that it fell back to a message of the bot's own.
+`circuit_opened_total` rising means an integration's bot token was revoked or
+the bot lost access to its channel; its calls stop for ten minutes so that the
+per-IP invalid-request budget every integration shares is not spent.
+`app_events_total{outcome="guild_not_allowed"}` is the bot added to a server
+outside its integrations' `allowedGuildIds` — alert on it. A non-zero
+`key_disagreement_total` means an integration reached the store without the
+save-time proof (an import); only the integrations holding the key that
+verified a request answer it, webhook events are ignored for that application
+(`app_events_total{outcome="key_disagreement"}`), and the odd integration
+should be re-saved. `interactions_total{outcome="busy"}` is a command refused
+because `eddi.discord.max-concurrent-turns` turns were already running. See
+[Discord](discord.md).
+
 ### Backup, Export & Sync Metrics
 
 ```text
