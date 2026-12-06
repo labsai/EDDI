@@ -436,6 +436,9 @@ final class LiveAnswerStream {
             roundText.setLength(0);
             fieldShown = false;
             roundFieldStreamed = false;
+            // the field that streamed live no longer stands: the outcome is what replaces
+            // it
+            fieldShownLive = false;
         }
         try {
             sink.onStreamRetracted(reason, taskId, chars);

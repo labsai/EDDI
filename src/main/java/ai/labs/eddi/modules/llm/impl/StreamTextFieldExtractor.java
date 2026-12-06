@@ -4,8 +4,6 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
-import java.util.regex.Pattern;
-
 /**
  * Pulls the decoded value of one top-level string field out of a JSON reply
  * while the reply is still arriving — the engine of the task setting
@@ -148,10 +146,18 @@ final class StreamTextFieldExtractor {
      * it closes. Inside a fence it returns to {@code BEFORE_ROOT}.
      */
     private boolean rootInProse;
-    /** The scalar value being read (a number, true, false or null). */
+    /**
+     * The scalar value being read, kept only while it can still be {@code true},
+     * {@code false} or {@code null}; a number is checked character by character in
+     * {@link #numberState}, so a scalar of any length is checked in full.
+     */
     private final StringBuilder scalar = new StringBuilder();
-    private static final int MAX_SCALAR_CHARS = 64;
-    private static final Pattern JSON_NUMBER = Pattern.compile("-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?");
+    private static final int MAX_LITERAL_CHARS = 5;
+    /**
+     * Where a JSON number stands: see {@link #nextNumberState}; -1 once it cannot
+     * be one.
+     */
+    private int numberState;
     /** Longest brace text kept for re-showing as prose. */
     private static final int MAX_HELD_BRACE_CHARS = 2_000;
 
@@ -549,6 +555,7 @@ final class StreamTextFieldExtractor {
             // a scalar (number, true, false, null): read to its end and checked
             slot = Slot.SCALAR;
             scalar.setLength(0);
+            numberState = 0;
             scalar(c, out);
         }
     }
@@ -563,8 +570,11 @@ final class StreamTextFieldExtractor {
         if (!ends) {
             if (c == '"' || c == '{' || c == '[' || c == ']' || c == ':') {
                 invalid(c, out);
-            } else if (scalar.length() <= MAX_SCALAR_CHARS) {
-                scalar.append(c);
+            } else {
+                if (scalar.length() <= MAX_LITERAL_CHARS) {
+                    scalar.append(c);
+                }
+                numberState = nextNumberState(numberState, c);
             }
             return;
         }
@@ -580,12 +590,30 @@ final class StreamTextFieldExtractor {
     }
 
     private boolean validScalar() {
-        if (scalar.length() > MAX_SCALAR_CHARS) {
-            // a very long number: not checked, as before
-            return true;
-        }
         String token = scalar.toString();
-        return token.equals("true") || token.equals("false") || token.equals("null") || JSON_NUMBER.matcher(token).matches();
+        return token.equals("true") || token.equals("false") || token.equals("null") || numberState == 2 || numberState == 3
+                || numberState == 5 || numberState == 8;
+    }
+
+    /**
+     * One step of the JSON number grammar
+     * {@code -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?}. States: 0 start, 1
+     * after {@code -}, 2 a leading {@code 0}, 3 integer digits, 4 after {@code .},
+     * 5 fraction digits, 6 after {@code e}, 7 after the exponent's sign, 8 exponent
+     * digits; 2, 3, 5 and 8 end a number. -1: not a number.
+     */
+    private static int nextNumberState(int state, char c) {
+        boolean digit = c >= '0' && c <= '9';
+        return switch (state) {
+            case 0 -> c == '-' ? 1 : c == '0' ? 2 : digit ? 3 : -1;
+            case 1 -> c == '0' ? 2 : digit ? 3 : -1;
+            case 2 -> c == '.' ? 4 : c == 'e' || c == 'E' ? 6 : -1;
+            case 3 -> digit ? 3 : c == '.' ? 4 : c == 'e' || c == 'E' ? 6 : -1;
+            case 4, 5 -> digit ? 5 : state == 5 && (c == 'e' || c == 'E') ? 6 : -1;
+            case 6 -> c == '+' || c == '-' ? 7 : digit ? 8 : -1;
+            case 7, 8 -> digit ? 8 : -1;
+            default -> -1;
+        };
     }
 
     /**

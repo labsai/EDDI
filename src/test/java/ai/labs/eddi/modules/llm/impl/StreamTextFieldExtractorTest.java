@@ -355,6 +355,17 @@ class StreamTextFieldExtractorTest {
             assertEquals("ok", extract(List.of("{\"answer\":,} {\"answer\":\"ok\"}")));
             assertEquals("hi", extract(List.of("{\"x\":true false,\"answer\":\"discard\"} {\"answer\":\"hi\"}")));
             assertEquals("hi", extract(List.of("{\"x\": true, \"y\": -1.5e3 , \"z\": null,\"answer\": \"hi\"}")));
+            // a scalar of any length is checked in full, as the parser does
+            assertEquals("hi", extract(List.of("{\"x\":" + "x".repeat(65) + ",\"answer\":\"discard\"} {\"answer\":\"hi\"}")));
+            assertEquals("hi", extract(List.of("{\"x\":" + "1".repeat(100) + "x,\"answer\":\"discard\"} {\"answer\":\"hi\"}")));
+            assertEquals("hi", extract(List.of("{\"x\":" + "1".repeat(100) + ".5e-7,\"answer\":\"hi\"}")));
+            for (String bad : List.of("01", "1.", "-", "1e", "1e+", ".5", "+1", "truex", "nul")) {
+                assertEquals("hi", extract(List.of("{\"x\":" + bad + ",\"answer\":\"discard\"} {\"answer\":\"hi\"}")), bad);
+                Object parsed = new ModelOutputParser(new JsonSerialization(MAPPER))
+                        .parse("{\"x\":" + bad + ",\"answer\":\"discard\"} {\"answer\":\"hi\"}", true)
+                        .value();
+                assertEquals(Map.of("answer", "hi"), parsed, bad);
+            }
             assertEquals("", extract(List.of("{\"answer\": null} {\"answer\": \"later\"}")));
             // an escape JSON does not have ends what is shown
             assertEquals("a", extract(List.of("{\"answer\": \"a\\eb\"}")));

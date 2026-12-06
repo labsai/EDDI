@@ -280,6 +280,9 @@ class LiveAnswerStreamTest {
         absent.emitFieldOf(Map.of("analysis", "first"));
         verify(sink).onToken("discarded");
         verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "a", 9);
+        // the retracted preview no longer stands, and nothing replaced it
+        absent.recordFieldOutcome();
+        assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "not_found"));
 
         var different = new LiveAnswerStream(sink, "d", "answer", true, meters);
         different.liveSink().onToken("{\"answer\": \"one\", \"answer\": \"two\"}");
@@ -288,6 +291,10 @@ class LiveAnswerStreamTest {
         order.verify(sink).onToken("one");
         order.verify(sink).onStreamRetracted(LiveAnswerStream.RETRACT_REPLACED, "d", 3);
         order.verify(sink).onToken("two");
+        // the parsed field replaced the preview in one chunk
+        different.recordFieldOutcome();
+        assertEquals(1, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "single_chunk"));
+        assertEquals(0, count(LiveAnswerStream.METER_TEXT_FIELD, "outcome", "streamed"));
 
         var same = new LiveAnswerStream(sink, "s", "answer", true, meters);
         same.liveSink().onToken("{\"answer\": \"line\\r\\nbreak \"}");

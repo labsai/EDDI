@@ -468,3 +468,12 @@ Repo `labsai/EDDI`, branch `feat/stream-text-field` (PR #1566).
 - **Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
 - **What changed:** `docs/langchain.md` (`streamTextField`, the `addToOutput: "false"` bullet) now says that the clients replace a streamed bubble only with non-empty final text. A turn whose `addToOutput: "false"` task stores no output text therefore keeps the streamed field as its reply in a streaming client, while the stored conversation has none; build the output from the field to keep both the same.
 - **Decision:** documented rather than retracted server-side. `LlmTask` cannot know whether a later task (an output template reading `{properties.…}`) will publish the text, so retracting at the end of the task would make the common configuration flicker. Treating an empty `done` as "clear the bubble" in the clients would also change turns that never used this option. Answers CodeRabbit's architecture note in review 6207100952.
+
+## 🐛 fix(llm): long scalars checked in full; a retracted live field no longer counts as streamed (2026-12-06)
+
+- **Repo / branch:** `labsai/EDDI`, `feat/stream-text-field`
+- **What changed:**
+  - `StreamTextFieldExtractor` checks a scalar value character by character against the JSON number grammar (a small state machine). Only a prefix of up to six characters is kept, for the `true`/`false`/`null` check. The 64-character cap that let any longer token through is gone, so `{"x": xxx…(65), "answer": "discard"} {"answer": "hi"}` streams `hi`, as the parser picks it.
+  - `LiveAnswerStream.retract` clears `fieldShownLive`. A preview that `emitFieldOf` retracts as stale is now counted as `not_found` when nothing replaces it, and as `single_chunk` when the parsed field replaces it, instead of `streamed`.
+  - Tests: long and malformed scalars, checked against `ModelOutputParser`, and the metric outcomes in `staleFieldPreviewRetracted`.
+- **Why:** answers CodeRabbit's follow-ups on 5cecca6.
