@@ -181,7 +181,10 @@ const CONVERSATIONS_MOCK = [
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv3",
     name: "", description: "",
     createdOn: Date.now() - 7200000,
-    lastModifiedOn: Date.now() - 600000,
+    // Ten minutes ago, but never before local midnight: the Workforce session list
+    // groups this chat under "Today", which a plain "10 minutes ago" breaks for the
+    // first ten minutes of every day.
+    lastModifiedOn: Math.max(Date.now() - 600000, new Date().setHours(0, 0, 0, 0)),
     agentId: "agent1", agentVersion: 3,
     conversationState: "IN_PROGRESS",
     viewState: "UNSEEN",
