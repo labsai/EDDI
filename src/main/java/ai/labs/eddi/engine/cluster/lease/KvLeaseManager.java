@@ -44,6 +44,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -265,7 +266,17 @@ public class KvLeaseManager implements IConversationLeaseManager {
     private final Map<String, Set<Waiter>> waiters = new ConcurrentHashMap<>();
     /** Lease ids a {@link #tryAcquireKey} of this process is writing, per key. */
     private final Map<String, Set<String>> tryAcquiring = new ConcurrentHashMap<>();
+    /**
+     * Per key, until when (on {@link #graceClock}) this node holds back its own
+     * next acquire after releasing the lease to another node's waiter.
+     */
     private final Map<String, Long> yieldUntil = new ConcurrentHashMap<>();
+    /**
+     * The monotonic nanosecond clock the handoff grace is measured on —
+     * {@link System#nanoTime()}; a test supplies its own to hold the grace open or
+     * end it on cue.
+     */
+    private final LongSupplier graceClock;
     /**
      * Other nodes waiting for a lease this node holds, with when each last said so.
      */
@@ -302,6 +313,17 @@ public class KvLeaseManager implements IConversationLeaseManager {
 
     public KvLeaseManager(ISharedKv kv, NodeIdentity node, ClusterConfig config, ScheduledExecutorService scheduler, Executor io,
             LeaseNotifier notifier, ClusterView view, MeterRegistry meterRegistry) {
+        this(kv, node, config, scheduler, io, notifier, view, meterRegistry, System::nanoTime);
+    }
+
+    /**
+     * Test seam: {@code graceClock} replaces {@link System#nanoTime()} for the
+     * handoff grace only — deadlines, validity and the heartbeat keep the system
+     * clock.
+     */
+    KvLeaseManager(ISharedKv kv, NodeIdentity node, ClusterConfig config, ScheduledExecutorService scheduler, Executor io,
+            LeaseNotifier notifier, ClusterView view, MeterRegistry meterRegistry, LongSupplier graceClock) {
+        this.graceClock = graceClock;
         this.kv = kv;
         this.node = node;
         this.config = config;
@@ -404,10 +426,11 @@ public class KvLeaseManager implements IConversationLeaseManager {
         waiters.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet()).add(waiter);
         waiter.future.whenComplete((h, t) -> removeWaiter(waiter));
         Long until = yieldUntil.remove(key);
-        long delay = until == null ? 0 : Math.max(0, until - System.currentTimeMillis());
-        if (delay > 0) {
+        long delayNanos = until == null ? 0 : until - graceClock.getAsLong();
+        if (delayNanos > 0) {
             waiter.contended = true;
-            waiter.notBeforeNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delay);
+            waiter.notBeforeNanos = until;
+            long delay = Math.max(1, TimeUnit.NANOSECONDS.toMillis(delayNanos));
             waiter.next = scheduler.schedule(() -> io.execute(() -> attempt(waiter)), delay, TimeUnit.MILLISECONDS);
         } else {
             io.execute(() -> attempt(waiter));
@@ -483,7 +506,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 w.future.completeExceptionally(drainingRefusal());
                 return;
             }
-            long holdBack = w.notBeforeNanos - System.nanoTime();
+            long holdBack = w.notBeforeNanos - graceClock.getAsLong();
             if (holdBack > 0) {
                 // Yielding to another node's waiter (handoff grace): a release
                 // notification must not let this node jump the queue.
@@ -919,7 +942,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
         if (otherNodes.isEmpty()) {
             return;
         }
-        yieldUntil.put(key, System.currentTimeMillis() + config.leaseHandoffGrace().toMillis());
+        yieldUntil.put(key, graceClock.getAsLong() + config.leaseHandoffGrace().toNanos());
         for (String other : otherNodes) {
             try {
                 notifier.publishReleasedTo(other, key, deleteRevision);
@@ -1170,8 +1193,8 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 expired(h);
             }
         }
-        long nowMillis = System.currentTimeMillis();
-        yieldUntil.values().removeIf(until -> until < nowMillis);
+        long graceNow = graceClock.getAsLong();
+        yieldUntil.values().removeIf(until -> until - graceNow < 0);
     }
 
     /**
@@ -1226,6 +1249,15 @@ public class KvLeaseManager implements IConversationLeaseManager {
      */
     void heartbeatAll() {
         renew(new ArrayList<>(held.values()), config.leaseHeartbeatInterval());
+    }
+
+    /**
+     * Test seam: one renewal pass that waits up to {@code budget} — not one
+     * heartbeat interval — for its renewals, so a test can assert their outcome
+     * however long a loaded machine takes to run them.
+     */
+    void heartbeatAll(Duration budget) {
+        renew(new ArrayList<>(held.values()), budget);
     }
 
     /**

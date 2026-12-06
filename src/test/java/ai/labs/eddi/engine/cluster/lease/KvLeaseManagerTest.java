@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -41,6 +42,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @DisplayName("KvLeaseManager")
 class KvLeaseManagerTest {
+
+    /**
+     * How long a renewal pass whose outcome the test asserts may take: a loaded
+     * runner can stall the I/O executor past the one-heartbeat budget of the real
+     * tick.
+     */
+    private static final Duration RENEWALS_DONE = Duration.ofSeconds(10);
 
     /**
      * Core NATS between the managers sharing it: broadcasts reach every manager,
@@ -307,7 +315,7 @@ class KvLeaseManagerTest {
         // re-acquired).
         kv.delete("c.conv1");
         kv.create("c.conv1", "{\"node\":\"b\",\"boot\":\"b1\",\"since\":1}".getBytes(StandardCharsets.UTF_8));
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertTrue(lost.get());
         assertTrue(lease.isLost());
         assertEquals(0, a.heldCount());
@@ -327,7 +335,7 @@ class KvLeaseManagerTest {
         AtomicBoolean lostFired = new AtomicBoolean();
         lease.onLost(() -> lostFired.set(true));
         down.set(true);
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertFalse(lease.isLost(), "one missed renewal is within the margin");
         assertEquals(1, a.heldCount());
         // test config: ttl 400 ms, heartbeat 100 ms -> validity 200 ms
@@ -421,8 +429,17 @@ class KvLeaseManagerTest {
     void handoffGraceYieldsToOtherNode() throws Exception {
         config = ClusterConfig.defaults().withMessagingType("nats")
                 .withLeaseTimings(Duration.ofSeconds(2), Duration.ofMillis(500), Duration.ofSeconds(5));
-        KvLeaseManager a = manager("a", "a1");
-        KvLeaseManager b = manager("b", "b1");
+        // The grace (25 ms by default) runs on a clock the test moves by hand. On the
+        // system clock, a runner that stalled the main or an I/O thread for longer than
+        // the grace let a re-acquire before b, nobody released a, and b's wait timed
+        // out.
+        AtomicLong graceNow = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        view.live.put("a", "a1");
+        view.live.put("b", "b1");
+        KvLeaseManager a = new KvLeaseManager(kv, new NodeIdentity("a", "a1"), config, scheduler, io, bus, view,
+                new SimpleMeterRegistry(), graceNow::get);
+        KvLeaseManager b = new KvLeaseManager(kv, new NodeIdentity("b", "b1"), config, scheduler, io, bus, view,
+                new SimpleMeterRegistry(), graceNow::get);
         LeaseHandle first = get(a.acquire("conv1", Duration.ofSeconds(1)));
         var bWaiting = b.acquire("conv1", Duration.ofSeconds(15)).toCompletableFuture();
         // wait until b has registered its waiter marker
@@ -436,11 +453,12 @@ class KvLeaseManagerTest {
         var aAgain = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
         bus.deliver = true;
         bus.publishReleased("c.conv1");
-        // generous: b's poll fallback is the only timing here, and a loaded CI runner
-        // can stall it
+        // The grace is frozen, so a holds back however long any thread stalls; the
+        // timeout only bounds b's wake-up (or its poll fallback).
         LeaseHandle bLease = bWaiting.get(10, TimeUnit.SECONDS);
         assertNotNull(bLease);
         assertFalse(aAgain.isDone(), "a must not re-acquire ahead of the waiting node");
+        graceNow.addAndGet(config.leaseHandoffGrace().toNanos() + 1); // the grace ends
         b.release(bLease);
         assertNotNull(aAgain.get(3, TimeUnit.SECONDS));
     }
@@ -843,7 +861,7 @@ class KvLeaseManagerTest {
         assertTrue(a.tryAcquireKey("leader.hitl-recovery").isEmpty(), "a drained node does not lead");
         assertTrue(kv.get("c.conv1").isPresent(), "a running turn keeps its conversation lease through a drain");
         assertFalse(running.isLost());
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertTrue(b.tryAcquireKey("leader.hitl-recovery").isPresent(), "the drained node's heartbeat must not take it back");
     }
 
