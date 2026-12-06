@@ -193,6 +193,10 @@ consume the per-turn budget.
 a second writer racing it would corrupt the state machine that decides what runs
 next. Filing is the only agent-side write.
 
+`taskListConfig` also carries `onUnparseableVerdict` (`PASS` by default, `FAIL`
+recommended), which governs the VERIFY phase rather than the tools — see
+[TASK_FORCE Configuration](#task_force-configuration).
+
 
 ## Transcript windowing
 
@@ -347,7 +351,11 @@ peer-hidden until their phase completes (commit-reveal).
   `Option A: …` lines from the newest synthesis — instruct that synthesis to
   emit them (the default synthesis prompt does not). The line may be written the
   way models write it: `**Option A:** …`, `- Option B: …`, `1. Option C) …`,
-  `Option D. …`, in any letter case.
+  `Option D. …`, in any letter case. The labels must run in sequence — A, B, C…
+  or 1, 2, 3… — because a ballot may vote by label and the label is resolved by
+  position: a synthesis with a gap, a repeat, an option line over 1,000
+  characters or a label with no text (the last one included) yields no options,
+  and the vote does not run. At most 32 options are read.
 - **Ties and quorum failures** go to `tiePolicy`: `MODERATOR_DECIDES` runs one
   moderator turn choosing among the unresolved options (method
   `vote+moderator-tiebreak`); `NO_DECISION` (default) records an honest
@@ -915,6 +923,21 @@ starting a sub-discussion. A cancel of the parent reaches the sub-group too: it
 stops before its next member turn. A sub-group that fails, or ends without any
 member answering, is a `FAILED` turn of its GROUP member — not an answer.
 
+Each GROUP-member turn runs a fresh child discussion, which is **closed** as soon
+as its answer has been read: its member conversations end and the agents its
+members created are cleaned up under its `lifecyclePolicy`, as for any closed
+discussion. Its shared artifacts are deleted with it, as on any close: what the
+parent keeps is the child's answer text, and the child's transcript stays as the
+trace. A child stays readable, but it cannot be driven on its own — `continue`
+and `followup` on a discussion with `depth > 0` are refused with `409 Conflict`
+by the plain REST endpoints, and refused by the MCP tools too. The streaming
+`continue/stream` endpoint has already opened its SSE stream when it checks, so
+it answers `200` and ends the stream with a single `group_error` event carrying
+the same refusal text. If the discussion cannot be read to check its depth, the
+request fails rather than running. A child is held to its parent's budget only while the parent runs
+it (the team budget admits and charges the root discussion), so a continuation of
+the child would have spent outside it. Continue the parent instead.
+
 ## Custom Phases
 
 For full control, define phases directly:
@@ -1138,10 +1161,43 @@ verifies nothing: every task of that pass is failed with the note *"Not verified
 cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
 verdict is never a pass.
 
-**An unparseable verdict** (the verifier answered, but not with the JSON array) still auto-verifies every task of that
-pass, as before. The verdict is the first balanced JSON array in the reply that parses, so prose around it —
-including bracketed asides such as `Checked [details]: [...]` — no longer makes it unparseable. It is no longer silent: it is logged as a warning naming the group and counted by
+**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
+them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
+reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
+such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
+policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
+
+That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
+`taskListConfig.onUnparseableVerdict` to `FAIL` (**recommended** wherever the verifier is the check that matters)
+to fail those tasks instead — with `maxReworks` they then go back for another attempt. Under `FAIL`, a verdict
+entry with no `passed` field also counts as not passed, where the default reads it as a pass, and a task a
+readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
+transcript entry renders the verdict as applied, with a line for every task the policy failed.
+
+**Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
+told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+`"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
+approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
+label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never
+auto-verifies those tasks: they stay `COMPLETED`, unchecked, like a task the verdict did not name (under `FAIL`
+they are failed).
+
+```json
+{ "style": "TASK_FORCE", "taskListConfig": { "onUnparseableVerdict": "FAIL" } }
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
+
+Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
+` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted
+from other participants. The same holds for the engine's other prompts that quote members — the bid prompt
+(each task's subject and description sit in one fenced block, the subject on one line, which is the form a bid
+echoes), the convergence and verdict judges, the facilitator's briefing, the dissent round and the window
+summarizer (the previous rolling summary included).
 
 #### Pre-Configured Tasks
 
@@ -1311,7 +1367,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
 | `allowCreation` | `false` | Allow creating new agents (vs. only recruiting existing) |
 | `allowRecruitment` | `false` | Allow recruiting already-deployed agents into the discussion |
 | `allowDelegation` | `true` | Allow delegating sub-tasks to other agents |
-| `maxCreatedAgentsPerDiscussion` | `5` | Cap on new agents created per discussion — counted across **all** members, not per member; a torn-down agent frees its slot |
+| `maxCreatedAgentsPerDiscussion` | `5` | Cap on new agents created per discussion — counted across **all** members, not per member, including members whose turns run in parallel (each creation claims its slot on the live discussion before the agent is set up); a torn-down agent frees its slot |
 | `maxRecruitedAgentsPerDiscussion` | `10` | Cap on recruited agents per discussion |
 | `delegationTimeoutSeconds` | `60` | How long a delegating agent waits for its delegate's turn. Non-positive falls back to the default |
 | `maxDelegationsPerTask` | `3` | Cap on delegations per task |
@@ -1338,11 +1394,26 @@ agents that have keys instead.
 - `teardown_agent` undeploys (and optionally deletes) only an agent that is both
   in the conversation's created list **and** carries a `dynamicOrigin` in its own
   configuration naming the calling conversation or its discussion.
-  `create_sub_agent` stamps that marker on the agent's first version; an agent a
+  `create_sub_agent` stamps that marker on the version it deploys; an agent a
   person built has none, so it can never be torn down by a tool. Only the engine
-  writes the marker: an agent update (`PUT`, a merge import, an upgrade) keeps the
-  stored value whatever the body says, and a duplicate or a ZIP import that
-  creates a new agent drops it.
+  writes the marker: `POST /agentstore/agents` drops it from every body (a marker
+  naming someone else's conversation would put the agent in that user's sub-agent
+  cap and that conversation's cleanup), an agent update (`PUT`, a merge import, an
+  upgrade) keeps the stored value whatever the body says, and a duplicate or a ZIP
+  import that creates a new agent drops it. `create_sub_agent` creates its agent
+  through that same endpoint and then records the marker in-process as the next
+  version (so a sub-agent starts at version 2), which is the one it deploys. A
+  `PUT` that read the unmarked version 1 is then refused as modified rather than
+  erasing the marker.
+- If the marker cannot be recorded, or a later setup step fails, the setup rolls
+  back **on a best-effort basis**. It deletes the agent first. If that delete is
+  refused and the agent still exists (typically because someone saved a newer
+  version in the meantime), the rollback stops there: the agent, its workflow,
+  its extension documents and a vaulted API key created for it are all kept,
+  because the surviving agent may still reference them. Such an agent may carry
+  no marker. The log says `Rollback for '<name>' kept the dependent documents and
+  the vaulted secret`; review those resources and remove them by hand. A crash
+  between the create and the stamp is not recovered either.
 - End-of-discussion cleanup applies the same marker: it deletes only agents whose
   `dynamicOrigin` names this discussion, leaves agents marked for another one
   alone, and only **undeploys** — never deletes — an agent with no marker (one
@@ -1359,6 +1430,13 @@ agents that have keys instead.
   same rule as recruitment above; agents this conversation or its discussion
   created are exempt — "created" meaning tracked **and** carrying a
   `dynamicOrigin` that names this conversation or its discussion.
+- `recruit_agent` and the facilitator's `RECRUIT` move refuse an agent the engine
+  created: one on the discussion's `createdAgentIds`, or any agent whose
+  configuration carries a `dynamicOrigin`, wherever it was created (an
+  unreadable configuration counts as created). A recruit votes with full weight
+  and counts toward quorum, and `create_sub_agent` writes the new agent's system
+  prompt from the creating member — so creating and then recruiting would let one
+  member add voters that say what it wants. Recruit agents deployed independently.
 
 #### Model and credential inheritance
 
