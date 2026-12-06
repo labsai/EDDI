@@ -595,7 +595,12 @@ export function ChannelDetailPage() {
   // through editing — trading a stuck skeleton for silent data loss. Once a draft
   // exists the form stays mounted and a refetch failure is surfaced by the banner
   // below instead.
-  const draftIsCurrent = resolvedVersion !== undefined && draftKey === `${id}@${version}`;
+  // The one exception: the version a sender-list change of this same channel
+  // wrote, while it loads. Save is blocked until it is adopted (pendingSender),
+  // so the draft cannot write the old lists back, and a failed load keeps the form.
+  const awaitingSenderVersion =
+    pendingSenderVersion !== null && version === pendingSenderVersion && (draftKey?.startsWith(`${id}@`) ?? false);
+  const draftIsCurrent = resolvedVersion !== undefined && (draftKey === `${id}@${version}` || awaitingSenderVersion);
 
   // A background error for the channel already on screen keeps its draft.
   if (isError && !draftIsCurrent) {

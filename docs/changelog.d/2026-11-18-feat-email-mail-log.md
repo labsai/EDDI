@@ -115,3 +115,9 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   `RECEIVED` row with a reason is deferred, not refused) and a pointer to the Troubleshooting section of
   `docs/email-integration.md`, which already holds the filters, the reason table and the no-row checks. With main's
   #1566 and #1567 the `read_write` prompt had grown past its 125,000-character budget (`operator-prompt-size.test.ts`).
+- Merging main's #1498 (email sender lists): the channel page renders its form only for the draft seeded from the
+  current `id@version` (this PR's draft identity), but a sender-list change moves the URL to the version it wrote
+  before that version is seeded. The one exception is now that version, for the same channel, while it loads: Save
+  stays blocked until it is adopted, so the old lists cannot be written back, and a failed load keeps the form with
+  Save disabled instead of replacing it with the error page (#1498's test for this case). The operator revision moves
+  to 92 and the prompt lineage covers revision 91 of both sides.
