@@ -637,10 +637,24 @@ public class LlmProviderAuthorPolicy {
         while (fields.hasNext()) {
             var field = fields.next();
             if (field.getValue().isValueNode() && !field.getValue().isNull()) {
-                into.put(field.getKey(), field.getValue().asText());
+                into.put(escapeKey(field.getKey()), field.getValue().asText());
             }
         }
     }
+
+    /**
+     * A document's own key as it goes into a settings map: one that starts with
+     * {@value #SHADOWED} or {@value #ESCAPE} gets a leading {@value #ESCAPE}, so
+     * only {@link #settingsOf} writes a key starting with {@value #SHADOWED} —
+     * otherwise a parameter named {@code ^llmModel} could spell the record of a
+     * shadowed top-level model and hide its change.
+     */
+    static String escapeKey(String key) {
+        return key.startsWith(SHADOWED) || key.startsWith(ESCAPE) ? ESCAPE + key : key;
+    }
+
+    /** See {@link #escapeKey}. */
+    static final String ESCAPE = "~";
 
     /**
      * Whether a logging flag is on. Anything but an explicit {@code false} counts —

@@ -183,13 +183,17 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(settings);
         when(agentStore.readAgent(AGENT_ID, 1)).thenThrow(new IllegalStateException("store blip"));
         doThrow(forbidden()).when(policy).requireMayAuthor(same(settings), isNull(), eq("agent"));
-        var wfStore = mock(IWorkflowStore.class);
-        givenPreview(List.of(agentUpdate(), new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0)));
-        var source = source(List.of());
+        var ragStore = writableRagStore();
+        var wfStore = writableWorkflowStore();
+        givenPreview(withNewWorkflowAndRag(agentUpdate()));
+        // A workflow and a knowledge base the executor could write, so a preflight run
+        // after the dependency writes would show here.
+        var source = newWorkflowWithRag();
 
-        assertThrows(ForbiddenException.class,
-                () -> withStoresInCdi(Map.of(IWorkflowStore.class, wfStore), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+        assertThrows(ForbiddenException.class, () -> withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
 
+        verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
     }
@@ -201,20 +205,41 @@ class UpgradeExecutorAgentSettingsRefusalTest {
         lenient().when(jsonSerialization.deserialize(eq("{\"restricted\":1}"), eq(AgentConfiguration.class))).thenReturn(settings);
         // The preview compared against v1; an administrator has saved v2 since.
         when(descriptorStore.readCurrentDescriptor(AGENT_ID)).thenReturn(descriptorAt(AGENT_ID, 2));
-        var wfStore = mock(IWorkflowStore.class);
-        givenPreview(List.of(agentUpdate(), new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0)));
-        var source = source(List.of());
+        var ragStore = writableRagStore();
+        var wfStore = writableWorkflowStore();
+        givenPreview(withNewWorkflowAndRag(agentUpdate()));
+        var source = newWorkflowWithRag();
 
-        var refused = assertThrows(ClientErrorException.class,
-                () -> withStoresInCdi(Map.of(IWorkflowStore.class, wfStore), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
+        var refused = assertThrows(ClientErrorException.class, () -> withStoresInCdi(
+                Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore), () -> executor.executeUpgrade(source, AGENT_ID, null, null)));
 
         assertEquals(Response.Status.CONFLICT.getStatusCode(), refused.getResponse().getStatus());
         verify(policy, never()).requireMayAuthor(any(AgentConfiguration.class), any(), anyString());
+        verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         verify(agentStore, never()).updateAgent(anyString(), any(), any(), any());
     }
 
     // ==================== fixtures ====================
+
+    /** The preview rows of {@link #newWorkflowWithRag()}'s two creates. */
+    private static List<ResourceDiff> withNewWorkflowAndRag(ResourceDiff agentRow) {
+        return List.of(agentRow, new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0));
+    }
+
+    private IRagStore writableRagStore() throws Exception {
+        lenient().when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        return ragStore;
+    }
+
+    private IWorkflowStore writableWorkflowStore() throws Exception {
+        var wfStore = mock(IWorkflowStore.class);
+        lenient().when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+        return wfStore;
+    }
 
     private static ForbiddenException forbidden() {
         return new ForbiddenException("restricted setting", Response.status(Response.Status.FORBIDDEN).build());

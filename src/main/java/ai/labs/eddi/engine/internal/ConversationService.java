@@ -1405,13 +1405,14 @@ public class ConversationService implements IConversationService, UserErasurePar
      * caller has its answer, never for a write that failed, a cancelled resume or a
      * re-pause. Failures are logged, not thrown: the end is already stored.
      * <p>
-     * Not cut short by the turn's deadline: this runs in the completion callback
-     * the turn watchdog governs, and once the deadline passes the watchdog
-     * interrupts the thread. An interrupt makes every later sub-agent lease wait
-     * give up, so each remaining agent would be skipped. The flag is therefore
-     * cleared for the teardown and set again afterwards; one that arrives during it
-     * costs one more pass by {@code dynamicOrigin}, which finds what the
-     * interrupted pass skipped.
+     * The turn's deadline does not skip the remaining agents: this runs in the
+     * completion callback the turn watchdog governs, and once the deadline passes
+     * the watchdog interrupts the thread, after which every sub-agent lease wait
+     * gives up at once. So a pending interrupt is cleared for the teardown and set
+     * again afterwards, and one that arrives during it costs one more pass by
+     * {@code dynamicOrigin}, which finds what the interrupted pass skipped. One
+     * interrupt is covered, as the watchdog sends one; a teardown that still fails
+     * leaves its agent deployed for the purge's cleanup, as any skipped one is.
      */
     void tearDownSubAgentsOfCommittedEnd(String conversationId, IConversationMemory memory) {
         boolean interrupted = Thread.interrupted();

@@ -563,6 +563,19 @@ class LlmProviderAuthorPolicyTest {
         }
 
         @Test
+        @DisplayName("a parameter cannot spell the record of a shadowed top-level model: the Dream model still cannot be switched")
+        void parameterCannotSpellTheShadowRecord() {
+            // Stored: runs on top-level A, with B in parameters (shadowing A in the map).
+            String stored = "{\"dream\":{\"llmProvider\":\"bedrock\",\"llmModel\":\"A\",\"parameters\":{\"llmModel\":\"B\"}}}";
+            // Candidate: runs on top-level B, and spells the shadow record itself.
+            String spelled = "{\"dream\":{\"llmProvider\":\"bedrock\",\"llmModel\":\"B\",\"parameters\":{\"^llmModel\":\"A\"}}}";
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(spelled, stored, "agent"));
+            String ownField = "{\"dream\":{\"llmProvider\":\"bedrock\",\"llmModel\":\"B\",\"^llmModel\":\"A\"}}";
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(ownField, stored, "agent"));
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(spelled, spelled, "agent"));
+        }
+
+        @Test
         @DisplayName("a logging flag switched on at the top level is not hidden by a parameter of the same name switched off")
         void shadowedLogFlagCounts() {
             String candidate = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"logRequests\":\"true\",\"parameters\":{\"logRequests\":\"false\"}}]}";
