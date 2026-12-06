@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
@@ -121,8 +122,12 @@ public class McpAuditInterceptor {
      * Skipping it would let any refusal pass unrecorded.
      */
     private void record(Method method, Object[] parameters, int status) {
+        // The call's change context links the record to the configuration versions it
+        // wrote, which carry the same changesetId, and signs their note.
+        ChangeContext change = ConfigChangeContext.bound();
         recorder.recordToolCall(toolName(method), subjectOf(method, parameters), targetsOf(method, parameters),
-                method.getDeclaringClass().getSimpleName().replaceAll("_.*", "") + "#" + method.getName(), status);
+                method.getDeclaringClass().getSimpleName().replaceAll("_.*", "") + "#" + method.getName(), status,
+                change != null ? change.changesetId() : null, change != null ? change.note() : null);
     }
 
     private static List<String> targetsOf(Method method, Object[] parameters) {

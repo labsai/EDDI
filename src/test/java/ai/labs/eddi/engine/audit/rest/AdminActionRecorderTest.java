@@ -93,6 +93,28 @@ class AdminActionRecorderTest {
     }
 
     @Test
+    @DisplayName("a configuration write signs its note as the ledger's keyed digest, bound to the changeset, never as text")
+    void aConfigurationWriteCarriesTheDigestOfItsNote() {
+        when(ledger.noteDigest("cheaper model", "cs-1")).thenReturn("v1:key:digest");
+
+        recorder.record("PUT", "/llmstore/llms/abc123", Map.of(), "RestLlmStore#updateLlm", 200, "eddi://ai.labs.llm/llmstore/llms/abc123?version=5",
+                "cs-1", "cheaper model");
+
+        Map<String, Object> input = recorded().input();
+        assertEquals("v1:key:digest", input.get("noteDigest"));
+        assertFalse(input.containsValue("cheaper model"));
+    }
+
+    @Test
+    @DisplayName("a note without a changeset has no change-log rows to sign, so no digest is computed")
+    void noDigestWithoutAChangeset() {
+        recorder.record("PUT", "/admin/thing", Map.of(), "RestAdmin#thing", 200, null, null, "a reason");
+
+        assertFalse(recorded().input().containsKey("noteDigest"));
+        verify(ledger, never()).noteDigest(any(), any());
+    }
+
+    @Test
     @DisplayName("only a configuration URI is recorded as the result, never a conversation or another location")
     void onlyAConfigurationUriIsAResult() {
         assertNull(AdminActionRecorder.configUri("eddi://ai.labs.conversation/conversationstore/conversations/c1?version=1"));

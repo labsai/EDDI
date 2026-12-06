@@ -171,7 +171,7 @@ eddi.config-changes.note.max-length=280
 `AdminActionRecorder.buildEntry` adds `resultUri` (from `Location`) and `changesetId` to the record's `input`.
 - **Canonical form:** `input` is canonicalised recursively with sorted keys, so this needs no new canonical-form version, and old entries still verify.
 - **Plumbing:** `AdminActionAuditFilter` has the response and passes `Location` through a new `record(...)` parameter.
-- **What stays out:** the ledger still never holds a body or a note. [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) says records never hold the query string; that sentence is updated, because `resultUri` carries `?version=`.
+- **What stays out:** the ledger still never holds a body or the text of a note. It signs the note instead: the record carries `noteDigest`, a keyed HMAC of the length-prefixed `changesetId` and the note under a key derived from the audit signing key, which the record's HMAC covers (added in phase 1 after review). The text stays erasable in the change log; an edited note no longer matches. No digest without a signing key. [`docs/audit-ledger.md`](../docs/audit-ledger.md#administrative-actions) says records never hold the query string; that sentence is updated, because `resultUri` carries `?version=`.
 - **Link:** the ledger record and the change rows of one request share its `changesetId`. A `ledgerRef` column was dropped in phase 1: the ledger entry is written by a later response filter, so the id is not known when the row is appended.
 
 ## 11. Import, sync, export
