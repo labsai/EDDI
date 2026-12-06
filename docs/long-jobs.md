@@ -199,6 +199,8 @@ moment. Cancelling a job whose arm was lost therefore answers
 schedule cannot be taken, the cancel answers `500` instead — the conversation is still READY and the sweep could arm the job
 again — and is safe to repeat.
 
+**Known limit.** The cancel removes the record without moving the conversation's revision, so a write that re-stores a copy loaded before the cancel (the carry-over of a schedule fire's new conversation, or the re-store that clears a turn's owed long-term markers) can put the withdrawn record back, and the sweep may then arm it; tracked in [#1580](https://github.com/labsai/EDDI/issues/1580).
+
 **What the sweep does not decide again.** `maxContinuations`, the cost ceiling and the group-member
 rule were applied by the turn that decided; the sweep arms what it decided. Everything the fire
 checks — a duplicate, the owner, the owner's `USE` re-check, an ended, paused, erased or restricted

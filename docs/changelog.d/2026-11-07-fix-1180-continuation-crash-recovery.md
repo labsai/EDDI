@@ -274,6 +274,20 @@ Tests: `ContinuationRecoverySweepTest` (`intervalLongerThanTheBackoff`,
 `ConversationServiceHealthStartTest.startTurnIsCancellableUntilItsArm` and three
 `PostgresConversationMemoryStoreUnitTest.indexBuild_*` tests.
 
+### Known limit tracked in #1580 (2026-12-06)
+
+A cancel clears `pendingContinuation` without moving `_rev` or `_fence`, so a full write of a
+snapshot loaded before the cancel — `ScheduleFireExecutor.carryProperties`, or
+`ConversationStepRunner.clearOwedMarkers`'s same-revision conditional re-store — can restore the
+withdrawn record, and the sweep can arm it. The fix is a store contract on both backends (the
+withdrawal moves the revision, or a withdrawn-decision tombstone that full writes keep); by
+maintainer decision it is tracked in [#1580](https://github.com/labsai/EDDI/issues/1580) and this
+PR merges without it. `long-jobs.md` names the limit.
+
+Merging `main` again: #1607 shortened the Operator prompt's quick-reference block, so this PR's
+self-continuation additions (the recovery sweep, and how to read a missing schedule) are folded
+into main's shorter wording; operator revision 94.
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
