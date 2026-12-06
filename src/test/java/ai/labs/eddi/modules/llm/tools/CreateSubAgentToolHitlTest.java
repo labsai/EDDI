@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -198,6 +199,25 @@ class CreateSubAgentToolHitlTest {
         assertTrue(result.contains("busy"), result);
         assertTrue(result.contains("not delivered"), result);
         assertFalse(result.contains("PAUSED_FOR_APPROVAL"), result);
+    }
+
+    @Test
+    void initialTurnNotStored_isNeverReportedAsTheInitialResponse() throws Exception {
+        // S4: the initial turn ran but was not stored in the sub-agent's conversation.
+        var snapshot = new SimpleConversationMemorySnapshot();
+        TurnNotStored.withoutAnswer(snapshot, TurnNotStored.Reason.CONFLICT.error());
+
+        Answer<Void> deliver = invocation -> {
+            ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(snapshot);
+            return null;
+        };
+        doAnswer(deliver).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"),
+                any(), any(), any(), any(), anyBoolean(), any());
+
+        String result = tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertTrue(result.contains("Initial message storage problem"), result);
     }
 
     @Test

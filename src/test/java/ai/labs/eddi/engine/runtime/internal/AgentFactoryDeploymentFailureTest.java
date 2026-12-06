@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,6 +62,33 @@ class AgentFactoryDeploymentFailureTest {
         assertEquals(DeploymentFailure.VAULT_GRANT_MISSING, failure.code());
         assertEquals("gemini-api-key", failure.secrets().get(0).keyName());
         assertEquals(List.of("POST /secretstore/secrets/default/gemini-api-key/grant/agents/" + AGENT_ID), failure.fix().endpoints());
+    }
+
+    /**
+     * The READY callback records the deployment; when that write throws, the agent
+     * is already published READY. Counting it as a failed deployment, marking the
+     * detached placeholder ERROR and calling the callback again with ERROR made the
+     * dashboard count an ERROR deployment the status endpoint reported READY.
+     */
+    @Test
+    @DisplayName("a READY callback that throws is not a failed deployment: nothing counted, no ERROR after READY, the agent stays READY")
+    void readyCallbackFailureIsNotADeploymentFailure() throws Exception {
+        var registry = new SimpleMeterRegistry();
+        factory = new AgentFactory(library, mock(IDeploymentListener.class), registry);
+        when(library.getAgent(AGENT_ID, 1)).thenReturn(new Agent(AGENT_ID, 1));
+        List<Deployment.Status> reported = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> factory.deployAgent(ENV, AGENT_ID, 1, status -> {
+            reported.add(status);
+            if (status == Deployment.Status.READY) {
+                throw new IllegalStateException("deployment record not written");
+            }
+        }));
+
+        assertEquals(List.of(Deployment.Status.READY), reported);
+        assertEquals(Deployment.Status.READY, factory.getAgent(ENV, AGENT_ID, 1).getDeploymentStatus());
+        double failed = registry.find("eddi.deployment.failed").counters().stream().mapToDouble(counter -> counter.count()).sum();
+        assertEquals(0.0, failed);
     }
 
     @Test
