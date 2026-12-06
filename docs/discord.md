@@ -60,9 +60,13 @@ thread, over the same REST calls as an agent answer — no Gateway:
   owner, and REST checks ownership before a continue too — and they are told to start their own in
   the channel. While the discussion is still running, paused for a reviewer, or waiting for a human
   member, the thread says so instead of starting a second one; one that failed, was cancelled,
-  rejected or closed is replaced by a new discussion, as is one of another group. The thread →
-  discussion link is kept for seven days (`discord-group-threads`, its own cluster bucket); after
-  that a command starts a new discussion.
+  rejected or closed is replaced by a new discussion, as is one of another group once it has
+  stopped (changing the thread's target does not abandon a discussion that is still going). The
+  thread is claimed before a discussion starts, so two first commands — on any nodes — start one;
+  the second is told to wait. The thread → discussion link is kept for seven days
+  (`discord-group-threads`, its own cluster bucket); after that a command starts a new discussion.
+- A group discussion needs its own thread. When the bot cannot open one (missing thread
+  permissions), the command is answered with a line naming them and no discussion starts.
 - A pause for approval or for a human member's turn posts a notice (the member is not named: an
   escalation to a person carries an internal id there) and stops streaming. It is
   resolved where group pauses are resolved today — the Manager, Workforce, REST, MCP, or a Slack card
@@ -74,7 +78,9 @@ thread, over the same REST calls as an agent answer — no Gateway:
   `eddi.discord.group-completion-timeout-seconds` keeps running, the thread is told, and the result
   stays in EDDI.
 
-A whole discussion holds one of the node's `eddi.discord.max-concurrent-turns` slots until it stops.
+A discussion holds one of the node's `eddi.discord.max-concurrent-turns` slots until it stops or
+`eddi.discord.group-completion-timeout-seconds` pass, whichever comes first; one that runs on past the
+timeout holds no slot.
 
 ## Approvals (HITL)
 
@@ -145,7 +151,21 @@ POST /connectionstore/connections
 The integration itself holds no secret: Discord's public key is public, and everything else is an
 id. See [Connections](connections.md) for the connection fields.
 
-### 3. Create the integration
+### 3. Install the bot
+
+Install it before creating the integration: saving checks that the bot can see the channel (step 4).
+Build the link from the application id (for an integration that already exists, the channel page
+shows it too):
+
+```
+https://discord.com/oauth2/authorize?client_id=<applicationId>&scope=bot%20applications.commands&permissions=309237713920&integration_type=0
+```
+
+`309237713920` is View Channel, Send Messages, Read Message History, Create Public Threads and Send
+Messages in Threads. Both scopes are needed: `applications.commands` for the command, `bot` because
+EDDI posts its answers with the bot token.
+
+### 4. Create the integration
 
 On the Manager's **Channels** page choose **Discord**, or `POST /channelstore/channels`:
 
@@ -191,7 +211,7 @@ token:
 A save that cannot reach Discord is refused rather than stored unproven. Duplicating a Discord
 integration produces a copy without `channelId`, which is refused: create the new one directly.
 
-### 4. Point Discord at EDDI
+### 5. Point Discord at EDDI
 
 The channel page shows both URLs:
 
@@ -204,18 +224,6 @@ The channel page shows both URLs:
 
 Both paths are public at the HTTP layer (`quarkus.http.auth.permission.discord`); every request is
 authenticated by its signature.
-
-### 5. Install the bot
-
-Use the channel page's **install link**, or build one:
-
-```
-https://discord.com/oauth2/authorize?client_id=<applicationId>&scope=bot%20applications.commands&permissions=309237713920&integration_type=0
-```
-
-`309237713920` is View Channel, Send Messages, Read Message History, Create Public Threads and Send
-Messages in Threads. Both scopes are needed: `applications.commands` for the command, `bot` because
-EDDI posts its answers with the bot token.
 
 ### 6. Register the slash command
 
@@ -241,7 +249,7 @@ The command is a guild command with one required string option, `message` (up to
 | Risk | Control |
 | --- | --- |
 | Forged request | `X-Signature-Ed25519` over `X-Signature-Timestamp` + the raw body, checked with the application's public key **before the body is parsed**. Anything that does not verify — a missing header, a non-hex value, an unknown application — is a 401 |
-| Replay | The timestamp must be within five minutes of the clock; each interaction id is processed once (a shared de-duplication cache, `discord-interaction-dedup`) |
+| Replay | The timestamp must be within five minutes of the clock; each interaction id is processed once (a shared de-duplication cache, `discord-interaction-dedup`). Clustered, it fails closed: while NATS is unreachable (and `eddi.cluster.degraded.nonces` is `reject`, the default) interactions and events are refused with 503 rather than checked against one node's copy |
 | Cross-integration spoofing | The application comes from the endpoint path and is verified with its own key; the body's `application_id` must match; the integration is the one bound to the channel (or the thread's parent) **and** holding the key that verified the request |
 | Another server using your bot | `allowedGuildIds` is required and fails closed; an `APPLICATION_AUTHORIZED` event for a server outside it is logged and counted |
 | User installs | An interaction whose `authorizing_integration_owners` does not name the server under the guild-install key is refused |
@@ -262,7 +270,9 @@ re-save the odd integration.
 ### Data and erasure
 
 Conversations are ordinary EDDI conversations owned by `discord:<userId>`, so the GDPR erasure and
-export of that user id cover them (and the thread mappings). Discord sends `APPLICATION_DEAUTHORIZED`
+export of that user id cover them (and the agent thread mappings). The thread → group discussion
+links (`discord-group-threads`) hold two ids each and are neither exported nor erased; they expire
+after seven days. Discord sends `APPLICATION_DEAUTHORIZED`
 "when the app is deauthorized by a user", with only that user — there is no HTTP event for the bot
 being removed from a server (that is the Gateway's `GUILD_DELETE`, D3). With
 `eddi.discord.erase-on-deauthorize=true` a deauthorization erases that user's EDDI data — after

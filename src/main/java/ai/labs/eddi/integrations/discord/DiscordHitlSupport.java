@@ -27,6 +27,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -106,7 +107,20 @@ public class DiscordHitlSupport {
      * an outcome that did not happen. Across nodes the resume's own pause check
      * decides, and the losing card is corrected afterwards.
      */
-    private final Set<String> deciding = ConcurrentHashMap.newKeySet();
+    /**
+     * Decisions being applied (integration, conversation, pause). Package-private
+     * for tests.
+     */
+    final Set<String> deciding = ConcurrentHashMap.newKeySet();
+
+    /**
+     * When a refused resume's correction is written again. The card's verdict is
+     * this click's interaction response, which Discord may apply after a correction
+     * written while that response is still on its way; it applies it within its
+     * three-second window, so a second write after that is the one that stays.
+     * Package-private for tests.
+     */
+    Duration correctionRepeat = Duration.ofSeconds(4);
     long bookmarkReadDelayMs = BOOKMARK_READ_DELAY_MS;
 
     @Inject
@@ -370,12 +384,26 @@ public class DiscordHitlSupport {
                 forget(key, subject, decision.getPauseId());
             }
         }
-        if (ref != null) {
+        if (ref == null) {
+            return;
+        }
+        correct(integration, ref, correction);
+        if (!correctionRepeat.isZero()) {
             try {
-                api.editOriginal(integration, ref, correction);
-            } catch (DiscordDeliveryException e) {
-                LOGGER.debugf("[DISCORD] Could not correct the approval card: %s", e.getMessage());
+                Thread.sleep(correctionRepeat.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
+            correct(integration, ref, correction);
+        }
+    }
+
+    private void correct(ChannelIntegrationConfiguration integration, InteractionRef ref, String correction) {
+        try {
+            api.editOriginal(integration, ref, correction);
+        } catch (DiscordDeliveryException e) {
+            LOGGER.debugf("[DISCORD] Could not correct the approval card: %s", e.getMessage());
         }
     }
 

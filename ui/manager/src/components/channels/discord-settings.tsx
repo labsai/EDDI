@@ -10,7 +10,7 @@ import {
   registerDiscordCommands,
   type DiscordCommandRegistration,
 } from "@/lib/api/channels";
-import { discordInstallUrl } from "@/lib/discord-channel";
+import { discordInstallUrl, isDiscordSnowflake, isDiscordSnowflakeList } from "@/lib/discord-channel";
 
 interface DiscordPlatformFieldsProps {
   platformConfig: Record<string, string>;
@@ -30,7 +30,7 @@ export function DiscordPlatformFields({ platformConfig, onChange }: DiscordPlatf
     else delete next[key];
     onChange(next);
   };
-  const field = (key: string, label: string, hint: string, placeholder: string) => (
+  const field = (key: string, label: string, hint: string, placeholder: string, error?: string) => (
     <div className="space-y-1.5" key={key}>
       <label className="text-sm font-medium text-foreground" htmlFor={`${uid}-${key}`}>{label}</label>
       <Input
@@ -39,24 +39,34 @@ export function DiscordPlatformFields({ platformConfig, onChange }: DiscordPlatf
         value={platformConfig[key] ?? ""}
         onChange={(e) => set(key, e.target.value)}
         placeholder={placeholder}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${uid}-${key}-error` : undefined}
       />
       <p className="text-xs text-muted-foreground">{hint}</p>
+      {error ? (
+        <p className="text-xs text-destructive" id={`${uid}-${key}-error`} role="alert" data-testid={`discord-${key}-invalid`}>{error}</p>
+      ) : null}
     </div>
   );
+  const approversValid = isDiscordSnowflakeList(platformConfig.hitlApproverUserIds);
   return (
     <>
       {field("applicationId", t("discordChannel.applicationId", "Application ID"),
         t("discordChannel.applicationIdHint", "Required. Developer Portal → General Information → Application ID."), "111222333444555666")}
       {field("publicKey", t("discordChannel.publicKey", "Public key"),
-        t("discordChannel.publicKeyHint", "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; EDDI verifies every request with it."), "")}
+        t("discordChannel.publicKeyHint", "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; {{productName}} verifies every request with it."), "")}
       {field("connection", t("discordChannel.connection", "Connection"),
-        t("discordChannel.connectionHint", "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. Saving asks Discord which application the token belongs to."), "discord-bot")}
+        t("discordChannel.connectionHint", "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. On save, {{productName}} asks Discord which application the token belongs to."), "discord-bot")}
       {field("allowedGuildIds", t("discordChannel.allowedGuildIds", "Allowed server IDs"),
         t("discordChannel.allowedGuildIdsHint", "Required, comma-separated. Commands from any other server are refused."), "123456789012345678")}
       {field("channelId", t("discordChannel.channelId", "Text channel ID"),
         t("discordChannel.channelIdHint", "Required. The text channel this integration answers in; it answers in threads it starts there."), "987654321098765432")}
       {field("commandName", t("discordChannel.commandName", "Slash command"),
         t("discordChannel.commandNameHint", "Optional, lower-case, 1–32 characters. Default: eddi."), "eddi")}
+      {field("hitlApproverUserIds", t("discordChannel.hitlApproverUserIds", "Approver user IDs"),
+        t("discordChannel.hitlApproverUserIdsHint", "Optional, comma-separated Discord user IDs. Only these Discord users can approve or reject a paused turn from the approval card; leave empty for cards without buttons."),
+        "123456789012345678",
+        approversValid ? undefined : t("discordChannel.hitlApproverUserIdsInvalid", "Every entry must be a Discord user ID: 17–20 digits, separated by commas."))}
     </>
   );
 }
@@ -77,6 +87,8 @@ export function DiscordSetup({ integrationId, platformConfig, dirty }: DiscordSe
   const [registering, setRegistering] = useState(false);
   const [result, setResult] = useState<DiscordCommandRegistration | null>(null);
   const applicationId = platformConfig.applicationId ?? "";
+  // The URLs carry the id as a path segment: anything but a snowflake shows none.
+  const validApplicationId = isDiscordSnowflake(applicationId);
   const origin = window.location.origin;
 
   const register = async () => {
@@ -97,7 +109,7 @@ export function DiscordSetup({ integrationId, platformConfig, dirty }: DiscordSe
 
   return (
     <div className="space-y-3 text-xs text-muted-foreground" data-testid="discord-setup">
-      {applicationId ? (
+      {validApplicationId ? (
         <>
           <div className="space-y-1">
             <p className="font-medium text-foreground">{t("discordChannel.interactionsUrl", "Interactions Endpoint URL")}</p>

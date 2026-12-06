@@ -45,16 +45,19 @@ public class DiscordHitlResumeObserver {
     private final IUserConversationStore userConversationStore;
     private final ChannelTargetRouter router;
     private final DiscordApiClient api;
+    private final DiscordHitlSupport hitl;
 
     @Inject
-    public DiscordHitlResumeObserver(IUserConversationStore userConversationStore, ChannelTargetRouter router, DiscordApiClient api) {
+    public DiscordHitlResumeObserver(IUserConversationStore userConversationStore, ChannelTargetRouter router, DiscordApiClient api,
+            DiscordHitlSupport hitl) {
         this.userConversationStore = userConversationStore;
         this.router = router;
         this.api = api;
+        this.hitl = hitl;
     }
 
-    /** Where a Discord conversation lives. */
-    record Route(String applicationId, String channelId, String threadId) {
+    /** Where a Discord conversation lives, and its agent. */
+    record Route(String applicationId, String channelId, String threadId, String agentId) {
     }
 
     /** The intent of a Discord thread conversation. */
@@ -72,7 +75,7 @@ public class DiscordHitlResumeObserver {
                 || !DiscordChannelType.isSnowflake(parts[2]) || parts[3].isBlank()) {
             return null;
         }
-        return new Route(parts[0], parts[1], parts[2]);
+        return new Route(parts[0], parts[1], parts[2], parts[3]);
     }
 
     public void onResumeCompleted(@ObservesAsync HitlResumeCompletedEvent event) {
@@ -108,15 +111,23 @@ public class DiscordHitlResumeObserver {
                 ChatHitlNotices.decisionSummary(event.verdict(), event.decidedBy(), failed, DiscordHitlResumeObserver::decider));
         if (event.verdict() == HitlVerdict.APPROVED && !failed) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
-            if (continuation != null && !continuation.startsWith("_")) {
+            // Compared with the placeholder itself: an answer may start with "_" too.
+            if (continuation != null && !SlackHitlSupport.NO_RESPONSE_TEXT.equals(continuation)) {
                 text.append("\n\n").append(continuation);
             }
         }
         for (String chunk : DiscordMessageChunker.chunk(text.toString())) {
             if (!api.createMessage(integration, route.threadId(), chunk).ok()) {
                 LOGGER.debugf("[DISCORD] Discord refused the HITL outcome of %s", sanitize(event.conversationId()));
-                return;
+                break;
             }
+        }
+        // The resumed turn paused again (another gated call): its card, in the same
+        // thread, so it can be decided from Discord like the first. Posted once per
+        // pause, whether or not the outcome above could be.
+        if (hitl != null && event.snapshot() != null && event.snapshot().getConversationState() == ConversationState.AWAITING_HUMAN) {
+            hitl.notifyApprovers(integration, route.threadId(), event.conversationId(), route.agentId(),
+                    hitl.loadBookmark(event.conversationId()));
         }
     }
 

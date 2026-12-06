@@ -2028,8 +2028,8 @@ your tool schemas do not cover it, not as a routine first step:
   them there and to the "email-integration" page.
 - Discord channel (channelType "discord"): a Discord application over HTTP interactions.
   Users run the slash command (default /eddi) in the bound text channel; the answer comes in a
-  thread, and the command again in that thread continues it (users are "discord:<userId>"; a
-  GROUP target runs a discussion there). platformConfig holds no secret; allowedGuildIds and
+  thread, and the same user's command again there continues it (keyed by thread AND user, as
+  "discord:<userId>"; a GROUP target runs a discussion there). platformConfig holds no secret; allowedGuildIds and
   channelId are REQUIRED, the bot token sits in a SERVICE STATIC connection, and saving refuses a
   token of another application. Symptoms: the command missing in Discord = not registered
   (channel page button, MCP register_discord_commands); Discord cannot verify the endpoint = a
@@ -2038,7 +2038,8 @@ your tool schemas do not cover it, not as a routine first step:
   for 10 minutes (eddi_discord_circuit_opened_total; check the bot token). A paused 1:1 turn
   posts an approval card that only platformConfig.hitlApproverUserIds can use (no list: no
   buttons); a paused group discussion gets no Discord card and is decided in the Manager,
-  Workforce, REST, MCP or on a Slack pause card if one is set up. Setup, fields, metrics and
+  Workforce, REST, MCP or on a Slack pause card if one is set up; the rest of that run is read
+  there, not in the thread. Setup, fields, metrics and
   limits: the "discord" page; admins set it up on the Channels page.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only

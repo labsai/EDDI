@@ -26,6 +26,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.math.BigInteger;
 import java.time.Clock;
@@ -50,6 +51,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -128,6 +131,7 @@ class DiscordInteractionHandlerTest {
         agentTarget.setName("assistant");
         agentTarget.setType(ChannelTarget.TargetType.AGENT);
         agentTarget.setTargetId("agent-1");
+        integration.setTargets(List.of(agentTarget));
         when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString()))
                 .thenAnswer(inv -> new ResolvedTarget(agentTarget, inv.getArgument(2), integration, null, null));
 
@@ -424,7 +428,76 @@ class DiscordInteractionHandlerTest {
             when(api.createMessage(integration, ORIGINAL, "agent says hi")).thenReturn(archived, ok);
             when(api.unarchiveThread(integration, ORIGINAL)).thenReturn(ok);
             handler.handle(accepted(command("hello")));
-            verify(api).unarchiveThread(integration, ORIGINAL);
+            InOrder order = inOrder(api);
+            order.verify(api).createMessage(integration, ORIGINAL, "agent says hi");
+            order.verify(api).unarchiveThread(integration, ORIGINAL);
+            order.verify(api).createMessage(integration, ORIGINAL, "agent says hi");
+            verify(api, never()).createMessage(eq(integration), eq(CHANNEL), anyString());
+        }
+
+        @Test
+        @DisplayName("the parent-channel fallback posts the whole answer, not only the chunk holding the thread link")
+        void parentFallbackPostsEveryPart() throws Exception {
+            String full = "x".repeat(1990);
+            answerWith(full);
+            DiscordResponse locked = new DiscordResponse(403, mapper.createObjectNode(), 160005);
+            when(api.createMessage(integration, ORIGINAL, full)).thenReturn(locked);
+            handler.handle(accepted(command("hello")));
+            var parts = ArgumentCaptor.forClass(String.class);
+            verify(api, times(2)).createMessage(eq(integration), eq(CHANNEL), parts.capture());
+            assertEquals(full.length(), String.join("", parts.getAllValues()).replace("<#" + ORIGINAL + ">", "").strip().length());
+        }
+
+        @Test
+        @DisplayName("a paused turn whose answer cannot be posted still gets its approval card")
+        void cardDespiteAFailedAnswer() throws Exception {
+            doAnswer(inv -> {
+                var snapshot = new SimpleConversationMemorySnapshot();
+                snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+                inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            when(api.createMessage(any(), eq(ORIGINAL), anyString())).thenThrow(new DiscordDeliveryException("down"));
+            handler.handle(accepted(command("send the invoice")));
+            verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), eq("conv-1"), eq("agent-1"), any());
+        }
+
+        @Test
+        @DisplayName("a turn refused because the conversation is paused retries the approval card")
+        void awaitingApprovalRetriesTheCard() throws Exception {
+            doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService)
+                    .say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+            handler.handle(accepted(command("again?")));
+            verify(api).createMessage(integration, ORIGINAL, DiscordInteractionHandler.AWAITING_NOTICE);
+            verify(hitl).notifyApprovers(eq(integration), eq(ORIGINAL), eq("conv-1"), eq("agent-1"), any());
+        }
+
+        @Test
+        @DisplayName("without a thread a group discussion is not started on the channel's key; the user is told why")
+        void groupNeedsAThread() throws Exception {
+            ChannelTarget group = new ChannelTarget();
+            group.setName("team");
+            group.setType(ChannelTarget.TargetType.GROUP);
+            group.setTargetId("g");
+            when(router.resolveTarget(eq("discord"), eq(CHANNEL), anyString())).thenReturn(new ResolvedTarget(group, "q", integration, null, null));
+            ObjectNode node = command("hello");
+            node.put("app_permissions", "0");
+            handler.handle(accepted(node));
+            verify(groups, never()).run(anyString(), anyString(), anyString(), anyString(), any());
+            verify(api).editOriginal(eq(integration), any(),
+                    eq(DiscordInteractionHandler.GROUP_NEEDS_THREAD + DiscordInteractionHandler.MISSING_THREAD_PERMISSIONS));
+        }
+
+        @Test
+        @DisplayName("when a follow-up fails, the error notice does not overwrite the part of the answer already shown")
+        void originalIsMarkedAsSoonAsItIsEdited() throws Exception {
+            ObjectNode node = command("hello");
+            node.put("app_permissions", "0");
+            answerWith(("line\n").repeat(800));
+            when(api.followup(any(), any(), anyString(), anyBoolean())).thenReturn(new DiscordResponse(500, mapper.createObjectNode(), 0));
+            handler.handle(accepted(node));
+            // The first chunk went into the original; the failure notice is a follow-up.
+            verify(api, times(1)).editOriginal(any(), any(), anyString());
         }
 
         @Test
@@ -520,6 +593,7 @@ class DiscordInteractionHandlerTest {
             locked.setName("locked");
             locked.setType(ChannelTarget.TargetType.AGENT);
             locked.setTargetId("agent-2");
+            integration.setTargets(List.of(agentTarget, locked));
             when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD))
                     .thenReturn(new ResolvedTarget(locked, null, integration, null, null));
             handler.handle(triage(inThread("more")).accepted());
@@ -530,6 +604,21 @@ class DiscordInteractionHandlerTest {
                 throw new AssertionError(e);
             }
         }
+    }
+
+    @Test
+    @DisplayName("a thread locked to a target the binding no longer has is routed afresh, not to the removed target")
+    void aRemovedLockedTargetIsNotUsed() throws Exception {
+        ChannelTarget removed = new ChannelTarget();
+        removed.setName("removed");
+        removed.setType(ChannelTarget.TargetType.AGENT);
+        removed.setTargetId("agent-removed");
+        when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD))
+                .thenReturn(new ResolvedTarget(removed, null, integration, null, null));
+        handler.handle(triage(inThread("more")).accepted());
+        verify(threads, never()).open(eq("agent-removed"), anyString(), anyString());
+        verify(threads).open(eq("agent-1"), anyString(), anyString());
+        verify(router, never()).lockThreadTarget(anyString(), anyString(), anyString(), eq(removed));
     }
 
     @Test

@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,6 +59,7 @@ class DiscordGroupThreadsTest {
         when(cache.get(any())).thenAnswer(inv -> mapping.get(inv.getArgument(0)));
         when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> mapping.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
         when(cache.remove(any(), any())).thenAnswer(inv -> mapping.remove(inv.getArgument(0), inv.getArgument(1)));
+        when(cache.replace(any(), any(), any())).thenAnswer(inv -> mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2)));
         meters = new SimpleMeterRegistry();
         threads = new DiscordGroupThreads(groups, cache, null, new DiscordMetrics(meters), 5);
         doAnswer(inv -> {
@@ -234,14 +236,53 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
-    @DisplayName("of two first commands racing, the first link wins")
-    void firstLinkWins() throws Exception {
+    @DisplayName("the thread is claimed before the start: a second first command waits and starts nothing")
+    void aClaimedThreadIsNotStartedTwice() throws Exception {
         doAnswer(inv -> {
-            mapping.put(THREAD, "gc-winner");
+            // While this start is under way, a second command arrives in the thread.
+            threads.run(THREAD, "g", "discord:999999999999999999", "me too", posted::add);
             inv.getArgument(3, GroupDiscussionEventListener.class).onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, ""));
-            return conversation("gc-loser", "g", USER, GroupConversationState.IN_PROGRESS);
+            return conversation("gc-new", "g", USER, GroupConversationState.IN_PROGRESS);
         }).when(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
         threads.run(THREAD, "g", USER, "q", posted::add);
-        assertEquals("gc-winner", mapping.get(THREAD));
+        verify(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        assertEquals(DiscordGroupThreads.STILL_RUNNING, posted.getFirst());
+        assertEquals("gc-new", mapping.get(THREAD));
+    }
+
+    @Test
+    @DisplayName("two commands that both read an empty link: only the one whose claim lands starts a discussion")
+    void theClaimItselfDecidesARace() throws Exception {
+        doReturn(null).when(cache).get(any()); // both read the link before either claimed it
+        var nested = new AtomicBoolean();
+        doAnswer(inv -> {
+            if (nested.compareAndSet(false, true)) {
+                threads.run(THREAD, "g", "discord:999999999999999999", "me too", posted::add);
+            }
+            inv.getArgument(3, GroupDiscussionEventListener.class).onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, ""));
+            return conversation("gc-new", "g", USER, GroupConversationState.IN_PROGRESS);
+        }).when(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        assertEquals(DiscordGroupThreads.STILL_RUNNING, posted.getFirst());
+    }
+
+    @Test
+    @DisplayName("a claim its node never swapped for a discussion is given up after a while")
+    void aStaleClaimIsGivenUp() throws Exception {
+        mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "0:abandoned");
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals("gc-new", mapping.get(THREAD));
+        assertEquals(1, runs("started"));
+    }
+
+    @Test
+    @DisplayName("a target change does not abandon a discussion that is still going")
+    void aTargetChangeKeepsARunningDiscussion() throws Exception {
+        linked("other-group", USER, GroupConversationState.AWAITING_APPROVAL);
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
+        assertEquals("gc-1", mapping.get(THREAD));
     }
 }

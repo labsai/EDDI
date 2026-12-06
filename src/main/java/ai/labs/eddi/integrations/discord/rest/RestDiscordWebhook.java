@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordApiClient;
 import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
@@ -168,7 +169,11 @@ public class RestDiscordWebhook {
             return Response.ok("{\"type\":1}", MediaType.APPLICATION_JSON).build();
         }
         String interactionId = text(node, "id");
-        if (interactionId != null && dedup.putIfAbsent("i|" + applicationId + "|" + interactionId, Boolean.TRUE) != null) {
+        Boolean first = interactionId == null ? Boolean.TRUE : firstDelivery("i|" + applicationId + "|" + interactionId);
+        if (first == null) {
+            return Response.status(503).build();
+        }
+        if (!first) {
             // Never processed twice. The answer is a no-op deferral: the first delivery
             // owns the reply.
             metrics.interaction(DiscordMetrics.DUPLICATE);
@@ -205,7 +210,11 @@ public class RestDiscordWebhook {
             return unauthorized();
         }
         int type = node.path("type").asInt(-1);
-        if (type == EVENT && dedup.putIfAbsent("e|" + applicationId + "|" + signature.toLowerCase(Locale.ROOT), Boolean.TRUE) == null) {
+        Boolean first = type == EVENT ? firstDelivery("e|" + applicationId + "|" + signature.toLowerCase(Locale.ROOT)) : Boolean.FALSE;
+        if (first == null) {
+            return Response.status(503).build();
+        }
+        if (first) {
             // An event carries no id. The same signed delivery replayed is dropped; a
             // genuine retry by Discord (for up to ten minutes, until it sees a 2xx) is
             // signed anew and processed again, which the event handlers tolerate: they
@@ -307,6 +316,24 @@ public class RestDiscordWebhook {
             return Response.ok(objectMapper.writeValueAsString(Map.of("type", 4, "data", data)), MediaType.APPLICATION_JSON).build();
         } catch (IOException e) {
             return Response.serverError().build();
+        }
+    }
+
+    /**
+     * Whether this is the first delivery of {@code key}, or {@code null} when that
+     * cannot be told. Clustered under the default
+     * {@code eddi.cluster.degraded.nonces=reject}, the de-duplication fails closed
+     * while NATS is unreachable: the caller answers 503 rather than trusting this
+     * node's copy, which a redelivery reaching another node would pass. Discord
+     * shows the user a failed interaction, and retries an event.
+     */
+    private Boolean firstDelivery(String key) {
+        try {
+            return dedup.putIfAbsent(key, Boolean.TRUE) == null;
+        } catch (ClusterUnavailableException e) {
+            metrics.refused("cluster_unavailable");
+            LOGGER.warn("[DISCORD] Shared state is unreachable, so a delivery cannot be de-duplicated — refusing it (503)");
+            return null;
         }
     }
 

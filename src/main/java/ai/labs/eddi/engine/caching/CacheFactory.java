@@ -150,7 +150,10 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // generic-hmac schemes — a node-local fallback let a captured delivery be
             // replayed
             // against another node while NATS was down.
-            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name))
+            // Discord's interaction de-duplication too: a redelivered interaction that
+            // reached another node would otherwise run a second agent turn.
+            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name)
+                    || DISCORD_INTERACTION_DEDUP.equals(name))
                     && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
             return (ICache<K, V>) sharedWrappers.computeIfAbsent(localKey,
                     k -> new SharedKvCache<>(local, natsSharedState.get().bucket(new SharedBucket(bucket, bucketTtl, -1)), failClosed));

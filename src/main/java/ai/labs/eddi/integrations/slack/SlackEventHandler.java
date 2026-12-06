@@ -1355,7 +1355,7 @@ public class SlackEventHandler {
             // so a naive re-read returns the previous turn's null pause fields.
             var bookmark = loadHitlBookmark(conversationId);
             boolean delivered = true;
-            if (response != null && !response.startsWith("_")) {
+            if (response != null && !SlackHitlSupport.NO_RESPONSE_TEXT.equals(response)) {
                 delivered = postMessageChunked(channelId, threadTs, response, botToken);
             }
             delivered &= postMessage(channelId, threadTs, buildPauseNotice(bookmark), botToken);
@@ -1841,7 +1841,7 @@ public class SlackEventHandler {
         String response = SlackHitlSupport.extractSlackResponseText(snapshot);
         if (paused) {
             boolean delivered = true;
-            if (response != null && !response.startsWith("_")) {
+            if (response != null && !SlackHitlSupport.NO_RESPONSE_TEXT.equals(response)) {
                 delivered = postMessageChunked(channelId, threadTs, response, botToken);
             }
             delivered &= postMessage(channelId, threadTs, buildPauseNotice(loadHitlBookmark(conversationId)), botToken);

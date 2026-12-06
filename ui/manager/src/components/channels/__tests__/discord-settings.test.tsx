@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { CreateChannelDialog } from "@/components/channels/create-channel-dialog";
-import { DiscordSetup } from "@/components/channels/discord-settings";
+import { DiscordPlatformFields, DiscordSetup } from "@/components/channels/discord-settings";
 import { discordConfigProblems, discordInstallUrl, DISCORD_BOT_PERMISSIONS } from "@/lib/discord-channel";
 import { platformConfigForType } from "@/lib/channel-platform-config";
 
@@ -42,6 +42,40 @@ describe("discordConfigProblems", () => {
     expect(discordConfigProblems({ ...valid(), connection: " " })).toContain("connection");
     expect(discordConfigProblems({ ...valid(), commandName: "Eddi" })).toContain("commandName");
     expect(discordConfigProblems({ ...valid(), commandName: "ask-bot" })).toEqual([]);
+  });
+});
+
+describe("DiscordPlatformFields — approver user ids", () => {
+  const USER = "223456789012345678";
+
+  it("is optional: empty is valid and shows no error", () => {
+    expect(discordConfigProblems(valid())).toEqual([]);
+    renderWithProviders(<DiscordPlatformFields platformConfig={valid()} onChange={vi.fn()} />);
+    expect(screen.getByTestId("discord-hitlApproverUserIds")).toHaveValue("");
+    expect(screen.queryByTestId("discord-hitlApproverUserIds-invalid")).not.toBeInTheDocument();
+  });
+
+  it("accepts a comma-separated list of snowflakes", () => {
+    const config = { ...valid(), hitlApproverUserIds: `${USER}, 323456789012345678` };
+    expect(discordConfigProblems(config)).toEqual([]);
+    renderWithProviders(<DiscordPlatformFields platformConfig={config} onChange={vi.fn()} />);
+    expect(screen.queryByTestId("discord-hitlApproverUserIds-invalid")).not.toBeInTheDocument();
+  });
+
+  it("flags a list with one bad entry", () => {
+    const config = { ...valid(), hitlApproverUserIds: `${USER},123` };
+    expect(discordConfigProblems(config)).toContain("hitlApproverUserIds");
+    renderWithProviders(<DiscordPlatformFields platformConfig={config} onChange={vi.fn()} />);
+    expect(screen.getByTestId("discord-hitlApproverUserIds-invalid")).toBeInTheDocument();
+    expect(screen.getByTestId("discord-hitlApproverUserIds")).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("writes the typed list to the platformConfig key", async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(<DiscordPlatformFields platformConfig={valid()} onChange={onChange} />);
+    await user.type(screen.getByTestId("discord-hitlApproverUserIds"), "1");
+    expect(onChange).toHaveBeenLastCalledWith({ ...valid(), hitlApproverUserIds: "1" });
   });
 });
 
@@ -137,6 +171,14 @@ describe("DiscordSetup", () => {
     expect(called).toBe("dc1");
     expect(screen.getByTestId("discord-register-223456789012345678")).toHaveTextContent("Missing access");
     expect(toastMock.error).toHaveBeenCalled();
+  });
+
+  it("shows no endpoint preview for a malformed application id, and does not throw", () => {
+    renderWithProviders(<DiscordSetup integrationId="dc1" platformConfig={{ ...valid(), applicationId: "123/" }} dirty={false} />);
+    expect(screen.getByTestId("discord-setup")).toBeInTheDocument();
+    expect(screen.queryByTestId("discord-interactions-url")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("discord-events-url")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("discord-install-link")).not.toBeInTheDocument();
   });
 
   it("cannot register while there are unsaved edits", () => {

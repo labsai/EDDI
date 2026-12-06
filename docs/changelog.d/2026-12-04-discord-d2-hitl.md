@@ -106,3 +106,77 @@ the extraction itself, and the Teams branches were not merged.
 
 When `feat/teams-hitl` lands, the extraction's files are an identical add or modification on both
 sides.
+
+## Discord D1 + D2 — review fixes on PR 1601 (2026-12-05)
+
+**Repo:** EDDI · **Branch:** `feat/discord-d2` · PR 1601, after the fourth merge of `origin/main`.
+
+CodeRabbit's review of `526ca48eb3`, GitHub Code Quality's four alerts and a red `Deployment Manifests`
+check, worked in one batch.
+
+### What changed
+
+- **`discord:` is a reserved principal** (`ReservedPrincipals.PREFIXES`). It was not, so an identity
+  provider that lets `:` into a username could sign someone in as `discord:<id>` and own that Discord
+  user's conversations. `ReservedPrincipalsTest` failed on it and on four key prefixes (`channel:`,
+  `commands:`, `proof:`, `eh:`), now recorded as not principals.
+- **A thread locked to a target the binding no longer has is routed afresh**
+  (`DiscordInteractionHandler.stillBound`): removing an agent from the integration used to leave it
+  answering in the threads that had locked it.
+- **Interaction de-duplication fails closed** while NATS is unreachable (`CacheFactory`, as nonces and
+  webhook de-duplication already do): the webhook answers 503 (`refused` reason
+  `cluster_unavailable`) instead of trusting one node's copy.
+- **Group threads are claimed before a discussion starts** (`DiscordGroupThreads`): a `claim:` value
+  written with `putIfAbsent` and swapped for the discussion id, so two first commands on any nodes
+  start one discussion; a claim older than two minutes is given up. A target change no longer
+  abandons a discussion that is still going, and a command without a thread gets a notice instead of
+  a discussion keyed by the channel that everyone in it would share.
+- **Approval cards are attempted whatever happened to the answer**: after a failed answer post, after
+  a turn the admission check refused because the conversation is paused, and for a resumed turn that
+  paused again (`DiscordHitlResumeObserver`, which now gets `DiscordHitlSupport`). A refused resume's
+  correction of the card is written again after Discord's three-second response window, so the
+  click's own "Approved" cannot overwrite it.
+- **Delivery:** the deferred message is marked used as soon as its edit is accepted (a failing
+  follow-up no longer lets the error notice overwrite the answer), and the parent-channel fallback
+  posts every part of the answer, not only the chunk with the thread link.
+- **Transport:** both rate-limit deadlines are read again after every wait, within the five-second
+  bound, and an unchecked refusal from `OutboundHttp` loses its message and cause like an
+  `IOException` already did (the interaction token travels in the path).
+- **Erasure:** an incomplete GDPR cascade (`GdprDeletionResult.complete() == false`) counts as
+  `erasure_failed`, not `erased`.
+- **`ChatThreadConversations`** claims its mapping with `createOrAdopt`; when the outcome of the write
+  is unknown it reads the stored mapping, and a conversation nothing points at is ended instead of
+  returned as the thread's.
+- **The no-response placeholder** is a constant (`SlackHitlSupport.NO_RESPONSE_TEXT`) compared by
+  value in Slack and Discord, so an answer in italics (`_Invoice sent._`) is no longer dropped.
+- **Manager:** the Discord settings form gets the optional approver list (`hitlApproverUserIds`,
+  validated as snowflakes, three new keys in all eleven locales) and shows the endpoint previews only
+  for a valid application id (`123/` threw during render).
+- **Operator** (revision 89, new fingerprint): an agent conversation is keyed by thread and user, and
+  a resumed group run is read outside the thread. The prompt lineage was regenerated with full git
+  history and merged with `main`'s list: the worktree was a shallow clone, so the earlier
+  regeneration rendered about half the commits and dropped hashes `main`'s list holds.
+- **Docs** (`docs/discord.md`): install the bot before creating the integration (saving checks the
+  bot sees the channel), the turn slot ends at the group timeout, the group-thread links are not
+  covered by GDPR export or erasure, the fail-closed 503, and the group-thread rules above.
+- **Merge:** `origin/main` merged a fourth time; the Kubernetes dashboard copies regenerated for
+  #1567's panel (the stale copies were the `Deployment Manifests` failure).
+
+### Answered without a change
+
+- Code Quality's `NumberFormatException` alerts: the timestamp matches `^[0-9]{1,12}$` before it is
+  parsed, and both header parsers already catch the exception. The unused `groupConversationId` is a
+  parameter of the `DiscordGroupPauseNotices` seam the group approval card will implement.
+- Duplicate of a Discord integration is refused with a 400 naming `channelId` and documented; hiding
+  the Manager's Duplicate action for Discord is a follow-up.
+- Live application proof on every update stays: an update that cannot be proved is refused, and
+  deleting the integration needs no proof.
+
+### Next
+
+- Hide Duplicate for Discord in the Manager (`channels.tsx`).
+- The tool count in `docs/README.md` and `docs/mcp-client.md` (122), moved out to keep this PR at
+  100 files.
+- The same locked-target revalidation for Slack threads (`ChannelTargetRouter.resolveThreadTarget`
+  returns the cached target there too).
+- Make the lineage generator refuse a shallow clone and never drop a previously listed hash.

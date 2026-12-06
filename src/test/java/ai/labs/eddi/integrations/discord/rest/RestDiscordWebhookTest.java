@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
 import ai.labs.eddi.integrations.discord.DiscordInteractionHandler;
@@ -40,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -61,6 +63,7 @@ class RestDiscordWebhookTest {
     private DiscordHitlSupport hitl;
     private SimpleMeterRegistry meters;
     private RestDiscordWebhook webhook;
+    private ICache<String, Boolean> dedupCache;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -73,6 +76,7 @@ class RestDiscordWebhookTest {
         meters = new SimpleMeterRegistry();
         ICacheFactory cacheFactory = mock(ICacheFactory.class);
         ICache<String, Boolean> cache = mock(ICache.class);
+        dedupCache = cache;
         Map<String, Boolean> seen = new ConcurrentHashMap<>();
         when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> seen.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.DISCORD_INTERACTION_DEDUP), any(Duration.class))).thenReturn(cache);
@@ -294,6 +298,16 @@ class RestDiscordWebhookTest {
             verify(interactions, times(1)).triage(anyString(), anyString(), any());
             verify(interactions, times(1)).handleAsync(any());
         }
+
+        @Test
+        @DisplayName("while shared state is unreachable (fail-closed de-duplication) the interaction is refused with 503, not run")
+        void failsClosedWhenTheClusterIsUnreachable() {
+            doThrow(new ClusterUnavailableException("NATS down")).when(dedupCache).putIfAbsent(any(), any());
+            assertEquals(503, interact(command).getStatus());
+            verify(interactions, never()).triage(anyString(), anyString(), any());
+            verify(interactions, never()).handleAsync(any());
+            assertEquals(1.0, meters.counter("eddi_discord_requests_refused_total", "reason", "cluster_unavailable").count());
+        }
     }
 
     @Nested
@@ -335,6 +349,15 @@ class RestDiscordWebhookTest {
             webhook.events(APP, sig, ts, body.getBytes(StandardCharsets.UTF_8));
             webhook.events(APP, sig, ts, body.getBytes(StandardCharsets.UTF_8));
             verify(events, times(1)).handleAsync(eq(APP), anyString(), any(JsonNode.class));
+        }
+
+        @Test
+        @DisplayName("while shared state is unreachable an event is refused with 503, so Discord retries it")
+        void anEventFailsClosedWhenTheClusterIsUnreachable() {
+            doThrow(new ClusterUnavailableException("NATS down")).when(dedupCache).putIfAbsent(any(), any());
+            String body = "{\"version\":1,\"application_id\":\"" + APP + "\",\"type\":1,\"event\":{\"type\":\"X\"}}";
+            assertEquals(503, event(body).getStatus());
+            verifyNoInteractions(events);
         }
     }
 }

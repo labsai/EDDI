@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.discord;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -168,7 +169,14 @@ public class DiscordAppEventHandler {
             return;
         }
         try {
-            gdpr.get().deleteUserData(DiscordUserIdentity.eddiUserId(userId));
+            GdprDeletionResult result = gdpr.get().deleteUserData(DiscordUserIdentity.eddiUserId(userId));
+            if (result == null || !result.complete()) {
+                // The cascade records a failed step and carries on; data may remain.
+                LOGGER.errorf("[DISCORD] Erasure after a deauthorization of application %s is incomplete; failed steps: %s",
+                        sanitize(applicationId), result == null ? "unknown" : result.failedSteps());
+                metrics.appEvent("application_deauthorized", "erasure_failed");
+                return;
+            }
             LOGGER.infof("[DISCORD] Erased the data of a user who deauthorized application %s", sanitize(applicationId));
             metrics.appEvent("application_deauthorized", "erased");
         } catch (RuntimeException e) {

@@ -229,6 +229,11 @@ public class DiscordRestTransport {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new DiscordDeliveryException("Interrupted calling Discord " + call.route());
+        } catch (RuntimeException e) {
+            // Same reason, for the facade's unchecked refusals (an SSRF block names the
+            // URI too): neither the message nor the cause leaves this method.
+            metrics.apiRequest(call.route(), "network");
+            throw new DiscordDeliveryException("Error calling Discord " + call.route() + ": " + e.getClass().getSimpleName());
         }
     }
 
@@ -245,8 +250,29 @@ public class DiscordRestTransport {
         return new DiscordResponse(status, node, code);
     }
 
+    /**
+     * Waits until neither the global pause nor the call's bucket holds it back,
+     * {@link #MAX_WAIT} at most in all. Both deadlines are read again after every
+     * wait: another call can meet a global 429 while this one sleeps.
+     */
     private void awaitCapacity(Call call) {
-        Instant now = clock.instant();
+        Instant limit = clock.instant().plus(MAX_WAIT);
+        while (true) {
+            Instant now = clock.instant();
+            Instant until = blockedUntil(call);
+            if (!until.isAfter(now)) {
+                return;
+            }
+            if (until.isAfter(limit)) {
+                metrics.apiRequest(call.route(), "rate_limited");
+                throw new DiscordDeliveryException(
+                        "Discord bucket for " + call.route() + " is exhausted for " + Duration.between(now, until).toMillis() + " ms");
+            }
+            pause(Duration.between(now, until));
+        }
+    }
+
+    private Instant blockedUntil(Call call) {
         Instant until = globalPauseUntil;
         Bucket bucket;
         synchronized (buckets) {
@@ -255,15 +281,7 @@ public class DiscordRestTransport {
         if (bucket != null && bucket.remaining() <= 0 && bucket.resetAt().isAfter(until)) {
             until = bucket.resetAt();
         }
-        if (!until.isAfter(now)) {
-            return;
-        }
-        Duration wait = Duration.between(now, until);
-        if (wait.compareTo(MAX_WAIT) > 0) {
-            metrics.apiRequest(call.route(), "rate_limited");
-            throw new DiscordDeliveryException("Discord bucket for " + call.route() + " is exhausted for " + wait.toMillis() + " ms");
-        }
-        pause(wait);
+        return until;
     }
 
     private void pause(Duration wait) {

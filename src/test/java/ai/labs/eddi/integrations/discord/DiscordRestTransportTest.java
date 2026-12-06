@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -52,6 +53,7 @@ class DiscordRestTransportTest {
     private AtomicReference<Instant> now;
     private List<Duration> sleeps;
     private DiscordRestTransport transport;
+    private Clock clock;
 
     private static final Function<URI, ResolvedCredential> BOT = uri -> new ResolvedCredential("Authorization", "Bot t0k");
 
@@ -61,7 +63,7 @@ class DiscordRestTransportTest {
         meters = new SimpleMeterRegistry();
         now = new AtomicReference<>(Instant.ofEpochSecond(1_800_000_000L));
         sleeps = new ArrayList<>();
-        Clock clock = new Clock() {
+        clock = new Clock() {
             @Override
             public ZoneOffset getZone() {
                 return ZoneOffset.UTC;
@@ -151,9 +153,41 @@ class DiscordRestTransportTest {
         assertEquals(1, count("eddi_discord_api_requests_total", "route", "create_message", "outcome", "network"));
     }
 
+    @Test
+    @DisplayName("an unchecked refusal from the facade (it names the URI, so the interaction token) keeps neither its message nor its cause")
+    void anUncheckedErrorDropsTheUri() throws Exception {
+        when(http.<String>send(any(), any())).thenThrow(new IllegalStateException("refused https://discord.com/api/v10/webhooks/111/tok-en"));
+        var thrown = assertThrows(DiscordDeliveryException.class,
+                () -> transport.send(new Call("followup", "i", null, "POST", "/webhooks/111222333444555666/tok-en", Map.of()), null));
+        assertFalse(thrown.getMessage().contains("tok-en"), thrown.getMessage());
+        assertEquals(null, thrown.getCause());
+    }
+
     @Nested
     @DisplayName("rate limits")
     class RateLimits {
+
+        @Test
+        @DisplayName("a global pause that starts while a call waits for its bucket holds that call back too")
+        void rechecksTheGlobalPauseAfterTheBucketWait() throws Exception {
+            AtomicBoolean interleaved = new AtomicBoolean();
+            transport = new DiscordRestTransport(http, new ObjectMapper(), new DiscordMetrics(meters), clock, d -> {
+                sleeps.add(d);
+                now.set(now.get().plus(d));
+                if (interleaved.compareAndSet(false, true)) {
+                    // Another call meets a global 429 while this one sleeps.
+                    assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-b"), BOT));
+                }
+            });
+            when(http.<String>send(any(), any())).thenReturn(
+                    response(200, "{}", Map.of("X-RateLimit-Remaining", "0", "X-RateLimit-Reset-After", "2")),
+                    response(429, "{}", Map.of("Retry-After", "6", "X-RateLimit-Global", "true")),
+                    response(200, "{}", Map.of()));
+            transport.send(call("i", "bucket-a"), BOT);
+            assertThrows(DiscordDeliveryException.class, () -> transport.send(call("i", "bucket-a"), BOT));
+            // The waiting call was not sent into the global pause.
+            verify(http, times(2)).send(any(), any());
+        }
 
         @Test
         @DisplayName("a short 429 is retried once after Retry-After")

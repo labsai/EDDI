@@ -32,6 +32,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -107,6 +108,8 @@ public class DiscordInteractionHandler {
     static final String POINTER_TEXT = "Answering in the thread <#%s>.";
     static final String MISSING_THREAD_PERMISSIONS = "\n\n-# I could not open a thread: the bot needs the Create Public Threads and "
             + "Send Messages in Threads permissions in this channel.";
+    static final String GROUP_NEEDS_THREAD = "A group discussion runs in a thread of its own, and I could not open one here: the bot "
+            + "needs the Create Public Threads and Send Messages in Threads permissions in this channel.";
     static final String GROUP_NOT_SUPPORTED = "Group discussions are not available in Discord yet.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
@@ -475,7 +478,7 @@ public class DiscordInteractionHandler {
 
         ResolvedTarget resolved = null;
         ResolvedTarget locked = router.resolveThreadTarget(DiscordChannelType.ID, routingChannel, threadKey);
-        if (locked != null && sameIntegration(locked.integration(), integration)) {
+        if (locked != null && sameIntegration(locked.integration(), integration) && stillBound(integration, locked.target())) {
             resolved = locked;
         }
         if (resolved == null) {
@@ -493,6 +496,20 @@ public class DiscordInteractionHandler {
             case GROUP -> discussInThread(reply, interaction, conversationKey, target.getTargetId(), message);
             default -> LOGGER.warnf("[DISCORD] Unsupported target type %s", target.getType());
         }
+    }
+
+    /**
+     * Whether the integration still routes to {@code target}. A thread's lock keeps
+     * the target it started with, so a target an admin removed from the binding
+     * would otherwise keep answering in the threads that locked it.
+     */
+    static boolean stillBound(ChannelIntegrationConfiguration integration, ChannelTarget target) {
+        if (integration == null || target == null || integration.getTargets() == null) {
+            return false;
+        }
+        return integration.getTargets().stream()
+                .anyMatch(current -> current != null && current.getType() == target.getType()
+                        && Objects.equals(current.getTargetId(), target.getTargetId()));
     }
 
     /**
@@ -521,6 +538,12 @@ public class DiscordInteractionHandler {
             trySend(reply, GROUP_NOT_SUPPORTED);
             return;
         }
+        if (reply.threadId() == null) {
+            // No thread could be opened: keyed by the channel, every group command there
+            // would share one discussion, and the next person's would be refused as theirs.
+            trySend(reply, GROUP_NEEDS_THREAD);
+            return;
+        }
         try {
             groups.run(interaction.applicationId() + "|" + conversationKey, groupId, DiscordUserIdentity.eddiUserId(interaction.userId()),
                     message, text -> trySend(reply, text));
@@ -535,17 +558,26 @@ public class DiscordInteractionHandler {
         // integration that posts it (DiscordHitlResumeObserver).
         String intent = DiscordHitlResumeObserver.intent(interaction.applicationId(), interaction.routingChannelId(), conversationKey,
                 agentId);
+        String conversationId = null;
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
+            conversationId = thread.conversationId();
             try {
                 deliver(reply, sendAndWait(thread.conversationId(), message), thread.conversationId(), agentId);
             } catch (IConversationService.ConversationEndedException e) {
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
+                conversationId = fresh.conversationId();
                 deliver(reply, sendAndWait(fresh.conversationId(), message), fresh.conversationId(), agentId);
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
-            send(reply, AWAITING_NOTICE);
+            // The admission check refused the turn before onSkipped: the same answer as a
+            // skipped one, card included, so a card whose first post failed comes back.
+            try {
+                send(reply, AWAITING_NOTICE);
+            } finally {
+                postApprovalCard(reply, conversationId, agentId);
+            }
         } catch (TimeoutException e) {
             send(reply, "⏳ That took longer than " + requestTimeoutSeconds
                     + " seconds, so I stopped waiting. The agent may still be working — ask again in a moment.");
@@ -585,9 +617,14 @@ public class DiscordInteractionHandler {
         if (paused) {
             text.append(text.isEmpty() ? "" : "\n\n").append(AWAITING_NOTICE);
         }
-        send(reply, text.toString());
-        if (paused) {
-            postApprovalCard(reply, conversationId, agentId);
+        try {
+            send(reply, text.toString());
+        } finally {
+            // Independent of the answer's delivery: the pause stands either way, and the
+            // card is the only way to decide it from Discord.
+            if (paused) {
+                postApprovalCard(reply, conversationId, agentId);
+            }
         }
     }
 
@@ -670,17 +707,20 @@ public class DiscordInteractionHandler {
                 && Duration.between(reply.accepted().receivedAt(), clock.instant()).compareTo(FOLLOWUP_WINDOW) < 0;
         ChannelIntegrationConfiguration integration = reply.accepted().integration();
         if (viaInteraction) {
-            boolean first = !reply.originalUsed();
             for (String chunk : chunks) {
+                boolean first = !reply.originalUsed();
                 DiscordResponse response = first
                         ? api.editOriginal(integration, reply.ref(), chunk)
                         : api.followup(integration, reply.ref(), chunk, false);
                 if (!response.ok()) {
                     throw new DiscordDeliveryException("Discord refused the interaction reply (HTTP " + response.status() + ")");
                 }
-                first = false;
+                if (first) {
+                    // Recorded at once: a follow-up that fails next must not let the error
+                    // notice overwrite the part of the answer already shown.
+                    reply.markOriginalUsed();
+                }
             }
-            reply.markOriginalUsed();
             return;
         }
         Interaction interaction = reply.accepted().interaction();
@@ -706,8 +746,15 @@ public class DiscordInteractionHandler {
             }
         }
         if (!threadOrChannel.equals(parentChannel)) {
-            String linked = DiscordMessageChunker.chunk("<#" + threadOrChannel + ">\n" + chunk).getFirst();
-            if (api.createMessage(integration, parentChannel, linked).ok()) {
+            // The link makes a full-length chunk too long for one message: every part.
+            boolean posted = true;
+            for (String part : DiscordMessageChunker.chunk("<#" + threadOrChannel + ">\n" + chunk)) {
+                if (!api.createMessage(integration, parentChannel, part).ok()) {
+                    posted = false;
+                    break;
+                }
+            }
+            if (posted) {
                 return;
             }
         }

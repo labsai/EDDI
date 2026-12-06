@@ -135,19 +135,40 @@ public class ChatThreadConversations {
         var result = conversationService.startConversation(Deployment.Environment.production, agentId, eddiUserId,
                 Map.of(CONTEXT_CHANNEL_INTENT, new Context(Context.ContextType.string, intent)));
         var mapping = new UserConversation(intent, eddiUserId, Deployment.Environment.production, agentId, result.conversationId());
+        UserConversation claimed;
         try {
-            userConversationStore.createUserConversation(mapping);
-        } catch (IResourceStore.ResourceAlreadyExistsException e) {
+            claimed = userConversationStore.createOrAdopt(mapping);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            // Not known to be claimed. The write may still have landed (a timeout after
+            // the insert): the stored mapping decides. Only a conversation nothing points
+            // at is retired; it is never handed back as if it were linked.
+            if (storedMappingNames(intent, eddiUserId, result.conversationId())) {
+                return new CreatedConversation(result.conversationId(), true);
+            }
+            endOrphaned(result.conversationId());
+            throw e;
+        }
+        if (!result.conversationId().equals(claimed.getConversationId())) {
             // Another message of the same thread created the mapping first: the stored
             // one wins and ours is an orphan.
-            UserConversation winner = userConversationStore.readUserConversation(intent, eddiUserId);
-            if (winner != null && winner.getConversationId() != null) {
-                endOrphaned(result.conversationId());
-                return new CreatedConversation(winner.getConversationId(), false);
-            }
-            LOGGER.warnf("Create conflict for %s/%s but no stored mapping could be read", sanitize(intent), sanitize(eddiUserId));
+            endOrphaned(result.conversationId());
+            return new CreatedConversation(claimed.getConversationId(), false);
         }
         return new CreatedConversation(result.conversationId(), true);
+    }
+
+    /**
+     * Whether the stored mapping points at {@code conversationId}; {@code false}
+     * when it cannot be read.
+     */
+    private boolean storedMappingNames(String intent, String eddiUserId, String conversationId) {
+        try {
+            UserConversation stored = userConversationStore.readUserConversation(intent, eddiUserId);
+            return stored != null && conversationId.equals(stored.getConversationId());
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.debugf("Could not read the mapping of %s after a failed claim: %s", sanitize(intent), e.getMessage());
+            return false;
+        }
     }
 
     private void endOrphaned(String conversationId) {

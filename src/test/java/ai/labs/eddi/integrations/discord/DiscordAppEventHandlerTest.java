@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.discord;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -111,6 +113,7 @@ class DiscordAppEventHandlerTest {
     @Test
     @DisplayName("with erase-on-deauthorize, the user's discord: identity is erased")
     void deauthorizationErasesWhenEnabled() throws Exception {
+        when(gdpr.deleteUserData(anyString())).thenReturn(result(List.of()));
         handler(true).handle(APP, KEY, event("{\"type\":\"APPLICATION_DEAUTHORIZED\",\"data\":{\"user\":{\"id\":\"" + USER + "\"}}}"));
         verify(gdpr).deleteUserData("discord:" + USER);
         assertEquals(1, count("application_deauthorized", "erased"));
@@ -121,6 +124,19 @@ class DiscordAppEventHandlerTest {
         handler(true).handle(APP, KEY, event("{\"type\":\"APPLICATION_DEAUTHORIZED\",\"data\":{\"user\":{\"id\":\"x:y\"}}}"));
         verify(gdpr, never()).deleteUserData(anyString());
         assertEquals(1, count("application_deauthorized", "ignored"));
+    }
+
+    @Test
+    @DisplayName("an erasure whose cascade left a step undone is counted as failed, not erased")
+    void anIncompleteErasureIsCountedAsFailed() throws Exception {
+        when(gdpr.deleteUserData(anyString())).thenReturn(result(List.of("userMemories")));
+        handler(true).handle(APP, KEY, event("{\"type\":\"APPLICATION_DEAUTHORIZED\",\"data\":{\"user\":{\"id\":\"" + USER + "\"}}}"));
+        assertEquals(1, count("application_deauthorized", "erasure_failed"));
+        assertEquals(0, count("application_deauthorized", "erased"));
+    }
+
+    private static GdprDeletionResult result(List<String> failedSteps) {
+        return new GdprDeletionResult("discord:" + USER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, failedSteps, Instant.now());
     }
 
     @Test

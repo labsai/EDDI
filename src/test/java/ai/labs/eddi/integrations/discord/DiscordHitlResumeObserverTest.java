@@ -47,6 +47,7 @@ class DiscordHitlResumeObserverTest {
     private IUserConversationStore mappings;
     private ChannelTargetRouter router;
     private DiscordApiClient api;
+    private DiscordHitlSupport hitl;
     private DiscordHitlResumeObserver observer;
     private ChannelIntegrationConfiguration integration;
 
@@ -55,7 +56,8 @@ class DiscordHitlResumeObserverTest {
         mappings = mock(IUserConversationStore.class);
         router = mock(ChannelTargetRouter.class);
         api = mock(DiscordApiClient.class);
-        observer = new DiscordHitlResumeObserver(mappings, router, api);
+        hitl = mock(DiscordHitlSupport.class);
+        observer = new DiscordHitlResumeObserver(mappings, router, api, hitl);
         integration = new ChannelIntegrationConfiguration();
         integration.setName("dev");
         Map<String, String> pc = new HashMap<>();
@@ -86,7 +88,7 @@ class DiscordHitlResumeObserverTest {
     @Test
     void intentRoundTrip() {
         var route = DiscordHitlResumeObserver.parseIntent(DiscordHitlResumeObserver.intent(APP, CHANNEL, THREAD, "agent-1"));
-        assertEquals(new DiscordHitlResumeObserver.Route(APP, CHANNEL, THREAD), route);
+        assertEquals(new DiscordHitlResumeObserver.Route(APP, CHANNEL, THREAD, "agent-1"), route);
         assertNull(DiscordHitlResumeObserver.parseIntent("channel:slack:C1:agent:main"));
         assertNull(DiscordHitlResumeObserver.parseIntent("channel:discord:" + APP + ":" + CHANNEL + ":agent-1"));
         assertNull(DiscordHitlResumeObserver.parseIntent("channel:discord:x:" + CHANNEL + ":" + THREAD + ":agent-1"));
@@ -101,6 +103,25 @@ class DiscordHitlResumeObserverTest {
         verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
         assertTrue(text.getValue().startsWith("✅ Approved by <@222222222222222222>"), text.getValue());
         assertTrue(text.getValue().endsWith("Invoice sent."));
+    }
+
+    @Test
+    @DisplayName("an answer that starts with an underscore (italics) is the agent's, not the no-response placeholder")
+    void italicAnswerIsKept() throws Exception {
+        observer.deliver(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
+                snapshot(ConversationState.READY, "_Invoice sent._")));
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
+        assertTrue(text.getValue().endsWith("_Invoice sent._"), text.getValue());
+        verify(hitl, never()).notifyApprovers(any(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a resumed turn that paused again gets its approval card in the same thread")
+    void aNewPauseGetsACard() throws Exception {
+        observer.deliver(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
+                snapshot(ConversationState.AWAITING_HUMAN, "Step one done.")));
+        verify(hitl).notifyApprovers(eq(integration), eq(THREAD), eq("conv-1"), eq("agent-1"), any());
     }
 
     @Test

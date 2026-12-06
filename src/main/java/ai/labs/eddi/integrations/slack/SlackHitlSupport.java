@@ -473,6 +473,13 @@ public final class SlackHitlSupport {
     // ─── Response-text extraction (shared with SlackEventHandler) ───
 
     /**
+     * What {@link #extractSlackResponseText} answers when the turn produced no
+     * text: a placeholder, never the agent's words. Compare with it, not with a
+     * leading {@code _}, which an answer in italics starts with too.
+     */
+    public static final String NO_RESPONSE_TEXT = "_No response from agent._";
+
+    /**
      * Extract the text response from a conversation snapshot, returning a
      * Slack-friendly placeholder (never null) when no meaningful output exists.
      * Handles output items stored as {@link OutputItem} POJOs (live memory callback
@@ -483,16 +490,16 @@ public final class SlackHitlSupport {
      */
     public static String extractSlackResponseText(SimpleConversationMemorySnapshot snapshot) {
         if (snapshot == null) {
-            return "_No response from agent._";
+            return NO_RESPONSE_TEXT;
         }
         var outputs = snapshot.getConversationOutputs();
         if (outputs == null || outputs.isEmpty()) {
-            return "_No response from agent._";
+            return NO_RESPONSE_TEXT;
         }
 
         var lastOutput = outputs.get(outputs.size() - 1);
         if (lastOutput == null) {
-            return "_No response from agent._";
+            return NO_RESPONSE_TEXT;
         }
 
         var texts = new ArrayList<String>();

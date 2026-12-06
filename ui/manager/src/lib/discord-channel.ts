@@ -9,17 +9,32 @@ const SNOWFLAKE = /^[1-9][0-9]{16,19}$/;
 const PUBLIC_KEY = /^[0-9a-fA-F]{64}$/;
 const COMMAND_NAME = /^[a-z0-9_-]{1,32}$/;
 
+/** Whether a value is a Discord snowflake: a decimal 64-bit id, 17–20 digits. */
+export function isDiscordSnowflake(value: string): boolean {
+  return SNOWFLAKE.test(value);
+}
+
+/**
+ * Whether a comma-separated list holds only snowflakes. An empty list is valid
+ * unless `required`; one bad entry fails the whole list, as on the backend.
+ */
+export function isDiscordSnowflakeList(raw: string | undefined, required = false): boolean {
+  const value = (raw ?? "").trim();
+  if (!value) return !required;
+  return value.split(",").every((v) => SNOWFLAKE.test(v.trim()));
+}
+
 /** The platformConfig keys the form checks before a save that are wrong. */
 export function discordConfigProblems(platformConfig: Record<string, string>): string[] {
   const problems: string[] = [];
   if (!SNOWFLAKE.test(platformConfig.applicationId ?? "")) problems.push("applicationId");
   if (!PUBLIC_KEY.test(platformConfig.publicKey ?? "")) problems.push("publicKey");
   if (!(platformConfig.connection ?? "").trim()) problems.push("connection");
-  const guilds = (platformConfig.allowedGuildIds ?? "").trim();
-  if (!guilds || !guilds.split(",").every((v) => SNOWFLAKE.test(v.trim()))) problems.push("allowedGuildIds");
+  if (!isDiscordSnowflakeList(platformConfig.allowedGuildIds, true)) problems.push("allowedGuildIds");
   if (!SNOWFLAKE.test(platformConfig.channelId ?? "")) problems.push("channelId");
   const command = platformConfig.commandName ?? "";
   if (command && !COMMAND_NAME.test(command)) problems.push("commandName");
+  if (!isDiscordSnowflakeList(platformConfig.hitlApproverUserIds)) problems.push("hitlApproverUserIds");
   return problems;
 }
 

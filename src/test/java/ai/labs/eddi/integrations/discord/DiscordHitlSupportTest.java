@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -84,6 +85,7 @@ class DiscordHitlSupportTest {
         records = mock(ISlackApprovalRecordStore.class);
         meters = new SimpleMeterRegistry();
         hitl = new DiscordHitlSupport(router, conversations, api, records, new DiscordMetrics(meters));
+        hitl.correctionRepeat = Duration.ZERO;
         hitl.bookmarkReadDelayMs = 0;
         integration = new ChannelIntegrationConfiguration();
         integration.setName("dev");
@@ -364,6 +366,15 @@ class DiscordHitlSupportTest {
         }
 
         @Test
+        @DisplayName("the correction is written again after Discord's response window, so the click's own verdict cannot overwrite it")
+        void correctionIsRepeated() throws Exception {
+            hitl.correctionRepeat = Duration.ofMillis(50);
+            doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
+            handle(click(DiscordHitlCards.APPROVE, APPROVER));
+            verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.PLAN_CHANGED));
+        }
+
+        @Test
         @DisplayName("a pause decided elsewhere in the meantime corrects the card and keeps the record")
         void decidedElsewhere() throws Exception {
             doThrow(new IConversationService.PauseMismatchException("other pause")).when(conversations).resumeConversation(eq(CONV), any(),
@@ -410,8 +421,11 @@ class DiscordHitlSupportTest {
             assertEquals(4, second.path("type").asInt());
             assertEquals(DiscordHitlSupport.BEING_DECIDED, second.path("data").path("content").asText());
             verify(conversations, timeout(2000).times(1)).resumeConversation(eq(CONV), any(), isNull());
-            // once applied, the claim is released
-            verify(conversations, after(200).times(1)).resumeConversation(eq(CONV), any(), isNull());
+            // once applied, the claim is released (waited for, bounded, not slept past)
+            for (int i = 0; i < 200 && !hitl.deciding.isEmpty(); i++) {
+                Thread.sleep(10);
+            }
+            assertTrue(hitl.deciding.isEmpty(), "the claim was not released");
             assertEquals(7, handle(click(DiscordHitlCards.APPROVE, APPROVER)).path("type").asInt());
         }
     }
