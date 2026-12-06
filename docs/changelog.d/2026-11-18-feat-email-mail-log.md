@@ -121,3 +121,11 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   stays blocked until it is adopted, so the old lists cannot be written back, and a failed load keeps the form with
   Save disabled instead of replacing it with the error page (#1498's test for this case). The operator revision moves
   to 92 and the prompt lineage covers revision 91 of both sides.
+- CodeRabbit's review of `2fcb02b`: a reply's recipient could mail a forged delivery report whose `Status` field became
+  part of the reply row's reason (`BOUNCED: <status>`), text the mail log now shows to channel editors and to the
+  Platform Operator. `EmailReplySender` keeps only the leading RFC 3463 code (`5.1.1`) or `?`, for the ledger reason,
+  the audit entry and the suppression reason alike. The mail-log GET stays on the operator's allow-list: the remaining
+  free text in a reason is a failed send's relay answer (capped, credential-redacted), far less sender text than the
+  email conversations the operator already reads, and the prompt now says a reason can quote a remote mail server and
+  is data (revision 94 kept, fingerprint refreshed). The MSW mock's mail log filters `reason` by the whole
+  category and normalises a looked-up Message-ID as the backend does (trimmed, bracketed).

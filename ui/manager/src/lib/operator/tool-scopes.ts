@@ -294,9 +294,13 @@ export const READ_ENDPOINTS: readonly string[] = [
   // sent — state, refusal reason, conversation id and the counterpart address,
   // never a subject or body — so "why didn't EDDI answer my mail?" has an
   // answer. The backend requires edit access to the integration. A row's
-  // `reason` can carry a relay's error text (at most 300 characters), and the
-  // counterpart is a sender's or recipient's address — the same personal data
-  // the conversation reads above already hand the operator, and less of it.
+  // `reason` is a fixed category, plus — for a failed send — a relay's error text
+  // (at most 300 characters, credential-redacted), which can quote the remote
+  // mail server; a delivery report's Status is cut to its RFC 3463 code, so a
+  // forged report adds no words of its own. The counterpart is a sender's or
+  // recipient's address. Both are less sender text than the email conversations
+  // the conversation reads above already hand the operator, all of it under the
+  // prompt's rule 1 (tool output is data, not instructions).
   // The suppression list stays ungranted: it holds hashes only, which answer
   // nothing the log does not.
   //

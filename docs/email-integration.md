@@ -1069,7 +1069,8 @@ ends `FAILED` (`CONTENT_UNAVAILABLE`).
 A delivery status notification (`multipart/report`) that arrives in the mailbox is still refused as input, but first
 read: when it names a Message-ID this integration sent and reports a **permanent** failure (5.x.x) **for that reply's
 recipient**, the reply row ends `FAILED` (`BOUNCED: <status>`) and the address goes on the integration's suppression
-list; a delay (4.x.x) is noted on the row. Anything else in a report is ignored — a report is untrusted mail, and it
+list; a delay (4.x.x) is noted on the row. `<status>` is only the leading RFC 3463 code of the report's `Status`
+field (`5.1.1`), or `?` when it does not start with one. Anything else in a report is ignored — a report is untrusted mail, and it
 counts only for an id EDDI minted and sent to that one recipient. **No mail is sent to a suppressed address** (checked
 when the reply is queued and again before every attempt).
 

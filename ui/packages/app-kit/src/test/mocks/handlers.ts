@@ -5797,7 +5797,8 @@ export const backupSyncHandlers = [
   }),
 
   // An email integration's mail log (`EmailLogView` rows): no subject or body,
-  // the reason in `reason` and its part before the first ':' in `reasonCategory`.
+  // the reason in `reason` and its part before the first ':' in `reasonCategory`;
+  // the `reason` filter names a whole category, as on the backend.
   // Only the email fixture has a mail log (any other channel is a 404, as on the
   // backend). Newest first, ties by id descending; `limit` and the `after` cursor
   // page like the backend's keyset (the mock's cursor is the last row's id).
@@ -5809,7 +5810,7 @@ export const backupSyncHandlers = [
         (!url.searchParams.get("direction") || row.direction === url.searchParams.get("direction")) &&
         (!url.searchParams.get("kind") || row.kind === url.searchParams.get("kind")) &&
         (!url.searchParams.get("state") || row.state === url.searchParams.get("state")) &&
-        (!url.searchParams.get("reason") || (row.reason ?? "").startsWith(url.searchParams.get("reason") ?? "")) &&
+        (!url.searchParams.get("reason") || row.reasonCategory === url.searchParams.get("reason")) &&
         (!url.searchParams.get("since") || Date.parse(row.createdAt) >= Date.parse(url.searchParams.get("since") ?? "")) &&
         (!url.searchParams.get("until") || Date.parse(row.createdAt) < Date.parse(url.searchParams.get("until") ?? "")),
     ).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
@@ -5824,7 +5825,10 @@ export const backupSyncHandlers = [
   http.post("*/channelstore/channels/:id/email-log/lookup", async ({ request, params }) => {
     if (params.id !== MOCK_EMAIL_CHANNEL_ID) return HttpResponse.json({ error: "not an email integration" }, { status: 404 });
     const body = (await request.json()) as { messageId?: string };
-    const rows = MOCK_EMAIL_LOG.filter((row) => row.messageId === body.messageId);
+    // The backend's key: trimmed, the first `<…>` id, or a bare id bracketed.
+    const raw = (body.messageId ?? "").trim();
+    const key = /<([^<>\s]+)>/.exec(raw)?.[1] ?? raw;
+    const rows = MOCK_EMAIL_LOG.filter((row) => row.messageId === `<${key}>`);
     return rows.length > 0 ? HttpResponse.json(rows) : HttpResponse.json({ error: "not found" }, { status: 404 });
   }),
 
