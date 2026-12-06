@@ -1004,8 +1004,11 @@ A run superseded between its ownership check and the write therefore changes not
 has re-cited the chunks. Chunks written before the key existed match no rewrite and are embedded again on
 their next rename, once. While a rewrite is in flight the document's state marks its citation pending; a
 rewrite that fails, or whose outcome the store does not confirm, leaves it pending, and the next run embeds
-the document again rather than guess which title its chunks carry. The document's content version is not
-touched, so a cleanup that invalidates the source meanwhile still takes effect.
+the document again rather than guess which title its chunks carry. A pending document is fetched in full
+on that run: a crawled page gets no `If-None-Match`/`If-Modified-Since`, and a Google Doc is exported
+whatever its `version`, so a page back at the validators it was stored with cannot answer `304` and keep
+the failed update's title. A preview counts a pending document as a re-embedding. The document's content
+version is not touched, so a cleanup that invalidates the source meanwhile still takes effect.
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
@@ -1367,6 +1370,13 @@ at Google's end.
    `{"error":"unavailable"}`), and `&&` stops there. Sending a document built from an error would
    unset every setting and drop the existing OAuth origins.
 
+   The settings API has no conditional write: the `PUT` replaces the whole document and takes no
+   `If-Match` or version. A change another administrator saves between the `GET` and the `PUT` is
+   overwritten — and a dropped OAuth origin stops existing connections resolving. Make sure no one
+   else changes the connection settings while you run this step, then check the `PUT`'s answer (the
+   effective settings): its `credentialEndpointAllowlist` must hold every origin it held before plus
+   `https://oauth2.googleapis.com`, and the other settings what you read.
+
    ```bash
    curl -sf -H "Authorization: Bearer $TOKEN" "$EDDI/connectionstore/settings" | jq -e '
      def keep(s): if s.source == "DEFAULT" then null else s.value end;
@@ -1414,7 +1424,21 @@ at Google's end.
 - **Shortcuts.** Every listing is limited to the Shared Drive, so a shortcut to a folder elsewhere
   lists nothing and cannot widen the source. A shortcut to a folder inside it is followed once — the
   visited set is the cycle guard a shortcut back to a parent needs. A shortcut to a file is skipped:
-  the file is listed in its own folder, or it is out of scope.
+  the file is listed in its own folder, or it is out of scope. A followed target that lists empty and
+  answers from outside the drive is out of scope and leaves the run complete — unless the drive also
+  lists that folder directly, before or after the shortcut, in which case it moved out during the run
+  and the run is partial.
+- **A listing it cannot read is not coverage.** An entry without a valid `id` or `mimeType`, a
+  shortcut to a folder without a valid target, and a `nextPageToken` that is not a token are refused:
+  that folder's listing fails and the run is partial, so nothing is reconciled away on its strength.
+  A valid entry of a type nothing reads is skipped as usual.
+- **`folderIds` chooses what is listed; it is not an access boundary.** The scope is checked when the
+  drive is listed, not again when a file is downloaded or exported. A file moved out of the selected
+  folders between the two requests is read once more in that run, at whatever revision Drive then
+  serves; the next complete listing no longer returns it, and it is reconciled after
+  `tombstoneAfterMissedRuns` runs. What the service account can read is decided by its membership of
+  the Shared Drive — share less with it, rather than rely on `folderIds`, for content that must not be
+  read at all.
 - **Versions.** A stored file's version is its `md5Checksum` (its `headRevisionId` where Drive has no
   checksum), known from the listing, so an unchanged file is not downloaded. It is tagged with the type
   the file is listed as and the stored formats `mimeTypes` lets in, so a file whose type changes

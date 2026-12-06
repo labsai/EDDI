@@ -188,11 +188,54 @@ final class DriveApi {
         }
         List<DriveFile> files = new ArrayList<>();
         for (JsonNode file : listed) {
+            String malformed = malformedEntry(file);
+            if (malformed != null) {
+                // Dropped, an entry would leave a page that is not empty, so not checked,
+                // yet lists nothing — and the file it stood for would count as missing.
+                throw new SourceException(new SourceError.Rejected("Google Drive answered a listing entry " + malformed));
+            }
             files.add(DriveFile.of(file));
         }
-        String next = page.path("nextPageToken").asText(null);
-        return new Page(files, next == null || next.isBlank() ? null : next,
-                page.path("incompleteSearch").asBoolean(false));
+        JsonNode next = page.path("nextPageToken");
+        if (next.isMissingNode() || next.isNull()) {
+            return new Page(files, null, page.path("incompleteSearch").asBoolean(false));
+        }
+        if (!next.isTextual() || next.asText().isBlank()) {
+            // Read as text, an object is "" and would end the listing early: what the
+            // pages not reached hold would count as deleted.
+            throw new SourceException(new SourceError.Rejected("Google Drive answered a listing whose next page "
+                    + "token is not a token"));
+        }
+        return new Page(files, next.asText(), page.path("incompleteSearch").asBoolean(false));
+    }
+
+    /**
+     * Why a listing entry cannot be read, or null when it can. Every entry must
+     * name a valid id and a type; a shortcut to a folder must name its target. A
+     * valid entry of a type nothing reads is not malformed: the listing skips it.
+     */
+    static String malformedEntry(JsonNode file) {
+        if (!file.isObject()) {
+            return "that is not an object";
+        }
+        if (!validId(file.path("id"))) {
+            return "without a valid id";
+        }
+        JsonNode mimeType = file.path("mimeType");
+        if (!mimeType.isTextual() || mimeType.asText().isBlank()) {
+            return file.path("id").asText() + " without a type";
+        }
+        JsonNode shortcut = file.path("shortcutDetails");
+        if (DriveFormat.SHORTCUT_MIME.equals(mimeType.asText())
+                && DriveFormat.FOLDER_MIME.equals(shortcut.path("targetMimeType").asText(null))
+                && !validId(shortcut.path("targetId"))) {
+            return file.path("id").asText() + ", a shortcut to a folder, without a valid target";
+        }
+        return null;
+    }
+
+    private static boolean validId(JsonNode id) {
+        return id.isTextual() && GoogleDriveSource.DRIVE_ID.matcher(id.asText()).matches();
     }
 
     /** {@code files.export}: a Google-native file in another format. */

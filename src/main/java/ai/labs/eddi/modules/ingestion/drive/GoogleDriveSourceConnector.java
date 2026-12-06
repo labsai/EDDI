@@ -201,6 +201,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
 
         Deque<Folder> queue = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
+        // Shortcut targets whose empty listing was dismissed as out of the drive.
+        Set<String> outOfScope = new HashSet<>();
         for (String root : drive.rootFolderIds()) {
             if (visited.add(root)) {
                 queue.add(new Folder(root, "", true));
@@ -254,7 +256,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                     // indexed from the folder. So access is confirmed, the folder listed
                     // again, and a second empty answer confirmed once more: only an
                     // empty listing made between two confirmations counts.
-                    String unconfirmed = unconfirmedEmpty(api, drive, folder);
+                    String unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
                     if (unconfirmed == null) {
                         if (context.isCancelled()) {
                             stopReason = StopReason.CANCELLED;
@@ -285,7 +287,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                         if (unconfirmed == null && page.files().isEmpty() && page.nextPageToken() == null) {
                             // Empty again: access lost after the confirmation would list
                             // this way too, and is still lost now if so.
-                            unconfirmed = unconfirmedEmpty(api, drive, folder);
+                            unconfirmed = unconfirmedEmpty(api, drive, folder, outOfScope);
                         }
                     }
                     if (unconfirmed != null) {
@@ -315,6 +317,15 @@ public class GoogleDriveSourceConnector implements SourceConnector {
                 }
                 pageToken = page.nextPageToken();
             } while (pageToken != null);
+        }
+
+        if (outOfScope.stream().anyMatch(listing.directFolders::contains)) {
+            // A folder reached first through a shortcut, then listed in the drive itself
+            // — on the same page or a later one. Its emptiness was dismissed as a
+            // target elsewhere, but a folder of this drive that answers from another
+            // one was moved out during the run, and what it held is not known to be gone.
+            complete = false;
+            incompleteReason = "a folder of the drive moved to another drive during the listing";
         }
 
         if (stopReason == StopReason.COMPLETED && context.isCancelled()) {
@@ -630,10 +641,11 @@ public class GoogleDriveSourceConnector implements SourceConnector {
      * so a well-formed answer without one is a target in someone's My Drive. A
      * folder listed directly in the drive must carry the drive's id.
      */
-    private static String unconfirmedEmpty(DriveApi api, GoogleDriveSource drive, Folder folder)
+    private static String unconfirmedEmpty(DriveApi api, GoogleDriveSource drive, Folder folder,
+                                           Set<String> outOfScope)
             throws SourceException {
         if (!folder.root()) {
-            return unconfirmedEmptyFolder(api, drive, folder);
+            return unconfirmedEmptyFolder(api, drive, folder, outOfScope);
         }
         // A root whose access is gone fails the run, so the operator sees it.
         if (folder.id().equals(drive.getSharedDriveId())) {
@@ -644,7 +656,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         return null;
     }
 
-    private static String unconfirmedEmptyFolder(DriveApi api, GoogleDriveSource drive, Folder folder)
+    private static String unconfirmedEmptyFolder(DriveApi api, GoogleDriveSource drive, Folder folder,
+                                                 Set<String> outOfScope)
             throws SourceException {
         JsonNode meta;
         try {
@@ -664,18 +677,32 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         if (targetDrive.isEmpty()) {
             // Outside every Shared Drive: out of scope for a shortcut, impossible for a
             // folder listed in the drive.
-            return folder.verify() ? null : "could not confirm where " + folder.label() + " lives";
+            return outOfScope(folder, outOfScope);
         }
         if (!drive.getSharedDriveId().equals(targetDrive)) {
             // A shortcut into another Shared Drive is out of scope and lists as nothing.
             // A folder listed directly in this drive that now answers from another one
             // was moved out while the run listed it, and its emptiness says nothing.
-            return folder.verify() ? null : "could not confirm where " + folder.label() + " lives";
+            return outOfScope(folder, outOfScope);
         }
         if (!meta.path("capabilities").path("canListChildren").asBoolean(false)
                 || meta.path("trashed").asBoolean(false)) {
             return "the service account cannot confirm it can list " + folder.label();
         }
+        return null;
+    }
+
+    /**
+     * A folder that answers from outside the drive: out of scope when a shortcut
+     * led to it, unknown otherwise. A shortcut may name a folder before the drive
+     * lists it directly, so the dismissal is recorded, and {@link #discover} checks
+     * it against every folder listed directly once the listing is done.
+     */
+    private static String outOfScope(Folder folder, Set<String> outOfScope) {
+        if (!folder.verify()) {
+            return "could not confirm where " + folder.label() + " lives";
+        }
+        outOfScope.add(folder.id());
         return null;
     }
 
@@ -834,6 +861,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
         private final List<String> excluded;
         private final Partition partition;
         private final Set<String> seenFiles = new HashSet<>();
+        /** Folders the drive listed as children of a folder, not through a shortcut. */
+        private final Set<String> directFolders = new HashSet<>();
         private final Map<String, Integer> acceptedByFormat = new TreeMap<>();
         private final Map<String, Integer> unsupportedByMime = new TreeMap<>();
         private int accepted;
@@ -865,6 +894,7 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             String name = file.name() == null ? file.id() : file.name();
             if (DriveFormat.FOLDER_MIME.equals(file.mimeType())) {
+                directFolders.add(file.id());
                 if (drive.isIncludeSubfolders() && visited.add(file.id())) {
                     queue.add(new Folder(file.id(), folder.child(name), false, Boolean.TRUE.equals(file.canListChildren())));
                 }

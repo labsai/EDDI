@@ -190,6 +190,24 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
     connection, the in-place rename is qualified by store support, a file-fetch `403`/`404` row joins the
     failure table, and two known limits (the superseded-run citation case, access that flickers between
     requests) are listed.
+- **Review of 2026-12-06, third round (no operator change).**
+  - Drive listing entries are validated before they count: an entry that is not an object, lacks a
+    valid `id` or a `mimeType`, or is a shortcut to a folder without a valid target is rejected, and so
+    is a `nextPageToken` that is not non-empty text. Each used to be dropped (or, for the token, read
+    as the last page) on a non-empty page that skipped the empty-listing check, so the run could report
+    full coverage and reconcile the missing files away. Test: `malformedEntryIsNotCoverage`.
+  - A folder first reached through a shortcut and also listed directly in the drive — on the same page
+    or later — no longer passes as an out-of-scope shortcut target when it answers from another drive:
+    discovery records each dismissal and makes the run partial if the drive lists that folder
+    directly. Tests: `shortcutBeforeTheFolderOnTheSamePage`, `shortcutBeforeTheFolderInALaterFolder`.
+  - A document whose citation is pending is no longer offered to connectors as a known version, so a
+    crawled page back at its stored validators is fetched (no `304`) and re-embedded, and a Google Doc
+    is exported. A preview counts a pending citation as a re-embedding, as the run does. Tests:
+    `pendingCitationIsNotRevalidated`, `previewCountsAPendingCitationAsReembedding`.
+  - `cancelledDuringAccessCheck` and `deadlineDuringAccessCheck` now fire on the second `drives.get`,
+    so they exercise the checks after the final confirmation rather than the one between the two.
+  - `rag.md`: the settings step warns that its `GET`-then-`PUT` has no conditional write, and the
+    Drive section states that `folderIds` selects what is listed and is not an access boundary.
 
 ### Not done
 

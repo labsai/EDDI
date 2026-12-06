@@ -1289,8 +1289,11 @@ public class IngestionPipeline {
             return stateStore.lookup(sourceKey, documentId)
                     // A tombstoned document has no vectors any more, so revalidating it
                     // would earn a 304 and leave it permanently unretrievable. Ask for
-                    // the body.
-                    .filter(state -> !state.tombstoned())
+                    // the body. A pending citation is embedded again on its next fetch
+                    // (refreshCitation), and a 304 would skip that fetch: a page back at
+                    // the version its validators name would keep chunks cited by a
+                    // failed update for as long as it stayed there.
+                    .filter(state -> !state.tombstoned() && !CITATION_PENDING.equals(state.citationHash()))
                     .map(state -> new KnownVersion(state.contentHash(), state.etag(), state.lastModified()));
         }
 
@@ -1481,6 +1484,11 @@ public class IngestionPipeline {
                 return CitationCheck.CURRENT;
             }
             if (mode != Mode.INGEST) {
+                if (CITATION_PENDING.equals(known.citationHash())) {
+                    // No chunk carries the pending mark, so a run finds nothing to update
+                    // in place and embeds the document again, whatever the store.
+                    return CitationCheck.REEMBED;
+                }
                 return previewUpdatesMetadataInPlace() ? CitationCheck.CURRENT : CitationCheck.REEMBED;
             }
             if (!(store() instanceof SegmentMetadataUpdates updates)) {

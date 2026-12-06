@@ -28,6 +28,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -357,6 +359,68 @@ class GoogleDriveSourceConnectorTest {
             assertEquals(SourceError.Kind.REJECTED, run.failures.get(0).kind());
         }
 
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"{\"files\":[{}]}", "{\"files\":[{\"id\":\"f9\"}]}",
+                "{\"files\":[{\"id\":{},\"mimeType\":\"text/plain\"}]}",
+                "{\"files\":[{\"id\":\"bad id\",\"mimeType\":\"text/plain\"}]}",
+                "{\"files\":[{\"id\":\"f9\",\"mimeType\":7}]}", "{\"files\":[\"f9\"]}",
+                "{\"files\":[{\"id\":\"s9\",\"mimeType\":\"application/vnd.google-apps.shortcut\","
+                        + "\"shortcutDetails\":{\"targetMimeType\":\"application/vnd.google-apps.folder\"}}]}",
+                "{\"files\":[{\"id\":\"f9\",\"mimeType\":\"text/plain\"}],\"nextPageToken\":{}}",
+                "{\"files\":[{\"id\":\"f9\",\"mimeType\":\"text/plain\"}],\"nextPageToken\":\"\"}"})
+        @DisplayName("a listing with an entry or a page token it cannot read is not coverage")
+        void malformedEntryIsNotCoverage(String body) throws SourceException {
+            var malformed = new DriveTransport.DriveResponse(200, Map.of(), utf8(body), false);
+            fake.file("f1", "a.txt", "text/plain", DRIVE, "a").script("%27" + DRIVE + "%27", malformed);
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertEquals(SourceError.Kind.REJECTED, run.failures.get(0).kind());
+        }
+
+        @Test
+        @DisplayName("a valid entry of a type nothing reads is skipped, not refused")
+        void validEntryOfAnUnreadTypeIsSkipped() throws SourceException {
+            fake.script("%27" + DRIVE + "%27", new DriveTransport.DriveResponse(200, Map.of(),
+                    utf8("{\"files\":[{\"id\":\"f9\",\"mimeType\":\"image/png\"}],\"nextPageToken\":null}"),
+                    false));
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.FULL_LISTING, run.result.coverage());
+            assertEquals(List.of("f9"), run.skipped);
+            assertTrue(run.failures.isEmpty());
+        }
+
+        @Test
+        @DisplayName("a folder a shortcut names before the drive lists it is still a folder of the drive")
+        void shortcutBeforeTheFolderOnTheSamePage() throws SourceException {
+            fake.shortcut("s1", "Link", DRIVE, "fx", FakeDrive.FOLDER).folder("fx", "Shared", DRIVE)
+                    .movedToOtherDrive("fx").file("fc", "child.txt", "text/plain", "fx", "c");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+        }
+
+        @Test
+        @DisplayName("a folder a shortcut led to first, then listed in a later folder, is still a folder of the drive")
+        void shortcutBeforeTheFolderInALaterFolder() throws SourceException {
+            fake.shortcut("s1", "Link", DRIVE, "fx", FakeDrive.FOLDER).folder("fb", "Later", DRIVE)
+                    .folder("fx", "Shared", "fb").movedToOtherDrive("fx")
+                    .file("fc", "child.txt", "text/plain", "fx", "c");
+
+            Recorder run = discover();
+
+            assertEquals(Coverage.PARTIAL, run.result.coverage());
+            assertTrue(fake.requests.indexOf(fake.requests.stream()
+                    .filter(uri -> uri.toString().contains("%27fx%27")).findFirst().orElseThrow()) < fake.requests
+                            .indexOf(fake.requests.stream().filter(uri -> uri.toString().contains("%27fb%27"))
+                                    .findFirst().orElseThrow()),
+                    "the shortcut's target is listed before the folder that lists it directly");
+        }
+
         @Test
         @DisplayName("an empty folder whose access cannot be confirmed is not listed again")
         void unconfirmedEmptyFolderIsNotListedAgain() throws SourceException {
@@ -372,7 +436,9 @@ class GoogleDriveSourceConnectorTest {
         void cancelledDuringAccessCheck() throws SourceException {
             Recorder recorder = new Recorder(context(false));
             fake.beforeRequest = () -> {
-                if (fake.countRequests("/drives/") > 0) {
+                // The request is counted before this runs: the second drives.get is the
+                // confirmation after the repeated listing.
+                if (fake.countRequests("/drives/") == 2) {
                     recorder.cancelled = true;
                 }
             };
@@ -381,6 +447,8 @@ class GoogleDriveSourceConnectorTest {
 
             assertEquals(StopReason.CANCELLED, result.stopReason());
             assertEquals(Coverage.PARTIAL, result.coverage());
+            assertEquals(2, fake.countRequests("%27" + DRIVE + "%27"), "the repeated listing ran");
+            assertEquals(2, fake.countRequests("/drives/"), "the final confirmation was reached");
         }
 
         @Test
@@ -390,7 +458,7 @@ class GoogleDriveSourceConnectorTest {
             connector.clock = () -> now[0];
             Recorder recorder = new Recorder(context(false));
             fake.beforeRequest = () -> {
-                if (fake.countRequests("/drives/") > 0) {
+                if (fake.countRequests("/drives/") == 2) {
                     now[0] = recorder.deadline().plusMillis(1);
                 }
             };
@@ -399,6 +467,8 @@ class GoogleDriveSourceConnectorTest {
 
             assertEquals(StopReason.TIME_LIMIT, result.stopReason());
             assertEquals(Coverage.PARTIAL, result.coverage());
+            assertEquals(2, fake.countRequests("%27" + DRIVE + "%27"), "the repeated listing ran");
+            assertEquals(2, fake.countRequests("/drives/"), "the final confirmation was reached");
         }
 
         @Test

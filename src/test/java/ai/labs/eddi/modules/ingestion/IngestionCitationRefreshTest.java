@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument;
 import ai.labs.eddi.modules.ingestion.connector.SourceDocument.Content;
+import ai.labs.eddi.modules.ingestion.connector.SourceDocument.ResponseValidators;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
@@ -337,6 +338,62 @@ class IngestionCitationRefreshTest {
         assertEquals(writeStoreRequests, mockingDetails(storeFactory).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("getOrCreateForIngestion")).toList().size(),
                 "a preview takes no write store");
+    }
+
+    @Test
+    @DisplayName("a preview counts a document whose citation update was left pending as a re-embedding")
+    void previewCountsAPendingCitationAsReembedding() {
+        run();
+        connector.name = "policy.txt";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run();
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+
+        IngestionReport preview = run(connector, Mode.PREVIEW);
+
+        assertEquals(1, preview.documentsIngested(), "a run matches no chunk to the pending mark and embeds again");
+        assertEquals(0, preview.documentsUnchanged());
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "a preview writes nothing");
+        IngestionReport ingest = run();
+        assertEquals(preview.documentsIngested(), ingest.documentsIngested(), "the preview said what the run did");
+    }
+
+    @Test
+    @DisplayName("a page back at the validators of a row whose citation is pending is fetched, not revalidated")
+    void pendingCitationIsNotRevalidated() {
+        // A web page that answers 304 to the validators it was last stored with.
+        var page = new Versioned() {
+            String etag = "v1";
+            String title = "Travel";
+
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                if (context.knownVersion("f1").map(known -> etag.equals(known.etag())).orElse(false)) {
+                    context.accept(WorkItem.unchanged("f1", context.partition()));
+                } else {
+                    context.accept(WorkItem.prefetched(new SourceDocument("f1", new Content.Text("Same body"), null,
+                            new ResponseValidators(etag, null), false,
+                            Map.of(SourceMetadataKeys.TITLE, title, SourceMetadataKeys.CITATION_URL, link)),
+                            context.partition()));
+                }
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.FULL_LISTING, null, null, null);
+            }
+        };
+        run(page, Mode.INGEST);
+        page.etag = "v2";
+        page.title = "Travel booking";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run(page, Mode.INGEST);
+        assertEquals("Travel booking", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE),
+                "the update landed, its acknowledgement did not");
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+        page.etag = "v1";
+        page.title = "Travel";
+
+        run(page, Mode.INGEST);
+
+        assertEquals("Travel", onlyChunk().metadata().getString(IngestionPipeline.METADATA_TITLE));
     }
 
     @Test
