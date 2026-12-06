@@ -211,6 +211,33 @@ class InstallerReleaseRefTest {
     }
 
     @Test
+    @DisplayName("eddi update refuses when an optional file the ref lacks (404) has a backup from an interrupted swap")
+    void cliUpdateRefusesABackupOfASkippedOptionalFile() throws Exception {
+        String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.monitoring.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
+        String provisioning = "docs/monitoring/grafana-provisioning/dashboards/dashboards.yml";
+        Map<String, String> monitoring = Map.of("STUB_HTTP_CODE", "200", "STUB_404_URL", provisioning, "STUB_MONITORING_COMPOSE",
+                "volumes: [./docs/monitoring/grafana-provisioning/dashboards:/etc/grafana/provisioning/dashboards]");
+        Path eddiDir = Path.of("target", "installer-ref", "eddi-cli", "eddi-home");
+
+        // Killed after moving the provisioning file aside: its backup is the only copy,
+        // and the newly selected ref does not have the file at all.
+        Run refused = cliUpdate(files, "EDDI_VERSION=latest\n", List.of(), monitoring, false, home -> {
+            Files.writeString(home.resolve("docker-compose.monitoring.yml"), "services: {}\n", StandardCharsets.UTF_8);
+            Path backup = home.resolve(provisioning + ".eddi-old");
+            Files.createDirectories(backup.getParent());
+            Files.writeString(backup, "dashboards: original\n", StandardCharsets.UTF_8);
+        });
+        assertNotEquals(0, refused.exit(), refused.toString());
+        assertTrue(refused.output().contains("HTTP 404"), "the file must have been skipped as absent: " + refused);
+        assertTrue(refused.output().contains("failed or was interrupted"), refused.toString());
+        assertEquals("dashboards: original\n", Files.readString(eddiDir.resolve(provisioning + ".eddi-old"), StandardCharsets.UTF_8),
+                "the backup must survive: " + refused);
+        assertEquals("services: {}\n", Files.readString(eddiDir.resolve("docker-compose.yml"), StandardCharsets.UTF_8),
+                "nothing may be replaced: " + refused);
+        assertFalse(refused.config().contains("EDDI_BRANCH=" + STUB_TAG), "no ref may be recorded: " + refused);
+    }
+
+    @Test
     @DisplayName("eddi update refuses a directory at a compose file's path before anything moves")
     void cliUpdateRefusesADirectoryAtAComposePath() throws Exception {
         String files = "COMPOSE_FILES=%1$s/docker-compose.yml %1$s/docker-compose.b.yml\nEDDI_PORT=7070\nEDDI_HTTPS_PORT=7443\nEDDI_BRANCH=main\n";
@@ -1084,6 +1111,11 @@ class InstallerReleaseRefTest {
                 echo "$url" >> "$(dirname "$0")/curl.log"
                 if [[ -n "${STUB_FAIL_URL:-}" && "$url" == *"$STUB_FAIL_URL"* ]]; then
                   echo "curl: (22) The requested URL returned error: 404" >&2; exit 22
+                fi
+                if [[ -n "${STUB_404_URL:-}" && "$url" == *"$STUB_404_URL" ]]; then
+                  # A plain 404 (no -f): curl succeeds, writes no file and reports the status.
+                  if [[ -n "$w" ]]; then printf '404'; fi
+                  exit 0
                 fi
                 case "$url" in
                   *api.github.com*)

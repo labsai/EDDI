@@ -2955,6 +2955,9 @@ case "${1:-help}" in
     stage_ext=".$$.tmp"
     staged=()
     asset_targets=()
+    # Optional files this ref does not have (HTTP 404): never replaced, but still
+    # checked for an .eddi-old an interrupted earlier update left behind.
+    skipped_targets=()
     _discard_staged() {
       for s in ${staged[@]+"${staged[@]}"}; do rm -f "${s}${stage_ext}"; done
       for s in ${asset_targets[@]+"${asset_targets[@]}"}; do rm -f "${s}${stage_ext}"; done
@@ -3078,6 +3081,7 @@ case "${1:-help}" in
           # Provisioning file of a directory mount: a release that predates it has none;
           # the installed copy (if any) stays.
           rm -f "$tmp_asset"
+          skipped_targets+=("$target")
           echo "not in ${EDDI_BRANCH} (HTTP 404), skipped"
         else
           # Required too, even when an older copy is on disk: the new compose file
@@ -3106,8 +3110,9 @@ case "${1:-help}" in
     # An earlier failed rollback, or an update killed in the middle of the swap,
     # leaves an original as <file>.eddi-old. Replacing again would overwrite that
     # backup, so refuse before anything changes and let the user decide which copy
-    # is right (docs/security.md has the recovery step).
-    for t in ${staged[@]+"${staged[@]}"} ${asset_targets[@]+"${asset_targets[@]}"}; do
+    # is right (docs/security.md has the recovery step). A skipped optional file is
+    # checked too: its original may sit there as the only copy.
+    for t in ${staged[@]+"${staged[@]}"} ${asset_targets[@]+"${asset_targets[@]}"} ${skipped_targets[@]+"${skipped_targets[@]}"}; do
       if [[ -e "${t}.eddi-old" ]]; then
         _discard_staged
         echo "Aborting: ${t}.eddi-old is the original kept by an earlier update that failed or was interrupted. Nothing was changed; restore it as ${t} (or delete it if ${t} is correct) and retry." >&2

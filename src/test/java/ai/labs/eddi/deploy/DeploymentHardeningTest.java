@@ -457,6 +457,12 @@ class DeploymentHardeningTest {
             assertTrue(guard > 0 && guard < helper.indexOf("$backup = \"$($s[1]).eddi-old\""),
                     "the check must run before any file is set aside");
             assertTrue(helper.contains("$script:backupBlocked = $true") && helper.contains("exit 5"));
+            // An optional file the ref does not have (404) is never staged, but its
+            // .eddi-old may be the only copy of the original: it must block too.
+            assertBefore(helper, "$skipped += $target", "recovery backups present",
+                    "a skipped optional file must be collected before the backup check");
+            assertTrue(helper.contains("$blocking += @($skipped | Where-Object { Test-Path -LiteralPath \"$_.eddi-old\" }"),
+                    "the backup check must cover skipped optional files");
             String cmd = between(ps, ":cmd_update", ":cmd_uninstall");
             assertTrue(cmd.contains("if \"!errorlevel!\"==\"5\" goto update_backup_present") && cmd.contains(":update_backup_present"));
 

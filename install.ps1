@@ -2286,6 +2286,9 @@ function Write-Fail($msg) { throw $msg }
 # verified first; nothing is replaced unless every item passed.
 $staged = @()
 $missing = @()
+# Optional files this ref does not have (HTTP 404): never replaced, but still checked
+# for a <name>.eddi-old an interrupted earlier update left behind.
+$skipped = @()
 $inAssets = $false
 $script:rollbackFailed = $false
 $script:backupBlocked = $false
@@ -2358,6 +2361,7 @@ try {
                 # confirmed HTTP 404); the installed copy (if any) stays. Any other failure
                 # (network error, timeout, 5xx) is a failure like a required file's.
                 Write-Host "  $rel : not in this ref (HTTP 404), skipped"
+                $skipped += $target
                 continue
             }
             Write-Host "  $rel : FAILED, could not be downloaded"
@@ -2369,6 +2373,8 @@ try {
     # original as <name>.eddi-old; moving the current file onto that path would destroy
     # it. Refuse BEFORE anything is touched (docs/security.md has the recovery step).
     $blocking = @($staged | Where-Object { Test-Path -LiteralPath "$($_[1]).eddi-old" } | ForEach-Object { "$($_[1]).eddi-old" })
+    # A skipped optional file is checked too: its original may sit there as the only copy.
+    $blocking += @($skipped | Where-Object { Test-Path -LiteralPath "$_.eddi-old" } | ForEach-Object { "$_.eddi-old" })
     if ($blocking.Count -gt 0) {
         Write-Host "  Not starting: these backups from an earlier failed update exist and must not be overwritten:"
         foreach ($b in $blocking) { Write-Host "    $b" }
