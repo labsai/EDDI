@@ -8,7 +8,7 @@
 - **May hand files to delegates** sets `sharing.delegation`.
 - **Advanced**, collapsed, holds `split.strategy` (Auto, Outline, Headings or Pages), the four `split.*` numbers and the three `sharing.*` caps.
 
-`ui/manager/src/lib/documents/live-keys.ts` is the one list of keys the Manager renders. It mirrors the backend's `DocumentsConfigValidator.LIVE_KEYS`, and `live-keys.test.ts` reads the Java file and fails on a UI key the backend refuses, and on a backend key the Manager forgot. The image keys are the exception for now: WP-2b.5 owns their controls.
+`ui/manager/src/lib/documents/live-keys.ts` is the one list of keys the Manager renders. It mirrors the backend's `DocumentsConfigValidator.LIVE_KEYS`, and `live-keys.test.ts` reads the Java file and fails on a UI key the backend refuses. The reverse is deliberately not checked: a backend package makes a key live before the UI package that owns its control lands. On this base, the image keys are live in the backend but have no control yet; WP-2b.5 owns them.
 
 `LlmTask` in `@eddi/app-kit` gains a typed `documents?: DocumentsConfig`. Strings are under `llmEditor.documents.*` in all eleven locales.
 
@@ -21,4 +21,4 @@ The Platform Operator prompt has a short `PDF documents` section. It covers what
 - **Refusals next to the field.** A server refusal is shown next to the field it names. `ConfigEditorLayout` now provides its save error to form editors through `EditorSaveErrorContext` (`editor-save-error.ts`). The section reads the `langchain.task[<i>].documents.<path>` refusals for its own task index and puts each one next to its field, or at the top of the section for a key it does not render.
 - **Plan deviations:** the split numbers include `split.pagesPerUnit` and `split.minUnitTokens`, which are live since WP-2a.6 but absent from the plan's UI spec. The strategy select offers `HEADINGS`. The i18n namespace is `llmEditor.documents.*`, the existing convention, rather than `llm.documents.*`.
 
-**Next:** WP-2b.5 appends the image keys (`images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx`) to `live-keys.ts` and removes them from the "owned later" list in `live-keys.test.ts`.
+**Next:** WP-2b.5 appends the image keys to `live-keys.ts`. Its plan list names `images.mode`, `images.maxPerUnit` and `images.maxEdgePx`, but `images.minEdgePx` is live too.

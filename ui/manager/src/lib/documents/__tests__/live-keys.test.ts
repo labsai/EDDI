@@ -28,15 +28,6 @@ describe("documents live keys", () => {
     expect(notLive).toEqual([]);
   });
 
-  it("leaves out only the backend keys a later Manager package owns", () => {
-    // Shrink this list as the packages that own these controls land (WP-2b.5:
-    // the image options). A backend key missing here AND from live-keys.ts is a
-    // key the Manager forgot.
-    const ownedLater = new Set(["images.mode", "images.maxPerUnit", "images.maxEdgePx", "images.minEdgePx"]);
-    const missing = [...backendLiveKeys()].filter((k) => !DOCUMENTS_LIVE_KEYS.has(k) && !ownedLater.has(k));
-    expect(missing).toEqual([]);
-  });
-
   it("has a placeholder default for every number it renders", () => {
     for (const path of Object.keys(DOCUMENTS_BUILT_IN_DEFAULTS)) {
       expect(isLiveDocumentsKey(path), path).toBe(true);

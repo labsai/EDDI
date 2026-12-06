@@ -226,7 +226,7 @@ describe("LlmDocumentsSection — server refusals", () => {
     );
   });
 
-  it("matches the whole path: maxUnits is not maxUnitTokens", () => {
+  it("puts a refusal next to the field it names and no other", () => {
     renderWithProviders(
       <Harness
         initial={{ ...base, documents: { split: { maxUnitTokens: -5 } } }}

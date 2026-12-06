@@ -11,10 +11,11 @@
  *
  * **Append-only**, in a delimited block per package, in the same PR that ships
  * the control. `live-keys.test.ts` fails on a key the backend does not list.
- * Backend keys the Manager does not render yet (they are left to the package
- * that owns their controls, and a stored value round-trips untouched):
- * `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx`
- * (WP-2b.5).
+ * The backend may list keys the Manager does not render yet: a backend package
+ * makes a key live before the UI package that owns its control lands, and a
+ * stored value round-trips untouched meanwhile. On this base that is the image
+ * keys `images.mode`, `images.maxPerUnit`, `images.maxEdgePx` and
+ * `images.minEdgePx` (WP-2b.5).
  */
 export const DOCUMENTS_LIVE_KEYS: ReadonlySet<string> = new Set([
   // --- WP-2a.7: structure, split and delegation sharing ---
