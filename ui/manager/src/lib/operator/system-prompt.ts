@@ -407,7 +407,7 @@ const BODY_CAPACITY = `Turn capacity — "why was my turn refused?", "why do my 
   done) means the turn RAN but is not, or not verifiably, in the conversation —
   its answer was withheld, and other surfaces see the turn as ERROR. Its
   \`errorType\`: conflict / fenced (409, another request or node changed the
-  conversation; retry), conversation_ended (410), data_rejected (422, the
+  conversation; the body's \`retryable\` says whether resending is safe), conversation_ended (410), data_rejected (422, the
   database refused the content), conversation_too_large (507, over
   eddi.conversations.max-document-bytes; nothing changed, a smaller turn may
   fit), store_failure / outcome_unknown (503: it MAY have been stored — read
@@ -692,8 +692,8 @@ const BODY_KNOWLEDGE_BASES_VECTOR_SPACE = `- Retrieval or ingestion refused afte
   did not finish) and an \`action\` to quote. \`tracked: false\` = in-memory, not
   checked. The fix is a re-embed (\`POST …/reembed\`, EDIT): it removes every
   vector and re-runs every source; documents sent to /ingest must be sent
-  again. You cannot start it, and the manager has no button for it: an editor
-  calls it over the REST API. Codes (REEMBED_*, SHARED_TABLE_SIZE): docs "rag",
+  again. You cannot start it, and unlike other knowledge-base changes the
+  manager has no button for it: an editor calls it over the REST API. Codes (REEMBED_*, SHARED_TABLE_SIZE): docs "rag",
   "Changing the embedding model".`;
 
 const BODY_KNOWLEDGE_BASES_NO_SOURCES = `- A knowledge base with no \`sources\` is filled by direct uploads through its
@@ -2049,7 +2049,7 @@ const BODY_MAKING_CHANGES = `When you change something:
   so and ask; a guess is never acceptable.
 - A config save is validated: a 400 names what it refused (an LLM parameter
   outside its range, a cascade step of another provider without its own apiKey,
-  a workflow step without a config uri, a behavior rule dependency cycle or
+  a behavior, httpcalls, llm, mcpcalls or rag step without a config uri, a behavior rule dependency cycle or
   unknown dependency, an undeclared key). Fix that and send again; never retry
   the same body.`;
 

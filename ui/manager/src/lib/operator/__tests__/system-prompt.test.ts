@@ -411,6 +411,7 @@ describe("buildOperatorPromptBody", () => {
       expect(body).not.toContain("list the files it holds");
       expect(body).not.toContain("ingestion-status read");
       expect(body).not.toContain("with no `sources` is filled by direct uploads");
+      expect(body).not.toContain("vector-space read");
 
       const runsOnly = buildOperatorPromptBody([
         ...withoutRag(),
@@ -425,6 +426,10 @@ describe("buildOperatorPromptBody", () => {
       expect(read).toContain("run history");
       expect(read).toContain("list the files it holds");
       expect(read).toContain("ingestion-status read");
+      expect(read).toContain("vector-space read");
+
+      const vectorSpace = buildOperatorPromptBody([...withoutRag(), ...configReads, "GET /ragstore/rags/{id}/vector-space"]);
+      expect(vectorSpace).toContain("vector-space read");
     });
 
     it("names the rag step type so a workflow read is still interpretable", () => {
