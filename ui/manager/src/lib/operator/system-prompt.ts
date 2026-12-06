@@ -1961,18 +1961,11 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
-- Teams channel (channelType "teams"): a Microsoft Teams bot behind an Azure Bot
-  whose messaging endpoint is POST /integrations/teams/messages. platformConfig
-  holds ids, never a secret: appId, tenantId, connection (a SERVICE
-  OAUTH2_CLIENT_CREDENTIALS connection whose oauth.clientId is the appId, pinned
-  to the tenant's token endpoint with scope https://api.botframework.com/.default;
-  saving obtains one token to prove it), allowedTenantIds, conversationId (omit
-  to serve personal chats). Users are "teams:<tenantId>:<aadObjectId>". Common
-  symptoms: nothing answers and the log WARNs that the tenant is not accepted
-  (add it to allowedTenantIds) or that the connection is not the app's own;
-  metric outcome identity_unverified means Entra's token endpoint was unreachable,
-  not a wrong connection. The app package is a button on the channel page. Every
-  field and the setup steps: docs "teams-integration".
+- Teams channel (channelType "teams", Azure Bot endpoint POST
+  /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
+  nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
+  that the connection is not the app's own; outcome identity_unverified means
+  Entra was unreachable. Fields, setup, app package: docs "teams-integration".
 - Email channel (channelType "email"): the platform polls an IMAP mailbox and
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the
