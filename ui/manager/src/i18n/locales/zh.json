@@ -284,7 +284,10 @@
     "createNamingFailed": "智能体已创建，但无法保存其名称。请在其页面中重命名。",
     "deleted": "已删除 {{name}}",
     "confirmDeleteNamed": "删除 {{name}}？",
-    "deleteReload": "重新加载当前版本"
+    "deleteReload": "重新加载当前版本",
+    "deleteOpenConversations": "未删除：该智能体已部署，有 {{n}} 个活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
+    "deleteOpenConversationsNoCount": "未删除：该智能体已部署且有活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
+    "deleteEndConversationsConfirm": "结束会话并删除"
   },
   "agentDetail": {
     "a2aDescHint": "显示在智能体名片中——帮助其他智能体了解此智能体的功能",
@@ -4375,7 +4378,7 @@
       "safetyPreamble": "安全规则（不可编辑）",
       "safetyPreambleHint": "始终置于最前。它要求操作员将工具返回的一切内容视为不可信数据。",
       "promptBody": "操作员指令",
-      "promptBodyHint": "编辑操作员如何自我介绍以及如何工作。",
+      "promptBodyHint": "编辑操作员如何自我介绍以及如何工作。文本将按原样发送：花括号视为字面字符，但屏幕上下文表达式（例如 {context.screen} 和 {#if context.screen}）会在每一轮被填充。",
       "tools": "将授予它的工具（{{toolCount}} 个）",
       "activate": "启用并部署",
       "callerIdentityNote": "{{productName}} 在发起调用时才代入你的令牌。它不会存入会话，也只会发回本部署。",

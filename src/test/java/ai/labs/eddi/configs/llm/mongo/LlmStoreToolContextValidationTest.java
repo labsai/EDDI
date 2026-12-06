@@ -65,6 +65,9 @@ class LlmStoreToolContextValidationTest {
     private static LlmConfiguration with(ToolContextConfig config) {
         var task = new LlmConfiguration.Task();
         task.setId("t1");
+        // A provider type, so only the toolContext check can refuse
+        // (LlmConfigSaveValidator).
+        task.setType("openai");
         task.setToolContext(config);
         return new LlmConfiguration(List.of(task));
     }

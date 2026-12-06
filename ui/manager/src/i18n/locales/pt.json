@@ -285,7 +285,10 @@
     "createNamingFailed": "Agente criado, mas não foi possível guardar o respetivo nome. Mude-o na página do agente.",
     "deleted": "{{name}} excluído",
     "confirmDeleteNamed": "Excluir {{name}}?",
-    "deleteReload": "Recarregar a versão atual"
+    "deleteReload": "Recarregar a versão atual",
+    "deleteOpenConversations": "Não foi excluído: o agente está implantado e tem {{n}} conversa(s) ativa(s). Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "deleteOpenConversationsNoCount": "Não foi excluído: o agente está implantado e tem conversas ativas. Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "deleteEndConversationsConfirm": "Encerrar conversas e excluir"
   },
   "agentDetail": {
     "a2aDescHint": "Apresentado no Agent Card — ajuda outros agentes a entender o que este agente faz",
@@ -4415,7 +4418,7 @@
       "safetyPreamble": "Regras de segurança (não editáveis)",
       "safetyPreambleHint": "São sempre antepostas. Instruem o operador a tratar tudo o que as suas ferramentas devolvem como dados não fiáveis.",
       "promptBody": "Instruções do operador",
-      "promptBodyHint": "Edite como o operador se apresenta e como trabalha.",
+      "promptBodyHint": "Edite como o operador se apresenta e como trabalha. O texto é enviado exatamente como escrito: as chaves são literais, exceto as expressões do contexto da tela (como {context.screen} e {#if context.screen}), que são preenchidas a cada turno.",
       "tools": "Ferramentas que receberá ({{toolCount}})",
       "activate": "Ativar e implantar",
       "callerIdentityNote": "O {{productName}} insere o seu token no momento da chamada. Nunca é guardado na conversa e só é enviado de volta para esta instalação.",

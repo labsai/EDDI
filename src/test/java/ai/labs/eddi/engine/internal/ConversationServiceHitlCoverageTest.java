@@ -57,6 +57,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -307,6 +308,140 @@ class ConversationServiceHitlCoverageTest {
             verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(scheduleStore).deleteSchedulesByName(anyString());
             verifyNoInteractions(auditLedgerService);
+        }
+    }
+
+    // =========================================================================
+    // endConversationUnlessAwaitingHuman — compare-and-set end (agent delete)
+    // =========================================================================
+
+    @Nested
+    @DisplayName("endConversationUnlessAwaitingHuman (the end that never resolves a pending approval)")
+    class ConditionalEnd {
+
+        @SuppressWarnings("unchecked")
+        private Map<String, IConversationMemory> inFlightConversations() throws Exception {
+            var field = ConversationService.class.getDeclaredField("inFlightConversations");
+            field.setAccessible(true);
+            return (Map<String, IConversationMemory>) field.get(conversationService);
+        }
+
+        private static IConversationMemoryStore.StateAndPause seen(ConversationState state) {
+            return new IConversationMemoryStore.StateAndPause(state, false);
+        }
+
+        @Test
+        @DisplayName("a READY conversation is ended by the conditional write, with its reason and the timeout disarmed")
+        void endsAReadyConversation() throws Exception {
+            doReturn(seen(ConversationState.READY)).when(conversationMemoryStore).getStateAndPauseFromPrimary(CONVERSATION_ID);
+            doReturn(true).when(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.READY);
+
+            assertTrue(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            verify(conversationMemoryStore, never()).setConversationState(anyString(), any());
+            verify(conversationMemoryStore, never()).getConversationState(anyString());
+            verify(conversationMemoryStore).setConversationEndReason(CONVERSATION_ID, "agent-deleted");
+            verify(scheduleStore).deleteSchedulesByName(anyString());
+        }
+
+        @Test
+        @DisplayName("a conversation awaiting a human is left alone: no state write, no audit, no bookmark clear")
+        void leavesAPausedConversation() throws Exception {
+            doReturn(seen(ConversationState.AWAITING_HUMAN)).when(conversationMemoryStore).getStateAndPauseFromPrimary(CONVERSATION_ID);
+
+            assertFalse(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            verify(conversationMemoryStore, never()).endIfStateAndNotPaused(anyString(), any());
+            verify(conversationMemoryStore, never()).setConversationState(anyString(), any());
+            verify(conversationMemoryStore, never()).clearHitlBookmark(anyString());
+            verifyNoInteractions(auditLedgerService);
+        }
+
+        /**
+         * The window the plain end leaves open: read IN_PROGRESS, the turn then commits
+         * its pause, and the unconditional state write ended the pending approval. The
+         * conditional write from IN_PROGRESS misses instead, the re-read sees the
+         * pause, and nothing is touched.
+         */
+        @Test
+        @DisplayName("a conversation that pauses between the read and the write is left paused")
+        void leavesAConversationThatPausedInTheWindow() throws Exception {
+            doReturn(seen(ConversationState.IN_PROGRESS), seen(ConversationState.AWAITING_HUMAN)).when(conversationMemoryStore)
+                    .getStateAndPauseFromPrimary(CONVERSATION_ID);
+            doReturn(false).when(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.IN_PROGRESS);
+
+            assertFalse(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            verify(conversationMemoryStore, never()).setConversationState(anyString(), any());
+            verify(conversationMemoryStore, never()).setConversationEndReason(anyString(), any());
+            verify(conversationMemoryStore, never()).clearHitlBookmark(anyString());
+            verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+            verifyNoInteractions(auditLedgerService);
+        }
+
+        @Test
+        @DisplayName("a pause bookmark without AWAITING_HUMAN (a resume in flight) is left alone, unsignalled and unwritten")
+        void leavesAResumeInFlightAlone() throws Exception {
+            doReturn(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, true)).when(conversationMemoryStore)
+                    .getStateAndPauseFromPrimary(CONVERSATION_ID);
+            var inFlight = mock(IConversationMemory.class);
+            inFlightConversations().put(CONVERSATION_ID, inFlight);
+
+            assertFalse(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            verify(inFlight, never()).setCancelled(anyBoolean());
+            verify(conversationMemoryStore, never()).endIfStateAndNotPaused(anyString(), any());
+            verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+        }
+
+        /**
+         * The primary moved on (ERROR, no bookmark) between the read and the write: the
+         * missed write is a state change to retry, not a pending approval. Reading the
+         * state twice from a lagging secondary used to see READY both times and report
+         * the conversation as paused, so it was skipped and stayed open.
+         */
+        @Test
+        @DisplayName("a write that misses because the state moved is retried against the new state, never taken for a pending approval")
+        void retriesAStateMismatch() throws Exception {
+            doReturn(seen(ConversationState.READY), seen(ConversationState.ERROR)).when(conversationMemoryStore)
+                    .getStateAndPauseFromPrimary(CONVERSATION_ID);
+            doReturn(false).when(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.READY);
+            doReturn(true).when(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.ERROR);
+
+            assertTrue(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            verify(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.ERROR);
+            verify(conversationMemoryStore).setConversationEndReason(CONVERSATION_ID, "agent-deleted");
+        }
+
+        @Test
+        @DisplayName("the in-flight turn is signalled only after the end has won")
+        void signalsTheTurnOnlyAfterWinning() throws Exception {
+            doReturn(seen(ConversationState.IN_PROGRESS)).when(conversationMemoryStore).getStateAndPauseFromPrimary(CONVERSATION_ID);
+            doReturn(true).when(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.IN_PROGRESS);
+            var inFlight = mock(IConversationMemory.class);
+            inFlightConversations().put(CONVERSATION_ID, inFlight);
+
+            assertTrue(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            var order = inOrder(conversationMemoryStore, inFlight);
+            order.verify(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.IN_PROGRESS);
+            order.verify(inFlight).setCancelled(true);
+        }
+
+        @Test
+        @DisplayName("a state that keeps changing under the conditional write fails the end instead of forcing it")
+        void givesUpWithoutForcing() throws Exception {
+            doReturn(seen(ConversationState.READY), seen(ConversationState.IN_PROGRESS), seen(ConversationState.READY),
+                    seen(ConversationState.IN_PROGRESS), seen(ConversationState.READY)).when(conversationMemoryStore)
+                    .getStateAndPauseFromPrimary(CONVERSATION_ID);
+            doReturn(false).when(conversationMemoryStore).endIfStateAndNotPaused(eq(CONVERSATION_ID), any());
+
+            assertThrows(IllegalStateException.class,
+                    () -> conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+
+            verify(conversationMemoryStore, times(ConversationService.CONDITIONAL_END_ATTEMPTS)).endIfStateAndNotPaused(eq(CONVERSATION_ID), any());
+            verify(conversationMemoryStore, never()).setConversationState(anyString(), any());
         }
     }
 

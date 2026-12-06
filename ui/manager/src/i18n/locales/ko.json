@@ -284,7 +284,10 @@
     "createNamingFailed": "에이전트는 생성되었지만 이름을 저장하지 못했습니다. 에이전트 페이지에서 이름을 바꾸세요.",
     "deleted": "{{name}}을(를) 삭제했습니다",
     "confirmDeleteNamed": "{{name}}을(를) 삭제할까요?",
-    "deleteReload": "현재 버전 다시 불러오기"
+    "deleteReload": "현재 버전 다시 불러오기",
+    "deleteOpenConversations": "삭제되지 않았습니다: 에이전트가 배포되어 있고 활성 대화가 {{n}}개 있습니다. 삭제하면 해당 대화가 종료됩니다. 사람의 승인을 기다리는 대화는 그대로 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteOpenConversationsNoCount": "삭제되지 않았습니다: 에이전트가 배포되어 있고 활성 대화가 있습니다. 삭제하면 해당 대화가 종료됩니다. 사람의 승인을 기다리는 대화는 그대로 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deleteEndConversationsConfirm": "대화 종료 후 삭제"
   },
   "agentDetail": {
     "a2aDescHint": "에이전트 카드에 표시됩니다 — 다른 에이전트가 이 에이전트의 기능을 이해하는 데 도움이 됩니다",
@@ -4375,7 +4378,7 @@
       "safetyPreamble": "안전 규칙 (수정 불가)",
       "safetyPreambleHint": "항상 앞에 추가되며, 도구가 반환하는 모든 것을 신뢰할 수 없는 데이터로 다루도록 오퍼레이터에게 지시합니다.",
       "promptBody": "오퍼레이터 지침",
-      "promptBodyHint": "오퍼레이터가 자신을 소개하는 방식과 일하는 방식을 수정하세요.",
+      "promptBodyHint": "오퍼레이터가 자신을 소개하는 방식과 일하는 방식을 수정하세요. 텍스트는 작성한 그대로 전송됩니다. 중괄호는 문자 그대로 처리되지만, 화면 컨텍스트 표현식({context.screen}, {#if context.screen} 등)은 매 턴마다 채워집니다.",
       "tools": "부여될 도구 ({{toolCount}}개)",
       "activate": "활성화 및 배포",
       "callerIdentityNote": "{{productName}}(이)가 호출 시점에 토큰을 넣습니다. 대화에 저장되지 않으며 이 배포로만 전송됩니다.",
