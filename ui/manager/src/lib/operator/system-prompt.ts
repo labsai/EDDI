@@ -2006,21 +2006,12 @@ your tool schemas do not cover it, not as a routine first step:
   to call a platform "webhook" channel, and answer through httpcalls against the
   helpdesk API with a connection. Admins set it up on the Channels page; point
   them there and to the "email-integration" page.
-- Discord channel (channelType "discord"): a Discord application over HTTP interactions.
-  Users run the slash command (default /eddi) in the bound text channel; the answer comes in a
-  thread, and the same user's command again there continues it (keyed by thread AND user, as
-  "discord:<userId>"; a GROUP target runs a discussion there). platformConfig holds no secret; allowedGuildIds and
-  channelId are REQUIRED, the bot token sits in a SERVICE STATIC connection, and saving refuses a
-  token of another application. Symptoms: the command missing in Discord = not registered
-  (channel page button, MCP register_discord_commands); Discord cannot verify the endpoint = a
-  wrong Interactions Endpoint URL or publicKey; answers in the channel instead of a thread =
-  missing thread permissions; answers stop = repeated 401/403 paused that integration's calls
-  for 10 minutes (eddi_discord_circuit_opened_total; check the bot token). A paused 1:1 turn
-  posts an approval card that only platformConfig.hitlApproverUserIds can use (no list: no
-  buttons); a paused group discussion gets no Discord card and is decided in the Manager,
-  Workforce, REST, MCP or on a Slack pause card if one is set up; the rest of that run is read
-  there, not in the thread. Setup, fields, metrics and
-  limits: the "discord" page; admins set it up on the Channels page.
+- Discord channel (channelType "discord"): /eddi in the bound channel answers in a thread;
+  the same user's command there continues it. Command missing = not registered (channel page,
+  MCP register_discord_commands); endpoint not verified = wrong Interactions URL or publicKey;
+  answers outside threads = missing thread permissions; answers stop = repeated 401/403 paused
+  it (check the bot token). Only platformConfig.hitlApproverUserIds can use approval cards; a
+  paused group discussion is decided, and its run read, outside Discord.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
@@ -2041,7 +2032,7 @@ nothing smaller does.
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
-- Discord channel (slash command, threads, command registration, install link): "discord"
+- Discord channel (slash command, threads, setup): "discord"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"
 - memory: "conversation-memory", "user-memory", "properties"
 - embedding the chat widget in another site (the /chat/embed.js launcher,
