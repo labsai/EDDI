@@ -139,9 +139,11 @@ import java.util.Set;
  * {@link #blocks(Path, DocumentUnit, BlockOptions, ExtractionLimits, PdfWindowReader.Options, int)}
  * read a file on disk through {@link PdfWindowReader}, a window of pages at a
  * time, the document opened afresh for each: the same scan, the same cut and
- * the same blocks as the array overloads, from shared code, but with the decode
- * budget and the deadline applying <b>per window</b> rather than to the whole
- * read. The raw-byte scan runs over the file through
+ * the same blocks as the array overloads, from shared code. The decode budget
+ * applies <b>per window</b>; time is bounded per window and for the whole read
+ * ({@link PdfWindowReader.Options#readDeadline()}), which the raw-byte scan,
+ * the pass that numbers the pages, every window and the outline pass all count
+ * against. The raw-byte scan runs over the file through
  * {@link PdfStreamBudgetFile}; the SHA-256 is computed as the file streams
  * through it. No byte array of the whole file is made.
  *
@@ -325,9 +327,12 @@ public class PdfStructureExtractor {
      * Three kinds of pass, each its own open of the document: one numbers the
      * pages; one per window of {@code windowPages} measures its pages; one reads
      * the outline, when the cut needs it. Each runs under {@code reading}'s decode
-     * budget and deadline <b>per window</b>; {@code limits} decides what is
-     * measured and the per-stream bound of the raw-byte scan, as it does for an
-     * array, and its {@link ExtractionLimits#maxDuration()} is not used.
+     * budget <b>per window</b>, and before the earlier of its window deadline and
+     * the read deadline, which counts from the start of this call and covers the
+     * raw-byte scan too; {@code limits} decides what is measured and the per-stream
+     * bound of the raw-byte scan, as it does for an array, and its
+     * {@link ExtractionLimits#maxDuration()} is not used:
+     * {@link PdfWindowReader.Options#readDeadline()} is this read's.
      *
      * @param windowPages
      *            pages per window, at least 1
@@ -359,7 +364,9 @@ public class PdfStructureExtractor {
                     }
                     return new OutlineReader(document, pageNumbers, pageCount, window.deadline(), found).sections();
                 }));
-        return fitted(structure, rootRef, sha256(pdf), config);
+        String sha256 = sha256(pdf);
+        reader.requireBeforeReadDeadline();
+        return fitted(structure, rootRef, sha256, config);
     }
 
     /**
@@ -389,7 +396,7 @@ public class PdfStructureExtractor {
             throw new IllegalArgumentException("windowPages must be at least 1");
         }
         if (preScan) {
-            preScan(pdf, bounds, reader.options());
+            preScan(pdf, bounds, reader);
         }
         return reader.withDocument(pdf, (document, window) -> {
             int pages = numberPages(document, window.deadline()).size();
@@ -410,13 +417,25 @@ public class PdfStructureExtractor {
      *             {@link ExtractionLimits#maxUncompressedBytes()}
      */
     public static void preScan(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading) {
-        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
-        PdfStreamBudgetFile.requireWithin(pdf, bounds.maxUncompressedBytes(), scanDeadline(pdf, reading));
+        preScan(pdf, limits == null ? ExtractionLimits.defaults() : limits, new PdfWindowReader(reading));
+    }
+
+    /** The raw-byte scan as the first step of {@code reader}'s read. */
+    private static void preScan(Path pdf, ExtractionLimits bounds, PdfWindowReader reader) {
+        reader.requireBeforeReadDeadline();
+        Instant scan = scanDeadline(pdf, reader.options());
+        try {
+            PdfStreamBudgetFile.requireWithin(pdf, bounds.maxUncompressedBytes(),
+                    scan.isBefore(reader.readDeadline()) ? scan : reader.readDeadline());
+        } catch (UnreadableDocumentException e) {
+            throw reader.overrun(e);
+        }
     }
 
     /**
-     * The raw-byte scan's deadline: one window's for every
-     * {@value #SCAN_BYTES_PER_WINDOW_DEADLINE} bytes of the file, at least one.
+     * The raw-byte scan's own deadline: one window's for every
+     * {@value #SCAN_BYTES_PER_WINDOW_DEADLINE} bytes of the file, at least one. The
+     * read deadline cuts it shorter where it ends first.
      */
     private static Instant scanDeadline(Path pdf, PdfWindowReader.Options reading) {
         long size;
@@ -426,7 +445,11 @@ public class PdfStructureExtractor {
             throw new UnreadableDocumentException("This file could not be read as a PDF.", e);
         }
         long windows = Math.max(1, (size + SCAN_BYTES_PER_WINDOW_DEADLINE - 1) / SCAN_BYTES_PER_WINDOW_DEADLINE);
-        return Instant.now().plus(reading.windowDeadline().multipliedBy(windows));
+        try {
+            return PdfWindowReader.after(reading.windowDeadline().multipliedBy(windows));
+        } catch (ArithmeticException e) {
+            return Instant.MAX;
+        }
     }
 
     /**
@@ -483,8 +506,9 @@ public class PdfStructureExtractor {
     /**
      * {@link #blocks(byte[], DocumentUnit, BlockOptions, ExtractionLimits)} for a
      * file on disk, read a window of {@code windowPages} pages at a time under
-     * {@code reading}'s per-window bounds: the same blocks from the same bytes. The
-     * windows stop once the unit's character allowance is spent.
+     * {@code reading}'s per-window bounds and its read deadline, counted from the
+     * start of this call: the same blocks from the same bytes. The windows stop
+     * once the unit's character allowance is spent.
      *
      * @throws UnreadableDocumentException
      *             as the array overload does, and when a window exceeds its bounds
