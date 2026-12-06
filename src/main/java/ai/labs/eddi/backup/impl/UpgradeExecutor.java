@@ -46,7 +46,6 @@ import ai.labs.eddi.configs.propertysetter.IRestPropertySetterStore;
 import ai.labs.eddi.configs.propertysetter.model.PropertySetterConfiguration;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
-import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
@@ -1086,6 +1085,9 @@ public class UpgradeExecutor {
                 // could keep the legacy "name" layout and name another knowledge base's
                 // collection, whose search then runs without an isolation filter.
                 applyStorageRulesToNewRag(rag);
+                // The ceiling the import and the update path apply: stored unchanged, a
+                // source from before it would keep a value its next save refuses.
+                RestImportService.clampImportedPageCaps(rag);
             }
             outcome.addFindings(saveFindings(content));
             // The REST stores refuse a document carrying the read-redaction marker; this
@@ -1203,7 +1205,9 @@ public class UpgradeExecutor {
             case "rag" -> new ExtensionStoreOps<>(
                     RagConfiguration.class,
                     IRagStore.class,
-                    (id, version, config) -> RestRagStore.updateOlderConfig(getStore(IRestRagStore.class), id, version, config),
+                    // Clamped first, as the import's merge does: an archive from before
+                    // the maxBytesPerPage ceiling would otherwise fail the REST validation.
+                    (id, version, config) -> RestImportService.updateRagClamped(getStore(IRestRagStore.class), id, version, config),
                     IRestRagStore.resourceURI,
                     IRestRagStore.versionQueryParam);
             // Loud, not silent: a type registered in WorkflowExtensions but missing
