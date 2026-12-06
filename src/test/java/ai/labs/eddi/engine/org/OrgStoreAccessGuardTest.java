@@ -10,8 +10,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -36,39 +39,38 @@ class OrgStoreAccessGuardTest {
     private static final Path MAIN = Path.of("src", "main", "java");
     private static final Pattern DIRECT_ACCESS = Pattern.compile("MongoCollection<|GridFSBucket|\\bDataSource\\b");
     private static final Pattern ROUTED = Pattern.compile("\\bOrgCollections\\.|\\bOrgSql\\.");
+    private static final Pattern PREDICATE_BIND = Pattern.compile("\\b\\w+\\.bind\\(\\s*\\w+\\s*,");
+    private static final Pattern PREDICATE_FRAGMENT = Pattern.compile("\\b\\w+\\.(sql|where)\\(");
 
     /**
      * Must stay routed: the storage every configuration store writes through, and
      * the conversation memory and checkpoint stores.
      */
     private static final Set<String> ROUTED_FLOOR = Set.of("MongoResourceStorage", "PostgresResourceStorage", "ConversationMemoryStore",
-            "PostgresConversationMemoryStore", "MongoConversationCheckpointStore", "PostgresConversationCheckpointStore");
+            "PostgresConversationMemoryStore", "MongoConversationCheckpointStore", "PostgresConversationCheckpointStore", "AgentTriggerStore",
+            "UserConversationStore", "HitlToolJournalStore", "PostgresAgentTriggerStore", "PostgresUserConversationStore",
+            "PostgresHitlToolJournalStore");
 
-    private static final Set<String> NOT_YET_ROUTED = Set.of(
-            "AgentTriggerStore", "AlertEventStore", "AlertRuleStore", "AuditStore", "BrandingStore", "ConversationRatingStore", "DatabaseLogs",
-            "EmbeddingStoreFactory", "GlobalVariableStore", "GridFsAttachmentStore",
-            "HitlToolJournalStore", "MigrationLogStore", "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore",
-            "MongoAutonomyStateStore", "MongoConnectionGrantStore", "MongoConnectionNameClaimStore", "MongoConnectionSettingsStore",
-            "MongoDeploymentStorage", "MongoEmailMailboxStateStore", "MongoEmailMessageLedger",
-            "MongoEmailSuppressionStore", "MongoIngestedFileStore", "MongoIngestionStateStore", "MongoLessonHistoryStore",
-            "MongoModelPriceCatalogStore", "MongoOAuthStateStore", "MongoOutcomeEventStore", "MongoScheduleStore",
-            "MongoSecretPersistence", "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore",
-            "MongoTeamBudgetStore", "MongoTenantQuotaStore", "MongoToolQuotaStore", "MongoUserDirectoryStore", "MongoUserMemoryStore",
-            "MongoWorkspaceNotificationStore", "MongoWorkspaceSettingsStore", "PgVectorConnectionPools", "PgVectorPoolHandle",
-            "PostgresAgentTriggerStore", "PostgresAlertEventStore", "PostgresAlertRuleStore", "PostgresApprovalDecisionStore",
-            "PostgresAttachmentStore", "PostgresAuditSampleStore", "PostgresAuditStore", "PostgresAutonomyStateStore",
-            "PostgresBrandingStore", "PostgresConnectionGrantStore", "PostgresConnectionNameClaimStore", "PostgresConnectionSettingsStore",
-            "PostgresConversationRatingStore",
-            "PostgresDatabaseLogs", "PostgresDeploymentStorage", "PostgresEmailMailboxStateStore", "PostgresEmailMessageLedger",
-            "PostgresEmailSuppressionStore", "PostgresFieldIndexSwaps", "PostgresGlobalVariableStore", "PostgresHealthCheck",
-            "PostgresHitlToolJournalStore", "PostgresIngestedFileStore", "PostgresIngestionStateStore", "PostgresLessonHistoryStore",
-            "PostgresMigrationLogStore", "PostgresModelPriceCatalogStore", "PostgresOAuthStateStore", "PostgresOutcomeEventStore",
-            "PostgresResourceStorageFactory", "PostgresScheduleStore", "PostgresSecretPersistence", "PostgresSlackApprovalRecordStore",
-            "PostgresSpendControlChangeStore", "PostgresStartupSchemaLock", "PostgresSubstringSearchIndexes", "PostgresSystemSettingStore",
-            "PostgresTeamBudgetStore", "PostgresTenantQuotaStore", "PostgresToolQuotaStore", "PostgresUserConversationStore",
-            "PostgresUserDirectoryStore", "PostgresUserMemoryStore", "PostgresWorkspaceNotificationStore",
-            "PostgresWorkspaceSettingsStore", "PropertiesMigrationService", "UserConversationStore", "UserMemoryIdentityIndexes",
-            "V6QuteMigration", "V6RenameMigration");
+    private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "BrandingStore",
+            "ConversationRatingStore", "DatabaseLogs", "EmbeddingStoreFactory", "GlobalVariableStore", "GridFsAttachmentStore", "MigrationLogStore",
+            "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore", "MongoAutonomyStateStore", "MongoConnectionGrantStore",
+            "MongoConnectionNameClaimStore", "MongoConnectionSettingsStore", "MongoDeploymentStorage", "MongoEmailMailboxStateStore",
+            "MongoEmailMessageLedger", "MongoEmailSuppressionStore", "MongoIngestedFileStore", "MongoIngestionStateStore", "MongoLessonHistoryStore",
+            "MongoModelPriceCatalogStore", "MongoOAuthStateStore", "MongoOutcomeEventStore", "MongoScheduleStore", "MongoSecretPersistence",
+            "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore", "MongoTeamBudgetStore",
+            "MongoTenantQuotaStore", "MongoToolQuotaStore", "MongoUserDirectoryStore", "MongoUserMemoryStore", "MongoWorkspaceNotificationStore",
+            "MongoWorkspaceSettingsStore", "PgVectorConnectionPools", "PgVectorPoolHandle", "PostgresAlertEventStore", "PostgresAlertRuleStore",
+            "PostgresApprovalDecisionStore", "PostgresAttachmentStore", "PostgresAuditSampleStore", "PostgresAuditStore",
+            "PostgresAutonomyStateStore", "PostgresBrandingStore", "PostgresConnectionGrantStore", "PostgresConnectionNameClaimStore",
+            "PostgresConnectionSettingsStore", "PostgresConversationRatingStore", "PostgresDatabaseLogs", "PostgresDeploymentStorage",
+            "PostgresEmailMailboxStateStore", "PostgresEmailMessageLedger", "PostgresEmailSuppressionStore", "PostgresFieldIndexSwaps",
+            "PostgresGlobalVariableStore", "PostgresHealthCheck", "PostgresIngestedFileStore", "PostgresIngestionStateStore",
+            "PostgresLessonHistoryStore", "PostgresMigrationLogStore", "PostgresModelPriceCatalogStore", "PostgresOAuthStateStore",
+            "PostgresOutcomeEventStore", "PostgresResourceStorageFactory", "PostgresScheduleStore", "PostgresSecretPersistence",
+            "PostgresSlackApprovalRecordStore", "PostgresSpendControlChangeStore", "PostgresStartupSchemaLock", "PostgresSubstringSearchIndexes",
+            "PostgresSystemSettingStore", "PostgresTeamBudgetStore", "PostgresTenantQuotaStore", "PostgresToolQuotaStore",
+            "PostgresUserDirectoryStore", "PostgresUserMemoryStore", "PostgresWorkspaceNotificationStore", "PostgresWorkspaceSettingsStore",
+            "PropertiesMigrationService", "UserMemoryIdentityIndexes", "V6QuteMigration", "V6RenameMigration");
 
     @Test
     void directDatabaseAccessGoesThroughTheOrgHelpers() throws IOException {
@@ -101,6 +103,201 @@ class OrgStoreAccessGuardTest {
         done.removeAll(direct);
         assertTrue(done.isEmpty(), "These classes route through the org helpers now, or no longer reach the database; remove them from "
                 + "NOT_YET_ROUTED: " + done);
+    }
+
+    /** A filtering MongoDB call: its first argument is the filter. */
+    private static final Pattern MONGO_FILTERED = Pattern.compile(
+            "\\.(find|updateOne|updateMany|deleteOne|deleteMany|countDocuments|replaceOne|findOneAndUpdate|findOneAndReplace|findOneAndDelete)\\(");
+    /** A MongoDB write whose document must carry the org. */
+    private static final Pattern MONGO_INSERT = Pattern.compile("\\.(insertOne|insertMany|bulkWrite)\\(");
+    /**
+     * Marks a call the syntax cannot show is scoped or stamped; the reason follows
+     * the marker.
+     */
+    private static final String SCOPED_MARK = "// org-scoped:";
+    private static final String STAMPED_MARK = "// org-stamped:";
+    private static final Pattern METHOD = Pattern.compile(
+            "(?m)^    (?:public |protected |private |static |final |synchronized |default )*[\\w<>\\[\\], ?.]+ \\w+\\([^;{]*\\)\\s*(?:throws [\\w., ]+)?\\s*\\{");
+
+    /**
+     * One mention of a helper is not enough: in a routed class every filtering
+     * MongoDB call passes its filter through {@code scoped(...)} or
+     * {@link OrgCollections#filter}, every insert, replace and upsert writes a
+     * stamped document, and every method that prepares SQL uses the org predicate
+     * or names {@code org_id}. A call the syntax cannot judge (an aggregation built
+     * elsewhere, a snapshot stamped earlier in the method) carries an
+     * {@code // org-scoped:} or {@code // org-stamped:} marker with the reason, on
+     * its line or the line above. A routed store is also skipped for fallback
+     * attribution ({@link OrgContext#STORAGE_CLASSES}): it reads the binding and
+     * never makes one.
+     */
+    @Test
+    void everyCallInARoutedClassIsScopedAndStamped() throws IOException {
+        List<String> violations = new ArrayList<>();
+        Set<String> routedNames = new TreeSet<>();
+        try (Stream<Path> files = Files.walk(MAIN)) {
+            for (Path f : (Iterable<Path>) files.filter(p -> p.toString().endsWith(".java"))::iterator) {
+                if (f.toString().replace('\\', '/').contains("/engine/org/")) {
+                    continue;
+                }
+                String text = read(f);
+                if (!DIRECT_ACCESS.matcher(text).find() || !ROUTED.matcher(text).find()) {
+                    continue;
+                }
+                String name = f.getFileName().toString().replace(".java", "");
+                routedNames.add(name);
+                checkMongo(name, text, violations);
+                checkSql(name, text, violations);
+            }
+        }
+        assertTrue(routedNames.containsAll(ROUTED_FLOOR), "the routed classes were not found: " + routedNames);
+        assertTrue(violations.isEmpty(), "Unscoped or unstamped database access in a routed class (plan §8.1-§8.3):\n  "
+                + String.join("\n  ", violations));
+
+        Set<String> skipped = new TreeSet<>();
+        OrgContext.STORAGE_CLASSES.forEach(c -> skipped.add(c.substring(c.lastIndexOf('.') + 1)));
+        Set<String> missing = new TreeSet<>(routedNames);
+        missing.removeAll(skipped);
+        assertTrue(missing.isEmpty(), "Add the routed stores to OrgContext.STORAGE_CLASSES, so an unbound call through them is named "
+                + "after their caller: " + missing);
+    }
+
+    private static void checkMongo(String name, String text, List<String> violations) {
+        Matcher filtered = MONGO_FILTERED.matcher(text);
+        while (filtered.find()) {
+            List<String> args = arguments(text, filtered.end());
+            if (marked(text, filtered.start(), SCOPED_MARK)) {
+                continue;
+            }
+            if (args.isEmpty() || !isScoped(args.get(0))) {
+                violations.add(name + ":" + line(text, filtered.start()) + " " + filtered.group(1) + " without scoped(...)");
+            }
+            boolean replace = filtered.group(1).equals("replaceOne") || filtered.group(1).equals("findOneAndReplace");
+            boolean upsert = args.size() > 2 && args.get(2).contains("upsert(true)");
+            if ((replace && args.size() > 1 && !isStamped(args.get(1)) || upsert && !isStamped(args.get(1)))
+                    && !marked(text, filtered.start(), STAMPED_MARK)) {
+                violations.add(name + ":" + line(text, filtered.start()) + " " + filtered.group(1) + (upsert ? " upsert" : "")
+                        + " writes a document without the org");
+            }
+        }
+        Matcher distinct = Pattern.compile("\\.distinct\\(").matcher(text);
+        while (distinct.find()) {
+            List<String> args = arguments(text, distinct.end());
+            if (args.size() >= 2 && !isScoped(args.get(1)) && !marked(text, distinct.start(), SCOPED_MARK)) {
+                violations.add(name + ":" + line(text, distinct.start()) + " distinct without scoped(...)");
+            }
+        }
+        Matcher aggregate = Pattern.compile("\\.aggregate\\(").matcher(text);
+        while (aggregate.find()) {
+            List<String> args = arguments(text, aggregate.end());
+            if ((args.isEmpty() || !args.get(0).contains("scoped(")) && !marked(text, aggregate.start(), SCOPED_MARK)) {
+                violations.add(name + ":" + line(text, aggregate.start()) + " aggregate without a scoped leading $match");
+            }
+        }
+        Matcher insert = MONGO_INSERT.matcher(text);
+        while (insert.find()) {
+            List<String> args = arguments(text, insert.end());
+            if ((args.isEmpty() || !isStamped(args.get(0))) && !marked(text, insert.start(), STAMPED_MARK)) {
+                violations.add(name + ":" + line(text, insert.start()) + " " + insert.group(1) + " without a stamp");
+            }
+        }
+    }
+
+    private static void checkSql(String name, String text, List<String> violations) {
+        Matcher method = METHOD.matcher(text);
+        List<Integer> starts = new ArrayList<>();
+        while (method.find()) {
+            starts.add(method.start());
+        }
+        starts.add(text.length());
+        for (int i = 0; i + 1 < starts.size(); i++) {
+            String body = text.substring(starts.get(i), starts.get(i + 1));
+            if (!body.contains("prepareStatement(")) {
+                continue;
+            }
+            if (body.contains(SCOPED_MARK)) {
+                continue;
+            }
+            // Naming the helper is not enough: a predicate appended but never bound passes
+            // every single-mode test and fails only after the marker, on a missing
+            // parameter.
+            boolean bound = PREDICATE_BIND.matcher(body).find();
+            boolean stampedInsert = body.contains("OrgSql.stampValue()");
+            boolean schema = body.contains("OrgSql.ensureOrgColumn(");
+            if (!(bound || stampedInsert || schema)) {
+                violations.add(name + ":" + line(text, starts.get(i)) + " prepares SQL without binding the org predicate or stamp");
+            } else if (PREDICATE_FRAGMENT.matcher(body).find() && !bound) {
+                violations.add(name + ":" + line(text, starts.get(i)) + " appends the org predicate but never binds it");
+            }
+        }
+    }
+
+    private static boolean isScoped(String argument) {
+        String a = argument.strip();
+        return a.startsWith("scoped(") || a.startsWith("OrgCollections.filter(");
+    }
+
+    private static boolean isStamped(String argument) {
+        String a = argument.strip();
+        return a.startsWith("stamped(") || a.startsWith("OrgCollections.stamp") || a.contains("OrgCollections.stampUpdate(")
+                || a.startsWith("stampedUpdate(");
+    }
+
+    /** The marker on the call's own line or the line above. */
+    private static boolean marked(String text, int at, String marker) {
+        int lineStart = text.lastIndexOf('\n', at - 1) + 1;
+        int previousStart = lineStart > 0 ? text.lastIndexOf('\n', lineStart - 2) + 1 : 0;
+        int lineEnd = text.indexOf('\n', at);
+        return text.substring(previousStart, lineEnd < 0 ? text.length() : lineEnd).contains(marker);
+    }
+
+    private static int line(String text, int at) {
+        int line = 1;
+        for (int i = 0; i < at; i++) {
+            if (text.charAt(i) == '\n') {
+                line++;
+            }
+        }
+        return line;
+    }
+
+    /**
+     * The top-level arguments of the call whose '(' ends just before {@code from}.
+     */
+    static List<String> arguments(String text, int from) {
+        List<String> args = new ArrayList<>();
+        int depth = 0;
+        int start = from;
+        boolean inString = false;
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '(' || c == '[' || c == '{') {
+                depth++;
+            } else if (c == ')' || c == ']' || c == '}') {
+                if (depth == 0) {
+                    String last = text.substring(start, i);
+                    if (!last.isBlank() || !args.isEmpty()) {
+                        args.add(last);
+                    }
+                    return args;
+                }
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                args.add(text.substring(start, i));
+                start = i + 1;
+            }
+        }
+        return args;
     }
 
     private static String read(Path f) {

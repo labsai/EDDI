@@ -727,6 +727,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         HistoryResource historyResource = checkInternalHistoryResource(history);
         Bson historyRow = scoped(Filters.eq(ID_FIELD, historyResource.getMongoDocument().get(ID_FIELD)));
         var durableHistory = historyCollection.withWriteConcern(WriteConcern.MAJORITY);
+        // org-scoped: historyRow is scoped where it is built
         durableHistory.replaceOne(historyRow, stamped(historyResource.getMongoDocument()), new ReplaceOptions().upsert(true));
 
         try {
@@ -767,6 +768,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     private void untombstoneMovedOnVersion(MongoCollection<Document> durableHistory, Bson historyRow, String id, int version) {
         for (int attempt = 1;; attempt++) {
             try {
+                // org-scoped: historyRow is scoped by storeHistoryAndRemove
                 durableHistory.updateOne(historyRow, Updates.unset(DELETED_FIELD));
                 return;
             } catch (MongoException e) {
@@ -784,6 +786,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             long live = currentCollection.countDocuments(
                     scoped(Filters.and(Filters.eq(ID_FIELD, new ObjectId(id)), Filters.eq(VERSION_FIELD, version))));
             if (live > 0) {
+                // org-scoped: historyRow is scoped by storeHistoryAndRemove
                 historyCollection.withWriteConcern(WriteConcern.MAJORITY).updateOne(historyRow, Updates.unset(DELETED_FIELD));
             }
         } catch (MongoException e) {

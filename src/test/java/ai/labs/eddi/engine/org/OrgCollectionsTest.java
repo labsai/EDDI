@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.org;
 
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -63,6 +64,15 @@ class OrgCollectionsTest {
         Bson scoped = OrgTestLayout.inMultiMode(() -> OrgContext.callAs(ACME, () -> OrgCollections.filter(new Document())));
 
         assertEquals(BsonDocument.parse("{\"$and\": [{\"orgId\": \"acme\"}, {}]}"), scoped.toBsonDocument());
+    }
+
+    @Test
+    void anUpsertStampSetsTheBoundOrgAlongsideTheUpdate() throws Exception {
+        Bson update = OrgTestLayout.inMultiMode(() -> OrgContext.callAs(ACME, () -> OrgCollections.stampUpdate(Updates.inc("n", 1))));
+
+        var rendered = update.toBsonDocument();
+        assertEquals("acme", rendered.getDocument("$set").getString("orgId").getValue());
+        assertEquals(1, rendered.getDocument("$inc").getInt32("n").getValue());
     }
 
     @Test

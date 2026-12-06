@@ -64,6 +64,19 @@ class OrgSqlTest {
     }
 
     @Test
+    void theLeadingAndQualifiedFormsFollowTheMarker() throws Exception {
+        OrgSql.Predicate inert = OrgContext.callAs(OrgId.DEFAULT, OrgSql::predicate);
+        assertEquals("", inert.where(), "no WHERE before the marker: the statement stays what it was");
+        assertEquals("", inert.sql("t"));
+
+        OrgSql.Predicate strict = OrgTestLayout.withMarker(OrgMarkerState.ENABLED, () -> OrgContext.callAs(OrgId.DEFAULT, OrgSql::predicate));
+        assertEquals(" WHERE org_id = ?", strict.where());
+        assertEquals(" AND t.org_id = ?", strict.sql("t"));
+        assertThrows(IllegalArgumentException.class, () -> strict.sql("t; DROP TABLE x"));
+        assertThrows(IllegalArgumentException.class, () -> strict.sql(null));
+    }
+
+    @Test
     void fromTheMarkerOnThePredicateBindsTheOrgAtTheGivenIndex() throws Exception {
         PreparedStatement statement = mock(PreparedStatement.class);
 

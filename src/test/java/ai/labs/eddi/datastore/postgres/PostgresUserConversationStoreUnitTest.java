@@ -49,6 +49,7 @@ class PostgresUserConversationStoreUnitTest {
         lenient().when(dataSource.getConnection()).thenReturn(connection);
         lenient().when(connection.createStatement()).thenReturn(statement);
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
 
         store = new PostgresUserConversationStore(dataSourceInstance, jsonSerialization);
     }

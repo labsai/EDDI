@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -65,6 +66,7 @@ public class PostgresUserConversationStore implements IUserConversationStore {
         try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute(CREATE_TABLE);
             stmt.execute(CREATE_INDEX_CONVERSATION_ID);
+            OrgSql.ensureOrgColumn(conn, "user_conversations");
             schemaInitialized = true;
         } catch (SQLException e) {
             LOGGER.error("Failed to initialize user_conversations table", e);
@@ -74,10 +76,12 @@ public class PostgresUserConversationStore implements IUserConversationStore {
     @Override
     public UserConversation readUserConversation(String intent, String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT data FROM user_conversations WHERE intent = ? AND user_id = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
             ps.setString(2, userId);
+            org.bind(ps, 3);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return jsonSerialization.deserialize(rs.getString("data"), UserConversation.class);
@@ -95,9 +99,11 @@ public class PostgresUserConversationStore implements IUserConversationStore {
         // Reverse lookup on the JSONB payload — conversationId lives inside the
         // serialized UserConversation (no dedicated column). LIMIT 1: a
         // conversationId maps to at most one mapping (parity with Mongo).
-        String sql = "SELECT data FROM user_conversations WHERE data->>'conversationId' = ? LIMIT 1";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT data FROM user_conversations WHERE data->>'conversationId' = ?" + org.sql() + " LIMIT 1";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return jsonSerialization.deserialize(rs.getString("data"), UserConversation.class);
@@ -121,11 +127,12 @@ public class PostgresUserConversationStore implements IUserConversationStore {
                     String.format("UserConversation with intent=%s does already exist", userConversation.getIntent()));
         }
 
-        String sql = "INSERT INTO user_conversations (intent, user_id, data) VALUES (?, ?, ?::jsonb)";
+        String sql = "INSERT INTO user_conversations (intent, user_id, data, org_id) VALUES (?, ?, ?::jsonb, ?)";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, userConversation.getIntent());
             ps.setString(2, userConversation.getUserId());
             ps.setString(3, jsonSerialization.serialize(userConversation));
+            ps.setString(4, OrgSql.stampValue());
             ps.executeUpdate();
         } catch (SQLException e) {
             // The existence check above and this insert are not atomic: a concurrent
@@ -145,10 +152,12 @@ public class PostgresUserConversationStore implements IUserConversationStore {
     @Override
     public void deleteUserConversation(String intent, String userId) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM user_conversations WHERE intent = ? AND user_id = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
             ps.setString(2, userId);
+            org.bind(ps, 3);
             ps.executeUpdate();
         } catch (SQLException e) {
             // Sanitized: the intent embeds a caller-supplied chat key (the OpenAI
@@ -162,11 +171,13 @@ public class PostgresUserConversationStore implements IUserConversationStore {
     public boolean deleteUserConversationIfMatches(String intent, String userId, String conversationId)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM user_conversations WHERE intent = ? AND user_id = ? AND data->>'conversationId' = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
             ps.setString(2, userId);
             ps.setString(3, conversationId);
+            org.bind(ps, 4);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -178,9 +189,11 @@ public class PostgresUserConversationStore implements IUserConversationStore {
     @Override
     public long deleteAllForUser(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM user_conversations WHERE user_id = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, userId);
+            org.bind(ps, 2);
             return ps.executeUpdate();
         } catch (SQLException e) {
             // Thrown, not swallowed into "0 deleted": the GDPR erasure cascade records a
@@ -193,9 +206,11 @@ public class PostgresUserConversationStore implements IUserConversationStore {
     @Override
     public List<UserConversation> getAllForUser(String userId) throws IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT data FROM user_conversations WHERE user_id = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, userId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 var results = new ArrayList<UserConversation>();
                 while (rs.next()) {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.triggermanagement.IAgentTriggerStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -51,6 +52,7 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
             return;
         try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute(CREATE_TABLE);
+            OrgSql.ensureOrgColumn(conn, "agent_triggers");
             schemaInitialized = true;
         } catch (SQLException e) {
             LOGGER.error("Failed to initialize agent_triggers table", e);
@@ -60,13 +62,15 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
     @Override
     public List<AgentTriggerConfiguration> readAllAgentTriggers() throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String sql = "SELECT data FROM agent_triggers";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT data FROM agent_triggers" + org.where();
         List<AgentTriggerConfiguration> triggers = new ArrayList<>();
-        try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement(sql);
-                ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                triggers.add(jsonSerialization.deserialize(rs.getString("data"), AgentTriggerConfiguration.class));
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            org.bind(ps, 1);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    triggers.add(jsonSerialization.deserialize(rs.getString("data"), AgentTriggerConfiguration.class));
+                }
             }
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -78,9 +82,11 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
     public AgentTriggerConfiguration readAgentTrigger(String intent)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT data FROM agent_triggers WHERE intent = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return jsonSerialization.deserialize(rs.getString("data"), AgentTriggerConfiguration.class);
@@ -96,10 +102,12 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
     public void updateAgentTrigger(String intent, AgentTriggerConfiguration agentTriggerConfiguration)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "UPDATE agent_triggers SET data = ?::jsonb WHERE intent = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, jsonSerialization.serialize(agentTriggerConfiguration));
             ps.setString(2, intent);
+            org.bind(ps, 3);
             int rows = ps.executeUpdate();
             if (rows == 0) {
                 throw new IResourceStore.ResourceNotFoundException(String.format("AgentTriggerConfiguration with intent=%s does not exist", intent));
@@ -116,9 +124,11 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
             throws IResourceStore.ResourceAlreadyExistsException, IResourceStore.ResourceStoreException {
         ensureSchema();
         // Check existence
+        OrgSql.Predicate org = OrgSql.predicate();
         String check = "SELECT 1 FROM agent_triggers WHERE intent = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(check)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(check + org.sql())) {
             ps.setString(1, agentTriggerConfiguration.getIntent());
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     throw new IResourceStore.ResourceAlreadyExistsException(
@@ -131,10 +141,11 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
 
-        String sql = "INSERT INTO agent_triggers (intent, data) VALUES (?, ?::jsonb)";
+        String sql = "INSERT INTO agent_triggers (intent, data, org_id) VALUES (?, ?::jsonb, ?)";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, agentTriggerConfiguration.getIntent());
             ps.setString(2, jsonSerialization.serialize(agentTriggerConfiguration));
+            ps.setString(3, OrgSql.stampValue());
             ps.executeUpdate();
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -153,11 +164,13 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
         if (current == null) {
             return false;
         }
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "UPDATE agent_triggers SET data = ?::jsonb WHERE intent = ? AND data = ?::jsonb";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, jsonSerialization.serialize(update));
             ps.setString(2, intent);
             ps.setString(3, current);
+            org.bind(ps, 4);
             return ps.executeUpdate() == 1;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -170,10 +183,12 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
         if (current == null) {
             return false;
         }
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM agent_triggers WHERE intent = ? AND data = ?::jsonb";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
             ps.setString(2, current);
+            org.bind(ps, 3);
             return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
@@ -185,9 +200,11 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
      */
     private String currentIfRoutingAs(String intent, AgentTriggerConfiguration expected) throws IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT data FROM agent_triggers WHERE intent = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -204,9 +221,11 @@ public class PostgresAgentTriggerStore implements IAgentTriggerStore {
     @Override
     public void deleteAgentTrigger(String intent) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM agent_triggers WHERE intent = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, intent);
+            org.bind(ps, 2);
             int rows = ps.executeUpdate();
             if (rows == 0) {
                 throw new IResourceStore.ResourceNotFoundException(

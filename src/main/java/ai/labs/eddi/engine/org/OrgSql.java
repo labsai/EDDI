@@ -101,6 +101,30 @@ public final class OrgSql {
         }
 
         /**
+         * {@link #sql()} for a statement with a join or an {@code UPDATE ... FROM},
+         * where an unqualified {@code org_id} would be ambiguous once the predicate is
+         * active.
+         *
+         * @param alias
+         *            a plain table name or alias
+         */
+        public String sql(String alias) {
+            if (alias == null || !TABLE_NAME.matcher(alias).matches()) {
+                throw new IllegalArgumentException("not a plain alias: " + alias);
+            }
+            return org == null ? "" : " AND " + alias + "." + ORG_ID_COLUMN + " = ?";
+        }
+
+        /**
+         * For a statement that has no {@code WHERE} clause: empty before the marker, so
+         * the statement stays exactly what it was, and {@code WHERE org_id = ?} after
+         * it. Only for a statement that adds no condition of its own.
+         */
+        public String where() {
+            return org == null ? "" : " WHERE " + ORG_ID_COLUMN + " = ?";
+        }
+
+        /**
          * Binds the predicate at {@code index}.
          *
          * @return the next free parameter index: {@code index} itself when nothing was

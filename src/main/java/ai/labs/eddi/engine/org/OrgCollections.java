@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.org;
 
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import org.bson.BsonDocument;
 import org.bson.BsonString;
 import org.bson.Document;
@@ -64,6 +65,21 @@ public final class OrgCollections {
         Objects.requireNonNull(document, "document");
         document.put(ORG_ID_FIELD, OrgContext.require().value());
         return document;
+    }
+
+    /**
+     * {@code update} plus a {@code $set} of {@code orgId} to the bound org: the
+     * stamp of an upsert, so a document it inserts carries the org (plan §8.1). On
+     * an update of an existing document it sets the org the scoped filter already
+     * matched, or, before the marker, stamps a document written before Phase 1.
+     *
+     * @param update
+     *            an update document ({@code $set}, {@code $inc}, ...), not a
+     *            pipeline
+     */
+    public static Bson stampUpdate(Bson update) {
+        Objects.requireNonNull(update, "update");
+        return Updates.combine(update, Updates.set(ORG_ID_FIELD, OrgContext.require().value()));
     }
 
     /**

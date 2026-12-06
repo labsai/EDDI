@@ -201,6 +201,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             // (no _rev, read as UNVERSIONED_REVISION) can never be mistaken for one.
             snapshot.setRevision(ConversationMemorySnapshot.UNVERSIONED_REVISION + 1);
             snapshot.setHistoryRevision(ConversationMemorySnapshot.UNVERSIONED_REVISION + 1);
+            // org-stamped: storeConversationMemorySnapshot stamps the snapshot first
             conversationCollectionObject.insertOne(snapshot);
             snapshot.setPersistedStepCount(snapshot.getConversationSteps().size());
         }
@@ -281,6 +282,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     private boolean replaceKeepingFence(Bson filter, ConversationMemorySnapshot snapshot) {
         Long fenceToken = snapshot.getFenceToken();
         for (int attempt = 0;; attempt++) {
+            // org-stamped: both callers stamp the snapshot first
             var result = conversationCollectionObject.replaceOne(
                     scoped(Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence()))), snapshot);
             if (result.getMatchedCount() > 0) {
@@ -696,6 +698,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!isStorableId(conversationId)) {
             return null;
         }
+        // org-scoped: tailPipeline leads with a scoped $match
         var document = conversationCollectionDocument.withDocumentClass(BsonDocument.class).aggregate(tailPipeline(new ObjectId(conversationId)))
                 .first();
         if (document == null) {

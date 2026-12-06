@@ -17,6 +17,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -124,7 +125,7 @@ class AgentTriggerStoreTest {
             AgentTriggerConfiguration config2 = new AgentTriggerConfiguration();
             config2.setIntent("bye");
 
-            doReturn(findIterable).when(collection).find();
+            doReturn(findIterable).when(collection).find(any(Bson.class));
             doReturn(cursor).when(findIterable).iterator();
 
             doReturn(true, true, false).when(cursor).hasNext();
@@ -142,7 +143,7 @@ class AgentTriggerStoreTest {
         @Test
         @DisplayName("should return empty list when no triggers exist")
         void shouldReturnEmptyList() throws Exception {
-            doReturn(findIterable).when(collection).find();
+            doReturn(findIterable).when(collection).find(any(Bson.class));
             doReturn(cursor).when(findIterable).iterator();
             doReturn(false).when(cursor).hasNext();
 

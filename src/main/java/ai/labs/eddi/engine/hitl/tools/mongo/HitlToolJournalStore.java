@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl.tools.mongo;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoWriteException;
@@ -133,6 +134,20 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
     }
 
     /**
+     * Every filter on this store's collections goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every document this store writes carries the bound org (plan §8.1). */
+    private static Document stamped(Document document) {
+        return OrgCollections.stamp(document);
+    }
+
+    /**
      * Finds and drops any TTL index on {@code claimedAt} that is not the partial
      * one — the legacy names, and any other unfiltered TTL an old pod may have
      * created during a rolling update — then makes sure the partial index exists.
@@ -223,7 +238,7 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
                 .append(DECIDED_BY, decidedBy);
 
         try {
-            collection.insertOne(doc);
+            collection.insertOne(stamped(doc));
             return true;
         } catch (MongoWriteException e) {
             if (e.getError().getCode() == DUPLICATE_KEY_ERROR_CODE) {
@@ -256,7 +271,7 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
                 // BSON Date (not epoch millis) so it reads back as a real timestamp.
                 set(EXECUTED_AT, Date.from(Instant.now())));
 
-        var result = collection.updateOne(filter, update);
+        var result = collection.updateOne(scoped(filter), update);
         if (result.getMatchedCount() == 0) {
             LOGGER.warnf("HITL tool journal: markExecuted found no claimed entry for conversationId=%s pauseEpoch=%s callId=%s",
                     conversationId, pauseEpoch, callId);
@@ -265,13 +280,13 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
 
     @Override
     public long deleteByConversationId(String conversationId) {
-        return collection.deleteMany(eq(CONVERSATION_ID, conversationId)).getDeletedCount();
+        return collection.deleteMany(scoped(eq(CONVERSATION_ID, conversationId))).getDeletedCount();
     }
 
     @Override
     public Optional<JournalEntry> find(String conversationId, String pauseEpoch, String callId) {
         var filter = and(eq(CONVERSATION_ID, conversationId), eq(PAUSE_EPOCH, pauseEpoch), eq(CALL_ID, callId));
-        Document doc = collection.find(filter).first();
+        Document doc = collection.find(scoped(filter)).first();
         if (doc == null) {
             return Optional.empty();
         }
