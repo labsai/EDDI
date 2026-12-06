@@ -1000,9 +1000,12 @@ embedded again instead, once. Rows written before the fingerprint existed adopt 
 next run rather than counting as renamed, so an upgrade rewrites nothing. The rewrite is a
 compare-and-set: every chunk carries the fingerprint it was written or last re-cited with
 (`citationHash` in its metadata), and only chunks that still carry the one the run read are rewritten.
-A run superseded between its ownership check and the write therefore changes nothing when the newer run
-has re-cited the chunks. Chunks written before the key existed match no rewrite and are embedded again on
-their next rename, once. While a rewrite is in flight the document's state marks its citation pending; a
+A run superseded between its ownership check and the write therefore changes nothing while the chunks
+carry a different fingerprint from the one it read — after a newer run re-cited them under another title.
+A title that returns to the one the older run read brings that fingerprint back, and the older rewrite
+can then match (see the known limits under
+[Google Shared Drive](#google-shared-drive-type-googledrive)). Chunks written before the key existed
+match no rewrite and are embedded again on their next rename, once. While a rewrite is in flight the document's state marks its citation pending; a
 rewrite that fails, or whose outcome the store does not confirm, leaves it pending, and the next run embeds
 the document again rather than guess which title its chunks carry. A pending document is fetched in full
 on that run: a crawled page gets no `If-None-Match`/`If-Modified-Since`, and a Google Doc is exported
@@ -1365,10 +1368,13 @@ at Google's end.
    the allowlist. If the allowlist itself is pinned, the `PUT` is refused with `409`: change the
    property that pins it instead.
 
-   The `PUT` runs only if the read succeeded and answered settings: `curl -f` fails on an error
-   status, `jq -e` fails on an empty answer or one without the four settings (an error body such as
-   `{"error":"unavailable"}`), and `&&` stops there. Sending a document built from an error would
-   unset every setting and drop the existing OAuth origins.
+   The `PUT` runs only if the read succeeded and answered settings. The read is saved to a file first,
+   so its own exit status counts — piped into `jq`, a `curl` that failed after writing part of an
+   answer would be judged by `jq`'s status. `curl -f` fails on an error status; `jq -e` fails on an
+   empty answer, one without the four settings (an error body such as `{"error":"unavailable"}`), a
+   setting that is not on its default but carries no `value`, or an allowlist that is not a list; and
+   `&&` stops at the first failure. Sending a document built from an error would unset every setting
+   and drop the existing OAuth origins.
 
    The settings API has no conditional write: the `PUT` replaces the whole document and takes no
    `If-Match` or version. A change another administrator saves between the `GET` and the `PUT` is
@@ -1378,15 +1384,17 @@ at Google's end.
    `https://oauth2.googleapis.com`, and the other settings what you read.
 
    ```bash
-   curl -sf -H "Authorization: Bearer $TOKEN" "$EDDI/connectionstore/settings" | jq -e '
+   curl -sf -H "Authorization: Bearer $TOKEN" "$EDDI/connectionstore/settings" > current.json &&
+   jq -e '
      def keep(s): if s.source == "DEFAULT" then null else s.value end;
      if ([.enabled, .publicBaseUrl, .credentialEndpointAllowlist, .allowPlaintextRemoteOrigins]
-         | all(type == "object" and has("source")))
+         | all(type == "object" and has("source") and (.source == "DEFAULT" or has("value"))))
+        and (.credentialEndpointAllowlist.value | . == null or type == "array")
      then { enabled: keep(.enabled),
             publicBaseUrl: keep(.publicBaseUrl),
             credentialEndpointAllowlist: (((.credentialEndpointAllowlist.value // []) + ["https://oauth2.googleapis.com"]) | unique),
             allowPlaintextRemoteOrigins: keep(.allowPlaintextRemoteOrigins) }
-     else error("not a settings answer; nothing was changed") end' > settings.json &&
+     else error("not a settings answer; nothing was changed") end' current.json > settings.json &&
    curl -X PUT "$EDDI/connectionstore/settings" -H "Authorization: Bearer $TOKEN" \
      -H 'Content-Type: application/json' -d @settings.json
    ```
@@ -1449,7 +1457,7 @@ at Google's end.
   Google Doc, Sheet or
   Slides file has no checksum: an unchanged `version` skips the export, and a changed one is exported
   and the hash of the export decides whether to embed — `version` also moves on a rename or a sharing
-  change, which must not re-embed a document. A rename still reaches the citation: on a vector store
+  change, so a version change alone does not re-embed a document. A rename still reaches the citation: on a vector store
   that can update metadata in place (in-memory and `pgvector`) the chunks get the file's new name and
   link without being embedded again; on any other store the renamed file is embedded again, once (see
   [A rename that leaves the content alone](#ingestion-sources)).
@@ -1471,7 +1479,7 @@ at Google's end.
 | What happened | What the run does |
 | --- | --- |
 | `403` with reason `rateLimitExceeded` / `userRateLimitExceeded`, or `429` | A throttle: waited out (honouring `Retry-After`, at most 30 s a wait, three retries, never past the run's budget) and retried. A listing still throttled afterwards stops the run as partial; nothing is concluded deleted |
-| `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
+| A listing or an access check (`drives.get`, `files.get`) answers `403` with reason `insufficientPermissions`, `accessNotConfigured`, … or `401` | Access, not a rate limit — the reason decides, not the status. The run fails at once and says why; nothing is deleted |
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
 | A subfolder that lists **nothing** | The same, with `files.get`: the folder must still be in the drive, listable and not trashed, before and after its second listing. If it is not, the run is partial and deletes nothing |
@@ -1488,9 +1496,9 @@ in an id or a service account that is not a member fails at once with that expla
   error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
   the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
-  changes nothing once a newer run has re-cited the chunks. If the newer run left the citation as it was
-  (the title went back to what the older run had read), the chunks still carry that fingerprint, the
-  older run's title lands, and its state write is fenced out: the chunks keep the stale title until the
+  changes nothing only while the chunks carry a different one. If the newer run left the citation as it
+  was, or a later rename brought back the title the older run had read, the chunks carry that
+  fingerprint again, the older run's title lands, and its state write is fenced out: the chunks keep the stale title until the
   next rename. Closing it needs a write the vector store fences by run, which langchain4j stores do not offer.
 - **Access that flickers.** An empty folder counts only when two listings come back empty and the access
   checks before and after the second one pass. Access lost during each listing and back by each check is

@@ -105,9 +105,9 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   `RestRagStore.updateRag` would refuse it, leaving the merged version and its schedules in place.
 - **Citation updates are a compare-and-set.** Chunks carry `citationHash` in their metadata and an
   in-place update matches it, so a run superseded between its ownership check and the write changes
-  nothing once the newer run has re-cited the chunks. Chunks from before the key re-embed on their next
+  nothing while the chunks carry a different fingerprint from the one it read. Chunks from before the key re-embed on their next
   rename, once. (A newer run that leaves the citation as it was does not move the fingerprint; that
-  case is back in `rag.md`'s known limits, see the review of 2026-12-06 below.)
+  case, and a later rename back to the title the older run read, are in `rag.md`'s known limits, see the review of 2026-12-06 below.)
 - **No validators over a cleared hash.** `recordSeen` with validators writes them only while the row
   has a content hash, in the same write (MongoDB and PostgreSQL), so a stale run cannot restore them
   after `invalidateContent`. Contract test `validatorsStayClearedAfterContentWasInvalidated`.
@@ -208,6 +208,12 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
     so they exercise the checks after the final confirmation rather than the one between the two.
   - `rag.md`: the settings step warns that its `GET`-then-`PUT` has no conditional write, and the
     Drive section states that `folderIds` selects what is listed and is not an access boundary.
+  - Follow-ups CodeRabbit left on threads of the second round: the settings step saves the `GET` to a
+    file so `curl`'s own exit status stops it, and `jq -e` also refuses a non-default setting without a
+    `value` and an allowlist that is not a list; the citation compare-and-set is described as blocking
+    a superseded run only while the chunks carry another fingerprint (changelog, `rag.md`,
+    `IngestionPipeline` comments); "a version change alone does not re-embed a document"; and the
+    `403`/`401` failure row is scoped to listings and access checks.
 
 ### Not done
 

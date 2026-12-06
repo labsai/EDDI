@@ -151,9 +151,10 @@ public class IngestionPipeline {
      * URL) a chunk was written or last re-cited with — the compare-and-set
      * condition of an in-place citation update. A run rewrites only the chunks that
      * still carry the fingerprint it read from the document's state, so a run that
-     * has since been superseded cannot put back a title a newer run already
-     * replaced. Chunks written before it existed carry none, match no update, and
-     * are embedded again on their next rename — once.
+     * has since been superseded cannot put back its title while the chunks carry
+     * another one. A title that returns to the one it read brings its fingerprint
+     * back, and the update can then match. Chunks written before it existed carry
+     * none, match no update, and are embedded again on their next rename — once.
      */
     public static final String METADATA_CITATION = "citationHash";
 
@@ -1523,8 +1524,8 @@ public class IngestionPipeline {
             int updated;
             try {
                 // Conditional on the fingerprint this run read: the ownership check above
-                // and this write are not atomic, so a run superseded in between must find
-                // nothing to change rather than overwrite the newer run's title.
+                // and this write are not atomic, so a run superseded in between finds
+                // nothing to change while the chunks carry a newer run's other title.
                 updated = updates.updateMetadata(Map.of(METADATA_SOURCE_KEY, sourceKey, METADATA_DOCUMENT_ID,
                         documentId, METADATA_CITATION, known.citationHash()), values);
             } catch (UnsupportedFeatureException e) {
