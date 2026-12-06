@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -15,7 +17,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
@@ -136,7 +137,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
 
     @Inject
     public PostgresEmailMessageLedger(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private Connection connection() throws SQLException {
@@ -148,23 +149,26 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            // Only what is missing: even CREATE INDEX IF NOT EXISTS asks for a SHARE lock
-            // before it finds the index, and that request queues behind another
-            // replica's concurrent late build — and ledger writes queue behind it.
-            if (!PostgresLateIndexes.exists(connection, TABLE)) {
-                statement.execute(CREATE_TABLE);
-            }
-            for (String[] column : ADDED_COLUMNS) {
-                if (!PostgresLateIndexes.hasColumn(connection, TABLE, column[0])) {
-                    statement.execute(column[1]);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresEmailMessageLedger", statement -> {
+                Connection connection = statement.getConnection();
+                // Only what is missing: even CREATE INDEX IF NOT EXISTS asks for a SHARE lock
+                // before it finds the index, and that request queues behind another
+                // replica's concurrent late build — and ledger writes queue behind it.
+                if (!PostgresLateIndexes.exists(connection, TABLE)) {
+                    statement.execute(CREATE_TABLE);
                 }
-            }
-            for (String index : INDEXES) {
-                if (!PostgresLateIndexes.hasIndex(connection, TABLE, indexName(index))) {
-                    statement.execute(index);
+                for (String[] column : ADDED_COLUMNS) {
+                    if (!PostgresLateIndexes.hasColumn(connection, TABLE, column[0])) {
+                        statement.execute(column[1]);
+                    }
                 }
-            }
+                for (String index : INDEXES) {
+                    if (!PostgresLateIndexes.hasIndex(connection, TABLE, indexName(index))) {
+                        statement.execute(index);
+                    }
+                }
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             LOGGER.errorf(e, "Failed to create the %s schema", TABLE);
