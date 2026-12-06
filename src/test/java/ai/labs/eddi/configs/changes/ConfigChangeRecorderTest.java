@@ -69,6 +69,17 @@ class ConfigChangeRecorderTest {
     }
 
     @Test
+    void aResourceASyncCreatesThroughTheImportPathIsRecordedAsASync() {
+        when(context.current()).thenReturn(new ChangeContext("alice", ChangeOrigin.SYNC, null, "sync from peer:7070", null, "cs", null, null));
+
+        recorder.record(ChangeKind.IMPORT, AGENT_V3, null);
+
+        ArgumentCaptor<ConfigChange> row = ArgumentCaptor.forClass(ConfigChange.class);
+        verify(store).append(row.capture());
+        assertEquals(ChangeKind.SYNC, row.getValue().kind());
+    }
+
+    @Test
     void noneAndConversationsRecordNothing() {
         recorder.record(ChangeKind.NONE, AGENT_V3, null);
         recorder.record(ChangeKind.DELETE, URI.create("eddi://ai.labs.conversation/conversationstore/conversations/abc?version=1"), null);

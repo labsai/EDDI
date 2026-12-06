@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
@@ -64,6 +68,25 @@ class CreateSubAgentToolHitlTest {
         // A fresh conversation is started for the initial message
         when(conversationService.startConversation(any(), eq("sub-1"), any(), any()))
                 .thenReturn(new ConversationResult("conv-init", URI.create("eddi://conv/conv-init")));
+    }
+
+    @Test
+    void theSubAgentIsWrittenAsTheParentAgentsChangeForItsUser() throws Exception {
+        AtomicReference<ChangeContext> bound = new AtomicReference<>();
+        SetupResult setupResult = SetupResult.builder()
+                .action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
+                .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build();
+        when(agentSetupService.setupAgent(any(), any())).thenAnswer(invocation -> {
+            bound.set(ConfigChangeContext.bound());
+            return setupResult;
+        });
+
+        tool.createSubAgent("helper", "You help.", null, null, null, false);
+
+        assertEquals(ChangeOrigin.AGENT, bound.get().origin());
+        assertEquals("user-1", bound.get().actor());
+        assertEquals("sub-agent of parent-1", bound.get().via());
+        assertNull(ConfigChangeContext.bound(), "restored after the setup");
     }
 
     @Test

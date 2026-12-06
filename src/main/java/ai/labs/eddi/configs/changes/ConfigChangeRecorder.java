@@ -109,6 +109,11 @@ public class ConfigChangeRecorder {
                         sanitize(resourceId));
                 ctx = ChangeContext.system(null, null);
             }
+            // A sync creates what it is missing through the import's create path, which
+            // says IMPORT. The origin, taken from the endpoint, says which one it was.
+            if (kind == ChangeKind.IMPORT && ctx.origin() == ChangeOrigin.SYNC) {
+                kind = ChangeKind.SYNC;
+            }
             Instant at = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
             store.append(new ConfigChange(null, resourceType, resourceId, resourceVersion, kind, at, ctx.actor(), ctx.origin(), ctx.client(),
                     ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible()));

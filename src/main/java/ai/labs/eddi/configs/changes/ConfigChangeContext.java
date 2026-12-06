@@ -81,6 +81,10 @@ public class ConfigChangeContext {
     }
 
     private String currentActor() {
+        // An anonymous request (authentication off) is still a person acting, not
+        // EDDI: it is recorded as anonymous, as the request filter and the ledger do,
+        // unless a bound caller says who it is.
+        boolean anonymousRequest = false;
         try {
             if (securityIdentity != null && securityIdentity.isResolvable()) {
                 SecurityIdentity identity = securityIdentity.get();
@@ -90,6 +94,7 @@ public class ConfigChangeContext {
                         return name;
                     }
                 }
+                anonymousRequest = identity != null;
             }
         } catch (RuntimeException e) {
             // No request context on this thread; fall through to the bound caller.
@@ -104,7 +109,7 @@ public class ConfigChangeContext {
         } catch (RuntimeException e) {
             LOGGER.debugf("No bound caller to attribute a change to: %s", e.getMessage());
         }
-        return ChangeContext.SYSTEM_ACTOR;
+        return anonymousRequest ? ChangeContext.ANONYMOUS_ACTOR : ChangeContext.SYSTEM_ACTOR;
     }
 
     /** Attaches a context to the active HTTP request. */
