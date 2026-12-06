@@ -1084,14 +1084,11 @@ jobs:
             --set eddi.datastore.externalJdbcUrl=jdbc:postgresql://db.example.com:5432/eddi \
             --set eddi.datastore.externalJdbcUsername=eddi \
             --set eddi.datastore.externalJdbcPassword=ci-placeholder-pg
-          # Mixed case. EDDI compares EDDI_DATASTORE_TYPE exactly — isPostgres()
-          # is `"postgres".equals(datastoreType)` — so a guard that lowercased
-          # the declared type before comparing was case-INSENSITIVE against a
-          # case-SENSITIVE reader: this shape passed it, rendered
-          # EDDI_DATASTORE_TYPE "Postgres", matched neither Java branch and
-          # booted the MongoDB store against mongodb://mongodb:27017/eddi. Every
-          # other case here spells the type the way the chart's own docs do, so
-          # only this one can see that.
+          # Mixed case. EDDI itself reads EDDI_DATASTORE_TYPE through DatastoreType, which
+          # accepts "mongodb" in any case but PostgreSQL only as exactly "postgres" ("Postgres"
+          # selected MongoDB in older releases and is refused at startup); the chart renders
+          # only the lower-case "mongodb" or "postgres". This shape stays a failure so a
+          # value EDDI would refuse never reaches the ConfigMap.
           expect_failure "a mixed-case datastore type EDDI would not match" \
             --set eddi.vaultMasterKey=$key --set eddi.datastoreType=Postgres \
             --set mongodb.enabled=false --set postgres.enabled=true \

@@ -74,6 +74,7 @@ import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
@@ -2225,18 +2226,22 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         clampImportedChunking(config);
         clampImportedPageCaps(config);
-        if (config.getSources() == null) {
-            return;
-        }
-        for (var source : config.getSources()) {
-            if (source != null && (source.getId() == null || source.getId().isBlank())) {
-                source.setId(UUID.randomUUID().toString());
+        // Retrieval settings out of range are brought into it, and what an interactive
+        // save would now refuse (an unknown store type, a host with a port, a blank
+        // name …) is kept and said at WARN: the archive cannot be edited first. Done
+        // whether or not there are sources — the check used to be skipped without them.
+        RestRagStore.tolerateLegacySettings(config);
+        if (config.getSources() != null) {
+            for (var source : config.getSources()) {
+                if (source != null && (source.getId() == null || source.getId().isBlank())) {
+                    source.setId(UUID.randomUUID().toString());
+                }
             }
         }
         // Throws on a source the engine cannot honour. Importing it instead would
         // produce a knowledge base whose runs fail for ever, and the failure would
         // only be visible in a run history nobody is watching yet.
-        config.validate();
+        config.validateLenient();
         // The same check RestRagStore.prepareForWrite runs, and for the same
         // reason: validate() does not look at the cron, so an archive could store
         // an expression POST /ragstore/rags refuses — and the schedule built from
@@ -2328,11 +2333,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     /**
-     * {@link IRestRagStore#updateRag} with an earlier release's out-of-range chunk
-     * settings and {@code maxBytesPerPage} brought into range first, because the
-     * REST update validates the document as new input and would refuse them. Every
-     * knowledge-base write of an import or an upgrade goes through here: the merge
-     * update and the upgrade carry an archive's values, and a failed merge's
+     * {@link RestRagStore#updateOlderConfig} with an earlier release's out-of-range
+     * chunk settings and {@code maxBytesPerPage} brought into range first, because
+     * the REST update validates the document as new input and would refuse them.
+     * Every knowledge-base write of an import or an upgrade goes through here: the
+     * merge update and the upgrade carry an archive's values, and a failed merge's
      * compensation writes back the stored document, which may have been saved above
      * the ceiling before it existed. Refused, that restore failed and the archive's
      * version stayed in place. The clamped values are the ones the source already
@@ -2345,7 +2350,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             clampImportedChunking(config);
             clampImportedPageCaps(config);
         }
-        return store.updateRag(id, version, config);
+        // The lenient update where the store offers it: the interactive one refuses
+        // what older versions accepted, and the archive cannot be edited first.
+        return RestRagStore.updateOlderConfig(store, id, version, config);
     }
 
     /**
