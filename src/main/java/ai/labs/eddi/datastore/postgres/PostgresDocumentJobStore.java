@@ -27,12 +27,15 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -95,6 +98,17 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_user ON document_jobs (acting_user_id, state)",
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_requester ON document_jobs (requested_by)"};
 
+    static final String PAGES_TABLE = "document_job_pages";
+
+    private static final String CREATE_PAGES_TABLE = """
+            CREATE TABLE IF NOT EXISTS document_job_pages (
+                user_id TEXT NOT NULL,
+                day DATE NOT NULL,
+                pages BIGINT NOT NULL,
+                PRIMARY KEY (user_id, day)
+            )
+            """;
+
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
             + "cost_usd, reason, created_at, updated_at, claims";
@@ -127,6 +141,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             for (String index : CREATE_INDEXES) {
                 statement.execute(index);
             }
+            statement.execute(CREATE_PAGES_TABLE);
+            statement.execute("CREATE INDEX IF NOT EXISTS idx_document_job_pages_day ON document_job_pages (day)");
             schemaInitialized = true;
         } catch (SQLException e) {
             // schemaInitialized stays false, so the next call retries the DDL.
@@ -333,7 +349,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (userId == null) {
             return 0L;
         }
-        return update("DELETE FROM document_jobs WHERE " + OF_USER, userId, userId);
+        return update("DELETE FROM document_jobs WHERE " + OF_USER, userId, userId)
+                + (long) update("DELETE FROM document_job_pages WHERE user_id = ?", userId);
     }
 
     @Override
@@ -415,6 +432,78 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 ? 0L
                 : count("SELECT COUNT(*) FROM document_jobs WHERE owner_key = ? AND owner_scope = 'TEAM' AND state = ?", teamOwnerKey,
                         state.name());
+    }
+
+    // --- WP-4.3b ---
+
+    @Override
+    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt) {
+        Progress p = progress == null ? Progress.NONE : progress;
+        ensureSchema();
+        String sql = "UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
+                + "pages_total = ?, cost_usd = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
+                + " WHERE " + CLAIM_HELD;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            int i = bindProgress(connection, ps, p, 1);
+            ps.setObject(i++, now());
+            bindClaim(ps, i, jobId, instanceId, claim);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not put a document job back in the queue", e);
+        }
+    }
+
+    @Override
+    public boolean chargePages(String userId, LocalDate day, int pages, long limit) {
+        if (userId == null || day == null || pages <= 0) {
+            return true;
+        }
+        ensureSchema();
+        String sql = "INSERT INTO document_job_pages (user_id, day, pages) VALUES (?, ?, ?) ON CONFLICT (user_id, day) "
+                + "DO UPDATE SET pages = document_job_pages.pages + EXCLUDED.pages WHERE document_job_pages.pages < ?";
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setObject(2, day);
+            ps.setLong(3, pages);
+            ps.setLong(4, limit);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not count a user's document pages", e);
+        }
+    }
+
+    @Override
+    public long pagesCharged(String userId, LocalDate day) {
+        if (userId == null || day == null) {
+            return 0L;
+        }
+        return count("SELECT COALESCE(SUM(pages), 0) FROM document_job_pages WHERE user_id = ? AND day = ?", userId, day);
+    }
+
+    @Override
+    public long prunePageCounts(LocalDate before) {
+        return before == null ? 0L : update("DELETE FROM document_job_pages WHERE day < ?", before);
+    }
+
+    @Override
+    public Map<LocalDate, Long> pageCountsOfUser(String userId) {
+        if (userId == null) {
+            return Map.of();
+        }
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = connection.prepareStatement("SELECT day, pages FROM document_job_pages WHERE user_id = ? ORDER BY day")) {
+            ps.setString(1, userId);
+            Map<LocalDate, Long> counts = new LinkedHashMap<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    counts.put(rs.getObject(1, LocalDate.class), rs.getLong(2));
+                }
+            }
+            return counts;
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not read a user's document page counts", e);
+        }
     }
 
     // ------------------------------------------------------------------ helpers

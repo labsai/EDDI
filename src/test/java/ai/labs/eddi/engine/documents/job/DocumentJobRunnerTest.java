@@ -1,0 +1,592 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.DocumentParts;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.DocumentWorkDir;
+import ai.labs.eddi.engine.documents.UnitBlocks;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobService.Request;
+import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.WindowPart;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
+import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
+import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
+import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * The document job runner with the real stages, the real extractor and a real
+ * work directory, over the in-memory job and attachment stores: a job runs to
+ * READY and leaves parts from which the manifest and unit text come without the
+ * PDF; a crashed job resumes after its stored windows; every limit refuses or
+ * postpones with its name.
+ */
+@DisplayName("DocumentJobRunner — stages 0 and 1")
+class DocumentJobRunnerTest {
+
+    static final Instant NOW = Instant.parse("2026-12-05T10:00:00Z");
+    static final String ME = "node-a/boot1";
+    static final String CONVERSATION = "65a1b2c3d4e5f6a7b8c9d0e1";
+    static final String ROOT = "65a1b2c3d4e5f6a7b8c9d0f0";
+    static final String USER = "user-1";
+    /** 35 pages: four windows of ten. */
+    static final byte[] PDF = PdfFixtures.outlined(5, 7);
+    static final int WINDOW = 10;
+
+    @TempDir
+    Path dir;
+
+    MutableClock clock;
+    InMemoryDocumentJobStore jobs;
+    InMemoryAttachmentStore attachments;
+    IAttachmentStore store;
+    PdfStructureExtractor extractor;
+    SimpleMeterRegistry registry;
+    DocumentJobMetrics metrics;
+    DocumentJobLimits limits;
+    DocumentJobRunLimits runLimits;
+    long maxPartBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+    DocumentWorkDir workDir;
+    DocumentJobService service;
+    List<Runnable> held;
+    boolean holdRuns;
+    DocumentJobRunner runner;
+    DocumentJobSweeper sweeper;
+    OutlineStage outlineStage;
+    StructureStage structureStage;
+
+    static final class MutableClock extends Clock {
+        Instant now;
+
+        MutableClock(Instant now) {
+            this.now = now;
+        }
+
+        void advance(Duration by) {
+            now = now.plus(by);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() throws Exception {
+        clock = new MutableClock(NOW);
+        jobs = new InMemoryDocumentJobStore();
+        attachments = new InMemoryAttachmentStore().put(ROOT, "big.pdf", "application/pdf", PDF, CONVERSATION);
+        store = spy(attachments);
+        extractor = spy(new PdfStructureExtractor());
+        registry = new SimpleMeterRegistry();
+        metrics = new DocumentJobMetrics(registry);
+        limits = new DocumentJobLimits(2, 1, 2, 3, 50, 3, Duration.ofMinutes(5));
+        runLimits = DocumentJobRunLimits.defaults();
+        workDir = new DocumentWorkDir(dir.resolve("work"), "node-a", "boot1", 512L * 1024 * 1024);
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.get()).thenAnswer(call -> store);
+        service = new DocumentJobService(jobs, instance, mock(GdprComplianceService.class), () -> limits, metrics, null, clock);
+        held = new ArrayList<>();
+        holdRuns = false;
+        runner = newRunner(2);
+        outlineStage = new OutlineStage(extractor);
+        structureStage = new StructureStage(extractor, outlineStage);
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), runner,
+                clock);
+    }
+
+    DocumentJobRunner newRunner(int permits) {
+        DocumentJobRunner created = new DocumentJobRunner(service, jobs, () -> store, workDir, () -> runLimits, () -> WINDOW,
+                () -> PdfWindowReader.DEFAULT_WINDOW_DEADLINE, () -> maxPartBytes, metrics, task -> {
+                    if (holdRuns) {
+                        held.add(task);
+                    } else {
+                        task.run();
+                    }
+                }, permits, clock);
+        created.workDirWait = Duration.ZERO;
+        return created;
+    }
+
+    DocumentJob request(String user) {
+        var result = service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT, List.of(Stage.OUTLINE, Stage.STRUCTURE), "cfg",
+                new ActingAs(user, List.of(), null), user));
+        assertTrue(result.accepted(), String.valueOf(result.message()));
+        return result.job();
+    }
+
+    DocumentJob read(DocumentJob job) {
+        return jobs.read(job.id()).orElseThrow();
+    }
+
+    int windowReads() {
+        return (int) mockingDetails(extractor).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("window")).count();
+    }
+
+    // ------------------------------------------------------------ a run
+
+    @Test
+    @DisplayName("both stages run to READY: one outline part, and per window a text part and a manifest part")
+    void runsToReady() throws Exception {
+        DocumentJob job = request(USER);
+
+        DocumentJobSweeper.Result result = sweeper.sweep();
+
+        assertEquals(1, result.claimed());
+        DocumentJob done = read(job);
+        assertEquals(State.READY, done.state(), done.reason());
+        assertEquals(new Progress(4, List.of(), 35, 35, 0.0), done.progress());
+        assertEquals(4, attachments.derivedRefs(ROOT, Derivation.Kind.TEXT_PART).size());
+        assertEquals(5, attachments.derivedRefs(ROOT, Derivation.Kind.MANIFEST_PART).size(), "the outline and four windows");
+        assertEquals(35, attachments.pageCount(ROOT, CONVERSATION));
+        assertEquals(4, windowReads());
+        // Every window in its own open of the file, never the bytes on the heap.
+        verify(store, never()).load(eq(ROOT), anyString());
+        assertTrue(workDir.usedBytes() == 0, "the run's copy of the file is gone");
+    }
+
+    @Test
+    @DisplayName("from the parts, the manifest under any split and a unit's text come without loading the PDF")
+    void structureFromParts() throws Exception {
+        request(USER);
+        sweeper.sweep();
+        DocumentStructureService structure = new DocumentStructureService(store, extractor, DocumentSettings.none());
+
+        for (SplitConfig split : List.of(SplitConfig.defaults(), new SplitConfig(SplitStrategy.PAGES, 4, 0, 0, 0))) {
+            DocumentManifest expected = extractor.manifest(PDF, ROOT, split, null);
+            assertEquals(expected, structure.manifest(ROOT, CONVERSATION, split), split.toString());
+        }
+        // Pages 9-13 are no unit's: read without a title, as a read of the file reads
+        // them.
+        UnitBlocks unit = structure.blocks(new AttachmentSelector(ROOT, "9-13", null, null), CONVERSATION, null, null);
+        assertEquals(extractor.blocks(PDF, new DocumentUnit(null, null, 1, null, 9, 13, 0, 0, 0, 0), BlockOptions.textOnly(), null),
+                unit.blocks());
+        assertFalse(unit.blocks().isEmpty());
+        verify(store, never()).load(eq(ROOT), anyString());
+    }
+
+    @Test
+    @DisplayName("a run is timed per stage")
+    void stageDuration() throws Exception {
+        request(USER);
+        sweeper.sweep();
+        Timer outline = registry.find(DocumentJobMetrics.JOB_DURATION).tag("stage", "outline").timer();
+        Timer structure = registry.find(DocumentJobMetrics.JOB_DURATION).tag("stage", "structure").timer();
+        assertNotNull(outline);
+        assertNotNull(structure);
+        assertEquals(1, outline.count());
+        assertEquals(1, structure.count());
+    }
+
+    // ------------------------------------------------------------ recovery
+
+    @Test
+    @DisplayName("a node that dies after window k: the job goes stale, is re-queued, and the next run skips the stored windows")
+    void resumesAfterACrash() throws Exception {
+        AtomicInteger beats = new AtomicInteger();
+        InMemoryDocumentJobStore dying = new InMemoryDocumentJobStore() {
+            @Override
+            public synchronized boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
+                // Outline, window 1, window 2 — then the node is gone: no more writes.
+                return beats.incrementAndGet() <= 3 && super.heartbeat(jobId, instanceId, claim, progress, now);
+            }
+        };
+        jobs = dying;
+        Instance<IAttachmentStore> instance = mockInstance();
+        service = new DocumentJobService(jobs, instance, mock(GdprComplianceService.class), () -> limits, metrics, null, clock);
+        runner = newRunner(2);
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), runner,
+                clock);
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+        DocumentJob stalled = read(job);
+        assertEquals(State.RUNNING, stalled.state(), "the dead node never finished it");
+        assertEquals(3, windowReads(), "windows 1 and 2 recorded; window 3 read, its heartbeat lost");
+
+        beats.set(-100);
+        clock.advance(Duration.ofMinutes(10));
+        DocumentJobSweeper.Result recovered = sweeper.sweep();
+
+        assertEquals(1, recovered.requeued());
+        assertEquals(1, recovered.claimed());
+        assertEquals(State.READY, read(job).state(), read(job).reason());
+        assertEquals(4, windowReads(), "only window 4 was still missing");
+        assertEquals(new Progress(4, List.of(), 35, 35, 0.0), read(job).progress());
+        // The result equals an uninterrupted run: every stored part is what a fresh
+        // read gives.
+        Path file = PdfFixtures.writeTo(dir.resolve("reference.pdf"), PDF);
+        PdfWindowReader.Options reading = PdfWindowReader.Options.of(workDir.directory(), null, null);
+        PdfStructureExtractor reference = new PdfStructureExtractor();
+        for (int first = 1; first <= 35; first += WINDOW) {
+            int last = Math.min(35, first + WINDOW - 1);
+            WindowPart window = reference.window(file, 35, first, last, null, reading);
+            String unit = DocumentParts.windowUnit(first, last);
+            assertArrayEquals(DocumentParts.encodeText(window),
+                    attachments.load(attachments.findDerived(ROOT, Derivation.Kind.TEXT_PART, unit, CONVERSATION).orElseThrow().storageRef(),
+                            CONVERSATION),
+                    unit);
+            assertArrayEquals(DocumentParts.encodeScan(window), attachments.load(
+                    attachments.findDerived(ROOT, Derivation.Kind.MANIFEST_PART, unit, CONVERSATION).orElseThrow().storageRef(), CONVERSATION),
+                    unit);
+        }
+        assertEquals(4, attachments.derivedRefs(ROOT, Derivation.Kind.TEXT_PART).size(), "no window stored twice");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Instance<IAttachmentStore> mockInstance() {
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.get()).thenAnswer(call -> store);
+        return instance;
+    }
+
+    @Test
+    @DisplayName("two sweepers, one job: the second finds it claimed")
+    void twoSweepersOneJob() throws Exception {
+        holdRuns = true;
+        DocumentJob job = request(USER);
+        DocumentJobSweeper other = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> "node-b/boot1",
+                () -> List.of(outlineStage, structureStage), newRunner(2), clock);
+
+        assertEquals(1, sweeper.sweep().claimed());
+        assertEquals(0, other.sweep().claimed());
+        held.forEach(Runnable::run);
+
+        assertEquals(State.READY, read(job).state());
+        assertEquals(ME, read(job).claimedBy());
+        assertEquals(4, windowReads());
+    }
+
+    @Test
+    @DisplayName("the runner's permits bound the jobs this node starts, and a finished run gives its permit back")
+    void permitsBoundTheNode() throws Exception {
+        holdRuns = true;
+        runner = newRunner(1);
+        limits = new DocumentJobLimits(5, 5, 5, 5, 50, 3, Duration.ofMinutes(5));
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), runner,
+                clock);
+        String second = "65a1b2c3d4e5f6a7b8c9d0f1";
+        attachments.put(second, "other.pdf", "application/pdf", PDF, CONVERSATION);
+        request(USER);
+        service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, second, List.of(Stage.OUTLINE, Stage.STRUCTURE), "cfg",
+                new ActingAs("user-2", List.of(), null), "user-2"));
+
+        assertEquals(1, sweeper.sweep().claimed(), "one permit");
+        assertEquals(0, runner.available());
+        held.removeFirst().run();
+        assertEquals(1, runner.available(), "the run released its permit");
+        assertEquals(1, sweeper.sweep().claimed());
+    }
+
+    @Test
+    @DisplayName("queued jobs are started round-robin across owners")
+    void roundRobin() throws Exception {
+        holdRuns = true;
+        limits = new DocumentJobLimits(2, 5, 5, 5, 50, 3, Duration.ofMinutes(5));
+        String otherConversation = "65a1b2c3d4e5f6a7b8c9d0e2";
+        List<String> roots = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            String root = "65a1b2c3d4e5f6a7b8c9d1f" + i;
+            roots.add(root);
+            attachments.put(root, "a.pdf", "application/pdf", PDF, CONVERSATION);
+            clock.advance(Duration.ofSeconds(1));
+            service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, root, List.of(Stage.OUTLINE), "cfg",
+                    new ActingAs("ua", List.of(), null), "ua"));
+        }
+        String theirs = "65a1b2c3d4e5f6a7b8c9d2f0";
+        attachments.put(theirs, "b.pdf", "application/pdf", PDF, otherConversation);
+        clock.advance(Duration.ofSeconds(1));
+        DocumentJob b = service.request(new Request(OwnerScope.CONVERSATION, otherConversation, theirs, List.of(Stage.OUTLINE), "cfg",
+                new ActingAs("ub", List.of(), null), "ub")).job();
+
+        sweeper.sweep();
+
+        assertEquals(State.RUNNING, read(b).state(), "the second owner's only job is not starved by the first owner's three");
+        assertEquals(1, jobs.findByUser("ua", 10).stream().filter(j -> j.state() == State.RUNNING).count());
+    }
+
+    @Test
+    @DisplayName("a request nudges this node's runner: the job starts without waiting for a sweep")
+    @SuppressWarnings("unchecked")
+    void nudge() throws Exception {
+        Event<DocumentJobRequested> event = mock(Event.class);
+        doAnswer(call -> {
+            sweeper.onRequested(call.getArgument(0));
+            return null;
+        }).when(event).fire(any());
+        service = new DocumentJobService(jobs, mockInstance(), mock(GdprComplianceService.class), () -> limits, metrics, null, clock, event);
+        runner = newRunner(2);
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), runner,
+                clock);
+
+        DocumentJob job = request(USER);
+
+        assertEquals(State.READY, read(job).state());
+        verify(event).fire(new DocumentJobRequested(job.id()));
+    }
+
+    // ------------------------------------------------------------ limits
+
+    @Test
+    @DisplayName("max-pages: a longer document is refused before any window is read, with the limit named")
+    void maxPages() throws Exception {
+        runLimits = new DocumentJobRunLimits(20, 20_000, Duration.ofMinutes(120));
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob failed = read(job);
+        assertEquals(State.FAILED, failed.state());
+        assertTrue(failed.reason().contains("eddi.documents.processing.max-pages"), failed.reason());
+        assertTrue(failed.reason().contains("35 pages"), failed.reason());
+        assertEquals(0, windowReads());
+        assertTrue(attachments.derivedRefs(ROOT, Derivation.Kind.MANIFEST_PART).isEmpty(), "nothing stored for a refused document");
+    }
+
+    @Test
+    @DisplayName("max-pages-per-user-per-day: the job goes back to the queue, waits for tomorrow, and continues where it stopped")
+    void pagesPerUserPerDay() throws Exception {
+        runLimits = new DocumentJobRunLimits(5_000, 15, Duration.ofMinutes(120));
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob waiting = read(job);
+        assertEquals(State.QUEUED, waiting.state());
+        assertEquals(0, waiting.attempts(), "waiting for a limit is not a failed attempt");
+        assertEquals(2, waiting.progress().windowsDone());
+        assertEquals(20, jobs.pagesCharged(USER, LocalDate.of(2026, 12, 5)), "two windows charged; the third was refused");
+        assertEquals(2, windowReads());
+
+        clock.advance(Duration.ofHours(1));
+        assertEquals(0, sweeper.sweep().claimed(), "stays queued for the rest of the day");
+
+        clock.advance(Duration.ofDays(1));
+        assertEquals(1, sweeper.sweep().claimed());
+        assertEquals(State.READY, read(job).state());
+        assertEquals(4, windowReads(), "windows 1 and 2 were not read again");
+    }
+
+    @Test
+    @DisplayName("max-job-minutes: a run that takes too long ends FAILED with the limit named; its windows stay")
+    void maxJobMinutes() throws Exception {
+        doAnswer(call -> {
+            clock.advance(Duration.ofHours(3));
+            return call.callRealMethod();
+        }).when(extractor).window(any(Path.class), anyInt(), anyInt(), anyInt(), any(), any());
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob failed = read(job);
+        assertEquals(State.FAILED, failed.state());
+        assertTrue(failed.reason().contains("eddi.documents.processing.max-job-minutes"), failed.reason());
+        assertEquals(1, attachments.derivedRefs(ROOT, Derivation.Kind.TEXT_PART).size(), "the first window is kept for a resume");
+    }
+
+    @Test
+    @DisplayName("a window that cannot be read twice is recorded as unread; the job ends PARTIAL and the manifest says so")
+    void unreadWindowEndsPartial() throws Exception {
+        doAnswer(call -> {
+            if ((int) call.getArgument(2) == 11) {
+                throw new UnreadableDocumentException("This window took too long to read.");
+            }
+            return call.callRealMethod();
+        }).when(extractor).window(any(Path.class), anyInt(), anyInt(), anyInt(), any(), any());
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob partial = read(job);
+        assertEquals(State.PARTIAL, partial.state());
+        assertEquals(List.of("w11-20"), partial.progress().failedWindows());
+        verify(extractor, times(2)).window(any(Path.class), eq(35), eq(11), eq(20), any(), any());
+        DocumentManifest manifest = new DocumentStructureService(store, extractor, DocumentSettings.none()).manifest(ROOT, CONVERSATION, null);
+        assertTrue(manifest.warnings().stream().anyMatch(w -> w.startsWith("Pages 11–20 of this PDF could not be read")),
+                manifest.warnings().toString());
+    }
+
+    @Test
+    @DisplayName("a file that is not a PDF ends the job FAILED with the reader's message")
+    void unreadableFile() throws Exception {
+        attachments.put(ROOT, "big.pdf", "application/pdf", "%PDF-1.7 broken".getBytes(), CONVERSATION);
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob failed = read(job);
+        assertEquals(State.FAILED, failed.state());
+        assertEquals("This file could not be read as a PDF.", failed.reason());
+    }
+
+    @Test
+    @DisplayName("work directory too small for the file: refused with the property named")
+    void workDirTooSmall() throws Exception {
+        workDir = new DocumentWorkDir(dir.resolve("small"), "node-a", "boot1", 1024);
+        runner = newRunner(2);
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), runner,
+                clock);
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        assertEquals(State.FAILED, read(job).state());
+        assertTrue(read(job).reason().contains("eddi.attachments.large.work-dir-max-bytes"), read(job).reason());
+    }
+
+    @Test
+    @DisplayName("work directory busy: the job waits in the queue without using up an attempt")
+    void workDirBusy() throws Exception {
+        try (DocumentWorkDir.Reservation all = workDir.reserve(workDir.maxBytes(), Duration.ZERO)) {
+            assertNotNull(all);
+            DocumentJob job = request(USER);
+
+            sweeper.sweep();
+
+            assertEquals(State.QUEUED, read(job).state());
+            assertEquals(0, read(job).attempts());
+        }
+        sweeper.sweep();
+        assertEquals(State.READY, jobs.findByUser(USER, 1).getFirst().state());
+    }
+
+    @Test
+    @DisplayName("a library document cannot be read by a job in this version: FAILED, named")
+    void libraryRootRefused() throws Exception {
+        IAttachmentStore library = mock(IAttachmentStore.class);
+        when(library.getLibraryEntry(anyString(), anyString())).thenReturn(Optional.of(new LibraryEntry(ROOT, "t", "t", OwnerScope.USER,
+                "space-1", null, USER, "big.pdf", "application/pdf", PDF.length, null, NOW, NOW, null, null)));
+        store = library;
+        DocumentJob job = service.request(new Request(OwnerScope.USER, "space-1", ROOT, List.of(Stage.OUTLINE, Stage.STRUCTURE), "cfg",
+                new ActingAs(USER, List.of(), null), USER)).job();
+
+        sweeper.sweep();
+
+        assertEquals(State.FAILED, read(job).state());
+        assertEquals("Background processing of a library document is not available in this version.", read(job).reason());
+    }
+
+    @Test
+    @DisplayName("a job cancelled mid-run stops at its next heartbeat and writes nothing more")
+    void cancelledMidRun() throws Exception {
+        AtomicInteger windows = new AtomicInteger();
+        DocumentJob[] job = new DocumentJob[1];
+        doAnswer(call -> {
+            if (windows.incrementAndGet() == 2) {
+                service.cancel(job[0].id());
+            }
+            return call.callRealMethod();
+        }).when(extractor).window(any(Path.class), anyInt(), anyInt(), anyInt(), any(), any());
+        job[0] = request(USER);
+
+        sweeper.sweep();
+
+        assertEquals(State.CANCELLED, read(job[0]).state());
+        assertEquals(2, windowReads(), "the run stopped at the heartbeat after window 2");
+    }
+
+    @Test
+    @DisplayName("a window whose text is larger than the store accepts is recorded as unread; the job ends PARTIAL")
+    void windowTooLargeToStore() throws Exception {
+        maxPartBytes = 64;
+        runner = newRunner(2);
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage), runner,
+                clock);
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+
+        DocumentJob partial = read(job);
+        assertEquals(State.PARTIAL, partial.state(), partial.reason());
+        assertEquals(List.of("w1-10", "w11-20", "w21-30", "w31-35"), partial.progress().failedWindows());
+    }
+
+    @Test
+    @DisplayName("a store that cannot be written postpones the job, counting the attempt, until max-attempts ends it FAILED")
+    void unwritableStoreEndsAfterMaxAttempts() throws Exception {
+        doThrow(new IAttachmentStore.AttachmentStoreException("backend unreachable")).when(store)
+                .storeDerived(any(byte[].class), anyString(), anyString(), any(Derivation.class), anyString());
+        DocumentJob job = request(USER);
+
+        sweeper.sweep();
+        assertEquals(State.QUEUED, read(job).state());
+        assertEquals(1, read(job).attempts(), "the attempt is not given back");
+        sweeper.sweep();
+        assertEquals(State.QUEUED, read(job).state());
+        sweeper.sweep();
+
+        DocumentJob failed = read(job);
+        assertEquals(State.FAILED, failed.state());
+        assertTrue(failed.reason().contains("eddi.documents.processing.max-attempts"), failed.reason());
+    }
+}

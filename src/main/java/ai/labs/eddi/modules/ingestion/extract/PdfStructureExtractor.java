@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Reads a PDF's structure — its pages, its outline, roughly how much text each
@@ -830,8 +831,10 @@ public class PdfStructureExtractor {
 
     /**
      * A heading as the page scan found it: its page, cleaned text and font size.
+     * Plain data, so a window's headings can be stored and the cut decided later
+     * ({@link #assemble}).
      */
-    private record Heading(int page, String title, float fontSize) {
+    public record Heading(int page, String title, float fontSize) {
     }
 
     /**
@@ -862,14 +865,27 @@ public class PdfStructureExtractor {
         private boolean headingsTruncated;
         private long total;
         private int scannedTo;
+        /** Each ended page's text blocks, when {@code keepBlocks}; else null. */
+        private final List<TextBlock> blocks;
 
         /**
          * @param findHeadings
          *            whether to look for headings; PAGES and OUTLINE never cut at them
          */
         PageScanner(int pageCount, boolean findHeadings) {
+            this(pageCount, findHeadings, 0, false);
+        }
+
+        /**
+         * A scanner that starts after page {@code startAfter} — one window of a
+         * document scanned on its own ({@link #window}) — and, when {@code keepBlocks},
+         * keeps each page's text as the blocks a read of it gives.
+         */
+        PageScanner(int pageCount, boolean findHeadings, int startAfter, boolean keepBlocks) {
             this.tokens = new int[pageCount];
             this.findHeadings = findHeadings;
+            this.scannedTo = startAfter;
+            this.blocks = keepBlocks ? new ArrayList<>() : null;
         }
 
         /**
@@ -912,6 +928,9 @@ public class PdfStructureExtractor {
         }
 
         private void endPage(int page, String text, List<Line> lines) {
+            if (blocks != null) {
+                blocks.addAll(pageBlocks(page, lines, null));
+            }
             tokens[page - 1] = (text.strip().length() + 3) / 4;
             total += tokens[page - 1];
             float bodySize = PageLayout.bodySize(lines);
@@ -1103,6 +1122,66 @@ public class PdfStructureExtractor {
             if (!stopped) {
                 read = to;
             }
+        }
+
+        /**
+         * Takes the unit's pages from blocks stored by a document job: page by page, as
+         * {@link #pages} would read them, under the same allowance.
+         */
+        void stored(List<TextBlock> stored) {
+            int page = unit.firstPage();
+            int i = 0;
+            while (i < stored.size() && stored.get(i).page() < page) {
+                i++;
+            }
+            for (; page <= last; page++) {
+                List<TextBlock> pageBlocks = new ArrayList<>();
+                while (i < stored.size() && stored.get(i).page() == page) {
+                    pageBlocks.add(stored.get(i++));
+                }
+                long allowance = limits.maxCharacters() - characters;
+                long pageCharacters = pageBlocks.stream().mapToLong(block -> block.text().length()).sum();
+                if (pageCharacters > allowance + GLYPH_SLACK) {
+                    pageBlocks = cutTo(pageBlocks, allowance);
+                    take(page, pageBlocks);
+                    cut = true;
+                    stopped = true;
+                    return;
+                }
+                if (!take(page, pageBlocks)) {
+                    return;
+                }
+            }
+            read = last;
+        }
+
+        private boolean take(int page, List<TextBlock> pageBlocks) {
+            for (TextBlock block : pageBlocks) {
+                characters += block.text().length();
+            }
+            blocks.addAll(pageBlocks);
+            read = page;
+            if (characters >= limits.maxCharacters()) {
+                cut = cut || page < unit.lastPage();
+                stopped = true;
+                return false;
+            }
+            return true;
+        }
+
+        /** A page's blocks up to {@code allowance} characters, the last one cut. */
+        private static List<TextBlock> cutTo(List<TextBlock> pageBlocks, long allowance) {
+            List<TextBlock> kept = new ArrayList<>();
+            long left = Math.max(0, allowance);
+            for (TextBlock block : pageBlocks) {
+                if (left <= 0) {
+                    break;
+                }
+                String text = block.text().length() > left ? block.text().substring(0, (int) left) : block.text();
+                kept.add(new TextBlock(block.page(), block.y(), block.order(), text, block.heading()));
+                left -= text.length();
+            }
+            return kept;
         }
 
         /** Takes one page's blocks; false once the character allowance is spent. */
@@ -1613,5 +1692,266 @@ public class PdfStructureExtractor {
             }
             return true;
         }
+    }
+
+    // --- WP-4.3b: structure from parts, for documents read by a background job ---
+
+    /**
+     * What stage 0 of a document job learns in seconds: the page count, the file's
+     * SHA-256 and the outline's sections. Plain data, stored as a derived blob of
+     * the file, from which — with every {@link WindowPart} — a manifest is
+     * {@linkplain #assemble assembled} under any split.
+     *
+     * @param pageCount
+     *            pages in the document
+     * @param sha256
+     *            hex SHA-256 of the file
+     * @param sections
+     *            the outline's top-level sections, or null when the outline is not
+     *            usable
+     * @param warnings
+     *            what reading the outline found wrong with it; they reach a
+     *            manifest only when its cut asks for the outline, as on a single
+     *            read
+     */
+    public record OutlinePart(int pageCount, String sha256, List<Section> sections, List<String> warnings) {
+
+        public OutlinePart {
+            sections = sections == null ? null : List.copyOf(sections);
+            warnings = warnings == null ? List.of() : List.copyOf(warnings);
+        }
+    }
+
+    /**
+     * What one window of pages gives when it is read on its own: what the
+     * manifest's page scan measures there, and the text a read of those pages
+     * gives, as blocks in reading order. Plain data, stored as derived blobs of the
+     * file.
+     *
+     * @param firstPage
+     *            1-based, inclusive
+     * @param lastPage
+     *            inclusive
+     * @param tokens
+     *            per page of the window, at index page − firstPage: the estimate
+     * @param headings
+     *            headings found by their font size, in reading order
+     * @param headingsTruncated
+     *            whether the window had more headings than are kept
+     * @param columnPages
+     *            pages whose text stands in columns
+     * @param blocks
+     *            the window's text, as {@link #blocks} gives it, without the
+     *            mid-page note of a unit's first page; empty for {@link #unread}
+     * @param unread
+     *            whether the window could not be read: its estimates are zero and a
+     *            manifest says so
+     */
+    public record WindowPart(int firstPage, int lastPage, int[] tokens, List<Heading> headings, boolean headingsTruncated,
+            List<Integer> columnPages, List<TextBlock> blocks, boolean unread) {
+
+        public WindowPart {
+            if (firstPage < 1 || lastPage < firstPage) {
+                throw new IllegalArgumentException("A window covers pages first..last, first >= 1");
+            }
+            tokens = tokens == null ? new int[lastPage - firstPage + 1] : tokens.clone();
+            if (tokens.length != lastPage - firstPage + 1) {
+                throw new IllegalArgumentException("A window has one estimate per page");
+            }
+            headings = headings == null ? List.of() : List.copyOf(headings);
+            columnPages = columnPages == null ? List.of() : List.copyOf(columnPages);
+            blocks = blocks == null ? List.of() : List.copyOf(blocks);
+        }
+
+        /** A window that could not be read: zero estimates, no text. */
+        public static WindowPart unreadable(int firstPage, int lastPage) {
+            return new WindowPart(firstPage, lastPage, null, List.of(), false, List.of(), List.of(), true);
+        }
+
+        /** The window's text, page by page, as one string. */
+        public String text() {
+            var text = new StringBuilder();
+            int page = 0;
+            for (TextBlock block : blocks) {
+                if (!text.isEmpty()) {
+                    text.append(block.page() != page ? "\n\n" : "\n");
+                }
+                text.append(block.text());
+                page = block.page();
+            }
+            return text.toString();
+        }
+    }
+
+    /**
+     * Stage 0 of a document job: the raw-byte scan over the file, its pages
+     * numbered, and its outline read — each a pass under {@code reading}'s
+     * per-window bounds. No page's content is read.
+     *
+     * @throws UnreadableDocumentException
+     *             as {@link #manifest} does
+     */
+    public OutlinePart outline(Path pdf, ExtractionLimits limits, PdfWindowReader.Options reading) {
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        var reader = new PdfWindowReader(reading);
+        int pageCount = prepare(pdf, bounds, reader, 1, true);
+        Set<String> warnings = new LinkedHashSet<>();
+        List<Section> sections = reader.withDocument(pdf, (document, window) -> {
+            Map<COSDictionary, Integer> pageNumbers = numberPages(document, window.deadline());
+            if (pageNumbers.size() != pageCount) {
+                throw new UnreadableDocumentException("This PDF changed while it was read.");
+            }
+            return new OutlineReader(document, pageNumbers, pageCount, window.deadline(), warnings).sections();
+        });
+        return new OutlinePart(pageCount, sha256(pdf), sections, List.copyOf(warnings));
+    }
+
+    /**
+     * One window of a stage-1 read: pages {@code firstPage..lastPage} of a document
+     * of {@code pageCount} pages, in one open of the file under {@code reading}'s
+     * per-window bounds. Headings are always looked for, so the window serves every
+     * split. The raw-byte scan is not run: stage 0 ran it over the same file.
+     *
+     * @throws UnreadableDocumentException
+     *             when the window cannot be read within its bounds
+     */
+    public WindowPart window(Path pdf, int pageCount, int firstPage, int lastPage, ExtractionLimits limits,
+                             PdfWindowReader.Options reading) {
+        if (firstPage < 1 || lastPage < firstPage || lastPage > pageCount) {
+            throw new IllegalArgumentException("A window covers pages first..last of the document, first >= 1");
+        }
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        var reader = new PdfWindowReader(reading);
+        var scanner = new PageScanner(pageCount, true, firstPage - 1, true);
+        reader.withWindow(pdf, firstPage, lastPage, (document, window) -> {
+            scanner.scan(document, window.firstPage(), window.lastPage(), bounds, window.deadline());
+            return null;
+        });
+        int[] tokens = new int[lastPage - firstPage + 1];
+        System.arraycopy(scanner.tokens, firstPage - 1, tokens, 0, tokens.length);
+        return new WindowPart(firstPage, lastPage, tokens, scanner.headings, scanner.headingsTruncated, scanner.columnPages,
+                scanner.blocks, false);
+    }
+
+    /**
+     * The manifest of a document read in parts — its outline and windows that
+     * between them cover every page — under {@code split}: the manifest a single
+     * read of the file gives, except that every page is measured (a single read
+     * measures the first {@link ExtractionLimits#maxParts()} and estimates the
+     * rest), and that a window that could not be read counts zero, with a warning
+     * naming its pages. Pure: nothing is read from the file.
+     *
+     * @param windows
+     *            in any order; where two cover the same page, the one that starts
+     *            first is taken
+     * @throws IllegalArgumentException
+     *             when the windows leave a page uncovered or run past the last page
+     */
+    public DocumentManifest assemble(String rootRef, OutlinePart outline, List<WindowPart> windows, SplitConfig split) {
+        Objects.requireNonNull(outline, "outline");
+        SplitConfig config = split == null ? SplitConfig.defaults() : split;
+        int pageCount = outline.pageCount();
+        int[] tokens = new int[pageCount];
+        boolean[] covered = new boolean[pageCount];
+        List<Integer> unread = new ArrayList<>();
+        List<Heading> headings = new ArrayList<>();
+        boolean headingsTruncated = false;
+        Set<Integer> columnPages = new TreeSet<>();
+        List<WindowPart> ordered = new ArrayList<>(windows);
+        ordered.sort(Comparator.comparingInt(WindowPart::firstPage).thenComparingInt(WindowPart::lastPage));
+        for (WindowPart window : ordered) {
+            if (window.lastPage() > pageCount) {
+                throw new IllegalArgumentException("A window runs to page " + window.lastPage() + " of " + pageCount);
+            }
+            for (int page = window.firstPage(); page <= window.lastPage(); page++) {
+                if (covered[page - 1]) {
+                    continue;
+                }
+                covered[page - 1] = true;
+                tokens[page - 1] = window.tokens()[page - window.firstPage()];
+                if (window.unread()) {
+                    unread.add(page);
+                }
+                for (Heading heading : window.headings()) {
+                    if (heading.page() == page) {
+                        headings.add(heading);
+                    }
+                }
+                if (window.columnPages().contains(page)) {
+                    columnPages.add(page);
+                }
+            }
+            headingsTruncated |= window.headingsTruncated();
+        }
+        for (int page = 1; page <= pageCount; page++) {
+            if (!covered[page - 1]) {
+                throw new IllegalArgumentException("Page " + page + " is in no window");
+            }
+        }
+        if (headings.size() > MAX_HEADINGS) {
+            headings = new ArrayList<>(headings.subList(0, MAX_HEADINGS));
+            headingsTruncated = true;
+        }
+        Set<String> warnings = new LinkedHashSet<>();
+        if (!unread.isEmpty()) {
+            warnings.add(unreadWarning(unread));
+        }
+        PageScan scan = new PageScan(tokens, List.copyOf(headings), headingsTruncated, List.copyOf(columnPages));
+        ExtractionLimits defaults = ExtractionLimits.defaults();
+        // Every page was measured: the no-text warning names them all.
+        ExtractionLimits measuredAll = new ExtractionLimits(defaults.maxCharacters(), Math.max(defaults.maxParts(), pageCount),
+                defaults.maxRowsPerSheet(), defaults.maxColumnsPerSheet(), defaults.maxUncompressedBytes());
+        Structure structure = structure(scan, pageCount, config, measuredAll, warnings, found -> {
+            found.addAll(outline.warnings());
+            return outline.sections();
+        });
+        return fitted(structure, rootRef, outline.sha256(), config);
+    }
+
+    /** The warning for pages a document job could not read. */
+    static String unreadWarning(List<Integer> pages) {
+        return pageList(pages, "could not be read, so their estimates are zero and their text is missing.",
+                "could not be read, so its estimate is zero and its text is missing.");
+    }
+
+    private static String pageList(List<Integer> pages, String pluralTail, String singularTail) {
+        List<Integer> shown = pages.subList(0, Math.min(pages.size(), MAX_PAGES_NAMED));
+        var named = new StringBuilder();
+        for (int i = 0; i < shown.size(); i++) {
+            int first = shown.get(i);
+            while (i + 1 < shown.size() && shown.get(i + 1) == shown.get(i) + 1) {
+                i++;
+            }
+            int last = shown.get(i);
+            if (!named.isEmpty()) {
+                named.append(", ");
+            }
+            named.append(first == last ? String.valueOf(first) : first + "–" + last);
+        }
+        int more = pages.size() - shown.size();
+        boolean one = pages.size() == 1;
+        return (one ? "Page " : "Pages ") + named + (more > 0 ? " and " + more + " more" : "") + " of this PDF "
+                + (one ? singularTail : pluralTail);
+    }
+
+    /**
+     * One unit's blocks from text stored by a document job, instead of from the
+     * file: the same character and page caps as {@link #blocks}, and the same notes
+     * when they stop the read.
+     *
+     * @param stored
+     *            the stored blocks of (at least) the unit's pages, in page order
+     * @param pageCount
+     *            pages in the document
+     */
+    public static List<Block> blocksFromText(DocumentUnit unit, List<TextBlock> stored, int pageCount, ExtractionLimits limits) {
+        Objects.requireNonNull(unit, "unit");
+        if (unit.firstPage() < 1 || unit.lastPage() < unit.firstPage()) {
+            throw new IllegalArgumentException("A unit covers pages first..last, first >= 1");
+        }
+        ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
+        var read = new BlockRead(unit, pageCount, bounds, BlockOptions.textOnly(), null);
+        read.stored(stored);
+        return read.finish();
     }
 }

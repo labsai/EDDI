@@ -377,7 +377,9 @@ each of their conversations, and every node drains its asynchronous writers — 
     still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
     job row the user acts as or requested — finished ones included — and returns their number. Jobs on
     the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
-    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    jobs. It also deletes the user's daily page counts (`eddi.documents.processing.max-pages-per-user-per-day`),
+    which count in the same number. Nothing requests a job yet in this release. The export lists the
+    user's daily page counts under `pagesProcessedPerDay`, and the user's jobs under `jobs` in the
     `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
     job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
     or an owner key; at most 1,000, past that the section says `"truncated": true`

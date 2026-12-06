@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJobService.RequestResult;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -102,6 +104,25 @@ class DocumentJobServiceTest {
             assertEquals(NOW, job.createdAt());
             assertEquals(job.id(), service.request(request(ROOT, USER)).job().id());
             verify(schedule, atLeastOnce()).ensureThrottled();
+        }
+
+        @Test
+        @DisplayName("a newly queued or re-opened job nudges the runner; an existing or refused one does not")
+        @SuppressWarnings("unchecked")
+        void nudgesTheRunner() {
+            Event<DocumentJobRequested> event = mock(Event.class);
+            Instance<IAttachmentStore> instance = mock(Instance.class);
+            when(instance.get()).thenReturn(attachments);
+            DocumentJobService nudging = new DocumentJobService(store, instance, gdpr, () -> limits, new DocumentJobMetrics(registry), schedule,
+                    Clock.fixed(NOW, ZoneOffset.UTC), event);
+
+            DocumentJob job = nudging.request(request(ROOT, USER)).job();
+            nudging.request(request(ROOT, USER));
+            nudging.cancel(job.id());
+            nudging.request(request(ROOT, USER));
+            nudging.request(null);
+
+            verify(event, times(2)).fire(new DocumentJobRequested(job.id()));
         }
 
         @Test
