@@ -167,11 +167,12 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"structure":"AUTO_EXPAND","unitForm":"BLOCKS","tables":{"maxInlineRows":1},"library":{"enabled":true,"scopes":["team"]},
+                    {"tables":{"maxInlineRows":1},"library":{"enabled":true,"scopes":["team"]},
                      "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
-            assertEquals(9, e.clampWarnings().size(), e.clampWarnings().toString());
+            // structure=AUTO_EXPAND and unitForm are live since WP-2b.3.
+            assertEquals(7, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test

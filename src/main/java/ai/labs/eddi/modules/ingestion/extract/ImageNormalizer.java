@@ -19,22 +19,29 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDInlineImage;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -88,6 +95,9 @@ public final class ImageNormalizer {
 
     /** How often an over-large result is halved before it is refused. */
     private static final int MAX_SHRINKS = 3;
+
+    /** How long {@link #shrinkToFit} may take. */
+    private static final Duration SHRINK_DEADLINE = Duration.ofSeconds(10);
 
     /** How far into a JPEG its header is looked for. */
     private static final int MAX_JPEG_HEADER_BYTES = 4 * 1024 * 1024;
@@ -436,6 +446,48 @@ public final class ImageNormalizer {
             image = scale(image, image.getWidth() / 2, image.getHeight() / 2);
         }
         return new Refused(Reason.TOO_LARGE);
+    }
+
+    /**
+     * A stored image made to fit {@code maxBytes}: decoded, then halved and
+     * re-encoded (PNG, else JPEG) up to {@value #MAX_SHRINKS} times, as an image
+     * too large for its stored size is. For images this normalizer already wrote —
+     * a stored PNG or JPEG — whose dimensions are read from the header and refused
+     * past {@code maxPixels} before any pixel is decoded.
+     *
+     * @return the smaller image, or empty when it is no PNG or JPEG, declares too
+     *         many pixels, cannot be decoded, or does not fit even after halving
+     */
+    public static Optional<Encoded> shrinkToFit(byte[] image, long maxBytes, long maxPixels) {
+        if (image == null || image.length == 0 || maxBytes <= 0) {
+            return Optional.empty();
+        }
+        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(image))) {
+            Iterator<ImageReader> readers = input == null ? null : ImageIO.getImageReaders(input);
+            if (readers == null || !readers.hasNext()) {
+                return Optional.empty();
+            }
+            ImageReader reader = readers.next();
+            try {
+                String format = reader.getFormatName().toLowerCase(Locale.ROOT);
+                if (!format.equals("png") && !format.equals("jpeg")) {
+                    return Optional.empty();
+                }
+                reader.setInput(input, true, true);
+                long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
+                if (pixels <= 0 || pixels > maxPixels) {
+                    return Optional.empty();
+                }
+                BufferedImage decoded = reader.read(0);
+                ImageLimits limits = new ImageLimits(maxPixels, Math.max(decoded.getWidth(), decoded.getHeight()), maxBytes, 0, 0);
+                Result result = encode(decoded, format.equals("jpeg"), limits, Instant.now().plus(SHRINK_DEADLINE));
+                return result instanceof Encoded encoded && encoded.bytes().length <= maxBytes ? Optional.of(encoded) : Optional.empty();
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException | RuntimeException e) {
+            return Optional.empty();
+        }
     }
 
     /** Scaled down so the longer edge is at most {@code maxEdge}; never up. */
