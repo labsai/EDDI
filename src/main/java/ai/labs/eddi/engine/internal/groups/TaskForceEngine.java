@@ -31,6 +31,7 @@ import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
+import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Metrics;
@@ -39,6 +40,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -92,6 +94,7 @@ public class TaskForceEngine {
     private final int memberTurnCancelDrainSeconds;
     private GroupSigningGuard signingGuard;
     private TaskAttachmentResolver taskAttachmentResolver;
+    private DocumentSplitSource documentSplitSource;
 
     public TaskForceEngine(MemberTurnExecutor memberTurnExecutor, ITemplatingEngine templatingEngine,
             IJsonSerialization jsonSerialization, ExecutorService executorService, CallerIdentityContext callerIdentityContext,
@@ -121,6 +124,15 @@ public class TaskForceEngine {
      */
     public void setTaskAttachmentResolver(TaskAttachmentResolver taskAttachmentResolver) {
         this.taskAttachmentResolver = taskAttachmentResolver;
+    }
+
+    /**
+     * Wires the {@code documentSplit} task source (WP 3.2). Without it a group
+     * whose split is enabled gets a note that it did not run, and its configured
+     * tasks' file parts keep the deployment's split.
+     */
+    public void setDocumentSplitSource(DocumentSplitSource documentSplitSource) {
+        this.documentSplitSource = documentSplitSource;
     }
 
     /**
@@ -174,18 +186,36 @@ public class TaskForceEngine {
      * whole file instead.
      */
     void materializeConfiguredTasks(GroupConversation gc, AgentGroupConfiguration config, int phaseIdx, DiscussionPhase phase) {
+        materializeTasks(gc, config, config.getTasks() != null ? config.getTasks() : List.of(), phaseIdx, phase);
+    }
+
+    /**
+     * {@link #materializeConfiguredTasks} over {@code definitions}: the group's
+     * configured tasks followed by the {@code documentSplit}'s chapter tasks (WP
+     * 3.2), which go through exactly the same three passes.
+     */
+    void materializeTasks(GroupConversation gc, AgentGroupConfiguration config, List<TaskDefinition> definitions, int phaseIdx,
+                          DiscussionPhase phase) {
         if (gc.getTaskList() == null) {
             gc.setTaskList(new SharedTaskList());
         }
+        // The group's own split, when it has a documentSplit block; otherwise null and
+        // the resolver keeps the deployment's split, as before the block existed.
+        SplitConfig groupSplit = documentSplitSource != null ? documentSplitSource.groupSplit(config) : null;
         // First pass: create all TaskItems, with their file parts resolved
         List<TaskItem> createdItems = new ArrayList<>();
         Map<String, String> unresolvable = new LinkedHashMap<>();
-        for (TaskDefinition td : config.getTasks()) {
+        for (TaskDefinition td : definitions) {
             TaskItem task = new TaskItem(td.subject(), td.description(), td.priority()).filedBy(td.createdByAgentId());
             if (!td.attachments().isEmpty()) {
-                TaskAttachmentResolver.Resolution resolution = taskAttachmentResolver != null
-                        ? taskAttachmentResolver.resolve(gc, td.attachments())
-                        : TaskAttachmentResolver.unavailable(td.attachments());
+                TaskAttachmentResolver.Resolution resolution;
+                if (taskAttachmentResolver == null) {
+                    resolution = TaskAttachmentResolver.unavailable(td.attachments());
+                } else if (groupSplit == null) {
+                    resolution = taskAttachmentResolver.resolve(gc, td.attachments());
+                } else {
+                    resolution = taskAttachmentResolver.resolve(gc, td.attachments(), groupSplit);
+                }
                 if (resolution.failed()) {
                     unresolvable.put(task.id(), "Not run: " + resolution.failure());
                 } else {
@@ -197,8 +227,8 @@ public class TaskForceEngine {
         }
 
         // Second pass: resolve dependsOn subjects to task IDs
-        for (int i = 0; i < config.getTasks().size(); i++) {
-            TaskDefinition td = config.getTasks().get(i);
+        for (int i = 0; i < definitions.size(); i++) {
+            TaskDefinition td = definitions.get(i);
             TaskItem original = createdItems.get(i);
             if (td.dependsOn() != null && !td.dependsOn().isEmpty()) {
                 List<String> resolvedDepIds = td.dependsOn().stream()
@@ -224,15 +254,15 @@ public class TaskForceEngine {
         // Third pass: resolve assignments with round-robin for "ALL"
         for (int i = 0; i < createdItems.size(); i++) {
             TaskItem task = createdItems.get(i);
-            TaskDefinition td = config.getTasks().get(i);
+            TaskDefinition td = definitions.get(i);
             String failure = unresolvable.get(task.id());
             if (failure != null) {
                 // Failed before it runs, and never assigned: a task whose file parts
                 // cannot be sent does not run with the whole file instead. Its
                 // dependents wait on it, as on any failed task.
                 gc.getTaskList().failTask(task.id(), failure);
-                LOGGER.warnf("Configured task '%s' of group conversation '%s' fails before it runs: %s",
-                        LogSanitizer.sanitize(task.subject()), LogSanitizer.sanitize(gc.getId()), failure);
+                LOGGER.warnf("Configured task %s of group conversation '%s' fails before it runs: %s", task.id(),
+                        LogSanitizer.sanitize(gc.getId()), failure);
                 gc.getTranscript().add(new TranscriptEntry("system", "System", null, phaseIdx, phase.name(), TranscriptEntryType.ERROR,
                         Instant.now(), "Task '" + task.subject() + "' — " + failure, null));
                 continue;
@@ -241,7 +271,7 @@ public class TaskForceEngine {
             // EXECUTE wave announces them and awards by bid; assigning here
             // would preempt the auction with the planner's guess.
             if (TaskBidEngine.effectiveMode(td, config) == AgentGroupConfiguration.AssignmentMode.BID) {
-                LOGGER.debugf("Task '%s' is BID-mode — left for the execution wave's auction", task.subject());
+                LOGGER.debugf("Task %s is BID-mode — left for the execution wave's auction", task.id());
                 continue;
             }
             String assignedAgentId = resolveTaskAssignment(
@@ -251,14 +281,14 @@ public class TaskForceEngine {
                 String displayName = assignedMember != null ? assignedMember.displayName() : assignedAgentId;
                 gc.getTaskList().assignTask(task.id(), assignedAgentId, displayName);
             } else {
-                LOGGER.warnf("Could not resolve assignment for task '%s' with role '%s'",
-                        task.subject(), td.assignToRole());
+                LOGGER.warnf("Could not resolve assignment for task %s with role '%s'", task.id(),
+                        LogSanitizer.sanitize(td.assignToRole()));
             }
         }
 
         gc.getTranscript().add(new TranscriptEntry(
                 "system", "System",
-                "Pre-configured task plan: " + config.getTasks().size() + " tasks",
+                "Pre-configured task plan: " + definitions.size() + " tasks",
                 phaseIdx, phase.name(), TranscriptEntryType.PLAN,
                 Instant.now(), null, null));
     }
@@ -286,11 +316,16 @@ public class TaskForceEngine {
             gc.setTaskList(new SharedTaskList());
         }
 
-        boolean preConfigured = config.getTasks() != null && !config.getTasks().isEmpty();
+        // The configured tasks and the documentSplit's chapter tasks (WP 3.2). The
+        // split is planned first: a refusal (over the cost ceiling, a HUMAN member
+        // outside the file's owner) ends the discussion before any task is filed and
+        // before any model call.
+        List<TaskDefinition> definitions = taskDefinitions(gc, config, phaseIdx, phase);
+        boolean preConfigured = !definitions.isEmpty();
 
         if (preConfigured) {
             // Config-driven tasks — skip LLM planning
-            materializeConfiguredTasks(gc, config, phaseIdx, phase);
+            materializeTasks(gc, config, definitions, phaseIdx, phase);
         } else {
             // LLM-driven planning via moderator
             if (speakers.isEmpty()) {
@@ -409,17 +444,21 @@ public class TaskForceEngine {
                                           boolean allowHumanPause)
             throws GroupDiscussionException {
 
-        if ((gc.getTaskList() == null || gc.getTaskList().isEmpty()) && config.getTasks() != null && !config.getTasks().isEmpty()) {
-            // A CUSTOM group with an EXECUTE phase and configured tasks but no PLAN
-            // phase: only PLAN used to turn config.tasks into the task list, so the
-            // configured work silently never ran. Materialize it here — the same
-            // code path PLAN uses for pre-configured tasks.
-            LOGGER.infof("EXECUTE phase '%s' runs without a preceding PLAN — materializing the %d configured tasks", phase.name(),
-                    config.getTasks().size());
-            materializeConfiguredTasks(gc, config, phaseIdx, phase);
-            List<String> cycles = gc.getTaskList().detectCycles();
-            if (!cycles.isEmpty()) {
-                throw new GroupDiscussionException("Circular task dependencies detected: " + String.join(" → ", cycles));
+        if ((gc.getTaskList() == null || gc.getTaskList().isEmpty())
+                && ((config.getTasks() != null && !config.getTasks().isEmpty()) || splitEnabled(config))) {
+            // A CUSTOM group with an EXECUTE phase and configured tasks (or a
+            // documentSplit) but no PLAN phase: only PLAN used to turn config.tasks into
+            // the task list, so the configured work silently never ran. Materialize it
+            // here — the same code path PLAN uses for pre-configured tasks.
+            List<TaskDefinition> definitions = taskDefinitions(gc, config, phaseIdx, phase);
+            if (!definitions.isEmpty()) {
+                LOGGER.infof("EXECUTE phase '%s' runs without a preceding PLAN — materializing the %d configured tasks", phase.name(),
+                        definitions.size());
+                materializeTasks(gc, config, definitions, phaseIdx, phase);
+                List<String> cycles = gc.getTaskList().detectCycles();
+                if (!cycles.isEmpty()) {
+                    throw new GroupDiscussionException("Circular task dependencies detected: " + String.join(" → ", cycles));
+                }
             }
         }
         if (gc.getTaskList() == null || gc.getTaskList().isEmpty()) {
@@ -478,6 +517,11 @@ public class TaskForceEngine {
                 }
                 break; // no more executable tasks — all waves complete
             }
+
+            // WP 3.2: while a documentSplit is enabled, at most maxParallelUnits members
+            // work at once; the others' tasks stay ASSIGNED for the next wave. The wave
+            // budget below is computed from the members kept.
+            tasksByAgent = boundParallelMembers(tasksByAgent, parallelUnitCap(config));
 
             LOGGER.debugf("EXECUTE phase wave %d: %d agents, %d tasks",
                     wave + 1, tasksByAgent.size(),
@@ -649,7 +693,7 @@ public class TaskForceEngine {
                             }
                         } catch (IllegalStateException e) {
                             // H5 fix: catch status transition errors (e.g., double completion)
-                            LOGGER.warnf("Task state error for '%s': %s", task.subject(), e.getMessage());
+                            LOGGER.warnf("Task state error for task %s: %s", task.id(), e.getMessage());
                             boolean recorded;
                             synchronized (taskList) { // see the reasoning above
                                 recorded = !cancellation.isCancelled();
@@ -743,6 +787,74 @@ public class TaskForceEngine {
         if (protocol.onAgentFailure() == ProtocolConfig.MemberFailurePolicy.ABORT && !errors.isEmpty()) {
             throw errors.getFirst();
         }
+    }
+
+    /**
+     * The tasks a discussion files without LLM planning: the group's configured
+     * {@code tasks}, then the {@code documentSplit}'s chapter tasks in document
+     * order (WP 3.2). The split's notes (why it did not run, what was merged, the
+     * cost estimate) go to the transcript.
+     *
+     * @throws GroupDiscussionException
+     *             when the split refuses the run — before any task is filed
+     */
+    List<TaskDefinition> taskDefinitions(GroupConversation gc, AgentGroupConfiguration config, int phaseIdx, DiscussionPhase phase)
+            throws GroupDiscussionException {
+        List<TaskDefinition> definitions = new ArrayList<>();
+        if (config.getTasks() != null) {
+            definitions.addAll(config.getTasks());
+        }
+        DocumentSplitSource.Outcome split;
+        if (documentSplitSource != null) {
+            split = documentSplitSource.plan(gc, config);
+        } else if (splitEnabled(config)) {
+            split = DocumentSplitSource.Outcome.note("Document split did not run: no document service is available.");
+        } else {
+            split = DocumentSplitSource.Outcome.OFF;
+        }
+        for (String note : split.notes()) {
+            synchronized (gc.getTranscript()) {
+                gc.getTranscript().add(new TranscriptEntry("system", "System", note, phaseIdx, phase.name(), TranscriptEntryType.PLAN,
+                        Instant.now(), null, null));
+            }
+        }
+        definitions.addAll(split.tasks());
+        return definitions;
+    }
+
+    /** Whether the group's {@code documentSplit} is switched on. */
+    static boolean splitEnabled(AgentGroupConfiguration config) {
+        return config.getDocumentSplit() != null && Boolean.TRUE.equals(config.getDocumentSplit().enabled());
+    }
+
+    /**
+     * How many members an EXECUTE wave runs at once: {@code maxParallelUnits} while
+     * the group's {@code documentSplit} is enabled, otherwise unbounded (0).
+     */
+    static int parallelUnitCap(AgentGroupConfiguration config) {
+        if (!splitEnabled(config)) {
+            return 0;
+        }
+        return EffectiveDocumentSplit.resolve(config.getDocumentSplit(), null).maxParallelUnits();
+    }
+
+    /**
+     * Keeps the first {@code cap} members of a wave — those holding the earliest
+     * task (lowest priority value, then member id) — so chapters run in document
+     * order. A cap of 0 or below, or a wave within it, is returned unchanged.
+     */
+    static Map<String, List<TaskItem>> boundParallelMembers(Map<String, List<TaskItem>> tasksByAgent, int cap) {
+        if (cap <= 0 || tasksByAgent.size() <= cap) {
+            return tasksByAgent;
+        }
+        Map<String, List<TaskItem>> kept = new LinkedHashMap<>();
+        tasksByAgent.entrySet().stream()
+                .sorted(Comparator.<Map.Entry<String, List<TaskItem>>>comparingInt(
+                        e -> e.getValue().stream().mapToInt(TaskItem::priority).min().orElse(Integer.MAX_VALUE))
+                        .thenComparing(Map.Entry::getKey))
+                .limit(cap)
+                .forEach(e -> kept.put(e.getKey(), e.getValue()));
+        return kept;
     }
 
     /** What the planner is told about a HUMAN member, ahead of their role. */
