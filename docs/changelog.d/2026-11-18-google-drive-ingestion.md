@@ -1,0 +1,170 @@
+## feat(ingestion): Google Drive Shared Drive source, Phase G1 (2026-11-18)
+
+**Repo:** EDDI (`feat/google-drive-ingestion`)
+
+### What changed and why
+
+A knowledge base can now keep itself in sync with a Google **Shared Drive**, or folders of one —
+Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-source-types-plan.md)
+§6. The `OAUTH2_JWT_BEARER` auth type it needs already existed; this is the source.
+
+- **Config.** `IngestionSource.TYPE_GOOGLE_DRIVE` (`"googleDrive"`) with a `googleDrive` block:
+  `connection`, `sharedDriveId`, `folderIds`, `includeSubfolders`, `mimeTypes` (format names:
+  `google-docs`, `google-sheets`, `google-slides`, `pdf`, `docx`, `xlsx`, `pptx`, `text`, `markdown`,
+  `csv`, `html`), `excludeNamePatterns`, `maxFiles`, `maxFileBytes`. `captureAcl: true` is **refused**
+  at save, since `DOCUMENT_ACL` does not exist. Ids are held to `[A-Za-z0-9_-]` because they are
+  spliced into Drive's query; the connection name to the connections framework's rule.
+- **Credentials (§3.4 SERVICE plumbing).** `SourceContext` gains `credentials()`, a `SourceCredentials`
+  the pipeline field-injects (`ServiceConnectionCredentials` over `ConnectionResolver`; a pipeline
+  built by hand gets `SourceCredentials.NONE`, which refuses). It reads the binding first and refuses
+  `PER_USER` and `CALLER_SUPPLIED` by name before anything is resolved, then resolves with no
+  principal, per request, for that request's URL — so `baseUrlAllowlist` holds on every call.
+- **Connector** (`modules/ingestion/drive`). `GoogleDriveSourceConnector` behind a `DriveTransport`
+  seam (`OutboundDriveTransport` over `OutboundHttp`, `DEFAULT` profile); `DriveApi` makes the calls,
+  retries throttles with capped backoff charged to the run's deadline, and classifies errors by
+  Drive's `reason` — `403 rateLimitExceeded` is a throttle, `403 insufficientPermissions` is access.
+  Listing is breadth-first, Shared-Drive-scoped (`corpora=drive`), follows folder shortcuts with a
+  cycle guard and skips file shortcuts. A root that lists nothing has its access re-checked
+  (`drives.get` / `files.get`) before the listing counts as coverage. Docs export as Markdown (HTML
+  fallback, inlined base64 images stripped), Sheets as XLSX (CSV carries only the first sheet),
+  Slides as text; stored files are typed from their bytes. Citation: `webViewLink`.
+- **Framework.** `DiscoveryContext.reportSkipped` counts a deliberately skipped document as skipped,
+  not failed. `DiscoveryResult.summary` is returned as a preview's `message`, and logged for a run.
+  A source whose `type` changes (not only upload ↔ web) now counts as removed, so what it ingested is
+  discarded (`IngestionSource.sameTypeAs`). The documents listing gives a non-web document no URL.
+- **Manager.** A third source type, **Google Drive**, with its fields, the audience warning, and the
+  preview summary; strings in all 11 locales; MSW mocks for a Drive-fed knowledge base and a
+  `google-drive-sa` connection. The Platform Operator learns the type and its failure checklist
+  (revision 84).
+- **Docs.** [`docs/rag.md`](../rag.md#google-shared-drive-type-googledrive): the source, the
+  service-account setup, how a run reads the drive, failure modes.
+
+### Design decisions
+
+- **No change feed yet.** The pipeline does not persist cursors (`Discovery.cursor()` is always empty
+  and `nextCursor` is dropped), so the connector is listing-only (style C) and reports
+  `FULL_LISTING`. Version tokens make an unchanged drive cost only its listing. `changes.list` is the
+  next step once cursors are stored.
+- **Native version as a validator, not the change key.** Drive's `version` moves on renames and
+  sharing changes, so it is stored as the document's validator (`etag`) and an equal one reports
+  `UNCHANGED` without exporting; a different one exports, and the export's hash decides.
+- **Preview downloads nothing.** A Drive preview is a listing pass: counts, bytes and MIME types
+  in its `message`. A cheap dry run, rather than a new endpoint.
+- **Export overflow is a skip.** An export over Google's limit or a download over `maxFileBytes` is
+  returned as empty text, which the pipeline counts as skipped.
+- `SourceFilters` / `SourcePartitions` (the shared config models) are not adopted: the source follows
+  the plan's §6 config shape. Unifying them is a later decision.
+
+### Code-quality follow-up
+
+- `SegmentMetadataUpdates.updateMetadata` now declares the `UnsupportedFeatureException` its
+  Javadoc documents (the ingestion pipeline catches it), so the `@throws` tag is no longer flagged.
+- The embedding-model and store-factory stubs in `GoogleDriveIngestionPipelineTest`,
+  `IngestionCitationRefreshTest` and `RagSourceTypeChangeCleanupTest` name their unused lambda
+  parameters `_`.
+- `OutboundDriveTransport` reads the body as a capped stream, so an answer over `maxFileBytes`
+  keeps its status. Only a 2xx answer becomes a size skip; an oversized error answer is classified
+  and retried like any other, where it used to come back as a size skip with status 200 (the file
+  was then skipped, not marked seen, and could be tombstoned). Pinned by `OutboundDriveTransportTest`.
+- `OutboundDriveTransport.declaredLength` parses `Content-Length` directly inside its
+  `try` instead of through a `Long::parseLong` method reference, so the `NumberFormatException`
+  catch it already had is visible to the code-quality scan. Behaviour is unchanged: an unparsable
+  or overflowing value counts as absent and the body is still read under the stream cap. Pinned by
+  two new `OutboundDriveTransportTest` cases.
+
+### Review follow-up (2026-12-04)
+
+- **Naming a connection needs USE on it.** A Drive source copies whatever its connection's account
+  can read, so EDIT on the knowledge base no longer suffices: `SourceConnectionAccess` looks the
+  connection up by name and calls `ResourceAccessGuard.requireUseAccess`, the check a
+  connection-backed channel integration makes on its connection. Applied on create and update
+  (`RestRagStore`, `400`), on import of a new knowledge base (`RestImportService`, `403`) and on a
+  caller's run or preview (`RestRagIngestion`, `403`, for the version asked for). A missing and a
+  forbidden connection get one answer. A scheduled run has no caller and runs on its save's authority.
+- **A stored file's checksum is computed from what was downloaded**, not copied from the listing, so a
+  file edited between listing and download, then edited back, is read again rather than left stale.
+- **Preview counts a rename as a re-embedding** where the store cannot update metadata in place, as a
+  run would, asking `EmbeddingStoreFactory.updatesMetadataInPlace` instead of taking the write store.
+- A failed run-scoped delete during a type-change cleanup is logged as an error, no longer as a
+  completed cleanup. It and the citation-refresh race are documented as known limits in `rag.md`.
+- Tests: the failed-save cleanup test seeds an earlier run's chunk; the Drive source UI test finds the
+  sources section by `data-testid`.
+- **CI after merging `main`:** `MD5` is added to the crypto inventory (`docs/cryptography.md`,
+  `CryptoInventoryTest.ALLOWED`) for the downloaded-checksum comparison above, since Drive reports
+  `md5Checksum` and nothing else for a binary file; it detects change only, never secrecy. The
+  sources section's `testId` prop, which `main` had added to `Section` too, is declared once.
+
+### Review follow-up (2026-12-05)
+
+- **USE on the connection is checked on every remaining way in.** An upgrade or sync that creates a
+  knowledge base (`UpgradeExecutor`, recorded as that resource failing), a duplicate (`RestRagStore`,
+  `400`), and a manual fire of an ingestion schedule (`RestScheduleStore.fireNow`, `403`, against the
+  version the fire runs; a knowledge base that cannot be read is refused). A merge that updates an
+  existing knowledge base also needs USE on the connections its current version names
+  (`RestImportService.requireRestorable`), since a failed import writes that version back and
+  `RestRagStore.updateRag` would refuse it, leaving the merged version and its schedules in place.
+- **Citation updates are a compare-and-set.** Chunks carry `citationHash` in their metadata and an
+  in-place update matches it, so a run superseded between its ownership check and the write changes
+  nothing. Chunks from before the key re-embed on their next rename, once. The known limit is gone
+  from `rag.md`.
+- **No validators over a cleared hash.** `recordSeen` with validators writes them only while the row
+  has a content hash, in the same write (MongoDB and PostgreSQL), so a stale run cannot restore them
+  after `invalidateContent`. Contract test `validatorsStayClearedAfterContentWasInvalidated`.
+- **A lost seen-mark stops reconciliation.** When a listed document fails and its `recordUnreachable`
+  write fails too, the run reconciles nothing rather than count the document missing.
+- **Drive discovery.** Every empty folder below a root is confirmed with `files.get` before it counts
+  as coverage, not only shortcut targets. A shortcut target in someone's My Drive (no `driveId` in a
+  well-formed answer) is out of scope and no longer makes every run partial. A stored file whose bytes
+  are a format `mimeTypes` leaves out is skipped. The run's deadline is set before the access check and
+  carried on `SourceContext`, so the access check and every fetch wait on Drive's rate limit only
+  within it, and no request starts after it.
+- `EmbeddingStoreFactory.updatesMetadataInPlace` answers from the store type, without opening a
+  store; a test pins the type list against the store classes. MD5 is allowed in
+  `GoogleDriveSourceConnector` only (`CryptoInventoryTest.CONFINED`).
+- Code-quality: the impossible `@throws` tags are prose, `SourceConnectionAccess` throws directly,
+  and the test stubs no longer have unused lambda parameters.
+- **pgvector citation refresh works through the factory's wrapper.** Since #1489 every pgvector
+  store the factory returns is a `TableMissingTolerantStore`, which did not implement
+  `SegmentMetadataUpdates`, so on pgvector every renamed document was embedded again while previews
+  reported an in-place update. The wrapper now passes `updateMetadata` through to the
+  `EddiPgVectorEmbeddingStore` it wraps; a store without the capability gets
+  `UnsupportedFeatureException` (the caller re-embeds), and a table dropped underneath evicts the
+  cached store and fails, so the old citation stays until the next run rather than being re-embedded
+  into a table that is gone. `AbsentTableStore` (the read lookup's empty stand-in) is unchanged:
+  ingestion takes its store with the write lookup, which never returns it. `PgVectorMetadataUpdateIT`
+  now takes the store as ingestion does (`getOrCreateForIngestion`) and asserts the capability on
+  what the factory returns, not on the raw store class.
+- **Review of 2026-12-06 (after merging `main`, operator revision 91).**
+  - A stored file's version token carries the stored formats `mimeTypes` lets in
+    (`md5:<hash>#pdf,text`), and the download keeps the tag. A file listed as `text/plain` whose
+    bytes are a PDF was indexed while `pdf` was on and, with its checksum unchanged, never downloaded
+    again once `pdf` was dropped, so the detected-format check never ran and it stayed indexed. A
+    changed filter now reads every stored file once.
+  - A `Retry-After` a request could not wait out is held for the rest of the run
+    (`DriveApi.Cooldown`, per source and run): the next request waits it out when a retry could (at
+    most 30 s, within the deadline) and is otherwise not sent, so discovery stops with partial
+    coverage and later files are recorded unreachable instead of each calling Drive again.
+  - The deadline is checked again after the credential resolves, so a slow token refresh cannot start
+    a request past it.
+  - An error answer may bring 64 KB of body whatever `maxFileBytes` is, so a small cap no longer
+    hides the `reason` that tells a 403 rate limit (retried) from a refused grant.
+  - An empty subfolder is listed again after its access check, and only that listing counts.
+  - An in-place citation update clears the document's content version first and restores it only
+    after the new citation is recorded, so a failed state write makes the next run embed it again
+    instead of leaving the chunks on a title the row no longer vouches for.
+  - Re-embedding a knowledge base needs USE on the connections its sources name, as a run does
+    (`403`).
+  - `rag.md`'s settings step converts the `GET /connectionstore/settings` answer before the `PUT`.
+  - The operator prompt points at `rag.md` for the Drive setup checklist instead of repeating it,
+    which keeps the merged `read_write` prompt within its 125,000-character budget.
+- **Merge of `main` on 2026-12-06 (#1393, #1498, #1590, #1395, #1607), operator revision 94.**
+  `UpgradeExecutor`'s knowledge-base create keeps both checks: `main`'s `maxBytesPerPage` clamp, then
+  this PR's USE check on the source connections.
+
+### Not done
+
+- No save-time check of the connection's binding or allowlist (the run refuses, naming the rule);
+  only the caller's USE access to it is checked on save.
+- `changes.list` cursors, `captureAcl` / `DOCUMENT_ACL`, per-user Drive (Phase A), slide numbers as
+  citation metadata, the `sourceType` meter tag.
+- Not run against a real Google tenant.

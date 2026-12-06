@@ -67,11 +67,22 @@ class CryptoInventoryTest {
             "SecretKeySpec", Set.of("AES", "HmacSHA256"),
             "SecretKeyFactory", Set.of("PBKDF2WithHmacSHA256"),
             "Mac", Set.of("HmacSHA256"),
-            "MessageDigest", Set.of("SHA-256"),
+            "MessageDigest", Set.of("SHA-256", "MD5"),
             "Signature", Set.of("Ed25519", "SHA256withECDSA", "SHA256withRSA"),
             "KeyFactory", Set.of("Ed25519", "RSA"),
             "KeyPairGenerator", Set.of("Ed25519"),
             "SSLContext", Set.of("TLS"));
+
+    /**
+     * Entries of {@link #ALLOWED} that are allowed in one file only, by the path
+     * (from the repository root, forward slashes) the scan records. MD5 is
+     * inventoried for exactly one use — comparing a Drive file with the
+     * {@code md5Checksum} Drive reports, which is the only checksum Drive offers —
+     * so a new {@code MessageDigest "MD5"} elsewhere fails here and needs its own
+     * inventory entry.
+     */
+    private static final Map<String, String> CONFINED = Map.of(
+            "MessageDigest MD5", "src/main/java/ai/labs/eddi/modules/ingestion/drive/GoogleDriveSourceConnector.java");
 
     /**
      * Engine classes whose algorithm argument must be one of {@link #ALLOWED}.
@@ -115,6 +126,12 @@ class CryptoInventoryTest {
             if (!allowed.contains(use.algorithm())) {
                 offenders.add(use.location() + "  " + use.engine() + " \"" + use.algorithm()
                         + "\" is not in the crypto inventory");
+                continue;
+            }
+            String confinedTo = CONFINED.get(use.engine() + " " + use.algorithm());
+            if (confinedTo != null && !use.location().startsWith(confinedTo + ":")) {
+                offenders.add(use.location() + "  " + use.engine() + " \"" + use.algorithm()
+                        + "\" is inventoried for " + confinedTo + " only");
             }
         }
 

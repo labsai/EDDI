@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.*;
 import ai.labs.eddi.backup.model.ImportPreview;
@@ -154,6 +155,18 @@ public class UpgradeExecutor {
     @Inject
     void useKnowledgeBaseStorageGuard(KnowledgeBaseStorageGuard guard) {
         this.knowledgeBaseStorageGuard = guard;
+    }
+
+    /**
+     * Whether the caller may use the connections a created knowledge base's sources
+     * name — the check the REST create and the import make. Null when built outside
+     * the container, where it is skipped.
+     */
+    private SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    void useSourceConnectionAccess(SourceConnectionAccess access) {
+        this.sourceConnectionAccess = access;
     }
 
     /** See {@link RestImportService#applyStorageRulesToNewRag}. */
@@ -1088,6 +1101,12 @@ public class UpgradeExecutor {
                 // The ceiling the import and the update path apply: stored unchanged, a
                 // source from before it would keep a value its next save refuses.
                 RestImportService.clampImportedPageCaps(rag);
+                if (sourceConnectionAccess != null) {
+                    // A source naming a connection the caller may not use would copy that
+                    // account's files on its schedule. Recorded as this resource failing,
+                    // like the checks above.
+                    sourceConnectionAccess.requireMayUseAll(rag);
+                }
             }
             outcome.addFindings(saveFindings(content));
             // The REST stores refuse a document carrying the read-redaction marker; this

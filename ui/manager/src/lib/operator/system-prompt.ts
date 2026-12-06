@@ -600,8 +600,16 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - A knowledge base is its own versioned document in the \`rag\` store. It holds
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
-  parameters, and any ingestion \`sources\` (a crawled website or uploaded
-  files, each with an \`id\` and an optional \`cron\`).
+  parameters, and any ingestion \`sources\` (a crawled website, uploaded files
+  or a Google Shared Drive, each with an \`id\` and an optional \`cron\`).
+- A \`googleDrive\` source reads a Google Shared Drive with a SERVICE-bound
+  connection (normally \`OAUTH2_JWT_BEARER\`). When its runs fail, use the
+  setup steps of docs/rag.md, "Google Shared Drive", as the checklist. Every
+  conversation of an agent using the knowledge base can retrieve what it
+  indexed, whatever each file's sharing says. Naming the connection needs USE
+  on it, not only EDIT: a save, import, run, preview or re-embed without it is
+  refused with "no usable connection" — share the connection, or have an admin
+  save the source. A scheduled run uses the authority of the save behind it.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and

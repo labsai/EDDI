@@ -28,7 +28,11 @@ import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
+import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -106,6 +110,17 @@ public class RestScheduleStore implements IRestScheduleStore {
 
     @Inject
     ResourceAccessGuard resourceAccessGuard;
+
+    /**
+     * USE on the connection an ingestion schedule's source names, for a manual
+     * fire. Null outside the container, where the check is skipped, as in the other
+     * places that make it.
+     */
+    @Inject
+    SourceConnectionAccess sourceConnectionAccess;
+
+    @Inject
+    IRagStore ragStore;
 
     @ConfigProperty(name = "eddi.schedule.default-timezone", defaultValue = "UTC")
     String defaultTimeZone;
@@ -555,6 +570,7 @@ public class RestScheduleStore implements IRestScheduleStore {
                             .entity("This ingestion schedule names no knowledge base and cannot be fired.").build();
                 }
                 resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.EDIT, "RAG configuration");
+                requireMayUseScheduledSourceConnection(schedule.getMetadata(), ragConfigId);
             }
             if (EmailPollSchedules.isEmailPollSchedule(schedule != null ? schedule.getMetadata() : null)) {
                 // Polling now reads the mailbox and starts turns: the authority of
@@ -774,6 +790,36 @@ public class RestScheduleStore implements IRestScheduleStore {
             throw new IllegalArgumentException("limit must be greater than 0");
         }
         return Math.min(limit, max);
+    }
+
+    /**
+     * A manual fire of an ingestion schedule runs its source now, on the caller's
+     * request: the same USE on the source's connection a direct run needs
+     * ({@code RestRagIngestion.runSource}), checked against the version the fire
+     * will run. An unattended fire keeps running on the authority of the save that
+     * scheduled it. A knowledge base that cannot be read is refused rather than
+     * waved through.
+     */
+    private void requireMayUseScheduledSourceConnection(Map<String, Object> metadata, String ragConfigId) {
+        if (sourceConnectionAccess == null) {
+            return;
+        }
+        Integer version = RagIngestionSchedules.ragConfigVersion(metadata);
+        RagConfiguration knowledgeBase;
+        try {
+            // The version processScheduledFire reads.
+            knowledgeBase = ragStore.read(ragConfigId, version == null ? 1 : version);
+        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+            throw new ForbiddenException("The knowledge base this schedule runs could not be read to check the "
+                    + "connection its source uses; it was not fired.");
+        }
+        IngestionSource source = knowledgeBase == null
+                ? null
+                : knowledgeBase.findSource(RagIngestionSchedules.sourceId(metadata));
+        if (source != null) {
+            // A source that is gone fails the fire without reading anything.
+            sourceConnectionAccess.requireMayUse(source);
+        }
     }
 
     @Override
