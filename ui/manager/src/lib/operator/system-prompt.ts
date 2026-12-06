@@ -1995,6 +1995,8 @@ your tool schemas do not cover it, not as a routine first step:
   "email-integration". A continuation's sender passes when any target of
   its agent admits it; the routed target's allowedSenders decide only when
   no target names that agent any more.
+  Senders: GET/POST /channelstore/channels/{id}/email-senders; 409:
+  reread; confirmOpen only if asked. Docs "email-integration".
   A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
   connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
   eddi-admin links each mailbox on the connection's page ("Link mailbox", signing

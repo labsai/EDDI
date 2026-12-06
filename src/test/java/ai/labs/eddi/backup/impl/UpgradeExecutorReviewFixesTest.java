@@ -19,6 +19,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
@@ -209,6 +210,34 @@ class UpgradeExecutorReviewFixesTest {
     }
 
     // ==================== direct creates ====================
+
+    @Test
+    @DisplayName("a created knowledge base has a maxBytesPerPage above the ceiling lowered to it, as the import does")
+    void createdRagHasItsPageCapClamped() throws Exception {
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxBytesPerPage(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING + 1);
+        var source = new IngestionSource();
+        source.setName("public-docs");
+        source.setSettings(settings);
+        var rag = new RagConfiguration();
+        rag.setSources(List.of(source));
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(rag);
+
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+        when(wfStore.create(any())).thenReturn(resourceIdAt(WF2_ID, 1));
+
+        var upgradeSource = newWorkflowWithRag(ragWorkflow());
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(upgradeSource, AGENT_ID, null, null));
+
+        assertTrue(result.failures().isEmpty(), "got: " + result.failures());
+        var stored = ArgumentCaptor.forClass(RagConfiguration.class);
+        verify(ragStore).create(stored.capture());
+        assertEquals(IngestionSource.IngestionSettings.MAX_BYTES_PER_PAGE_CEILING,
+                stored.getValue().getSources().get(0).getSettings().getMaxBytesPerPage());
+    }
 
     @Test
     @DisplayName("a created extension is checked for ${caller:token} after decoding, and a RAG gets per-id storage")
