@@ -9,6 +9,8 @@ import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.McpAuthChallengeParser;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallMarker;
+import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.engine.tracing.TracePropagation;
@@ -109,6 +111,15 @@ public class McpToolProviderManager {
      */
     @Inject
     VaultHostAllowlist vaultHostAllowlist;
+
+    /**
+     * Supplies {@code eddi.security.ssrf-protection.allowed-hosts}, matched as
+     * httpcalls match it ({@link OutboundTargetPolicy#isAllowListed(String)}).
+     * Field-injected so the constructors keep their shape; null only in tests that
+     * construct the manager directly, which then have an empty allow-list.
+     */
+    @Inject
+    OutboundTargetPolicy outboundTargetPolicy;
 
     /**
      * Resolves a {@code ${connection:name}} apiKey per request. Null in the
@@ -259,6 +270,35 @@ public class McpToolProviderManager {
      */
     @Inject
     TracePropagation tracePropagation;
+
+    /**
+     * Decides which MCP servers are this deployment, so every request to one of
+     * them carries the agent-call marker whatever its credential — static key,
+     * connection or none — and not only one carrying {@code ${caller:token}}.
+     * Field-injected and null-tolerant like {@link #tracePropagation}: without it,
+     * loopback is marked.
+     */
+    @Inject
+    AgentCallMarker agentCallMarker;
+
+    /**
+     * {@code headers} plus the agent-call marker when {@code url} is this
+     * deployment.
+     */
+    Map<String, String> withAgentCallMarker(Map<String, String> headers, String url) {
+        URI target;
+        try {
+            target = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            return headers;
+        }
+        if (!AgentCallMarker.targetsSelf(agentCallMarker, target)) {
+            return headers;
+        }
+        Map<String, String> marked = new LinkedHashMap<>(headers);
+        marked.put(AgentCallMarker.HEADER, AgentCallMarker.VALUE);
+        return marked;
+    }
 
     /**
      * Count an MCP discovery outcome.
@@ -1808,6 +1848,15 @@ public class McpToolProviderManager {
      * targets are rejected when {@code eddi.security.ssrf-protection.enabled} is
      * on, and a non-http(s) scheme, an unparseable URL or the cloud instance
      * metadata service is rejected whatever the setting.
+     * <p>
+     * With protection on, a server whose host or {@code host:port} is on
+     * {@code eddi.security.ssrf-protection.allowed-hosts} skips the private-address
+     * check — the rule httpcalls apply
+     * ({@code ApiCallExecutor.checkOutboundTarget}) — but still has to be a
+     * well-formed http(s) URL, and is still refused when it is the metadata
+     * service: an entry never lifts that. This method also guards every request the
+     * cached transport sends, and the transport never follows a redirect, so the
+     * allow-list admits exactly the configured server.
      *
      * @throws IllegalArgumentException
      *             if the URL is unusable or targets an internal address
@@ -1817,7 +1866,12 @@ public class McpToolProviderManager {
             throw new IllegalArgumentException("MCP server URL must not be empty");
         }
         if (ssrfProtectionEnabled) {
-            UrlValidationUtils.validateUrl(url);
+            if (outboundTargetPolicy != null && outboundTargetPolicy.isAllowListed(url)) {
+                UrlValidationUtils.validateUrlSyntax(url);
+                UrlValidationUtils.rejectCloudMetadataTarget(url);
+            } else {
+                UrlValidationUtils.validateUrl(url);
+            }
             return;
         }
         // Even with SSRF protection off, a non-http(s) scheme is never a valid MCP
@@ -2060,12 +2114,12 @@ public class McpToolProviderManager {
             // resolved here: the client is shared across conversations, the caller is
             // not. Applies to every POST the transport makes.
             transportBuilder.customHeaders(
-                    callContext -> withTraceHeaders(authorizationHeader(configuredKey, config, callerBound, connectionBound, callContext),
-                            callContext));
+                    callContext -> withAgentCallMarker(withTraceHeaders(authorizationHeader(configuredKey, config, callerBound, connectionBound,
+                            callContext), callContext), config.getUrl()));
         } else {
             // No credential configured: the server decides whether it needs one.
             // The trace context still goes out, mirrored from params._meta.
-            transportBuilder.customHeaders(callContext -> withTraceHeaders(Map.of(), callContext));
+            transportBuilder.customHeaders(callContext -> withAgentCallMarker(withTraceHeaders(Map.of(), callContext), config.getUrl()));
         }
 
         return transportBuilder.build();
@@ -2243,6 +2297,11 @@ public class McpToolProviderManager {
             return Map.of();
         }
         String resolved = callerIdentityResolver.resolveValue(configuredKey, URI.create(config.getUrl()));
+        if (CallerIdentityResolver.containsTokenReference(configuredKey)) {
+            // The caller's token was released, which happens only towards this
+            // deployment: mark the request as an agent's, as an httpcall carrying it is.
+            return Map.of("Authorization", withBearerPrefix(resolved), AgentCallMarker.HEADER, AgentCallMarker.VALUE);
+        }
         return Map.of("Authorization", withBearerPrefix(resolved));
     }
 

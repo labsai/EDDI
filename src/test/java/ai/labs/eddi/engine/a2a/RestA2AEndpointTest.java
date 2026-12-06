@@ -27,10 +27,14 @@ import ai.labs.eddi.engine.a2a.A2ATaskHandler.FinalEvent;
 import ai.labs.eddi.engine.a2a.A2ATaskHandler.StreamEvent;
 import ai.labs.eddi.engine.a2a.A2ATaskHandler.TaskEvent;
 import ai.labs.eddi.engine.a2a.A2AWireFormat.SendRequest;
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.internal.SseStreams;
+import ai.labs.eddi.engine.internal.SseStreamsTestSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
@@ -335,6 +339,30 @@ class RestA2AEndpointTest {
         verifyNoInteractions(taskHandler);
     }
 
+    /**
+     * Email plan v3 §5.3: a peer EDDI sends the origin taint of the turn that
+     * called it; the handler starts and runs the conversation on this thread, so
+     * the taint is bound for both. Without the header nothing is bound.
+     */
+    @Test
+    void handleJsonRpc_send_bindsTheOriginTaintAPeerSent() throws Exception {
+        endpoint = createEndpoint(true, false);
+        var seen = new ArrayList<String>();
+        when(taskHandler.send(eq(AGENT_ID), any(SendRequest.class))).thenAnswer(inv -> {
+            seen.add(String.valueOf(TurnOrigin.current()));
+            return completedTask("task-1");
+        });
+        var request = new JsonRpcRequest("2.0", "message/send",
+                Map.of("message", Map.of("role", "user", "parts", List.of(Map.of("kind", "text", "text", "hi")))), "req-1");
+
+        endpoint.handleJsonRpc(AGENT_ID, null, "email", request);
+        endpoint.handleJsonRpc(AGENT_ID, null, null, request);
+        endpoint.handleJsonRpc(AGENT_ID, null, "something-else", request);
+
+        assertEquals(List.of(TurnOrigin.EMAIL, "null", "null"), seen);
+        assertNull(TurnOrigin.current(), "the binding ends with the request");
+    }
+
     @Test
     void handleJsonRpc_send_checksUseAccessForTheAddressedAgent() throws Exception {
         endpoint = createEndpoint(true, false);
@@ -593,6 +621,24 @@ class RestA2AEndpointTest {
     }
 
     @Test
+    void stream_whenTheNodeStreamCapRefuses_is503WithItsRetryAfter_notA200() throws Exception {
+        endpoint = createEndpoint(true, false);
+        var streams = mock(SseStreams.class);
+        when(streams.acquireSlot(any(), anyLong(), anyInt())).thenThrow(new WebApplicationException(
+                Response.status(Response.Status.SERVICE_UNAVAILABLE).header("Retry-After", "7").build()));
+        endpoint.sseStreams = streams;
+        Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("text", "Hello"))));
+
+        Response response = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-9"));
+
+        assertEquals(503, response.getStatus());
+        assertEquals("7", response.getHeaderString("Retry-After"));
+        var body = (JsonRpcResponse) response.getEntity();
+        assertEquals("s-9", body.id());
+        assertEquals(RestA2AEndpoint.BUSY_MESSAGE, body.error().message());
+    }
+
+    @Test
     void send_success_isCountedAsOk() throws Exception {
         endpoint = createEndpoint(true, false);
         Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("kind", "text", "text", "Hello"))));
@@ -673,6 +719,53 @@ class RestA2AEndpointTest {
     }
 
     // ==================== streaming ====================
+
+    @Test
+    void stream_aPeerThatStoppedReadingHoldsAnA2ASlot_soA2AStreamsStopAtTheA2ACap() throws Exception {
+        endpoint = createEndpoint(true, false);
+        endpoint.sseStreams = SseStreamsTestSupport.withManualGuards(SseStreamsTestSupport.guardList());
+        when(taskHandler.taskTimeoutSeconds()).thenReturn(5);
+        when(taskHandler.maxConcurrentTasks()).thenReturn(1);
+        Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("text", "Hello"))));
+
+        // The first stream's task settled (its in-flight permit is gone) but its body
+        // has not finished writing: it still holds its stream slot.
+        Response first = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-1"));
+        Response second = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-2"));
+
+        assertEquals(200, first.getStatus());
+        assertEquals(503, second.getStatus(), "A2A streams stop at eddi.a2a.max-concurrent-requests, not at the node's stream cap");
+        assertEquals(1, SseStreamsTestSupport.totalActive(endpoint.sseStreams), "the refused stream gave its node-wide capacity back");
+        verify(taskHandler, times(1)).stream(eq(AGENT_ID), any(), any());
+    }
+
+    @Test
+    void stream_whoseSlotExpiredBeforeItsBodyRan_writesNothing() throws Exception {
+        endpoint = createEndpoint(true, false);
+        var guards = SseStreamsTestSupport.guardList();
+        endpoint.sseStreams = SseStreamsTestSupport.withManualGuards(guards);
+        when(taskHandler.taskTimeoutSeconds()).thenReturn(5);
+        var working = new A2ATask("t1", "c1", new TaskStatus(TaskState.working, null, Instant.now()), null, null);
+        doAnswer(invocation -> {
+            Consumer<StreamEvent> sink = invocation.getArgument(2);
+            sink.accept(new TaskEvent(working));
+            sink.accept(new FinalEvent(completedTask("t1")));
+            return null;
+        }).when(taskHandler).stream(eq(AGENT_ID), any(), any());
+        Map<String, Object> params = Map.of("message", Map.of("parts", List.of(Map.of("text", "Hello"))));
+
+        Response response = endpoint.handleJsonRpc(AGENT_ID, "1.0", new JsonRpcRequest("2.0", "SendStreamingMessage", params, "s-x"));
+        // The body did not start within the grace: the slot frees itself, and its
+        // capacity may already be another stream's.
+        guards.forEach(Runnable::run);
+        assertEquals(0, SseStreamsTestSupport.totalActive(endpoint.sseStreams));
+
+        var out = new ByteArrayOutputStream();
+        ((StreamingOutput) response.getEntity()).write(out);
+
+        assertEquals(0, out.size(), "a body that lost to expiry writes nothing; the task settled on its own");
+        assertEquals(0, SseStreamsTestSupport.totalActive(endpoint.sseStreams));
+    }
 
     @Test
     @SuppressWarnings("unchecked")

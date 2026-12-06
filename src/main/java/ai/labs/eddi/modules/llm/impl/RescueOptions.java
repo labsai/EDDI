@@ -84,6 +84,14 @@ public record RescueOptions(String wrapField, Map<String, Object> wrapDefaults, 
         recoverFields = recoverFields == null ? List.of() : List.copyOf(new LinkedHashSet<>(recoverFields));
     }
 
+    /**
+     * Whether {@code name} is a plain top-level property name (letters, digits,
+     * {@code _ - $}; no dots or spaces; at most {@link #MAX_FIELD_NAME_CHARS}).
+     */
+    public static boolean isPlainName(String name) {
+        return name != null && PLAIN_NAME.matcher(name).matches();
+    }
+
     /** The options without field recovery. */
     public RescueOptions(String wrapField, Map<String, Object> wrapDefaults, int wrapMaxChars, boolean doubleEscape,
             Map<String, String> fieldAliases) {

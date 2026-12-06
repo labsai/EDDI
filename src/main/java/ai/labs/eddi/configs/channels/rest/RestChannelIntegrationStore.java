@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
+import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.channels.model.ObserveConfig;
 import ai.labs.eddi.configs.channels.model.WebhookChannelSettings;
@@ -20,6 +21,8 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.mail.MentionExtractor;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
@@ -39,10 +42,12 @@ import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -303,10 +308,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         requireUseOnTargets(channelConfiguration);
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, id);
-            refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(id, version));
+            ChannelIntegrationConfiguration stored = storedConfiguration(id, version);
+            refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
             if (isEmail(channelConfiguration)) {
-                emailSupport().validateAgainstDeployment(channelConfiguration, id);
+                // Targets the stored version already had are not inspected for guarded
+                // tools again: an edit that changes no target stays possible. Only when
+                // that version was an email integration too: a Slack or webhook one
+                // turned into email routes mail to its targets for the first time.
+                emailSupport().validateAgainstDeployment(channelConfiguration, id, isEmail(stored) ? stored : null);
             }
             Response response = restVersionInfo.update(id, version, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
@@ -471,6 +481,115 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         return emailSupport().clearSuppression(id, request.address())
                 ? Response.noContent().build()
                 : Response.status(Response.Status.NOT_FOUND).build();
+    }
+
+    @Override
+    public EmailSenderLists.View readEmailSenders(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+        return EmailSenderLists.read(version, current.getPlatformConfig());
+    }
+
+    /**
+     * A targeted edit of the sender lists (email plan v3 §5.1). The read, the
+     * version check and the write are one step under {@link #uniquenessLock}, and
+     * the write is {@link #updateChannel} itself: the same validation, deployment
+     * checks, warnings and poll re-registration as a save of the whole document.
+     * The document is read from the store, not through {@link #readChannel}, whose
+     * redacted copy the redaction-marker guard would refuse to store.
+     */
+    @Override
+    public Response updateEmailSenders(String id, EmailSenderLists.UpdateRequest request) {
+        if (request == null || request.expectedVersion() == null) {
+            throw new BadRequestException("The body must name the version it was read from: {\"expectedVersion\": <n>, ...}.");
+        }
+        restVersionInfo.requireEditAccess(id);
+        synchronized (uniquenessLock) {
+            int version = currentVersion(id);
+            ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+            EmailSenderLists.View before = EmailSenderLists.read(version, current.getPlatformConfig());
+            if (request.expectedVersion() != version) {
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(before).build();
+            }
+            EmailSenderLists.Change change;
+            try {
+                change = EmailSenderLists.apply(before.allow(), before.block(), request);
+            } catch (EmailSenderLists.InvalidChange e) {
+                throw new BadRequestException(e.getMessage());
+            }
+            if (!change.changed()) {
+                return Response.ok(new EmailSenderLists.UpdateResult(version, version, false, before.allow(), before.block(), List.of(),
+                        List.of(), change.unchanged(), List.of())).build();
+            }
+            current.setPlatformConfig(EmailSenderLists.withLists(current.getPlatformConfig(), change.allow(), change.block()));
+            Response saved;
+            try {
+                saved = updateChannel(id, version, current);
+            } catch (Exception e) {
+                // The store refuses a version another writer replaced after the check above
+                // (it arrives sneaky-thrown): answer like that check, with the current lists.
+                if (!(e instanceof IResourceStore.ResourceModifiedException)) {
+                    throw e;
+                }
+                int latest = currentVersion(id);
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(EmailSenderLists.read(latest, readEmailIntegration(id, latest).getPlatformConfig())).build();
+            }
+            var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
+            Integer newVersion = location == null ? null : location.getVersion();
+            List<String> warnings = new ArrayList<>();
+            if (change.allowlistEmptied()) {
+                warnings.add(EmailSenderLists.WARNING_ALLOWLIST_EMPTIED);
+            }
+            String header = saved.getHeaderString(WARNINGS_HEADER);
+            if (header != null && !header.isBlank()) {
+                for (String code : header.split(",")) {
+                    if (!code.isBlank() && !warnings.contains(code.trim())) {
+                        warnings.add(code.trim());
+                    }
+                }
+            }
+            emailSupport().auditSenderListChange(id, version, newVersion, change.added(), change.removed(),
+                    EmailSenderLists.cleanReason(request.reason()), change.allowlistEmptied());
+            var result = new EmailSenderLists.UpdateResult(version, newVersion, true, change.allow(), change.block(), change.added(),
+                    change.removed(), change.unchanged(), warnings);
+            Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
+            if (saved.getLocation() != null) {
+                answer.location(saved.getLocation());
+            }
+            if (!warnings.isEmpty()) {
+                answer.header(WARNINGS_HEADER, String.join(",", warnings));
+            }
+            return answer.build();
+        }
+    }
+
+    private int currentVersion(String id) {
+        try {
+            IResourceStore.IResourceId currentId = channelStore.getCurrentResourceId(id);
+            if (currentId == null || currentId.getVersion() == null) {
+                throw new NotFoundException("No channel integration " + id + ".");
+            }
+            return currentId.getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NotFoundException("No channel integration " + id + ".");
+        }
+    }
+
+    private ChannelIntegrationConfiguration readEmailIntegration(String id, int version) {
+        ChannelIntegrationConfiguration current;
+        try {
+            current = channelStore.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NotFoundException("No channel integration " + id + ".");
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new InternalServerErrorException("The channel store could not be read.");
+        }
+        if (!isEmail(current)) {
+            throw new NotFoundException("Channel integration " + id + " is not an email integration.");
+        }
+        return current;
     }
 
     @Override
@@ -665,6 +784,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // No duplicate target names or trigger keywords across targets
         Set<String> usedNames = new HashSet<>();
         Set<String> allTriggers = new HashSet<>();
+        Set<String> usedMentions = new HashSet<>();
+        Set<String> usedAddresses = new HashSet<>();
+        EmailChannelSettings emailSettings = email ? EmailChannelSettings.from(config.getPlatformConfig()) : null;
         for (ChannelTarget target : targets) {
             if (target.getName() == null || target.getName().isBlank()) {
                 throw new BadRequestException("Every target must have a name.");
@@ -769,6 +891,94 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     }
                 }
             }
+            if (email) {
+                validateEmailTargetRules(target, emailSettings, usedMentions, usedAddresses);
+            } else if (hasAny(target.getMentions()) || hasAny(target.getAddresses()) || hasAny(target.getAllowedSenders())) {
+                // Mode-specific keys are refused the same way: a rule that never applies
+                // would read as if it did something.
+                throw new BadRequestException(
+                        "Target '" + target.getName() + "': mentions, addresses and allowedSenders are only supported for email "
+                                + "integrations.");
+            }
+        }
+    }
+
+    private static boolean hasAny(List<String> values) {
+        return values != null && !values.isEmpty();
+    }
+
+    /** Most mentions one email target may have. */
+    static final int MAX_MENTIONS_PER_TARGET = 10;
+    /** Most addresses or allowed-sender patterns one email target may have. */
+    static final int MAX_TARGET_LIST_ENTRIES = EmailChannelSettings.MAX_LIST_ENTRIES;
+
+    /**
+     * An email target's {@code mentions}, {@code addresses} and
+     * {@code allowedSenders} (email v2 plan §7.1). Normalised in place (handles
+     * lower-cased, addresses normalised) so what is stored is what is matched.
+     */
+    private static void validateEmailTargetRules(ChannelTarget target, EmailChannelSettings settings, Set<String> usedMentions,
+                                                 Set<String> usedAddresses) {
+        String name = target.getName();
+        if (target.getMentions() != null) {
+            List<String> mentions = target.getMentions();
+            if (mentions.size() > MAX_MENTIONS_PER_TARGET) {
+                throw new BadRequestException("Target '" + name + "': at most " + MAX_MENTIONS_PER_TARGET + " mentions.");
+            }
+            List<String> normalized = new ArrayList<>();
+            for (String mention : mentions) {
+                String handle = mention == null ? null : MentionExtractor.normalizeHandle(mention);
+                if (handle == null) {
+                    throw new BadRequestException("Target '" + name + "': mention '" + mention + "' must be 1-40 letters, digits, '_' or '-', "
+                            + "starting with a letter or digit, written without the '@'.");
+                }
+                if (!usedMentions.add(handle)) {
+                    throw new BadRequestException(
+                            "Duplicate mention: '" + handle + "'. Each mention must be unique across all targets.");
+                }
+                normalized.add(handle);
+            }
+            target.setMentions(normalized);
+        }
+        if (target.getAddresses() != null) {
+            List<String> addresses = target.getAddresses();
+            if (addresses.size() > MAX_TARGET_LIST_ENTRIES) {
+                throw new BadRequestException("Target '" + name + "': at most " + MAX_TARGET_LIST_ENTRIES + " addresses.");
+            }
+            List<String> normalized = new ArrayList<>();
+            for (String address : addresses) {
+                String value = address == null ? null : AddressNormalizer.tryNormalize(address).orElse(null);
+                if (value == null) {
+                    throw new BadRequestException("Target '" + name + "': address '" + address + "' is not a plain email address.");
+                }
+                // The mailbox has to receive it, or the rule could never match — and an
+                // address it does not receive is a typo or a misunderstanding either way.
+                if (!settings.aliases().contains(value) && !EmailChannelSettings.isPlusAddressOf(value, settings.address())) {
+                    throw new BadRequestException("Target '" + name + "': address '" + value + "' must be listed in platformConfig.aliases "
+                            + "or be a plus-address of platformConfig.address, so the mailbox receives it.");
+                }
+                if (!usedAddresses.add(value)) {
+                    throw new BadRequestException(
+                            "Duplicate target address: '" + value + "'. Each address may address one target only.");
+                }
+                normalized.add(value);
+            }
+            target.setAddresses(normalized);
+        }
+        if (target.getAllowedSenders() != null) {
+            List<String> senders = target.getAllowedSenders();
+            if (senders.size() > MAX_TARGET_LIST_ENTRIES) {
+                throw new BadRequestException("Target '" + name + "': at most " + MAX_TARGET_LIST_ENTRIES + " allowedSenders.");
+            }
+            List<String> trimmed = new ArrayList<>();
+            for (String sender : senders) {
+                if (!EmailChannelSettings.SenderPatternSyntax.isValid(sender)) {
+                    throw new BadRequestException("Target '" + name + "': allowedSenders entry '" + sender
+                            + "' must be 'user@domain', '*@domain' or '*@*.domain'.");
+                }
+                trimmed.add(sender.trim());
+            }
+            target.setAllowedSenders(trimmed);
         }
     }
 
@@ -852,13 +1062,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
-    private String storedChannelId(String id, Integer version) {
+    /** The stored version an update replaces, or null when it cannot be read. */
+    private ChannelIntegrationConfiguration storedConfiguration(String id, Integer version) {
         try {
-            ChannelIntegrationConfiguration stored = channelStore.read(id, restVersionInfo.validateParameters(id, version));
-            return stored == null || stored.getPlatformConfig() == null ? null : stored.getPlatformConfig().get("channelId");
+            return channelStore.read(id, restVersionInfo.validateParameters(id, version));
         } catch (Exception e) {
-            return null; // unreadable: judge the channelId as new, the stricter answer
+            // unreadable: the channelId is judged new and every target is inspected, the
+            // stricter answers
+            return null;
         }
+    }
+
+    private static String storedChannelId(ChannelIntegrationConfiguration stored) {
+        return stored == null || stored.getPlatformConfig() == null ? null : stored.getPlatformConfig().get("channelId");
     }
 
     // ─── Name uniqueness ───────────────────────────────────────────────────────

@@ -378,7 +378,19 @@ const AGENT_DELETE_EXTRA_INVALIDATIONS: readonly (readonly unknown[])[] = [
 export function useDeleteAgent() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, version }: { id: string; version: number }) => deleteAgent(id, version),
+    mutationFn: ({
+      id,
+      version,
+      endAllActiveConversations,
+    }: {
+      id: string;
+      version: number;
+      /** Ends the agent's active conversations — only after the user confirmed it. */
+      endAllActiveConversations?: boolean;
+    }) =>
+      endAllActiveConversations
+        ? deleteAgent(id, version, { endAllActiveConversations: true })
+        : deleteAgent(id, version),
     onSuccess: (_result, { id }) => {
       // The deleted agent's own entries go, rather than being refetched into a 404.
       queryClient.removeQueries({ queryKey: agentKeys.detail(id) });

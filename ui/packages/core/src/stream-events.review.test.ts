@@ -57,6 +57,7 @@ describe("SSEEventType", () => {
       cascade_escalation: true,
       guardrail_triggered: true,
       llm_retry: true,
+      stream_retracted: true,
       hitl_resume: true,
       approval_required: true,
       done: true,

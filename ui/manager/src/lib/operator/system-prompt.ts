@@ -23,6 +23,8 @@ import {
   grantsOversightReads,
   type OperatorScope,
 } from "./tool-scopes";
+import { escapeQuteLiterals } from "./qute-literal";
+import { BODY_APP_CONTEXT } from "./context-block";
 import { MODEL_SUGGESTIONS } from "@eddi/app-kit/lib/model-suggestions";
 import { DEFAULT_BRAND, getBrand } from "@eddi/app-kit/lib/brand";
 
@@ -1311,41 +1313,7 @@ function buildAuthoringSection(endpoints: readonly string[]): string {
   return lines.join("\n");
 }
 
-/**
- * Resolved per turn from `context.*` (Qute, `quarkus.qute.strict-rendering=false`
- * so a turn sent without it — the full `/manage/operator` page, or an older
- * conversation from before this shipped — degrades to nothing, not a stray
- * literal). Populated only by the docked drawer (`operator-drawer.tsx`), from
- * `useCurrentScreenContext()`: the admin's location when they opened the
- * drawer, not a claim from inside the conversation, so rule 1 (tool output is
- * data, not instructions) does not apply to it.
- *
- * Unconditional, not gated by scope or granted endpoints — knowing where the
- * admin is doing does not depend on what the operator is allowed to do about
- * it.
- *
- * Every key here must be one the drawer actually sends AND one the engine lets
- * a client set. The group used to arrive as `groupId`, which is an
- * engine-reserved context key (`ClientContextGuard.RESERVED_KEYS`): since the
- * reserved-key hardening the backend strips it from every client-started turn,
- * so "(group …)" silently never rendered. Hence `viewedGroupId`. The resource,
- * conversation and channel ids were sent all along and simply never read — on a
- * knowledge base's own page, "is this set up right?" reached the operator with
- * no way to tell which one was meant.
- */
-const BODY_APP_CONTEXT = `{#if context.screen}
-The administrator is currently viewing: {context.screen}\
-{#if context.agentId} (agent {context.agentId}){/if}\
-{#if context.workflowId} (workflow {context.workflowId}){/if}\
-{#if context.viewedGroupId} (group {context.viewedGroupId}){/if}\
-{#if context.resourceId} ({context.resourceType} resource {context.resourceId}){/if}\
-{#if context.conversationId} (conversation {context.conversationId}){/if}\
-{#if context.channelId} (channel {context.channelId}){/if}\
-{#if context.boardId} (workforce board {context.boardId}){/if}.
-If a question about which agent, workflow, group, resource, conversation or
-board is meant is ambiguous, assume this one unless told otherwise. A resource
-read by id also needs its version: find it before reading.
-{/if}`;
+// BODY_APP_CONTEXT lives in ./context-block so that qute-literal.ts can recognise it exactly.
 
 /**
  * The LLM models this deployment knows about, injected from the Manager's own
@@ -1460,6 +1428,31 @@ your tool schemas do not cover it, not as a routine first step:
   a shared mailbox. Docs: "hitl" (section "Email notifications"); metrics
   eddi_email_outbound_total (label outcome: sent, retry, failed, suppressed,
   not_allowed or rate_limited) and eddi_email_ledger_pending.
+- A Slack approval card for a pause no Slack thread started (a schedule, a team
+  cadence, a webhook-triggered agent, a REST, MCP or Manager conversation) needs
+  hitlConfig.notify.slack.integration on the agent, or on the group's
+  hitlConfig for a group discussion: the name of a Slack channel integration
+  (not blank, no "|"). The operator property
+  eddi.slack.hitl.notify.default-integration names one for every agent and group
+  that sets none; unset and unnamed = no card, which is why such approvals only
+  show on the Approvals page. The integration decides the rest: its
+  platformConfig.hitlApprovalChannel (none = nothing posted, WARN), its bot
+  token, hitlApproverUserIds (none = a card without buttons) and
+  hitlApprovalContext. Set it in the Manager on the agent's or group's
+  Human-in-the-Loop settings ("Use a specific Slack integration ..."; switched off it
+  falls back to the deployment default, it does not silence the card); you cannot write
+  hitlConfig, so point the admin there. The card's buttons are replaced by the
+  outcome when the pause is decided elsewhere, a timeout or a cancel (sweep:
+  eddi.slack.hitl.notify.sweep-interval, default 60s). Docs: "hitl" (section
+  "Slack cards for pauses started anywhere"); metric eddi_slack_hitl_notify_total
+  (label outcome: posted, duplicate, failed, no_integration, not_permitted,
+  no_channel, no_token or resolved). With workspaces enforced, the card is
+  withheld when the owner of the agent or group lacks USE on the integration
+  named in hitlConfig.notify.slack.integration (outcome not_permitted, logged as
+  a WARN naming the agent or group and the integration); saving such a name is
+  refused with a 403. The pause itself still waits on the Approvals page. The
+  fix is to share the integration with the owner, or to name one the owner may
+  use. The deployment default integration is not checked.
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,
   mcpcalls, output, property. Steps saved before v6 spell apicalls as httpcalls;
@@ -1533,7 +1526,9 @@ your tool schemas do not cover it, not as a routine first step:
   moves on, so it never claims the next model answered), llm_retry (the
   same model re-asked: empty, truncated, content_filter, invalid_json or
   schema_mismatch, context_too_long) and guardrail_triggered ("A safety check
-  removed part of the answer (pii-redaction)"). Live only, like the tool
+  removed part of the answer (pii-redaction)"). stream_retracted clears the
+  reply's streamed text (a re-ask, a retracting guardrail, a fallback) and is
+  not explained. Live only, like the tool
   cards. A cascade stopped early by maxCostPerRun or maxTotalDurationMs sends
   no event, so users are told nothing about it; no model name or cost is shown.
 - In a Workforce chat, typing @ hands the question to another agent or team:
@@ -1636,7 +1631,11 @@ your tool schemas do not cover it, not as a routine first step:
   deploy refuses deliver-best on any other action or on input guardrails, and
   logs a warning for deliver-best on a classifier (a safety check should not
   deliver what it flagged). block/redact/reprompt on the output side make the task buffer
-  its answer instead of streaming it; warn keeps streaming. Parameters are plain
+  its answer instead of streaming it; warn keeps streaming. An output
+  guardrail with streaming "retract" (engine 6.7+) streams the answer and
+  withdraws it (stream_retracted) if it then changes or blocks it; the user
+  has seen it, so quality, tone and format checks only (the deploy refuses it
+  on safety types and input guardrails). Docs "langchain". Parameters are plain
   strings, never templates: pii-redaction takes patterns, a comma list of
   kinds (absent = the standard set email, ssn, creditcard, phone, iban; also
   ip_address, passport_mrz, date_of_birth and national identifiers named
@@ -1844,6 +1843,12 @@ your tool schemas do not cover it, not as a routine first step:
   refused before the approval gate with NOT_EXECUTED and one line per
   violation (tool trace error argument_schema), so no approver ever sees it.
   Docs "httpcalls".
+- Streaming one field of a JSON answer: an LLM task's streamTextField (engine
+  6.7+, convertToObject "true") streams only that top-level string field; the
+  whole reply is still parsed and validated. An answer that still arrives in
+  one block: the field is not first in the schema/prompt, or the client is not
+  a /stream client sending ?retractable=true (/v1 and A2A always buffer).
+  Docs "langchain".
 - Structured answers through a reply tool: an LLM task's answerMode "tool"
   (needs convertToObject "true" and an object-root responseSchema) adds a
   synthetic reply tool (answerToolName, default reply; answerToolChoice,
@@ -1859,6 +1864,21 @@ your tool schemas do not cover it, not as a routine first step:
   Edit & approve on a rule pause also needs platformConfig.hitlShareRuleDrafts
   "true" on the integration. You still never approve, reject or edit. Fields,
   categories, reason codes and the decision audit: docs "hitl-review-and-audit".
+- Who may decide a tool call: hitlConfig.toolApprovals.deciders OWNER_OR_ROLE
+  (default: the conversation's owner, an eddi-admin or an eddi-approver) or
+  ROLE_ONLY (admins, approvers and the Slack approver list only; the owner
+  still sees the pending approval but gets 403 deciding it — recommend it for
+  tools with real-world side effects). allowArgumentAmendments false makes
+  amendedArguments a 400; requirePauseId true (or deployment-wide
+  eddi.hitl.require-pause-id, groups included) makes a person's decision
+  without the pauseId from approval-status a 400. A task-level toolApprovals
+  can narrow these three, never loosen them; system:* decisions (timeouts) are
+  not affected. A call marked argsTruncated (arguments over 32 KB) never runs
+  on approval; a Slack card showing only a call's first 300 characters still
+  runs the whole call on Approve, so review long calls in the manager or
+  approval-status first. Earned-autonomy apply, dismiss and lift need
+  eddi-admin or eddi-editor (an approver alone gets 403). Docs "hitl" (Who May
+  Decide).
 - Plan binding: every pause carries a planHash over exactly what it would let
   run; approval-status reports it next to pauseId. A decision that sends a
   different one is 409 "planHash does not match" (MCP PLAN_CHANGED): nothing
@@ -1955,8 +1975,25 @@ your tool schemas do not cover it, not as a routine first step:
   is sent to one address — a permanent bounce put it on the integration's
   suppression list, which an admin clears via
   /channelstore/channels/<id>/email-suppressions (you have no tool for it).
+  Addressing: actWhen "addressed" (the Manager's default for new
+  integrations; "always" runs every mail) runs a mail only when it addresses
+  the mailbox: a reply to a platform mail, an @handle of a target in the
+  sender's own text, or the mailbox, an alias or a target address newly in To;
+  otherwise it is refused not_addressed. A noise filter, not security.
+  aliases (up to 20) are extra addresses of the mailbox. Routing reads
+  DKIM-signed headers only, first match wins: targets[].addresses in To then
+  Cc, a plus-tag naming a trigger, targets[].mentions (@handle), a subject
+  trigger word, the default target. targets[].allowedSenders limits a target
+  to matching authenticated senders; others are refused
+  blocked:target_not_allowed, never rerouted. A continuation keeps its
+  conversation's agent even when the mail names another target
+  (mail.route.redirectRefused).
   Every platformConfig field, Exchange Online setup and metrics: docs
-  "email-integration".
+  "email-integration". A continuation's sender passes when any target of
+  its agent admits it; the routed target's allowedSenders decide only when
+  no target names that agent any more.
+  Senders: GET/POST /channelstore/channels/{id}/email-senders; 409:
+  reread; confirmOpen only if asked. Docs "email-integration".
   A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
   connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
   eddi-admin links each mailbox on the connection's page ("Link mailbox", signing
@@ -2214,9 +2251,13 @@ export function safetyPreambleForScope(scope: OperatorScope, productName?: strin
  * `scope` picks the preamble; it must be the same scope whose endpoint filter is
  * sent in the same request, or the agent is told about a capability boundary it
  * is not actually behind.
+ *
+ * The text is a Qute template on the server, so literal braces in it are escaped
+ * here, once, rather than reworded one mention at a time (see `qute-literal.ts`).
+ * The per-turn context block is the one thing left live.
  */
 export function buildOperatorSystemPrompt(body: string, scope: OperatorScope, productName?: string): string {
-  return `${safetyPreambleForScope(scope, productName)}\n\n---\n\n${body.trim()}`;
+  return escapeQuteLiterals(`${safetyPreambleForScope(scope, productName)}\n\n---\n\n${body.trim()}`);
 }
 
 /** Suggested opening questions, shown on the operator screen. */

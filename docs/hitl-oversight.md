@@ -164,7 +164,9 @@ POST /hitl/autonomy/{agentId}/apply?category=tool:http.post:*
 { "recommendationId": "…", "expectedAgentVersion": 7 }
 ```
 
-Administrators, or `EDIT` on the agent. Apply re-checks the evidence **now** (409 `EVIDENCE_CHANGED`), requires the
+Administrators, or an `eddi-editor` holding `EDIT` on the agent (with workspaces off, every editor). `eddi-approver`
+alone is refused with 403 `NOT_PERMITTED` whether or not workspaces are enforced: apply, dismiss and lift take a gate
+away, which is not an approver's to decide. Apply re-checks the evidence **now** (409 `EVIDENCE_CHANGED`), requires the
 agent to still be at `expectedAgentVersion` (409 `AGENT_CHANGED`), validates the result, and writes a **new agent
 version** through the agent store — it does **not** deploy it; deploying is the usual separate step. It writes an
 `autonomy.promotion` ledger entry and resets the category's evidence. `POST …/dismiss {recommendationId, note}` dismisses
@@ -184,20 +186,22 @@ A suspension:
 - resets the evidence and starts the cooldown;
 - opens a `REVERT` recommendation ("make permanent"): applying it writes the gate back into configuration and clears
   the suspension;
-- **never expires**. `POST …/lift {note}` (administrators or `EDIT`) lifts it and writes `autonomy.suspension.lifted`.
+- **never expires**. `POST …/lift {note}` (administrators, or editors with `EDIT`; never approvers) lifts it and writes `autonomy.suspension.lifted`.
 
 Each node caches an agent's suspensions for `eddi.hitl.autonomy.suspension-cache-ttl` (default 15 s) and drops its own
 cache on a write, so a suspension reaches every pod within that time, plus the turn in progress. If the store cannot be
 read, the last known list is used, otherwise no extra gate (logged as an error) — a database blip must not pause every
 exempt call of a deployment. During a rolling upgrade, pods without this feature ignore suspensions.
 
-A resumed tool loop in `eddi.hitl.tool.task-approvals.mode=replace` with a task-level `toolApprovals` does not see a
-suspension until the next turn.
+A resumed tool loop sees the same suspensions as the live one, whatever `eddi.hitl.tool.task-approvals.mode` says:
+both put the overlay on the gate after combining the agent- and task-level configs, so a task-level `toolApprovals`
+under `mode=replace` cannot drop it after an approval.
 
 ## REST API
 
 All under the `HITL Oversight` OpenAPI tag; roles `eddi-admin`, `eddi-editor`, `eddi-approver`. Administrators and
 approvers see every agent; anyone else must pass an `agentId` they hold `EDIT` on (400 `AGENT_ID_REQUIRED`, 403).
+Apply, dismiss and lift are narrower: `eddi-admin` or `eddi-editor` only.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -232,12 +236,30 @@ Neither an agent nor a model can influence its own promotion:
   `X-EDDI-Agent-Call: true`, set after the configured headers so no configuration removes or replaces it. "This
   deployment" is the own origin (`eddi.self.base-url`, or the derived listener address), any loopback address, and the
   hosts in `eddi.hitl.oversight.self-hosts` (the public or in-cluster names it is also reached by, `host` or
-  `host:port`). Calls to any other host carry no EDDI header. Any non-read request with the header to
-  `/hitl/samples/**`, `/hitl/autonomy/**` or `/hitl/analytics/rebuild` answers 403 `AGENT_ORIGINATED` — even with a
-  forwarded `${caller:token}`. If agents reach this deployment under a name none of those cover, list it in
+  `host:port`), **and the origin the turn's caller addressed** — the public hostname a browser used, which is exactly
+  where `${caller:token}` is released. Independently of the target, **every request that carries a released
+  `${caller:token}`** is marked — an httpcall header, or the `Authorization` of an MCP server (`mcpServers`,
+  `mcpcalls`): the token is only ever released to this deployment, so such a request is one by definition. Every request to an MCP server that is this deployment is marked too, whatever its credential — a static key, a connection, or none. Calls to
+  any other host carry no EDDI header. Any non-read request with the header to `/hitl/samples/**`,
+  `/hitl/autonomy/**` or `/hitl/analytics/rebuild` answers 403 `AGENT_ORIGINATED` — even with a forwarded
+  `${caller:token}`. If agents reach this deployment under a name none of those cover, list it in
   `eddi.hitl.oversight.self-hosts`.
-- **The self-ungating guard** refuses an approved tool call that writes to those paths, and an agent-document write that
-  changes `hitlConfig.oversight` (an agent could otherwise lower its own sample rate or loosen its own policy).
+- **Agent-originated HITL decisions are refused the same way.** A marked `POST /agents/{conversationId}/resume` (and
+  `/resume/stream`), `POST /groups/{groupId}/conversations/{id}/approve` (and `/approve/stream`) and
+  `POST /groups/{groupId}/conversations/{id}/human-input` answer 403 `AGENT_ORIGINATED`. Without that, a
+  prompt-injected agent chatting with an approver could resume *another* paused conversation as that approver, with
+  `${caller:token}`, and the decision would count as a verified human's evidence toward earned autonomy. The MCP
+  tools that decide a pause — `resume_conversation`, `approve_group_phase` and `submit_group_human_input` — refuse a
+  marked `/mcp` request the same way (`errorCode: AGENT_ORIGINATED`): they call the services in-process, so the REST
+  filter never sees them, and read the header off the inbound `/mcp` request instead. The MCP oversight tools are
+  reads only. Cancelling (`/cancel`, `cancel_conversation`, `cancel_group_discussion`) stops work and records no
+  decision, so it is not guarded. Paths are judged both decoded and raw (matrix parameters stripped per raw segment before decoding, so `approve;x=%2Fzzz` is still `approve`), case-insensitively, without matrix parameters and with repeated
+  slashes collapsed; no legacy path alias leads to these endpoints. (Until this
+  release only loopback, `eddi.self.base-url` and the self-hosts list were marked, and no decision endpoint read the
+  marker.)
+- **The self-ungating guard** refuses an approved tool call that writes to those paths — the oversight API and the
+  decision endpoints above — and an agent-document write that changes `hitlConfig.oversight` (an agent could otherwise
+  lower its own sample rate or loosen its own policy).
 - **The agent store refuses it too, on arrival.** A `PUT /agentstore/agents/{id}` carrying `X-EDDI-Agent-Call` that
   changes the stored `hitlConfig.oversight` — lowers a rate, loosens a policy, adds the block or drops it — answers 403,
   whether or not the call needed approval. A write that leaves the block as stored passes, and an unmarked request (a
