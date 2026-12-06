@@ -13,9 +13,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -389,6 +391,80 @@ public interface DocumentJobStoreContract {
         assertEquals(0, store().countForTeam(fresh("team-"), State.RUNNING));
         assertTrue(store().count(State.RUNNING) >= 2);
         assertEquals(0, store().countForUser(null, State.QUEUED));
+    }
+
+    // ------------------------------------------------------------ WP-4.3b:
+    // postpone and daily page counts
+
+    @Test
+    @DisplayName("postpone puts a held job back in the queue with its progress and gives the attempt back; claims stay")
+    default void postponeGivesTheAttemptBack() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        Progress progress = new Progress(2, List.of("w11-20"), 20, 35, 0.0);
+
+        assertFalse(store().postpone(job.id(), "node-b", claimed.claims(), progress, false), "another instance does not hold the claim");
+        assertFalse(store().postpone(job.id(), "node-a", claimed.claims() + 1, progress, false), "a stale claim does not hold it");
+        assertTrue(store().postpone(job.id(), "node-a", claimed.claims(), progress, false));
+
+        DocumentJob read = store().read(job.id()).orElseThrow();
+        assertEquals(State.QUEUED, read.state());
+        assertNull(read.claimedBy());
+        assertEquals(0, read.attempts());
+        assertEquals(claimed.claims(), read.claims());
+        assertEquals(progress, read.progress());
+        assertFalse(store().postpone(job.id(), "node-a", claimed.claims(), progress, false), "a queued job is not held");
+
+        DocumentJob again = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        assertEquals(claimed.claims() + 1, again.claims(), "the fencing token keeps counting");
+        assertTrue(store().postpone(job.id(), "node-a", again.claims(), progress, true));
+        assertEquals(1, store().read(job.id()).orElseThrow().attempts(), "a postponement that counts keeps the attempt");
+    }
+
+    @Test
+    @DisplayName("chargePages counts while the day's count is below the limit, per user and per day")
+    default void chargePagesStopsAtTheLimit() {
+        String user = fresh("user-");
+        LocalDate day = LocalDate.of(2026, 12, 5);
+        assertEquals(0, store().pagesCharged(user, day));
+        assertTrue(store().chargePages(user, day, 50, 120));
+        assertTrue(store().chargePages(user, day, 50, 120));
+        assertTrue(store().chargePages(user, day, 50, 120), "100 is below 120: the window is charged whole");
+        assertFalse(store().chargePages(user, day, 50, 120), "150 is not below 120");
+        assertEquals(150, store().pagesCharged(user, day));
+        assertTrue(store().chargePages(user, day.plusDays(1), 50, 120), "a new day starts at zero");
+        assertTrue(store().chargePages(fresh("user-"), day, 50, 120), "another user has a count of their own");
+        assertTrue(store().chargePages(null, day, 50, 1), "a job for no user is not counted");
+        assertEquals(Map.of(day, 150L, day.plusDays(1), 50L), store().pageCountsOfUser(user));
+    }
+
+    @Test
+    @DisplayName("concurrent charges never both pass a full count")
+    default void chargePagesIsAtomic() throws Exception {
+        String user = fresh("user-");
+        LocalDate day = LocalDate.of(2026, 12, 6);
+        store().chargePages(user, day, 1, 100);
+        List<Boolean> results = race(8, () -> store().chargePages(user, day, 10, 11));
+        assertEquals(1, results.stream().filter(Boolean::booleanValue).count(), results.toString());
+        assertEquals(11, store().pagesCharged(user, day));
+    }
+
+    @Test
+    @DisplayName("old daily counts are pruned; deleteByUser removes the user's counts with the jobs")
+    default void pageCountsPrunedAndErased() {
+        String user = fresh("user-");
+        LocalDate old = LocalDate.of(2001, 1, 1);
+        LocalDate recent = LocalDate.of(2026, 12, 7);
+        store().chargePages(user, old, 10, 100);
+        store().chargePages(user, recent, 10, 100);
+        assertTrue(store().prunePageCounts(LocalDate.of(2001, 1, 2)) >= 1);
+        assertEquals(0, store().pagesCharged(user, old));
+        assertEquals(10, store().pagesCharged(user, recent));
+
+        created(fresh("conv-"), fresh("root-"), user);
+        assertEquals(2, store().deleteByUser(user), "one job and one daily count");
+        assertEquals(Map.of(), store().pageCountsOfUser(user));
+        assertEquals(0, store().pagesCharged(user, recent));
     }
 
     // ------------------------------------------------------------ helpers

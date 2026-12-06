@@ -765,8 +765,9 @@ Background processing of a large document (its outline, then its structure windo
 its index and summary) runs as a **document job**: one record per piece of work in the
 `document_jobs` collection or table. The record is both the queue and the authority for the job's
 state — `QUEUED`, `RUNNING`, `READY`, `PARTIAL` (some windows failed twice), `FAILED` or
-`CANCELLED`. **Nothing requests a job in this release**: the machinery ships ahead of the stages that
-use it.
+`CANCELLED`. Stages 0 (outline) and 1 (structure) are implemented; **nothing requests a job in this
+release yet** — the card and the tools that ask for one follow
+([document-handover.md → Background jobs](document-handover.md#background-jobs-for-large-documents)).
 
 The engine mints one recurring system schedule for it, `document-job-sweeper` (a heartbeat every
 60 seconds, marked `documentJobType: sweeper`), and ensures it at startup and whenever a job is
@@ -789,10 +790,14 @@ Each fire, on whichever node holds the schedule's claim:
 2. **Claims.** Queued jobs are read round-robin across owners (each owner's oldest first) and claimed
    by compare-and-set on the record (`QUEUED → RUNNING`, attempts + 1), so two nodes can never run one
    job. A job stays queued while this node runs `.max-concurrent` (2) jobs, while its user runs
-   `.max-concurrent-per-user` (1) anywhere, or while its team library runs `.max-concurrent-per-team`
-   (2). A job whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
+   `.max-concurrent-per-user` (1) anywhere, while its team library runs `.max-concurrent-per-team`
+   (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today. A job
+   whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
    cancelled instead.
-3. **Hands over** each claimed job to the runner. Every write a runner makes — heartbeat, finish — is
+3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
+   `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
+   A job just requested is also offered to the requesting node's runner at once, through the same
+   checks and the same claim; the sweep is what correctness rests on. Every write a runner makes — heartbeat, finish, a return to the queue — is
    conditional on it still holding that claim (state, claiming node and claim number — a counter that is
    never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
    runner write), and first

@@ -654,6 +654,16 @@ Background processing of large documents runs as **document jobs**, swept every 
 | `eddi.documents.processing.max-attempts` | `3` | How many times a job may be claimed. A running job whose heartbeat goes stale is put back in the queue until it has used them up, then ends `FAILED` |
 | `eddi.documents.processing.heartbeat-stale-seconds` | `300` | How old a running job's heartbeat may get before the sweeper puts it back in the queue (its node crashed or stalled). At least `30` |
 
+#### Documents: background job runner
+
+What one running job may do ([document-handover.md → Background jobs](document-handover.md#background-jobs-for-large-documents)). Read at every sweep and at the start of every run.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.processing.max-pages` | `5000` | Pages one document may have for background processing. A longer one is refused after its page count is read: the job ends `FAILED`, naming this property, before any window is read |
+| `eddi.documents.processing.max-pages-per-user-per-day` | `20000` | Pages the jobs of one user may read per day (UTC). A job that reaches it goes back to the queue, without using up an attempt, and continues the next day after the windows it stored. Counted per window, so the count can end one window above it. The daily counts are kept 7 days and erased with the user |
+| `eddi.documents.processing.max-job-minutes` | `120` | How long one run of a job may take. A longer run ends `FAILED`, naming this property; the windows it stored stay, and a new request continues after them. At least `1` |
+
 ---
 
 ## Backup, export & import

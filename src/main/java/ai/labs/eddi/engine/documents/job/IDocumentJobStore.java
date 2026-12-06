@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -158,7 +159,10 @@ public interface IDocumentJobStore {
      */
     int cancelByUser(String userId);
 
-    /** Deletes every job a user acts as or requested; returns how many. */
+    /**
+     * Deletes every job a user acts as or requested, and the user's daily page
+     * counts ({@link #chargePages}); returns how many rows of both.
+     */
     long deleteByUser(String userId);
 
     /**
@@ -191,6 +195,41 @@ public interface IDocumentJobStore {
      * owner key).
      */
     long countForTeam(String teamOwnerKey, State state);
+
+    // --- WP-4.3b: the runner's writes and the daily page counts ---
+
+    /**
+     * Puts a running job back in the queue on its runner's behalf, if the caller
+     * still holds the claim: {@code RUNNING → QUEUED}, the claim cleared, the
+     * progress recorded. Unless {@code countsAsAttempt}, the claim is given back
+     * ({@code attempts − 1}), so a job that waits for a limit to free up is not
+     * failed for it by {@link #failStale}. {@code claims} is never decremented.
+     *
+     * @return false when the caller no longer holds the claim
+     */
+    boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt);
+
+    /**
+     * Adds {@code pages} to a user's count for {@code day}, if that count is below
+     * {@code limit}; one atomic step, so concurrent runners on several nodes never
+     * both pass a full count. The count may end above the limit by at most one
+     * charge: a window is charged whole.
+     *
+     * @return whether the pages were counted
+     */
+    boolean chargePages(String userId, LocalDate day, int pages, long limit);
+
+    /** A user's page count for {@code day}; 0 when none. */
+    long pagesCharged(String userId, LocalDate day);
+
+    /**
+     * Deletes every daily page count of a day before {@code before}; returns how
+     * many.
+     */
+    long prunePageCounts(LocalDate before);
+
+    /** A user's daily page counts, oldest day first (for an export). */
+    Map<LocalDate, Long> pageCountsOfUser(String userId);
 
     /**
      * The round-robin interleave of {@link #queuedRoundRobin}, over jobs already

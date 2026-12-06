@@ -100,6 +100,41 @@ converse_with_agent("summarizer", "Summarize this chapter in 200 words.", null, 
 | `eddi.attachments.extraction.max-chars` | `50000` | Characters of text one read returns |
 | `eddi.documents.defaults.structure`, `eddi.documents.defaults.split.*` | unset | Deployment defaults for agents that leave the keys unset |
 
+## Background jobs for large documents
+
+A large document is read by a **background job** rather than inside a turn: a durable record that is both the queue and the authority for the job's state, claimed by the `document-job-sweeper` ([scheduling.md](scheduling.md#document-job-sweeper)). Nothing requests a job in this release yet; the card and the tools that do follow.
+
+| Stage | What it stores | Cost |
+|---|---|---|
+| 0 `OUTLINE` | The page count (also recorded on the file) and the outline, as one derived file of the PDF | Seconds: no page's content is read |
+| 1 `STRUCTURE` | Per window of `eddi.documents.structure.window-pages` pages (50): the window's **text** in reading order and what the structure scan **measured** there (page estimates, headings, columns), as two derived files keyed `w<first>-<last>` | One open of the file per window |
+
+- **No PDF after the job.** Once stage 1 has stored every window, the structure of the file under **any** split is assembled from the stored windows, and reading a unit's text takes it from the stored text — neither opens the PDF again. The assembled structure equals the one a single read of the file gives, except that every page is measured rather than the first 500. Reading a part **with images** still opens the file.
+- **One thread per job.** A claimed job runs on a virtual thread of its own, under the node's `eddi.documents.processing.max-concurrent` permits — not the ones RAG crawls use. The file is copied once per run into the node's work directory ([Large documents: how they are read](attachments-guide.md#large-documents-how-they-are-read)) and read a window at a time, each window under its own decode budget and deadline. The job heartbeats after every window.
+- **A crash loses one window.** A node that dies stops heartbeating; the sweeper puts the job back in the queue after `eddi.documents.processing.heartbeat-stale-seconds`, and the next run skips every window whose files exist. Outputs are immutable and keyed, so the resumed job ends with exactly what an uninterrupted run stores.
+- **A window that cannot be read twice**, or whose text is larger than the store accepts (`eddi.attachments.max-size-bytes`), is stored as unread and named in the job's `failedWindows`; the job continues and ends `PARTIAL`. The structure then says which pages could not be read, and their text is missing.
+
+| State | Meaning |
+|---|---|
+| `QUEUED` | Waiting to be claimed, or back in the queue: after a crash, or waiting for the user's pages for the next day or for room in the work directory |
+| `RUNNING` | Claimed by a node, which heartbeats after every window |
+| `READY` | Every stage done |
+| `PARTIAL` | Every stage done, some windows unread |
+| `FAILED` | Refused or failed; the reason names the limit or the stage |
+| `CANCELLED` | The file was deleted, its user erased or restricted, or the job was cancelled |
+
+Every refusal names its limit:
+
+| Limit | Default | When reached |
+|---|---|---|
+| `eddi.documents.processing.max-pages` | `5000` | The job ends `FAILED` before any window is read |
+| `eddi.documents.processing.max-pages-per-user-per-day` | `20000` | The job goes back to the queue and continues the next day (UTC) where it stopped |
+| `eddi.documents.processing.max-job-minutes` | `120` | The run ends `FAILED`; a new request continues after the stored windows |
+| `eddi.attachments.large.work-dir-max-bytes` | 4 GiB | The job waits in the queue while the work directory is full; a file that could never fit ends `FAILED` |
+| `eddi.documents.processing.max-concurrent`, `-per-user`, `-per-team`, `max-queued`, `-per-user` | 2, 1, 2, 50, 3 | Stay queued / request refused ([scheduling.md](scheduling.md#document-job-sweeper)) |
+
+A job reads a file owned by a conversation, as that conversation. A library document cannot be processed in the background in this version: its job ends `FAILED`, saying so. The daily page counts are personal data, erased with the user ([gdpr-compliance.md](gdpr-compliance.md)). Meter: `eddi_document_job_duration_seconds{stage}` ([metrics.md](metrics.md#document-job-metrics)).
+
 ## Notes
 
 - **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument` or `readDocumentUnit` is not offered to the model while the document tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
