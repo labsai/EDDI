@@ -97,8 +97,24 @@ All metrics are served at `/q/metrics`. Micrometer mostly uses **dot notation** 
 source (`eddi.tool.cache.hits`) and Prometheus renders it with underscores. The
 rules below are worth knowing exactly, because guessing wrong yields a panel that
 is silently empty rather than an error. They were verified against Micrometer
-1.17.0 with `micrometer-registry-prometheus-simpleclient`, the registry Quarkus
-pulls in.
+1.17.0 with `micrometer-registry-prometheus-simpleclient`, the registry Quarkus 3
+pulled in. Quarkus 4 uses `micrometer-registry-prometheus` (Prometheus client
+1.x). The rules below still hold, and EDDI's own series kept their names. Measured
+on a live 4.0.1 scrape against 3.40:
+- **Number format:** the `_count` of a timer or summary renders as an integer (`1`, not
+  `1.0`), while counters (`_total`) still render as `0.0`.
+- **Label sets:** these lost their trailing comma.
+- **`jvm_info_total`** became `jvm_total`.
+- **`http_server_connections_seconds_active_count` / `_duration_sum`** became `_count` /
+  `_sum`.
+- **`netty_allocator_pooled_*` and `netty_allocator_memory_pinned`** are gone (Netty 4.2's
+  adaptive allocator).
+- **`worker_pool_rejected_total`** is no longer published.
+- **`tcp_*` connection series** are new.
+- **Histogram plus percentiles:** a meter that asks for both now publishes only the
+  histogram.
+
+No shipped dashboard or alert reads any of the changed series.
 
 | Meter | Source name | Prometheus series |
 |-------|-------------|-------------------|
@@ -152,8 +168,10 @@ series never reaches `/q/metrics` at all. (Re-verified for this page against
 `micrometer-registry-prometheus-simpleclient` 1.17.1, the registry in the 6.5.0
 image, both directly and behind the composite registry Quarkus wraps it in:
 the second registration returns normally and the scrape shows only the first
-shape. Micrometer's newer `micrometer-registry-prometheus` reports the conflict
-differently, so re-check if Quarkus switches registries.)
+shape.) **Quarkus 4 switched registries:** it uses `micrometer-registry-prometheus`
+and builds it with `throwExceptionOnRegistrationFailure()`, so the second
+registration now **throws** instead of being dropped. A conflict is no longer
+silent, but it fails the code path that registers the meter.
 
 So a metric must be registered with the same tag keys at every call site. Where
 you want both a total and a breakdown, tag everything and aggregate at query time
@@ -1474,8 +1492,9 @@ worker_pool_ratio{pool_name}                               # Quarkus worker pool
 http_server_requests_seconds{method,uri,status,outcome}    # _count, _sum, _max — no _bucket
 ```
 
-`jvm_info` is exposed as `jvm_info_total` (a counter of 1); the Full dashboard's
-`$job` variable used to be sourced from `jvm_info` and found nothing.
+`jvm_info` is exposed as `jvm_total` (a counter of 1; it was `jvm_info_total` before
+Quarkus 4); the Full dashboard's `$job` variable used to be sourced from `jvm_info`
+and found nothing.
 
 `uri` is the endpoint's template (`/agentstore/agents/{id}`), so it has one value per endpoint, not per resource. Static files would otherwise get one value each, which is ~800 for the Manager's hashed chunks alone. Instead they fold into one value per directory: `/assets/{file}`, `/fonts/{file}`, `/scripts/{file}` and `/img/{file}`. Unknown paths share `NOT_FOUND`. Micrometer registers at most `quarkus.micrometer.binder.http-server.max-uri-tags` (500) values. A URI first seen after that has no request metrics, and the log says "Reached the maximum number … of URI tags" once.
 

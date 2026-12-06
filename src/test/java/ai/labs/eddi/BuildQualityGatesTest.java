@@ -659,7 +659,10 @@ class BuildQualityGatesTest {
         String gateBlock = jobs.get(gateJob);
         assertFalse(gateBlock.contains("continue-on-error"),
                 gateJob + " must not use continue-on-error: it turns a failed coverage check into a green job");
-        for (String data : List.of("target/jacoco.exec", "target/jacoco-it.exec", "target/jacoco-quarkus.exec")) {
+        // jacoco-quarkus.exec is not on this list: since Quarkus 4 the quarkus-jacoco
+        // probes are recorded into jacoco-it.exec (same JaCoCo runtime as the failsafe
+        // agent), so the separate file is no longer written.
+        for (String data : List.of("target/jacoco.exec", "target/jacoco-it.exec")) {
             assertTrue(gateBlock.contains(data),
                     gateJob + " must check that " + data + " is present before merging: JaCoCo skips a missing"
                             + " file with an info line, so the gate would grade less data, or none, and pass");
