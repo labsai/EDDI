@@ -141,14 +141,14 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
 
         URI described = kind == ChangeKind.NONE ? null : describedResource(resourceId, version);
         descriptorStore.deleteDescriptor(resourceId, version);
-        recordRemoval(kind, resourceId, version, described);
+        recordRemoval(kind, resourceId, described);
     }
 
     @Override
     public void deleteAllDescriptor(String resourceId, ChangeKind kind) {
         URI described = kind == ChangeKind.NONE ? null : describedResource(resourceId, null);
         descriptorStore.deleteAllDescriptor(resourceId);
-        recordRemoval(kind, resourceId, null, described);
+        recordRemoval(kind, resourceId, described);
     }
 
     /**
@@ -169,7 +169,7 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
         }
     }
 
-    private void recordRemoval(ChangeKind kind, String resourceId, Integer version, URI described) {
+    private void recordRemoval(ChangeKind kind, String resourceId, URI described) {
         if (described != null) {
             recorder.record(kind, described, null);
         } else {
