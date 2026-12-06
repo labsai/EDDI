@@ -118,9 +118,13 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 ### Fixes from the PR review (#1588, after merging `main` again)
 
 - **CI.** `teams:` joined `ReservedPrincipals.PREFIXES` (`ReservedPrincipalsTest`): a Teams user id is a synthetic
-  principal no signed-in user may carry. `main` had moved the operator to revision 88 meanwhile, so Teams takes 89
-  (fingerprint `efe8bd215a0bfbf0`); merging `main` also brought DOMPurify 3.5.1 (the Trivy finding). The Teams dashboard panel moved
+  principal no signed-in user may carry. `main` had moved the operator to revision 91 meanwhile, so Teams takes 92
+  (fingerprint `dd0d07e5aed82b58`); merging `main` also brought DOMPurify 3.5.1 (the Trivy finding). The Teams dashboard panel moved
   to id 480, since `main`'s streaming panel had taken 469 (`MetricsDashboardCoverageTest.panelIdsAreUnique`).
+- **The Teams reference store follows the PostgreSQL storage boundary `main` introduced (#1477).**
+  `PostgresTeamsConversationReferenceStore` wraps its data source with `PostgresSanitizingDataSource` (a NUL is bound as
+  U+FFFD instead of failing the write) and creates its table through `PostgresSchema.runOnce` (once per JVM and database,
+  under the advisory lock); a schema failure now throws instead of being logged and retried on every call.
 - **A SERVICE connection that changes its OAuth identity drops its stored tokens.** Client credentials mint a token
   that is kept as a grant and reused until it expires. Grants were deleted only when the auth type or binding changed,
   so after a change of client id, token endpoint, scopes or audience, calls (Teams replies included) went out with the

@@ -4,23 +4,31 @@
  */
 package ai.labs.eddi.integrations.teams.refs;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchemaTestSupport;
 import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore.TeamsConversationReference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.UpdateOptions;
+import jakarta.enterprise.inject.Instance;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,6 +39,8 @@ import static org.mockito.Mockito.when;
  * id) must keep the user link GDPR erasure and export find the reference by.
  */
 class TeamsConversationReferenceStoreTest {
+    private static final char NUL = 0;
+    private static final char REPLACEMENT = 0xFFFD;
 
     private static TeamsConversationReference reference(String userId) {
         return new TeamsConversationReference("app", "a:personal", "personal", "https://smba.trafficmanager.net/emea/", "tenant", "28:bot",
@@ -81,5 +91,27 @@ class TeamsConversationReferenceStoreTest {
     void postgresKeepsTheUser() {
         String sql = PostgresTeamsConversationReferenceStore.UPSERT.replaceAll("\\s+", " ");
         assertTrue(sql.contains("user_id = COALESCE(EXCLUDED.user_id, teams_conversation_references.user_id)"), sql);
+    }
+
+    @Test
+    @DisplayName("Postgres: a NUL in a stored value is bound as U+FFFD, which PostgreSQL accepts")
+    void postgresBindsStorableText() throws Exception {
+        PostgresSchemaTestSupport.reset();
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement prepared = mock(PreparedStatement.class);
+        ResultSet rows = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        when(connection.prepareStatement(anyString())).thenReturn(prepared);
+        when(prepared.executeQuery()).thenReturn(rows);
+        @SuppressWarnings("unchecked")
+        Instance<DataSource> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(dataSource);
+
+        new PostgresTeamsConversationReferenceStore(instance).upsert(new TeamsConversationReference("app", "a:personal", "personal",
+                "https://smba.trafficmanager.net/emea/" + NUL, "tenant", "28:bot", "teams:t:u", Instant.parse("2026-11-29T10:00:00Z")));
+
+        verify(prepared).setString(4, "https://smba.trafficmanager.net/emea/" + REPLACEMENT);
     }
 }

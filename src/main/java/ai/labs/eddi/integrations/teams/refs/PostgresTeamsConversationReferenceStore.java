@@ -4,18 +4,18 @@
  */
 package ai.labs.eddi.integrations.teams.refs;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -31,8 +31,6 @@ import java.util.Optional;
 @ApplicationScoped
 @DefaultBean
 public class PostgresTeamsConversationReferenceStore implements ITeamsConversationReferenceStore {
-
-    private static final Logger LOGGER = Logger.getLogger(PostgresTeamsConversationReferenceStore.class);
 
     private static final String CREATE_TABLE = """
             CREATE TABLE IF NOT EXISTS teams_conversation_references (
@@ -70,19 +68,21 @@ public class PostgresTeamsConversationReferenceStore implements ITeamsConversati
 
     @Inject
     public PostgresTeamsConversationReferenceStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(CREATE_USER_INDEX);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresTeamsConversationReferenceStore", statement -> {
+                statement.execute(CREATE_TABLE);
+                statement.execute(CREATE_USER_INDEX);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            LOGGER.errorf(e, "Failed to create the teams_conversation_references schema");
+            throw new IllegalStateException("Failed to create the teams_conversation_references schema", e);
         }
     }
 
