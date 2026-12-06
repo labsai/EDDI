@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.audit;
 
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.audit.model.AuditEntryRef;
 import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.bulk.BulkWriteError;
@@ -19,6 +20,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.Document;
 
+import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -382,5 +384,38 @@ public class AuditStore implements IAuditStore {
     @Override
     public boolean supportsSequence() {
         return true;
+    }
+
+    // === Checkpoints ===
+
+    /**
+     * Served by the {@code timestamp} index: a range on it, read in index order, so
+     * there is no sort stage and nothing is read beyond the page.
+     */
+    @Override
+    public List<AuditEntryRef> getEntryRefsByTimeRange(Instant fromInclusive, Instant toExclusive, int limit) {
+        List<AuditEntryRef> result = new ArrayList<>();
+        var rows = collection
+                .find(Filters.and(Filters.gte(F_TIMESTAMP, Date.from(fromInclusive)), Filters.lt(F_TIMESTAMP, Date.from(toExclusive))))
+                .projection(new Document(F_CONVERSATION_ID, 1).append(F_SEQUENCE, 1).append(F_TIMESTAMP, 1).append(F_HMAC, 1)
+                        .append(F_AGENT_SIGNATURE, 1))
+                .sort(new Document(F_TIMESTAMP, 1)).limit(Math.max(1, limit));
+        for (Document doc : rows) {
+            result.add(new AuditEntryRef(doc.getString(F_ID), doc.getString(F_CONVERSATION_ID), readSequence(doc),
+                    doc.getDate(F_TIMESTAMP).toInstant(), doc.getString(F_HMAC), doc.getString(F_AGENT_SIGNATURE)));
+        }
+        return result;
+    }
+
+    @Override
+    public List<AuditEntry> getEntriesByIds(Collection<String> ids) {
+        List<AuditEntry> result = new ArrayList<>();
+        if (ids == null || ids.isEmpty()) {
+            return result;
+        }
+        for (Document doc : collection.find(Filters.in(F_ID, new ArrayList<>(ids)))) {
+            result.add(fromDocument(doc));
+        }
+        return result;
     }
 }

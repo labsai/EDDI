@@ -5,7 +5,9 @@
 package ai.labs.eddi.engine.audit;
 
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.audit.model.AuditEntryRef;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -273,5 +275,43 @@ public interface IAuditStore {
             result.put(conversationId, maxSequence(conversationId));
         }
         return result;
+    }
+
+    // === Checkpoints ===
+
+    /**
+     * The integrity fields of the entries whose timestamp lies in
+     * {@code [fromInclusive, toExclusive)}, oldest first, without their content.
+     * Backs the audit checkpoints, which walk the ledger by time.
+     * <p>
+     * The order among entries of one timestamp is unspecified, and {@code limit}
+     * may cut such a group in two: a caller that needs whole groups drops the last
+     * timestamp of a full page and reads on from it.
+     *
+     * @param fromInclusive
+     *            start of the range
+     * @param toExclusive
+     *            end of the range
+     * @param limit
+     *            maximum entries to return, at least 1
+     * @return the first {@code limit} entries of the range by timestamp
+     * @throws UnsupportedOperationException
+     *             from a store that cannot read by time; checkpoints then report a
+     *             failed run instead of an empty ledger
+     */
+    default List<AuditEntryRef> getEntryRefsByTimeRange(Instant fromInclusive, Instant toExclusive, int limit) {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot read audit entries by time");
+    }
+
+    /**
+     * The stored entries with these ids, in no particular order; an id the ledger
+     * does not hold is simply absent from the result. Backs checkpoint
+     * verification, which names each entry it expects.
+     *
+     * @throws UnsupportedOperationException
+     *             from a store that cannot read by id
+     */
+    default List<AuditEntry> getEntriesByIds(Collection<String> ids) {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot read audit entries by id");
     }
 }
