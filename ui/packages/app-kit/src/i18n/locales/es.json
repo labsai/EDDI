@@ -784,7 +784,17 @@
     "finishEditingFirst": "Guarda o cancela primero la sección que estás editando",
     "editBasics": "Editar nombre, miembros y ajustes",
     "hitlApprovalCompletesBacklogTask": "La aprobación cuenta como hecha en el backlog",
-    "hitlApprovalCompletesBacklogTaskHelp": "Equipos permanentes: una tarea que aprueba una persona queda hecha al volcar la ejecución de la cadencia, en lugar de volver al backlog y ejecutarse de nuevo. Las aprobaciones automáticas por tiempo de espera no cuentan."
+    "hitlApprovalCompletesBacklogTaskHelp": "Equipos permanentes: una tarea que aprueba una persona queda hecha al volcar la ejecución de la cadencia, en lugar de volver al backlog y ejecutarse de nuevo. Las aprobaciones automáticas por tiempo de espera no cuentan.",
+    "endConversationsTitle": "¿Finalizar las conversaciones activas?",
+    "endConversationsDesc": "Estos agentes miembros están desplegados y tienen conversaciones activas, por eso no se eliminaron. Eliminarlos finaliza esas conversaciones; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "activeConversationsN": "conversaciones activas: {{n}}",
+    "endConversationsConfirm": "Finalizar conversaciones y eliminar",
+    "keepTheseAgents": "Conservar estos agentes",
+    "endConversationsUnavailable": "No se pudo cargar la pregunta sobre los miembros con conversaciones activas, probablemente porque EDDI se actualizó. Esos miembros no se eliminaron. Recargue la página y vuelva a eliminarlos.",
+    "reloadPage": "Recargar página",
+    "deleteMembersKeptOpenConversations": "Estos agentes miembros se conservaron porque tienen conversaciones activas: {{names}}.",
+    "deleteGroupDeletedState": "El grupo se eliminó.",
+    "deleteGroupKeptState": "El grupo se conservó."
   },
   "taskBoard": {
     "failed": "Fallido",

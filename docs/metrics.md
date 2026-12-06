@@ -558,6 +558,8 @@ eddi_runtime_executor_queued                # Conversation work waiting for a th
 eddi_runtime_executor_max_threads           # Worker pool size (quarkus.thread-pool.max-threads); tag: pool
 eddi_turn_rejected_total                    # Turns refused before they were queued; tag: reason (in_flight_limit|conversation_queue = 503 capacity_exceeded, caller_timed_out = 408)
 eddi_turn_skipped_total                     # Queued turns dropped unrun; tag: reason (caller_timed_out)
+eddi_turn_not_stored_total                  # Turns that ran but are not (verifiably) stored; tag: reason (conversation_too_large|data_rejected|conflict|fenced|conversation_ended|store_failure|outcome_unknown)
+eddi_turn_long_term_writes_total            # Deferred long-term memory writes that failed after a stored turn, or were dropped with an unstored one; tag: outcome (failed|discarded|skipped_newer)
 eddi_conversation_max_in_flight_turns       # The node's resolved eddi.conversation.max-in-flight-turns (gauge; heap-derived with auto)
 eddi_datastore_pool_wait_seconds            # Wait for a pooled MongoDB connection, per checkout (timer; PostgreSQL: agroal_blocking_time_*)
 eddi_datastore_pool_wait_timeouts_total     # Checkouts that gave up waiting for a connection
@@ -614,6 +616,29 @@ the engine, and was answered `408` without queueing a turn; in
 (`eddi.conversation.skip-turns-of-timed-out-callers`). Either one rising means
 the node takes longer to start a turn than its callers wait: it is overloaded,
 so add nodes or shed load earlier with a lower `max-in-flight-turns`.
+
+`eddi_turn_not_stored_total` counts turns that ran but were not stored: the
+conversation write failed, or the size guard (`eddi.conversations.max-document-bytes`)
+refused it. The caller is answered with `error.code` `TURN_NOT_STORED` instead of
+the answer (REST: 507, 422, 410, 409 or 503 by reason; a stream ends with an `error`
+event), and the log line names the conversation, the agent and the reason.
+`conversation_too_large` means the turn would have pushed the conversation past
+its size limit (`eddi.conversations.max-document-bytes`, or the database's own). The
+turn was not stored and the stored conversation is unchanged, so a later, smaller
+turn can still succeed; once the stored conversation itself is over the limit (an
+upgrade can leave existing ones there), each further say turn is refused before it
+runs. `data_rejected` is a PostgreSQL data error;
+`conflict` and `fenced` are lost races with another writer or node,
+`conversation_ended` an end that won the race; `store_failure` (the database did
+not confirm the write) and `outcome_unknown` (the watchdog gave up on the turn, or it
+failed after its answer) mean the turn *may* have been stored.
+`eddi_turn_long_term_writes_total{outcome="failed"}` counts long-term memory
+writes that failed after their turn was stored (the next turn tries to make them
+up, which can fail again while the long-term store is unavailable);
+`outcome="discarded"` counts writes dropped with a turn that was not stored;
+`outcome="skipped_newer"` counts make-up writes left out because the store already
+held a newer value from another conversation, or already held the same value at the
+same destination; the counter alone does not tell which.
 
 ### Pipeline Metrics
 
@@ -761,6 +786,9 @@ eddi_streaming_disconnect_dropped_total     # Disconnect cancels whose store par
 eddi_llm_stream_idle_timeouts_total         # A stream went silent for streaming.idleTimeoutSeconds after its first event; tag: path (legacy|tool_loop)
 eddi_llm_stream_incomplete_total            # A stream ended without a finish reason (a connection that closed mid-answer) and was failed; tag: path (legacy|tool_loop)
 eddi_llm_tool_context_evictions_total       # Exchanges dropped to fit the tool-context budget; tag: outcome (within_budget|still_over_budget)
+eddi_llm_tool_context_entries               # toolContext block: earlier tool calls shown per turn (distribution summary — `_count`/`_sum`/`_max`)
+eddi_llm_tool_context_tokens                # toolContext block: estimated tokens per turn (distribution summary)
+eddi_llm_tool_context_dropped               # toolContext block: earlier tool calls that did not fit the budget per turn (distribution summary)
 ```
 
 `still_over_budget` means eviction ran and the context *remains* too large — the
@@ -1303,7 +1331,20 @@ eddi_ingestion_errors_total                 # Pages that failed to fetch, conver
 eddi_ingestion_files_stored_total           # Files accepted onto an upload source
 eddi_ingestion_files_rejected_total         # Files an upload source refused, with a reason
 eddi_ingestion_files_deleted_total          # Files removed from an upload source
+eddi_rag_vector_space_refused_total         # Retrievals, ingests and runs refused because the vector store holds another embedding space
 ```
+
+`eddi_rag_vector_space_refused_total` carries `reason` alone — `space` (another model's vectors),
+`dimension` (vectors of another size) or `maintenance` (the knowledge base is being re-embedded, or a
+re-embed of it did not finish) —
+never a knowledge base, whose number is unbounded. A refusal repeats on every turn of every agent that
+uses the knowledge base, so the log line for it is written once a minute per knowledge base and the
+rate is the signal. A `space` or `dimension` rate that does not fall means a knowledge base needs
+`POST /ragstore/rags/{id}/reembed`. For `maintenance`, check `GET /ragstore/rags/{id}/vector-space` first:
+`rebuilding: true` while a re-embed request is still running is the rebuild itself, so wait for its answer;
+`rebuilding: true` with no re-embed running means the last one did not finish, and it has to be started again.
+A re-embed removes the documents sent through `POST /ingest`, which EDDI keeps no copy of: send them again
+(the answer's `notReEmbedded` names them; see [Changing the embedding model](rag.md#changing-the-embedding-model)).
 
 The first two carry `knowledgeBase` (the RAG configuration's name) and `source` (the
 ingestion source's name). Unchanged pages are not counted, so a scheduled re-crawl of a
@@ -1346,6 +1387,7 @@ call sites and the first 100 reasons get a tag of their own. Later ones are coun
 
 ```text
 eddi_agents_deployed                        # Currently deployed agents (gauge)
+eddi_deployment_failed_total{reason}        # Failed deployments by reason code: VAULT_GRANT_MISSING, STEP_TYPE_UNKNOWN, CONFIG_INVALID, REFERENCE_MISSING, DEPLOYMENT_FAILED
 ```
 
 ### Cluster Metrics

@@ -1705,7 +1705,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "Rate of `eddi_coordinator_total_processed_total`; of turns refused before they were queued (`eddi_turn_rejected_total`: `in_flight_limit` answered 503 `capacity_exceeded`, `caller_timed_out` answered 408 because the request waited out `systemRuntime.agentTimeoutInSeconds` for a thread); and of queued turns dropped unrun because their caller had already timed out (`eddi_turn_skipped_total`).",
+          "description": "Rate of `eddi_coordinator_total_processed_total`; of turns refused before they were queued (`eddi_turn_rejected_total`: `in_flight_limit` answered 503 `capacity_exceeded`, `caller_timed_out` answered 408 because the request waited out `systemRuntime.agentTimeoutInSeconds` for a thread); of queued turns dropped unrun because their caller had already timed out (`eddi_turn_skipped_total`); and of turns that ran but whose conversation write failed (`eddi_turn_not_stored_total`, answered `TURN_NOT_STORED`), and of deferred long-term memory writes that failed or were dropped (`eddi_turn_long_term_writes_total`).",
           "gridPos": {
             "h": 7,
             "w": 8,
@@ -1739,6 +1739,28 @@
               "refId": "C",
               "expr": "sum by (reason) (rate(eddi_turn_skipped_total{job=~\"$job\"}[$__rate_interval]))",
               "legendFormat": "skipped ({{reason}})",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true
+            },
+            {
+              "refId": "D",
+              "expr": "sum by (reason) (rate(eddi_turn_not_stored_total{job=~\"$job\"}[$__rate_interval]))",
+              "legendFormat": "not stored ({{reason}})",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true
+            },
+            {
+              "refId": "E",
+              "expr": "sum by (outcome) (rate(eddi_turn_long_term_writes_total{job=~\"$job\"}[$__rate_interval]))",
+              "legendFormat": "long-term writes ({{outcome}})",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -2326,6 +2348,62 @@
             }
           },
           "description": "Quarkus' own view of its worker pools: blocking REST requests and work dispatched through Vert.x. Turns submitted by the coordinator are on 'Turn executor load'."
+        },
+        {
+          "id": 478,
+          "type": "timeseries",
+          "title": "Deployment failure rate by reason",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 36
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_deployment_failed_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "description": "`eddi_deployment_failed_total` by `reason` (VAULT_GRANT_MISSING, STEP_TYPE_UNKNOWN, CONFIG_INVALID, REFERENCE_MISSING, DEPLOYMENT_FAILED), as a per-second rate: agent deployments that ended in ERROR. The reason is also returned as `failure.code` by the deployment status endpoint."
         }
       ]
     },
@@ -4907,6 +4985,104 @@
           "fieldConfig": {
             "defaults": {
               "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 484,
+          "type": "timeseries",
+          "title": "Tool-context block size (entries, tokens, dropped)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_llm_tool_context_entries`, `eddi_llm_tool_context_tokens` and `eddi_llm_tool_context_dropped` (distribution summaries) — per turn, how many earlier tool calls the toolContext block showed, its estimated token cost, and how many calls did not fit. A persistently high dropped average means maxTokens or maxTurns is too small for the agent.",
+          "gridPos": {
+            "h": 7,
+            "w": 16,
+            "x": 0,
+            "y": 89
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(eddi_llm_tool_context_entries_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_entries_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "avg entries per turn"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_llm_tool_context_tokens_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_tokens_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "avg tokens per turn"
+            },
+            {
+              "refId": "C",
+              "expr": "sum(rate(eddi_llm_tool_context_dropped_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_dropped_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "avg dropped per turn"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
               "color": {
                 "mode": "palette-classic"
               },
@@ -17591,6 +17767,82 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "{{source}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 477,
+          "type": "timeseries",
+          "title": "Refused vector-space checks by reason",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_rag_vector_space_refused_total` — retrievals, ingests and runs refused because the vector store holds another embedding model's vectors (`space`), vectors of another size (`dimension`), or the knowledge base is being re-embedded (`maintenance`). A `space` or `dimension` rate that does not fall means a knowledge base needs POST /ragstore/rags/{id}/reembed. For `maintenance`, check GET /ragstore/rags/{id}/vector-space first: `rebuilding: true` while a re-embed is still running is the rebuild itself; with none running, the last one did not finish and has to be started again. A re-embed removes documents sent through POST /ingest, which have to be sent again (see `notReEmbedded` in its answer and docs/rag.md).",
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 0,
+            "y": 37
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_rag_vector_space_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}}"
             }
           ],
           "fieldConfig": {

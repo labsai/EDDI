@@ -35,6 +35,17 @@ public interface IDeploymentStore {
     List<DeploymentInfo> readDeploymentInfos(DeploymentStatus deploymentStatus) throws IResourceStore.ResourceStoreException;
 
     /**
+     * As {@link #readDeploymentInfos(DeploymentStatus)}, read from the
+     * authoritative copy (MongoDB: the primary) instead of the nearest member, for
+     * a caller that lets something be deleted because a record is absent: a lagging
+     * secondary that has not seen a deployment record would let a pinned version's
+     * resources go. The default reads as {@link #readDeploymentInfos}.
+     */
+    default List<DeploymentInfo> readDeploymentInfosFromPrimary(DeploymentStatus deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentStatus);
+    }
+
+    /**
      * As {@link #readDeploymentInfos(DeploymentStatus)}, but leaving out a record
      * this release cannot read instead of failing (see
      * {@link IDeploymentStorage#readReadableDeploymentInfos}). Only for callers

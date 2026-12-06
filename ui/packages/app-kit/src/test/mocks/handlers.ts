@@ -591,6 +591,31 @@ const RESOURCE_SCHEMAS: Record<string, object> = {
             enableToolCaching: { type: "boolean" },
             enableRateLimiting: { type: "boolean" },
             defaultRateLimit: { type: "integer", description: "Default rate limit per minute" },
+            toolContext: {
+              type: "object",
+              description: "Cross-turn tool context: a digest of this task's tool calls in earlier turns, added to the system message (absent = off)",
+              properties: {
+                enabled: { type: "boolean" },
+                maxTurns: { type: "integer" },
+                maxTokens: { type: "integer" },
+                exclude: { type: "array", items: { type: "string" } },
+                argumentsOnly: { type: "array", items: { type: "string" } },
+                pin: { type: "array", items: { type: "string" } },
+                maxPinned: { type: "integer" },
+                includeFailed: { type: "boolean" },
+                result: {
+                  type: "object",
+                  properties: {
+                    maxChars: { type: "integer" },
+                    maxArrayItems: { type: "integer" },
+                    maxStringChars: { type: "integer" },
+                    maxDepth: { type: "integer" },
+                    itemFields: { type: "array", items: { type: "string" } },
+                    dropFields: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -2462,6 +2487,12 @@ export const handlers = [
           enableToolCaching: true,
           enableRateLimiting: true,
           defaultRateLimit: 100,
+          toolContext: {
+            maxTurns: 6,
+            maxTokens: 1500,
+            exclude: ["discover_tools"],
+            pin: ["http.post:*", "http.put:*", "http.patch:*", "http.delete:*"],
+          },
           a2aAgents: [
             {
               url: "https://remote.example.com/a2a/agents/support",
