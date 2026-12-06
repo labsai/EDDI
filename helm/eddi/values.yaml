@@ -169,6 +169,50 @@ eddi:
     allowUnauthenticatedMcp: ""
     allowUnauthenticatedSecretStore: ""
 
+    # SSRF protection for every outbound target that comes from configuration:
+    # httpcalls, LLM provider and embedding endpoints, vector-store hosts
+    # (pgvector, Qdrant, MongoDB, Elasticsearch, Chroma), MCP servers, A2A peers
+    # and OpenAPI spec locations. With it on, a target that is loopback, private,
+    # link-local or a cloud-metadata address is refused, and httpcalls do not
+    # follow redirects. EDDI's own default is OFF so a self-hosted install can
+    # call internal APIs, but an
+    # agent config or a templated host is then a way into the pod network and the
+    # node's metadata service, so the chart turns it ON as soon as the install is
+    # reachable by anyone else:
+    #   enabled: ""   follows the deployment — true when eddi.oidc.enabled or
+    #                 ingress.enabled, false otherwise. Set true/false to override.
+    # With it on, an in-cluster Service is refused unless its host is listed in
+    # allowedHosts: an httpcall to http://my-api.ns.svc, an Ollama at
+    # http://ollama.ns.svc:11434, this chart's PostgreSQL used as a pgvector
+    # store. UPGRADING an install with an Ingress or OIDC turns it on, so list
+    # those hosts before you upgrade. MCP server and A2A peer URLs honour
+    # allowedHosts only on images newer than 6.7.1. Images up to and including
+    # 6.7.1 (this chart's default appVersion, 6.6.0, among them) ignore it for
+    # them: an in-cluster MCP server or A2A peer stays refused while protection
+    # is on, so on those images such an install needs enabled=false (or a public
+    # address for that server). Set enabled=false only if every agent author is
+    # as trusted as the operator.
+    #   allowedHosts: internal hosts that stay reachable for httpcalls, LLM,
+    #                 embedding, vector-store and spec targets (and MCP servers and
+    #                 A2A peers on images newer than 6.7.1) — host or host:port,
+    #                 exact, case-insensitive, no wildcards (a list or one
+    #                 comma-separated string). The cloud-metadata check still
+    #                 applies to them. The default keeps the Platform Operator's
+    #                 calls to EDDI's own API (127.0.0.1:7070, inside the pod) and the
+    #                 shipped rule-based reference agent, whose httpcalls target
+    #                 http://localhost:7070 — entries match the URL's host text
+    #                 exactly, so 127.0.0.1 does not admit localhost;
+    #                 replace it only if you list that entry yourself.
+    #                 The template uses the same two entries when the key is
+    #                 absent (helm upgrade --reuse-values from a chart before
+    #                 2.15.0 reuses values that have no ssrfProtection block);
+    #                 set allowedHosts: [] to allow none.
+    ssrfProtection:
+      enabled: ""
+      allowedHosts:
+        - "127.0.0.1:7070"
+        - "localhost:7070"
+
   # OIDC / Keycloak authentication
   oidc:
     enabled: false
@@ -680,6 +724,11 @@ ingress:
       paths:
         - path: /
           pathType: Prefix
+  # With eddi.oidc.enabled=true the Ingress carries bearer tokens, secret values
+  # and vault master keys, so the chart refuses to render it without a tls entry
+  # unless allowPlainHttp=true acknowledges that TLS is terminated in front of the
+  # Ingress (a cloud load balancer, a service mesh) or the network is trusted.
+  allowPlainHttp: false
   tls: []
   #  - secretName: eddi-tls
   #    hosts:

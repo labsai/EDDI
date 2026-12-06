@@ -52,8 +52,8 @@ DEFAULT_IMAGE_FAMILY="ubuntu-2204-lts"
 DEFAULT_IMAGE_PROJECT="ubuntu-os-cloud"
 DEFAULT_EDDI_PORT="7070"
 DEFAULT_EDDI_HTTPS_PORT="7443"
-# Empty = the newest stable release tag, looked up at create time (resolve_eddi_branch),
-# falling back to main with a warning. It used to be `main`, so a VM ran whatever
+# Empty = the newest stable release tag, looked up at create time (resolve_eddi_branch);
+# a failed lookup stops `create` (main only when asked for). It used to be `main`, so a VM ran whatever
 # install.sh and compose files main held at that moment, as root.
 DEFAULT_EDDI_BRANCH=""
 DEFAULT_EDDI_VERSION="latest"
@@ -329,11 +329,19 @@ ensure_firewall_rule() {
 setup_firewall_rules() {
   step "Firewall Rules"
 
-  # Direct EDDI ports (always open — useful for debugging / MCP direct access)
-  ensure_firewall_rule "$FIREWALL_RULE_HTTP" \
-    "$EDDI_PORT" "EDDI HTTP API and dashboard (direct)"
-  ensure_firewall_rule "$FIREWALL_RULE_HTTPS" \
-    "$EDDI_HTTPS_PORT" "EDDI HTTPS (direct)"
+  # Direct EDDI ports. Without --https they are how EDDI is reached. With
+  # --https they are NOT opened at all: EDDI is then bound to the VM's loopback
+  # (see the startup script) and nginx on 443 is the only way in, so a direct rule
+  # would lead to a closed port while advertising plain http for a login system
+  # whose tokens must not travel over it. (A VM created earlier with --https keeps
+  # its old allow-eddi-http / allow-eddi-https rules: delete them with
+  # `gcloud compute firewall-rules delete`.)
+  if [[ "$SETUP_HTTPS" != "true" ]]; then
+    ensure_firewall_rule "$FIREWALL_RULE_HTTP" \
+      "$EDDI_PORT" "EDDI HTTP API and dashboard (direct)"
+    ensure_firewall_rule "$FIREWALL_RULE_HTTPS" \
+      "$EDDI_HTTPS_PORT" "EDDI HTTPS (direct)"
+  fi
 
   # No rule for Keycloak's :8180. docker-compose.auth.yml publishes it on the
   # VM's loopback only (KEYCLOAK_BIND defaults to 127.0.0.1): on the HTTPS path
@@ -424,6 +432,10 @@ build_startup_script() {
   local p_with_auth="${WITH_AUTH}"
   local p_i_understand_public="${I_UNDERSTAND_PUBLIC}"
   local p_kc_admin_file="${KC_ADMIN_FILE}"
+  # Opt-in for a release whose SHA256SUMS does not list install.sh (or cannot be
+  # downloaded): without it the VM refuses to run an unverified install.sh.
+  local p_allow_unverified="false"
+  if [[ "${EDDI_ALLOW_UNVERIFIED_INSTALLER:-}" == "true" ]]; then p_allow_unverified="true"; fi
 
   cat <<STARTUP_SCRIPT
 #!/usr/bin/env bash
@@ -482,6 +494,8 @@ echo "External IP: \${EXTERNAL_IP}"
 HTTPS_ENABLED=false
 EDDI_DOMAIN=""
 KC_DOMAIN=""
+# True on a re-run (every boot) that finds the public site an earlier run enabled.
+PUBLIC_SITE_WAS_LIVE=false
 
 if [[ "${p_setup_https}" == "true" && -n "\${EXTERNAL_IP}" ]]; then
   IP_DASHES="\${EXTERNAL_IP//./-}"
@@ -514,6 +528,19 @@ server {
 ACME_NGINX
 
   ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
+  # This script runs again on every boot. A public site an earlier run enabled (only
+  # after it had restricted the Keycloak client) stays up through the installer
+  # download and the Keycloak recheck below, so a transient failure there (GitHub,
+  # SHA256SUMS, the admin API) leaves a configured VM serving HTTPS as before. It is
+  # taken down only when the recheck CONFIRMS the client is not restricted, or when
+  # HTTPS cannot be set up at all (step 6). A first run has no such site: nginx
+  # serves only the ACME / "being configured" site until the client was restricted.
+  if [[ -L /etc/nginx/sites-enabled/eddi && -s "/etc/letsencrypt/live/\${EDDI_DOMAIN}/fullchain.pem" ]]; then
+    PUBLIC_SITE_WAS_LIVE=true
+    echo "Keeping the public HTTPS site an earlier run enabled while this run rechecks it."
+  else
+    rm -f /etc/nginx/sites-enabled/eddi
+  fi
   systemctl enable nginx
   nginx -t && systemctl restart nginx
 
@@ -527,8 +554,17 @@ ACME_NGINX
       -d "\${KC_DOMAIN}" 2>&1; then
     HTTPS_ENABLED=true
     echo "Certificate obtained for \${EDDI_DOMAIN} and \${KC_DOMAIN}"
+  elif [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" ]] && openssl x509 -checkend 86400 -noout \\
+      -in "/etc/letsencrypt/live/\${EDDI_DOMAIN}/fullchain.pem" >/dev/null 2>&1; then
+    # A failed renewal of a certificate that is still valid is not a reason to take
+    # the site down; the daily certbot renew retries.
+    HTTPS_ENABLED=true
+    echo "WARNING: renewing the certificate failed; the current one is still valid for at least a day,"
+    echo "         so the public site stays. The daily certbot renew retries. Check: certbot certificates"
   else
     echo "WARNING: Let's Encrypt cert request failed — will continue without HTTPS."
+    echo "         EDDI is bound to the VM's loopback only and no direct port is open:"
+    echo "         reach it over an SSH tunnel until the certificate is obtained."
     echo "         Check: certbot certificates"
   fi
 else
@@ -541,13 +577,21 @@ export EDDI_BRANCH="${p_branch}"
 export EDDI_VERSION="${p_version}"
 export EDDI_PORT="${p_port}"
 export EDDI_HTTPS_PORT="${p_https_port}"
-# Publish EDDI on all interfaces INSIDE the VM. The compose files default to
-# 127.0.0.1 so a laptop install is not exposed by accident, but on a cloud VM the
-# whole point is to reach it at the VM's external IP — and the health poll, the
-# dashboard/API/MCP links and (behind nginx) the HTTPS proxy all need it bound to
-# 0.0.0.0. Off-box exposure is controlled by the now IP-scoped firewall and the
-# require_auth_or_public_ack gate, not by the bind address, so this is safe here.
-export EDDI_BIND="0.0.0.0"
+# Where EDDI is published INSIDE the VM. The compose files default to 127.0.0.1 so
+# a laptop install is not exposed by accident.
+#   --https     keep that loopback default: nginx (443, TLS) proxies to it on this
+#               VM, and no firewall rule opens the direct port, so there is no
+#               plain-http path to EDDI from outside. If the certificate cannot be
+#               obtained EDDI stays loopback-only (reach it over an SSH tunnel)
+#               rather than being exposed over http.
+#   otherwise   0.0.0.0: the whole point is to reach it at the VM's external IP.
+#               Off-box exposure is controlled by the IP-scoped firewall and the
+#               require_auth_or_public_ack gate, not by the bind address.
+if [[ "${p_setup_https}" == "true" ]]; then
+  export EDDI_BIND="127.0.0.1"
+else
+  export EDDI_BIND="0.0.0.0"
+fi
 # docker-compose.yml refuses that bind address while authentication is off
 # (its bind-guard service), and install.sh checks the same thing before pulling
 # images. The require_auth_or_public_ack gate above already made the operator
@@ -581,8 +625,49 @@ if [[ "${p_with_auth}" == "true" ]]; then
   set +a
 fi
 
-curl -fsSL "https://raw.githubusercontent.com/labsai/EDDI/\${EDDI_BRANCH}/install.sh" \\
-  | bash -s -- ${p_flags}
+# install.sh runs as root and installs everything else, so it is downloaded to a
+# file and, when the ref is a release tag, compared with that release's SHA256SUMS
+# before it runs (the release job lists install.sh there). A moved tag or a
+# replaced file is refused, and so is a release whose SHA256SUMS cannot be fetched
+# or does not list install.sh, unless EDDI_ALLOW_UNVERIFIED_INSTALLER=true was set
+# when the VM was provisioned. A branch is verified by TLS only, with a warning.
+ALLOW_UNVERIFIED_INSTALLER="${p_allow_unverified}"
+INSTALL_DIR=\$(mktemp -d /root/eddi-install.XXXXXX)
+trap 'rm -rf "\${INSTALL_DIR}"' EXIT
+INSTALL_SH="\${INSTALL_DIR}/install.sh"
+curl -fsSL "https://raw.githubusercontent.com/labsai/EDDI/\${EDDI_BRANCH}/install.sh" -o "\${INSTALL_SH}"
+_unverified_installer() {
+  if [[ "\${ALLOW_UNVERIFIED_INSTALLER}" == "true" ]]; then
+    echo "WARNING: \$1; install.sh is verified by TLS only (EDDI_ALLOW_UNVERIFIED_INSTALLER=true)." >&2
+  else
+    echo "ERROR: \$1, so install.sh cannot be verified. Not running it. Reboot the VM to retry; for an" >&2
+    echo "       old release that never listed install.sh, re-provision with EDDI_ALLOW_UNVERIFIED_INSTALLER=true." >&2
+    exit 1
+  fi
+}
+if [[ "\${EDDI_BRANCH}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\$ ]]; then
+  SUMS_FILE="\${INSTALL_DIR}/SHA256SUMS"
+  if curl -fsSL --max-time 30 "https://github.com/labsai/EDDI/releases/download/\${EDDI_BRANCH}/SHA256SUMS" -o "\${SUMS_FILE}" && [[ -s "\${SUMS_FILE}" ]]; then
+    EXPECTED_SHA=\$(awk '\$2 == "install.sh" || \$2 == "*install.sh" { print \$1; exit }' "\${SUMS_FILE}")
+    if [[ -z "\${EXPECTED_SHA}" ]]; then
+      _unverified_installer "install.sh is not listed in the SHA256SUMS of release \${EDDI_BRANCH}"
+    else
+      ACTUAL_SHA=\$(sha256sum "\${INSTALL_SH}" | cut -d' ' -f1)
+      if [[ "\${ACTUAL_SHA}" != "\${EXPECTED_SHA}" ]]; then
+        echo "ERROR: install.sh at \${EDDI_BRANCH} does not match the release's SHA256SUMS (expected \${EXPECTED_SHA}, got \${ACTUAL_SHA}). Not running it." >&2
+        exit 1
+      fi
+      echo "install.sh matches the SHA256SUMS of release \${EDDI_BRANCH}."
+    fi
+  else
+    _unverified_installer "release \${EDDI_BRANCH} has no downloadable SHA256SUMS"
+  fi
+else
+  echo "WARNING: '\${EDDI_BRANCH}' is not a release; install.sh is verified by TLS only." >&2
+fi
+bash "\${INSTALL_SH}" ${p_flags}
+rm -rf "\${INSTALL_DIR}"
+trap - EXIT
 
 # ── [6/6] HTTPS reverse proxy + Keycloak HTTPS config ─────────────────────────
 if [[ "\${HTTPS_ENABLED}" == "true" ]]; then
@@ -605,7 +690,14 @@ if [[ "\${HTTPS_ENABLED}" == "true" ]]; then
 server {
     listen 80;
     server_name __EDDI_DOMAIN__ __KC_DOMAIN__;
-    return 301 https://\$host\$request_uri;
+    # Renewals (certbot renew, and this script on every boot) answer the HTTP-01
+    # challenge here while the public site is enabled; everything else goes to 443.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
 }
 
 server {
@@ -633,7 +725,7 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     location / {
-        proxy_pass         http://localhost:__EDDI_PORT__;
+        proxy_pass         http://127.0.0.1:__EDDI_PORT__;
         proxy_http_version 1.1;
         proxy_set_header   Upgrade \$http_upgrade;
         proxy_set_header   Connection "upgrade";
@@ -710,22 +802,282 @@ server {
 NGINX_TMPL
 
   # Substitute placeholders with runtime values
+  # A re-run rewrites the site an earlier run enabled: keep the working copy, so a
+  # rejected rewrite puts it back instead of taking HTTPS down (below). The new site
+  # is rendered BESIDE the enabled file and moved over it only when it goes live, so
+  # a run that stops before that (the Keycloak client cannot be rechecked) leaves the
+  # enabled file exactly as the earlier run left it, for a reload or a reboot too.
+  rm -f /etc/nginx/sites-available/eddi.eddi-prev
+  if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && -s /etc/nginx/sites-available/eddi ]]; then
+    cp -f /etc/nginx/sites-available/eddi /etc/nginx/sites-available/eddi.eddi-prev
+  fi
   sed \\
     -e "s|__EDDI_DOMAIN__|\${EDDI_DOMAIN}|g" \\
     -e "s|__KC_DOMAIN__|\${KC_DOMAIN}|g" \\
     -e "s|__CERT_DIR__|\${CERT_DIR}|g" \\
     -e "s|__EDDI_PORT__|${p_port}|g" \\
     -e "s|__KC_PORT__|\${KC_PORT}|g" \\
-    /tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi
+    /tmp/nginx-eddi.tmpl > /etc/nginx/sites-available/eddi.eddi-next
+
+  # On a first run the public site (443) is NOT enabled here. It goes live only after the
+  # eddi-frontend Keycloak client has lost its loopback redirects and "+" web origin
+  # (below): until then nginx keeps serving only the ACME/"being configured" site on
+  # :80, so a failure in between never leaves a public login that still accepts
+  # http(s)://localhost:* redirects.
+  echo "nginx HTTPS site rendered (not yet enabled)."
+
+  EDDI_CONFIG="\${EDDI_DIR}/.eddi-config"
+  # The stack install.sh started (with the override of an earlier successful run,
+  # if there was one); the Keycloak checks below use the same files.
+  mapfile -t COMPOSE_ARGS < <(grep "^COMPOSE_FILES=" "\${EDDI_CONFIG}" | cut -d= -f2- | tr ' ' '\n' | grep -v '^$' | sed 's/^/-f /' )
+
+  # ── Update Keycloak client with HTTPS redirect URIs ───────────────────────────
+  # KC_CLIENT_RESTRICTED turns true only when the PUT answered 204; the public nginx
+  # site is enabled on that alone.
+  KC_CLIENT_RESTRICTED=false
+  # Turns true only when the client was READ from Keycloak and still carries a
+  # loopback redirect URI or web origin (or "+"): if the update then fails, the
+  # client is confirmed unrestricted. An unreachable admin API or an unreadable
+  # client confirms nothing.
+  KC_CLIENT_SEEN_UNRESTRICTED=false
+  echo "Updating Keycloak eddi-frontend client..."
+  KC_TOKEN=""
+  # install.sh recorded this in .env (adopted from the file above). The
+  # password travels on stdin.
+  KC_ADMIN_USER=\$(grep -m1 '^KC_BOOTSTRAP_ADMIN_USERNAME=' "\${EDDI_DIR}/.env" | cut -d= -f2- | tr -d "'\"") || KC_ADMIN_USER=""
+  KC_ADMIN_PW=\$(grep -m1 '^KC_BOOTSTRAP_ADMIN_PASSWORD=' "\${EDDI_DIR}/.env" | cut -d= -f2- | tr -d "'\"") || KC_ADMIN_PW=""
+  # KC_PORT is the port install.sh actually published Keycloak on (it moves off an
+  # occupied 8180 and records the choice in .env). The admin password and token go
+  # only to a port Docker reports as a running keycloak container's, so a process
+  # that grabbed 8180 first is not handed them.
+  # Checked on every attempt below: right after compose up the container may not be
+  # running yet, and a single early check would skip the update for good.
+  # The bearer token travels in a curl config on stdin, not a -H argument: argv is
+  # readable by every local user through the process table.
+  kc_curl() {
+    [[ "\${KC_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+\$ ]] || return 1
+    printf 'header = "Authorization: Bearer %s"\n' "\${KC_TOKEN}" | curl --noproxy 127.0.0.1 -K - "\$@"
+  }
+  for attempt in \$(seq 1 18); do
+    # The password goes only to a port Docker reports as a running keycloak container's,
+    # and only this project's: the id comes from the same compose arguments that
+    # started the stack, so another project's keycloak on the port does not qualify.
+    # shellcheck disable=SC2086
+    KC_CID=\$(docker compose --env-file "\${EDDI_DIR}/.env" \${COMPOSE_ARGS[*]} ps -q keycloak 2>/dev/null | head -n1) || KC_CID=""
+    KC_OWNED=""
+    if [[ "\${KC_CID}" =~ ^[0-9a-f]+\$ ]]; then
+      KC_OWNED=\$(docker ps -q --filter "id=\${KC_CID}" --filter "label=com.docker.compose.service=keycloak" \\
+        --filter "status=running" 2>/dev/null) || KC_OWNED=""
+      # The port is checked on the container's actual binding, which must be KC_PORT on
+      # 127.0.0.1 or 0.0.0.0, where the password goes. A publish= filter is not used:
+      # what it matches (host or container port) has differed between Docker versions.
+      if [[ -n "\${KC_OWNED}" ]]; then
+        KC_BINDINGS=\$(docker port "\${KC_CID}" 2>/dev/null) || KC_BINDINGS=""
+        grep -Eqx "[0-9]+/tcp -> (127[.]0[.]0[.]1|0[.]0[.]0[.]0):\${KC_PORT}" <<<"\${KC_BINDINGS}" || KC_OWNED=""
+      fi
+    fi
+    if [[ -n "\${KC_OWNED}" ]]; then
+      KC_TOKEN=\$(printf '%s' "\${KC_ADMIN_PW}" | curl --noproxy 127.0.0.1 -sf -X POST \\
+        "\${KC_BASE}/realms/master/protocol/openid-connect/token" \\
+        --data-urlencode "client_id=admin-cli" --data-urlencode "grant_type=password" \\
+        --data-urlencode "username=\${KC_ADMIN_USER:-admin}" --data-urlencode "password@-" \\
+        2>/dev/null | jq -r '.access_token // empty' 2>/dev/null) || KC_TOKEN=""
+    fi
+    [[ -n "\${KC_TOKEN:-}" ]] && break
+    echo "  Waiting for Keycloak admin API... (\${attempt}/18)"
+    sleep 10
+  done
+
+  if [[ -n "\${KC_TOKEN:-}" ]]; then
+    KC_CLIENT_UUID=\$(kc_curl -sf \\
+      "\${KC_BASE}/admin/realms/eddi/clients?clientId=eddi-frontend" \\
+      2>/dev/null | jq -r '.[0].id // empty') || KC_CLIENT_UUID=""
+
+    if [[ -n "\${KC_CLIENT_UUID:-}" ]]; then
+      # The public origin REPLACES the loopback entries instead of joining them, as
+      # the Helm chart does when keycloak.publicOrigin is set: left in, the
+      # http(s)://localhost:* redirects and the "+" web origin let any listener on
+      # a user's own machine receive an authorization code issued for this
+      # internet-facing realm. The eddi-mcp client keeps its loopback redirects
+      # (RFC 8252 native clients).
+      EXISTING_CLIENT=\$(kc_curl -sf \\
+        "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" 2>/dev/null) || EXISTING_CLIENT=""
+      if [[ -n "\${EXISTING_CLIENT}" ]] && echo "\${EXISTING_CLIENT}" | jq -e \\
+          '([.redirectUris[]? | select(test("^https?://localhost(:|/|\$)"))]
+            + [.webOrigins[]? | select(. == "+" or test("^https?://localhost(:|/|\$)"))]) | length > 0' \\
+          >/dev/null 2>&1; then
+        KC_CLIENT_SEEN_UNRESTRICTED=true
+      fi
+      UPDATED_CLIENT=\$(echo "\${EXISTING_CLIENT}" | jq \\
+        --arg d "https://\${EDDI_DOMAIN}" \\
+        '.redirectUris = ([.redirectUris[] | select(test("^https?://localhost(:|/|\$)") | not)] + [\$d + "/*"] | unique)
+         | .webOrigins = ([.webOrigins[] | select(. != "+" and (test("^https?://localhost(:|/|\$)") | not))] + [\$d] | unique)' 2>/dev/null) || UPDATED_CLIENT=""
+
+      if [[ -n "\${UPDATED_CLIENT:-}" ]]; then
+        STATUS=\$(kc_curl -sf -o /dev/null -w "%{http_code}" -X PUT \\
+          -H "Content-Type: application/json" \\
+          "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" \\
+          -d "\${UPDATED_CLIENT}" 2>/dev/null) || true
+        # -f makes curl fail on a 4xx/5xx but -w still prints the status; anything that is
+        # not a status code (no answer at all) is 000.
+        [[ "\${STATUS}" =~ ^[0-9][0-9][0-9]\$ ]] || STATUS="000"
+        if [[ "\${STATUS}" == "204" ]]; then
+          KC_CLIENT_RESTRICTED=true
+          echo "Keycloak client updated with HTTPS origins."
+        else
+          echo "WARNING: Keycloak client update returned HTTP \${STATUS}"
+          # The update may have been applied with its answer lost: read the client back.
+          if kc_curl -sf "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" 2>/dev/null | jq -e \\
+              --arg d "https://\${EDDI_DOMAIN}/*" \\
+              'any(.redirectUris[]?; . == \$d)
+               and ([.redirectUris[]? | select(test("^https?://localhost(:|/|\$)"))]
+                    + [.webOrigins[]? | select(. == "+" or test("^https?://localhost(:|/|\$)"))] | length == 0)' \\
+              >/dev/null 2>&1; then
+            KC_CLIENT_RESTRICTED=true
+            echo "Read back the eddi-frontend client: the update was applied."
+          fi
+        fi
+      fi
+    fi
+  else
+    echo "WARNING: Could not reach Keycloak admin API. CORS may need manual update."
+  fi
+
+  # Set up certbot auto-renewal
+  echo "0 12 * * * root certbot renew --quiet --deploy-hook 'systemctl reload nginx'" \\
+    > /etc/cron.d/certbot-renew
+
+  if [[ "\${KC_CLIENT_RESTRICTED}" != "true" ]]; then
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" == "true" && "\${KC_CLIENT_SEEN_UNRESTRICTED}" != "true" ]]; then
+      # Not confirmed: the site an earlier run enabled after restricting the client
+      # stays exactly as it was, with its issuer, hostname and running stack.
+      echo "" >&2
+      echo "ERROR: could not recheck the eddi-frontend Keycloak client (admin API unreachable, client" >&2
+      echo "       unreadable, or the update failed on a client without loopback entries). The public" >&2
+      echo "       HTTPS site an earlier run enabled, after that run had restricted the client, was left" >&2
+      echo "       serving as before; nothing else was changed." >&2
+      echo "       To retry, fix the cause and re-run the startup script" >&2
+      echo "       (sudo google_metadata_script_runner startup)." >&2
+      exit 1
+    fi
+    # First run, or a client read with loopback entries that could not be removed:
+    # no public site.
+    if [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
+      rm -f /etc/nginx/sites-enabled/eddi
+      # Removing the link does not change the running workers: if nginx cannot load
+      # the configuration without the site, it is stopped instead.
+      if ! nginx -t || ! systemctl reload nginx; then
+        systemctl stop nginx || true
+        if systemctl is-active --quiet nginx; then
+          echo "ERROR: nginx could not drop the public site and could NOT be stopped: it may still" >&2
+          echo "       serve it. Stop it by hand (systemctl stop nginx), then fix it with: nginx -t" >&2
+        else
+          echo "ERROR: nginx could not load its configuration without the public site, so it was" >&2
+          echo "       stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+        fi
+      fi
+    fi
+    echo "" >&2
+    echo "ERROR: the eddi-frontend Keycloak client could NOT be restricted to the public origin" >&2
+    echo "       (admin API unreachable, or the update was not accepted), so the public HTTPS site" >&2
+    echo "       is NOT enabled. The VM is left with: EDDI and Keycloak running on the loopback," >&2
+    echo "       nginx serving only the ACME/'being configured' page on :80, nothing on 443." >&2
+    echo "       The public issuer and Keycloak hostname were NOT applied either. Reach EDDI over" >&2
+    echo "       an SSH tunnel. To retry, fix the cause and re-run the startup script" >&2
+    echo "       (sudo google_metadata_script_runner startup)." >&2
+    exit 1
+  fi
+
+  # Puts the client back as it was before this run (localhost redirects and "+" web
+  # origin included) when the public site cannot go live after all.
+  kc_restore_client() {
+    local st
+    st=\$(kc_curl -sf -o /dev/null -w "%{http_code}" -X PUT \\
+      -H "Content-Type: application/json" \\
+      "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" \\
+      -d "\${EXISTING_CLIENT}" 2>/dev/null) || st="000"
+    if [[ "\${st}" == "204" ]]; then
+      echo "Restored the eddi-frontend client's previous redirect URIs and web origins." >&2
+    else
+      echo "ERROR: could not restore the eddi-frontend client (HTTP \${st}); put its previous" >&2
+      echo "       http(s)://localhost:* redirect URIs and '+' web origin back by hand." >&2
+    fi
+  }
+
+  # A reload nginx accepted is not proof that 443 is bound: ask nginx itself for the
+  # site over TLS (any HTTP status will do; no answer at all is a failure).
+  public_site_answers() {
+    local n code
+    for n in 1 2 3 4 5; do
+      code=\$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 --max-time 5 \\
+        --resolve "\${EDDI_DOMAIN}:443:127.0.0.1" "https://\${EDDI_DOMAIN}/" 2>/dev/null) || code="000"
+      if [[ "\${code}" =~ ^[1-5][0-9][0-9]\$ ]]; then return 0; fi
+      sleep 2
+    done
+    return 1
+  }
+
+  # The reverse: a reload returns before the old workers exit, so a withdrawn site can
+  # still answer on 443 for a while. Wait (about 30s at most) until it no longer does.
+  public_site_withdrawn() {
+    local n code
+    for n in \$(seq 1 15); do
+      code=\$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 --max-time 2 \
+        --resolve "\${EDDI_DOMAIN}:443:127.0.0.1" "https://\${EDDI_DOMAIN}/" 2>/dev/null) || code="000"
+      if [[ ! "\${code}" =~ ^[1-5][0-9][0-9]\$ ]]; then return 0; fi
+      sleep 2
+    done
+    return 1
+  }
 
   rm -f /etc/nginx/sites-enabled/eddi-acme
+  mv -f /etc/nginx/sites-available/eddi.eddi-next /etc/nginx/sites-available/eddi
   ln -sf /etc/nginx/sites-available/eddi /etc/nginx/sites-enabled/eddi
-  nginx -t && systemctl reload nginx
-  echo "nginx configured for HTTPS."
+  if ! { nginx -t && systemctl reload nginx && public_site_answers; }; then
+    if [[ -s /etc/nginx/sites-available/eddi.eddi-prev ]]; then
+      # Re-run: put the site that served before this run back and keep HTTPS up. The
+      # client stays restricted, which is what that site was enabled with.
+      cp -f /etc/nginx/sites-available/eddi.eddi-prev /etc/nginx/sites-available/eddi
+      if nginx -t && systemctl reload nginx && public_site_answers; then
+        echo "ERROR: nginx rejected the re-rendered HTTPS site (or did not serve it); the previous site" >&2
+        echo "       was restored and still serves. Fix it with: nginx -t" >&2
+        exit 1
+      fi
+      echo "ERROR: restoring the previous HTTPS site failed too; withdrawing the public site." >&2
+    fi
+    # Withdraw the public site FIRST: the link goes, so a later nginx restart cannot
+    # load the site this run reports as not enabled, and the ACME/"being configured"
+    # site returns. Only once nginx no longer serves it does the client get its
+    # localhost redirects back (first run only).
+    rm -f /etc/nginx/sites-enabled/eddi
+    ln -sf /etc/nginx/sites-available/eddi-acme /etc/nginx/sites-enabled/eddi-acme
+    if ! { nginx -t && systemctl reload nginx; }; then
+      systemctl stop nginx || true
+      if systemctl is-active --quiet nginx; then
+        echo "ERROR: nginx rejected the HTTPS site, reloading the ACME-only site afterwards FAILED" >&2
+        echo "       too, and nginx could NOT be stopped: it may still serve the rejected configuration." >&2
+        echo "       The eddi-frontend client was left restricted. Stop nginx by hand, then: nginx -t" >&2
+        exit 1
+      fi
+      echo "ERROR: nginx rejected the HTTPS site, and reloading the ACME-only site afterwards FAILED" >&2
+      echo "       too, so nginx was stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+    fi
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" != "true" ]] && ! public_site_withdrawn; then
+      echo "ERROR: nginx rejected the HTTPS site, and https://\${EDDI_DOMAIN}/ still answers after it was" >&2
+      echo "       withdrawn. The eddi-frontend client was left restricted. Check nginx, then: nginx -t" >&2
+      exit 1
+    fi
+    if [[ "\${PUBLIC_SITE_WAS_LIVE}" != "true" ]]; then
+      kc_restore_client
+    fi
+    echo "ERROR: nginx rejected the HTTPS site; it was NOT enabled. Fix it with: nginx -t" >&2
+    exit 1
+  fi
 
   # ── docker-compose override: point Keycloak URLs to HTTPS domains ─────────────
-  EDDI_CONFIG="\${EDDI_DIR}/.eddi-config"
-
+  # Written and applied only now, after the client was restricted and the public
+  # site went live: a run that stops earlier leaves the issuer, the Keycloak
+  # hostname and the client's localhost redirects as they were.
   cat > "\${EDDI_DIR}/docker-compose.override.yml" <<OVERRIDE_EOF
 services:
   eddi:
@@ -767,88 +1119,29 @@ OVERRIDE_EOF
 
   # Wait for EDDI to be healthy after restart
   echo "Waiting for EDDI to restart..."
+  EDDI_READY=false
   for i in \$(seq 1 60); do
-    if curl -sf --connect-timeout 3 "http://localhost:${p_port}/q/health/ready" &>/dev/null; then
-      echo "EDDI is healthy after restart."
+    # Through nginx on 443, as a browser reaches it: EDDI ready AND the public site live.
+    if curl -sf --connect-timeout 3 --max-time 5 --resolve "\${EDDI_DOMAIN}:443:127.0.0.1" \\
+        "https://\${EDDI_DOMAIN}/q/health/ready" &>/dev/null; then
+      echo "EDDI is healthy after restart, through the public HTTPS site."
+      EDDI_READY=true
       break
     fi
     sleep 5
   done
-
-  # ── Update Keycloak client with HTTPS redirect URIs ───────────────────────────
-  echo "Updating Keycloak eddi-frontend client..."
-  KC_TOKEN=""
-  # install.sh recorded this in .env (adopted from the file above). The
-  # password travels on stdin.
-  KC_ADMIN_USER=\$(grep -m1 '^KC_BOOTSTRAP_ADMIN_USERNAME=' "\${EDDI_DIR}/.env" | cut -d= -f2- | tr -d "'\"") || KC_ADMIN_USER=""
-  KC_ADMIN_PW=\$(grep -m1 '^KC_BOOTSTRAP_ADMIN_PASSWORD=' "\${EDDI_DIR}/.env" | cut -d= -f2- | tr -d "'\"") || KC_ADMIN_PW=""
-  # KC_PORT is the port install.sh actually published Keycloak on (it moves off an
-  # occupied 8180 and records the choice in .env). The admin password and token go
-  # only to a port Docker reports as a running keycloak container's, so a process
-  # that grabbed 8180 first is not handed them.
-  # Checked on every attempt below: right after compose up the container may not be
-  # running yet, and a single early check would skip the update for good.
-  # The bearer token travels in a curl config on stdin, not a -H argument: argv is
-  # readable by every local user through the process table.
-  kc_curl() {
-    [[ "\${KC_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+\$ ]] || return 1
-    printf 'header = "Authorization: Bearer %s"\n' "\${KC_TOKEN}" | curl --noproxy 127.0.0.1 -K - "\$@"
-  }
-  for attempt in \$(seq 1 18); do
-    # The password goes only to a port Docker reports as a running keycloak container's,
-    # and only this project's: the id comes from the same compose arguments that
-    # started the stack, so another project's keycloak on the port does not qualify.
-    # shellcheck disable=SC2086
-    KC_CID=\$(docker compose --env-file "\${EDDI_DIR}/.env" \${COMPOSE_ARGS[*]} ps -q keycloak 2>/dev/null | head -n1) || KC_CID=""
-    KC_OWNED=""
-    if [[ "\${KC_CID}" =~ ^[0-9a-f]+\$ ]]; then
-      KC_OWNED=\$(docker ps -q --filter "id=\${KC_CID}" --filter "label=com.docker.compose.service=keycloak" \\
-        --filter "publish=\${KC_PORT}" --filter "status=running" 2>/dev/null) || KC_OWNED=""
-    fi
-    if [[ -n "\${KC_OWNED}" ]]; then
-      KC_TOKEN=\$(printf '%s' "\${KC_ADMIN_PW}" | curl --noproxy 127.0.0.1 -sf -X POST \\
-        "\${KC_BASE}/realms/master/protocol/openid-connect/token" \\
-        --data-urlencode "client_id=admin-cli" --data-urlencode "grant_type=password" \\
-        --data-urlencode "username=\${KC_ADMIN_USER:-admin}" --data-urlencode "password@-" \\
-        2>/dev/null | jq -r '.access_token // empty' 2>/dev/null) || KC_TOKEN=""
-    fi
-    [[ -n "\${KC_TOKEN:-}" ]] && break
-    echo "  Waiting for Keycloak admin API... (\${attempt}/18)"
-    sleep 10
-  done
-
-  if [[ -n "\${KC_TOKEN:-}" ]]; then
-    KC_CLIENT_UUID=\$(kc_curl -sf \\
-      "\${KC_BASE}/admin/realms/eddi/clients?clientId=eddi-frontend" \\
-      2>/dev/null | jq -r '.[0].id // empty') || KC_CLIENT_UUID=""
-
-    if [[ -n "\${KC_CLIENT_UUID:-}" ]]; then
-      EXISTING_CLIENT=\$(kc_curl -sf \\
-        "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" 2>/dev/null)
-      UPDATED_CLIENT=\$(echo "\${EXISTING_CLIENT}" | jq \\
-        --arg d "https://\${EDDI_DOMAIN}" \\
-        '.redirectUris += [\$d + "/*"] | .webOrigins += [\$d]' 2>/dev/null) || UPDATED_CLIENT=""
-
-      if [[ -n "\${UPDATED_CLIENT:-}" ]]; then
-        STATUS=\$(kc_curl -sf -o /dev/null -w "%{http_code}" -X PUT \\
-          -H "Content-Type: application/json" \\
-          "\${KC_BASE}/admin/realms/eddi/clients/\${KC_CLIENT_UUID}" \\
-          -d "\${UPDATED_CLIENT}" 2>/dev/null) || STATUS="000"
-        if [[ "\${STATUS}" == "204" ]]; then
-          echo "Keycloak client updated with HTTPS origins."
-        else
-          echo "WARNING: Keycloak client update returned HTTP \${STATUS}"
-        fi
-      fi
-    fi
-  else
-    echo "WARNING: Could not reach Keycloak admin API. CORS may need manual update."
+  if [[ "\${EDDI_READY}" != "true" ]]; then
+    # Not a success: no banner. nginx already serves the public site and the client is
+    # restricted to it; the stack restarted with the HTTPS override but never got ready.
+    echo "" >&2
+    echo "ERROR: EDDI did not report ready through the public HTTPS site within 5 minutes of the" >&2
+    echo "       restart with the HTTPS config. The public site is enabled and the Keycloak client is" >&2
+    echo "       restricted to it. Check: systemctl status nginx, docker compose ps, docker logs of the eddi container," >&2
+    echo "       then re-run the startup script (sudo google_metadata_script_runner startup)." >&2
+    exit 1
   fi
 
-  # Set up certbot auto-renewal
-  echo "0 12 * * * root certbot renew --quiet --deploy-hook 'systemctl reload nginx'" \\
-    > /etc/cron.d/certbot-renew
-
+  echo "nginx configured for HTTPS."
   echo ""
   echo "=== HTTPS Setup Complete ==="
   echo "  EDDI:      https://\${EDDI_DOMAIN}/manage"
@@ -857,6 +1150,35 @@ OVERRIDE_EOF
   echo "  MCP:       https://\${EDDI_DOMAIN}/mcp"
 else
   echo "[6/6] Skipping HTTPS config (not requested or cert failed)."
+  # A public site an earlier boot enabled must not stay up while this run reports
+  # HTTPS as not enabled - except when HTTPS was requested and only the external IP
+  # lookup failed (no domain, so step 4 could not even check the site): a transient
+  # metadata failure leaves a configured VM as it was.
+  if [[ "${p_setup_https}" == "true" && -z "\${EDDI_DOMAIN}" && -L /etc/nginx/sites-enabled/eddi ]]; then
+    echo "WARNING: the external IP lookup failed; the public HTTPS site an earlier run enabled was" >&2
+    echo "         left as it was. Re-run the startup script (sudo google_metadata_script_runner startup)." >&2
+  elif [[ -L /etc/nginx/sites-enabled/eddi || -e /etc/nginx/sites-enabled/eddi ]]; then
+    rm -f /etc/nginx/sites-enabled/eddi
+    # Removing the link changes nothing until nginx reloads: if it cannot, stop it
+    # rather than report a site disabled that its running workers still serve.
+    if nginx -t && systemctl reload nginx; then
+      echo "Disabled the public nginx site an earlier run had enabled."
+    else
+      systemctl stop nginx || true
+      if systemctl is-active --quiet nginx; then
+        echo "ERROR: the public nginx site an earlier run had enabled could not be dropped and nginx" >&2
+        echo "       could NOT be stopped: it may still serve it. Stop it by hand (systemctl stop nginx)." >&2
+      else
+        echo "WARNING: nginx could not reload without the public site an earlier run had enabled," >&2
+        echo "         so it was stopped. Fix it with: nginx -t, then systemctl start nginx" >&2
+      fi
+    fi
+    # Withdrawing the site does not undo what the HTTPS run set up around it.
+    echo "NOTE: the eddi-frontend Keycloak client still accepts only the public origin, and the" >&2
+    echo "      token issuer and Keycloak hostname (docker-compose.override.yml) still name the public" >&2
+    echo "      domain. Browser sign-in over an SSH tunnel will not work until HTTPS is set up again" >&2
+    echo "      (re-run with --https) or the client and the override are changed by hand." >&2
+  fi
 fi
 
 echo "=== Install complete at \$(date) ==="
@@ -897,7 +1219,8 @@ create_vm() {
     --boot-disk-type="pd-ssd"
     --tags="$NETWORK_TAG"
     --metadata-from-file="startup-script=${startup_script_file}"
-    --scopes="default"
+    --no-service-account
+    --no-scopes
   )
 
   if [[ -n "${RESERVED_IP:-}" ]]; then
@@ -938,39 +1261,48 @@ wait_for_eddi() {
   step "Waiting for EDDI to become healthy"
 
   # With Keycloak, startup takes longer: image pull + KC init + EDDI boot.
-  # With HTTPS, there's an additional nginx + certbot + restart cycle after EDDI.
-  # Poll the direct HTTP port (7070) — always available even when HTTPS is on.
+  # With HTTPS, EDDI is bound to the VM's loopback and no direct port is open, so
+  # readiness is polled through nginx on 443, which only answers once the
+  # certificate is issued and nginx is configured: an extra certbot + nginx +
+  # restart cycle after EDDI itself is up. Without HTTPS the direct port is polled.
   local max_wait=720
   local elapsed=0
+  # Wall-clock, not a sum of sleeps: a probe that takes its full --max-time must
+  # not stretch the budget.
+  local started=$SECONDS
   local health_url="http://${EXTERNAL_IP}:${EDDI_PORT}/q/health/ready"
   local note="~3-5 min"
   [[ "$WITH_AUTH" == "true" ]] && note="~5-8 min (Keycloak adds startup time)"
+  if [[ "$SETUP_HTTPS" == "true" ]]; then
+    health_url="https://${EXTERNAL_IP//./-}.sslip.io/q/health/ready"
+    max_wait=900
+    note="~6-10 min (Keycloak, certificate and nginx setup)"
+  fi
 
   echo "  Polling: ${DIM}${health_url}${RESET}"
   echo "  (VM is booting, installing Docker + pulling images — ${note})"
   if [[ "$SETUP_HTTPS" == "true" ]]; then
-    echo "  (HTTPS setup will continue in background after EDDI is healthy)"
+    echo "  (EDDI is reachable only over HTTPS here, so this answers after the certificate is issued)"
   fi
   echo ""
   echo -ne "  "
 
   while [[ $elapsed -lt $max_wait ]]; do
-    if curl -sf --connect-timeout 5 "$health_url" &>/dev/null 2>&1; then
+    # Never past the budget: the probe and the sleep are capped to what is left.
+    local left=$((max_wait - elapsed))
+    local probe=$(( left < 10 ? left : 10 ))
+    if curl -sf --connect-timeout 5 --max-time "$probe" "$health_url" &>/dev/null 2>&1; then
       echo ""
       echo ""
       info "EDDI is healthy! (ready in ${elapsed}s)"
-      if [[ "$SETUP_HTTPS" == "true" ]]; then
-        echo ""
-        echo -e "  ${DIM}nginx + Let's Encrypt cert setup is still running on the VM.${RESET}"
-        echo -e "  ${DIM}HTTPS URLs will be ready in ~2-3 more minutes.${RESET}"
-        echo -e "  ${DIM}Watch progress:  $(basename "$0") logs ${VM_NAME}${RESET}"
-      fi
       return 0
     fi
-    sleep 10
-    elapsed=$((elapsed + 10))
+    elapsed=$((SECONDS - started))
+    left=$((max_wait - elapsed))
+    (( left > 0 )) && sleep $(( left < 10 ? left : 10 ))
+    elapsed=$((SECONDS - started))
     echo -ne "."
-    if (( elapsed % 60 == 0 )); then
+    if (( elapsed % 60 < 10 )); then
       echo -ne "\n  "
     fi
   done
@@ -1000,6 +1332,7 @@ print_success() {
   echo -e "  ${BOLD}Zone${RESET}         ${ZONE}"
   echo ""
 
+  local ssh_cmd_https="gcloud compute ssh ${VM_NAME} --zone=${ZONE} --project=${GCP_PROJECT}"
   if [[ "$SETUP_HTTPS" == "true" ]]; then
     echo -e "  ${BOLD}${GREEN}HTTPS URLs${RESET} (available once cert setup completes ~2-3 min):"
     echo -e "  ${BOLD}Dashboard${RESET}    ${CYAN}https://${eddi_domain}/manage${RESET}"
@@ -1007,8 +1340,22 @@ print_success() {
     echo -e "  ${BOLD}MCP${RESET}          ${CYAN}https://${eddi_domain}/mcp${RESET}"
     echo -e "  ${BOLD}Keycloak${RESET}     ${CYAN}https://${kc_domain}${RESET}"
     echo ""
-    echo -e "  ${DIM}Direct HTTP (always available):${RESET}"
-    echo -e "  ${DIM}  http://${EXTERNAL_IP}:${EDDI_PORT}/manage${RESET}"
+    echo -e "  ${DIM}EDDI listens on the VM's loopback only and no direct port is open: nginx on 443${RESET}"
+    echo -e "  ${DIM}is the one way in. There is deliberately no plain-http URL.${RESET}"
+    echo ""
+    echo -e "  ${YELLOW}If the HTTPS URLs do not answer${RESET} (certificate not issued, or the Keycloak client"
+    echo -e "  ${DIM}could not be restricted, in which case the VM deliberately keeps 443 closed):${RESET}"
+    echo -e "  ${DIM}1. Read the install log:  $(basename "$0") logs ${VM_NAME}   (/var/log/eddi-install.log on the VM)${RESET}"
+    echo -e "  ${DIM}2. Certificate:  ${ssh_cmd_https} --command='sudo certbot certificates'${RESET}"
+    echo -e "  ${DIM}   (sslip.io must resolve and port 80 must be reachable for the Let's Encrypt challenge)${RESET}"
+    echo -e "  ${DIM}3. Re-run the whole setup on the VM once the cause is fixed; the install step${RESET}"
+    echo -e "  ${DIM}   detects the running stack and the certificate and Keycloak client steps repeat:${RESET}"
+    echo -e "    ${CYAN}${ssh_cmd_https} --command='sudo google_metadata_script_runner startup'${RESET}"
+    echo -e "  ${DIM}A browser sign-in through an SSH tunnel does NOT work here: once the HTTPS override${RESET}"
+    echo -e "  ${DIM}is applied the Manager redirects to https://${kc_domain} and tokens carry that public${RESET}"
+    echo -e "  ${DIM}issuer, which a tunnelled backend rejects. Only unauthenticated endpoints are usable${RESET}"
+    echo -e "  ${DIM}over a tunnel, e.g. the health check:${RESET}"
+    echo -e "    ${CYAN}${ssh_cmd_https} --command='curl -s http://localhost:${EDDI_PORT}/q/health/ready'${RESET}"
   else
     echo -e "  ${BOLD}Dashboard${RESET}    ${CYAN}http://${EXTERNAL_IP}:${EDDI_PORT}/manage${RESET}"
     echo -e "  ${BOLD}API Docs${RESET}     ${CYAN}http://${EXTERNAL_IP}:${EDDI_PORT}/q/swagger-ui${RESET}"
@@ -1142,8 +1489,9 @@ resolve_eddi_branch() {
   if [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     EDDI_BRANCH="$tag"
   else
-    EDDI_BRANCH="main"
-    warn "Could not look up the newest EDDI release; the VM will install from 'main'. Pass --eddi-branch=<tag> to pin it."
+    # Fail closed, as `eddi update` does: falling back to main would run main's
+    # install.sh as root with TLS as the only check, which nobody asked for.
+    fail "Could not look up the newest EDDI release (GitHub API unreachable or rate-limited). Nothing was created. Retry, pin a release with --eddi-version=<tag>, or pass --eddi-branch=main to install the unreleased main branch (verified by TLS only)."
   fi
 }
 
@@ -1288,21 +1636,35 @@ REMOTE_SCRIPT
 
   echo ""
   echo "  Waiting for EDDI to become healthy..."
+  # A VM created with --https has no direct port open, so try the HTTPS front
+  # door as well as the direct one.
   local health_url="http://${external_ip}:${EDDI_PORT}/q/health/ready"
+  local https_base="https://${external_ip//./-}.sslip.io"
   local elapsed=0
+  local started=$SECONDS
   echo -ne "  "
   while [[ $elapsed -lt 120 ]]; do
-    if curl -sf --connect-timeout 5 "$health_url" &>/dev/null 2>&1; then
+    local base=""
+    # Each probe and the sleep are capped to the time left of the 120 s budget.
+    local probe=$(( 120 - elapsed < 10 ? 120 - elapsed : 10 ))
+    if curl -sf --connect-timeout 5 --max-time "$probe" "$health_url" &>/dev/null 2>&1; then
+      base="http://${external_ip}:${EDDI_PORT}"
+    elif probe=$(( 120 - (SECONDS - started) )); (( probe > 0 )) \
+        && curl -sf --connect-timeout 5 --max-time "$(( probe < 10 ? probe : 10 ))" "${https_base}/q/health/ready" &>/dev/null 2>&1; then
+      base="$https_base"
+    fi
+    if [[ -n "$base" ]]; then
       echo ""
       echo ""
       info "EDDI is healthy! (${elapsed}s)"
       echo ""
-      echo -e "  ${BOLD}Dashboard${RESET}  →  ${CYAN}http://${external_ip}:${EDDI_PORT}/manage${RESET}"
+      echo -e "  ${BOLD}Dashboard${RESET}  →  ${CYAN}${base}/manage${RESET}"
       echo ""
       return 0
     fi
-    sleep 5
-    elapsed=$((elapsed + 5))
+    elapsed=$((SECONDS - started))
+    (( elapsed < 120 )) && sleep $(( 120 - elapsed < 5 ? 120 - elapsed : 5 ))
+    elapsed=$((SECONDS - started))
     echo -ne "."
   done
   echo ""
@@ -1367,37 +1729,50 @@ cmd_status() {
     return 0
   fi
 
+  # A VM created with --https has no direct port open (EDDI is bound to its
+  # loopback), so "not ready" over http says nothing about it: check both, and
+  # list only the links that answer.
+  local ip_dashes="${external_ip//./-}"
+  local https_health="https://${ip_dashes}.sslip.io/q/health/ready"
   local health_url="http://${external_ip}:${EDDI_PORT}/q/health/ready"
-  echo -ne "  EDDI health (HTTP): "
-  if curl -sf --connect-timeout 5 "$health_url" &>/dev/null 2>&1; then
+  local https_ok="false" http_ok="false"
+  curl -sf --connect-timeout 5 --max-time 10 "$https_health" &>/dev/null 2>&1 && https_ok="true"
+  curl -sf --connect-timeout 5 --max-time 10 "$health_url" &>/dev/null 2>&1 && http_ok="true"
+
+  echo -ne "  EDDI health (HTTPS): "
+  if [[ "$https_ok" == "true" ]]; then
+    echo -e "${GREEN}✅ ready${RESET}"
+  else
+    echo -e "${DIM}not configured / cert pending${RESET}"
+  fi
+  echo -ne "  EDDI health (direct HTTP): "
+  if [[ "$http_ok" == "true" ]]; then
     echo -e "${GREEN}✅ ready${RESET}"
     echo ""
     echo -ne "  Deployed agents: "
     local agent_count
-    agent_count=$(curl -sf --connect-timeout 5 \
+    agent_count=$(curl -sf --connect-timeout 5 --max-time 10 \
       "http://${external_ip}:${EDDI_PORT}/administration/production/deploymentstatus" \
       2>/dev/null | grep -o '"agentId"' | wc -l | tr -d ' ') || agent_count="0"
     echo -e "${BOLD}${agent_count}${RESET}"
+  elif [[ "$https_ok" == "true" ]]; then
+    echo -e "${DIM}closed (expected with --https: EDDI is only reachable through nginx)${RESET}"
   else
     echo -e "${RED}❌ not ready${RESET}"
     echo "    $(basename "$0") logs ${name}  ← check install progress"
   fi
 
-  local ip_dashes="${external_ip//./-}"
-  local https_health="https://${ip_dashes}.sslip.io/q/health/ready"
-  echo -ne "  EDDI health (HTTPS): "
-  if curl -sf --connect-timeout 5 "$https_health" &>/dev/null 2>&1; then
-    echo -e "${GREEN}✅ ready${RESET}"
-  else
-    echo -e "${DIM}not configured / cert pending${RESET}"
-  fi
-
   echo ""
   echo -e "  ${BOLD}Links:${RESET}"
-  echo -e "  HTTP   →  ${CYAN}http://${external_ip}:${EDDI_PORT}/manage${RESET}"
-  echo -e "  HTTPS  →  ${CYAN}https://${ip_dashes}.sslip.io/manage${RESET}  ${DIM}(if cert obtained)${RESET}"
-  echo -e "  KC     →  ${CYAN}https://auth.${ip_dashes}.sslip.io${RESET}  ${DIM}(if cert obtained)${RESET}"
-  echo -e "  MCP    →  ${CYAN}http://${external_ip}:${EDDI_PORT}/mcp${RESET}"
+  if [[ "$http_ok" == "true" ]]; then
+    echo -e "  HTTP   →  ${CYAN}http://${external_ip}:${EDDI_PORT}/manage${RESET}"
+    echo -e "  MCP    →  ${CYAN}http://${external_ip}:${EDDI_PORT}/mcp${RESET}"
+  fi
+  if [[ "$https_ok" == "true" || "$http_ok" != "true" ]]; then
+    echo -e "  HTTPS  →  ${CYAN}https://${ip_dashes}.sslip.io/manage${RESET}  ${DIM}(if cert obtained)${RESET}"
+    echo -e "  KC     →  ${CYAN}https://auth.${ip_dashes}.sslip.io${RESET}  ${DIM}(if cert obtained)${RESET}"
+    echo -e "  MCP    →  ${CYAN}https://${ip_dashes}.sslip.io/mcp${RESET}  ${DIM}(if cert obtained)${RESET}"
+  fi
   echo ""
 }
 
@@ -1503,6 +1878,28 @@ for arg in "$@"; do
       POSITIONAL+=("$arg") ;;
   esac
 done
+
+# ── Validate what is spliced into the VM's root scripts ───────────────────────
+#
+# --eddi-version lands in the startup script and in the `update` script that runs
+# under `sudo bash -s` (inside double quotes and a sed expression), and
+# --eddi-branch in the startup script's URLs. An unchecked value is code
+# execution as root on the VM, so both are held to what install.sh accepts
+# (valid_git_ref, and its EDDI_VERSION pattern).
+valid_git_ref() {
+  local ref="$1"
+  [[ "$ref" =~ ^[a-zA-Z0-9._/-]+$ ]] || return 1
+  case "$ref" in
+    *..*|*//*|/*|*/|.*|*/.*|-*|*.|*.lock) return 1 ;;
+  esac
+  return 0
+}
+if [[ ! "$EDDI_VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+  fail "Invalid --eddi-version: ${EDDI_VERSION}\n     Expected an image tag such as 6.5.0 or latest."
+fi
+if [[ -n "$EDDI_BRANCH" ]] && ! valid_git_ref "$EDDI_BRANCH"; then
+  fail "Invalid --eddi-branch: ${EDDI_BRANCH}\n     Expected a git tag or branch name of labsai/EDDI."
+fi
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
 

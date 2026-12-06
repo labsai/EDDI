@@ -68,9 +68,11 @@ import java.util.function.Function;
  * Two refusals, both before anything is written:
  * <ul>
  * <li>a removed tool that something still names — a {@code toolQuotas} rule, a
- * {@code toolApprovals} exemption (agent or task level), a tool-result
- * guardrail exemption — is reported by reference and the sync fails with
- * 400;</li>
+ * {@code toolApprovals} exemption or {@code requireApproval} rule (agent or
+ * task level), a tool-result guardrail exemption — is reported by reference and
+ * the sync fails with 400. The same holds for a tool whose name survives but
+ * now calls a different endpoint (a reused operationId): a reference by that
+ * name would silently move to the other endpoint, so it is refused too;</li>
  * <li>an agent without any marked configuration (hand-written, or created
  * before the marker existed) is refused with how to add the marker.</li>
  * </ul>
@@ -133,8 +135,9 @@ public class ApiAgentSyncService {
         private final List<String> references;
 
         public DanglingReferencesException(List<String> references) {
-            super("The new spec removes tools that the agent still references, so nothing was changed. Remove or update each reference, "
-                    + "then sync again: " + String.join("; ", references));
+            super("The new spec removes tools that the agent still references, or gives their names to other endpoints, so nothing was "
+                    + "changed. Remove or update each reference (an endpoint-qualified pattern such as http.get:/path follows the endpoint, "
+                    + "not the name), then sync again: " + String.join("; ", references));
             this.references = List.copyOf(references);
         }
 
@@ -497,53 +500,110 @@ public class ApiAgentSyncService {
     // ── Dangling references ─────────────────────────────────────────────────────
 
     /**
-     * Every reference naming a removed tool and no remaining one. A pattern with a
-     * wildcard is not a reference to a tool and is never reported.
+     * Every reference naming a removed tool and no remaining one, and every
+     * reference naming a tool by a name that now belongs to a different endpoint.
+     * The second case is a reused operationId: the generator can hand a surviving
+     * name to another endpoint and rename the one it used to call, so a rule
+     * written for the old endpoint — a {@code requireApproval} pause above all —
+     * would silently gate the new one and leave the old one ungated. A pattern with
+     * a wildcard is not a reference to a tool and is never reported; an
+     * endpoint-qualified pattern ({@code http.get:/path}) follows the endpoint and
+     * is unaffected by a rename.
      */
     static List<String> danglingReferences(List<String> removed, Map<String, ApiCall> oldCalls, Map<String, ApiCall> newCalls,
                                            AgentConfiguration agent, Map<String, LlmConfiguration> llms) {
         List<String> found = new ArrayList<>();
-        if (removed.isEmpty()) {
+        Map<String, String> rebound = reboundNames(oldCalls, newCalls);
+        if (removed.isEmpty() && rebound.isEmpty()) {
             return found;
         }
         Map<String, List<String>> removedAddresses = new LinkedHashMap<>();
         removed.forEach(name -> removedAddresses.put(name, addressesOf(name, oldCalls.get(name))));
         List<String> remainingAddresses = new ArrayList<>();
         newCalls.forEach((name, call) -> remainingAddresses.addAll(addressesOf(name, call)));
+        var refs = new References(removedAddresses, remainingAddresses, rebound, found);
 
         if (agent.getHitlConfig() != null && agent.getHitlConfig().getToolApprovals() != null) {
-            checkPatterns(agent.getHitlConfig().getToolApprovals().getExempt(), "agent hitlConfig.toolApprovals.exempt", removedAddresses,
-                    remainingAddresses, found);
+            checkPatterns(agent.getHitlConfig().getToolApprovals().getExempt(), "agent hitlConfig.toolApprovals.exempt", refs);
+            checkPatterns(agent.getHitlConfig().getToolApprovals().getRequireApproval(), "agent hitlConfig.toolApprovals.requireApproval", refs);
         }
         for (var llm : llms.values()) {
             for (LlmConfiguration.Task task : llm.tasks()) {
                 String where = "LLM task '" + task.getId() + "' ";
                 if (task.getToolQuotas() != null && task.getToolQuotas().getTools() != null) {
                     for (String key : task.getToolQuotas().getTools().keySet()) {
-                        if (removedAddresses.containsKey(key) && !newCalls.containsKey(key)) {
+                        if (rebound.containsKey(key)) {
+                            found.add(where + "toolQuotas.tools." + key + " (tool '" + key + "' " + rebound.get(key) + ")");
+                        } else if (removedAddresses.containsKey(key) && !newCalls.containsKey(key)) {
                             found.add(where + "toolQuotas.tools." + key + " (tool '" + key + "')");
                         }
                     }
                 }
                 if (task.getToolApprovals() != null) {
-                    checkPatterns(task.getToolApprovals().getExempt(), where + "toolApprovals.exempt", removedAddresses, remainingAddresses, found);
+                    checkPatterns(task.getToolApprovals().getExempt(), where + "toolApprovals.exempt", refs);
+                    checkPatterns(task.getToolApprovals().getRequireApproval(), where + "toolApprovals.requireApproval", refs);
                 }
                 if (task.getToolResultGuardrails() != null) {
-                    checkPatterns(task.getToolResultGuardrails().getExemptTools(), where + "toolResultGuardrails.exemptTools", removedAddresses,
-                            remainingAddresses, found);
+                    checkPatterns(task.getToolResultGuardrails().getExemptTools(), where + "toolResultGuardrails.exemptTools", refs);
                 }
             }
         }
         return found;
     }
 
-    private static void checkPatterns(List<String> patterns, String where, Map<String, List<String>> removedAddresses,
-                                      List<String> remainingAddresses, List<String> found) {
+    /** What {@link #checkPatterns} compares a reference against. */
+    private record References(Map<String, List<String>> removedAddresses, List<String> remainingAddresses, Map<String, String> rebound,
+            List<String> found) {
+    }
+
+    /**
+     * The tool names kept by the new spec that now call a different endpoint, each
+     * with a description of the move ({@code now calls GET /b instead of GET /a}).
+     */
+    static Map<String, String> reboundNames(Map<String, ApiCall> oldCalls, Map<String, ApiCall> newCalls) {
+        Map<String, String> rebound = new LinkedHashMap<>();
+        oldCalls.forEach((name, old) -> {
+            ApiCall now = newCalls.get(name);
+            if (now == null) {
+                return;
+            }
+            String before = endpointOf(old);
+            String after = endpointOf(now);
+            if (before != null && !before.equals(after)) {
+                rebound.put(name, "now calls " + (after == null ? "an unknown endpoint" : after) + " instead of " + before);
+            }
+        });
+        return rebound;
+    }
+
+    /** {@code GET /path} for a call, or {@code null} without a method and path. */
+    private static String endpointOf(ApiCall call) {
+        if (call == null || call.getRequest() == null || call.getRequest().getMethod() == null || call.getRequest().getPath() == null) {
+            return null;
+        }
+        return call.getRequest().getMethod().toUpperCase(Locale.ROOT) + " " + normalizeEndpointPath(call.getRequest().getPath());
+    }
+
+    private static void checkPatterns(List<String> patterns, String where, References refs) {
         if (patterns == null) {
             return;
         }
+        Map<String, List<String>> removedAddresses = refs.removedAddresses();
+        List<String> remainingAddresses = refs.remainingAddresses();
+        List<String> found = refs.found();
         for (String pattern : patterns) {
             if (pattern == null || pattern.contains("*")) {
+                continue;
+            }
+            String reboundName = null;
+            for (String name : refs.rebound().keySet()) {
+                if (ToolApprovalPatterns.matches(pattern, "http:" + name) || ToolApprovalPatterns.matches(pattern, name)) {
+                    reboundName = name;
+                    break;
+                }
+            }
+            if (reboundName != null) {
+                found.add(where + " '" + pattern + "' (tool '" + reboundName + "' " + refs.rebound().get(reboundName) + ")");
                 continue;
             }
             boolean stillMatches = remainingAddresses.stream().anyMatch(address -> ToolApprovalPatterns.matches(pattern, address));

@@ -4,7 +4,7 @@ import { screen, fireEvent, within } from "@testing-library/react";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import type { ReactElement } from "react";
 import { TaskGuardrailsSection } from "../task-guardrails-section";
-import type { GuardrailConfig, LlmTask } from "@eddi/app-kit/components/editors/llm/types";
+import type { GuardrailConfig, GuardrailStreaming, LlmTask } from "@eddi/app-kit/components/editors/llm/types";
 
 function Harness({
   initial,
@@ -171,6 +171,60 @@ describe("TaskGuardrailsSection", () => {
     it("treats an absent action as block, which is the engine's default", () => {
       show(<Harness initial={{ ...base, outputGuardrails: [{ type: "json-object" }] }} />);
       expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "true");
+    });
+
+    it("does not count a retracting guardrail as buffering", () => {
+      show(<Harness initial={{ ...base, outputGuardrails: [{ type: "regex-filter", action: "redact", streaming: "retract" }] }} />);
+      expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "false");
+    });
+
+    it("reads a saved retract as the engine does: trimmed and in any case", () => {
+      show(<Harness initial={{ ...base, outputGuardrails: [{ type: "regex-filter", action: "warn", streaming: " RETRACT " as GuardrailStreaming }] }} />);
+      expect(screen.getByTestId("guardrails-streaming-note")).toHaveAttribute("data-buffered", "false");
+      fireEvent.click(screen.getByTestId("guardrail-edit-output-0"));
+      // shown for warn because it still retracts, and shown as retract
+      expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
+    });
+
+    it("writes streaming only for retract, offers it only on output, and not on a safety type", () => {
+      const spy = vi.fn();
+      const retractOption = () =>
+        screen.getByTestId("guardrail-streaming").querySelector('option[value="retract"]') as HTMLOptionElement;
+      show(<Harness initial={base} onChangeSpy={spy} />);
+      fireEvent.click(screen.getByTestId("guardrail-add-input"));
+      expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
+      fireEvent.click(screen.getByTestId("guardrail-sheet-close"));
+      fireEvent.click(screen.getByTestId("guardrail-add-output"));
+      // The default type is pii-redaction: the deploy refuses retract there, so it is not offered.
+      expect(retractOption().disabled).toBe(true);
+      fireEvent.change(screen.getByTestId("guardrail-type"), { target: { value: "regex-filter" } });
+      expect(retractOption().disabled).toBe(false);
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "retract" } });
+      expect(last(spy).outputGuardrails?.[0]).toMatchObject({ type: "regex-filter", streaming: "retract" });
+      expect(screen.queryByTestId("guardrail-retract-safety")).toBeNull();
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "buffer" } });
+      expect(last(spy).outputGuardrails?.[0]?.streaming).toBeUndefined();
+      fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "warn" } });
+      expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
+    });
+
+    it("keeps a retract that became invalid editable: switched to warn, then to a safety type", () => {
+      const spy = vi.fn();
+      show(<Harness initial={base} onChangeSpy={spy} />);
+      fireEvent.click(screen.getByTestId("guardrail-add-output"));
+      fireEvent.change(screen.getByTestId("guardrail-type"), { target: { value: "regex-filter" } });
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "retract" } });
+      fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "warn" } });
+      // Still carrying retract, so still shown even for warn.
+      expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
+      fireEvent.change(screen.getByTestId("guardrail-type"), { target: { value: "pii-redaction" } });
+      expect(last(spy).outputGuardrails?.[0]).toMatchObject({ type: "pii-redaction", streaming: "retract" });
+      // The deploy refuses retract on a safety type whatever the action: shown with its warning.
+      expect(screen.getByTestId("guardrail-streaming")).toHaveValue("retract");
+      expect(screen.getByTestId("guardrail-retract-safety")).toBeInTheDocument();
+      fireEvent.change(screen.getByTestId("guardrail-streaming"), { target: { value: "buffer" } });
+      expect(last(spy).outputGuardrails?.[0]?.streaming).toBeUndefined();
+      expect(screen.queryByTestId("guardrail-streaming")).toBeNull();
     });
 
     it("ignores input guardrails: they never change streaming", () => {
