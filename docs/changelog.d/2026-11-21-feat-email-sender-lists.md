@@ -125,3 +125,11 @@ unsaved changes. The create dialog keeps the comma-separated fields.
 - [`email-sender-lists.tsx`](../../ui/manager/src/components/channels/email-sender-lists.tsx): adding a sender checks the other list as it will be after Apply (stored entries minus pending removals, plus pending additions), so an address added to the allowlist and then to the blocklist before Apply is refused locally instead of by the backend's overlap check. Keeping a stored entry that was marked for removal is refused the same way when the entry was added to the other list meanwhile; moving an entry (remove here, add there) still works.
 - [`channel-detail.tsx`](../../ui/manager/src/pages/channel-detail.tsx): moving to another channel clears the previous channel's unapplied sender edits, so returning after a Discard at the unsaved-changes prompt no longer brings them back with Apply enabled. A save or a version switch keeps the id and keeps them.
 - [`lib/email-sender-edits.ts`](../../ui/manager/src/lib/email-sender-edits.ts): the edit model (`SenderEdits`, `NO_SENDER_EDITS`, `hasSenderEdits`, `withoutSent`) moved out of the component module, which drops its two `react-refresh/only-export-components` suppressions.
+
+## Operator prompt: sender-list guidance moved to the docs (2026-12-06)
+
+**Repo:** EDDI (`feat/email-sender-lists`)
+
+- [`system-prompt.ts`](../../ui/manager/src/lib/operator/system-prompt.ts): the ten-line sender-list paragraph this PR added is now two lines (the endpoint, rereading after a `409`, `confirmOpen` only when asked, and the docs pointer). With `main` at 124,364 characters, the paragraph put the read_write prompt at 125,074, over its 125,000-character cost budget (`operator-prompt-size.test.ts`); it is now 124,499.
+- [`email-integration.md`](../../docs/email-integration.md#managing-senders): the detail cut from the prompt (the id from the descriptors, exact addresses over `*@domain`, always a `reason`, `confirmOpen` only on an explicit request, never a whole-document save, the email-origin refusal) is a "Through the Platform Operator" paragraph under "Managing senders". The request body and the response shape were already documented there.
+- Operator revision stays 91; the fingerprint is refreshed.

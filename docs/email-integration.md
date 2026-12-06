@@ -591,6 +591,13 @@ curl -X POST "http://localhost:7070/channelstore/channels/$CHANNEL_ID/email-send
   shows every change; who made it and why is in the ledger only.
 - Reading needs view access to the integration, changing it edit access.
 
+**Through the Platform Operator.** The operator reads the lists with the `GET` above and, with write scope, changes
+them only with the `POST` — never by saving the whole integration, whose `PUT` is not on its allow-list. It finds the
+integration's id with `GET /channelstore/channels/descriptors`, prefers exact addresses over `*@domain`, always sends a
+`reason` (it is what the audit entry records), reads the lists again after a `409`, and sends `"confirmOpen": true`
+only when the administrator asked for exactly that: letting every sender in. A conversation that a mail started, or
+led to, can never change channel integrations or sender lists or decide an approval ([below](#a-mail-cannot-change-its-own-rules)).
+
 ### A mail cannot change its own rules
 
 A conversation whose root turn came from a mail carries the **origin taint** `origin=email`, and so does every
