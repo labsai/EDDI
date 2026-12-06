@@ -30,7 +30,37 @@ public interface IScheduleStore {
 
     String createSchedule(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Inserts the schedule under the id it already carries, unless a schedule with
+     * that id exists. The insert and the existence check are one atomic operation
+     * (MongoDB's unique {@code _id}, PostgreSQL's primary key with
+     * {@code ON CONFLICT DO NOTHING}), so two writers that derive the same id — the
+     * original arm of a continuation and the recovery sweep, or two nodes sweeping
+     * at once — write one row between them.
+     *
+     * @param schedule
+     *            a schedule whose {@code id} is set by the caller
+     * @return {@code true} when this call wrote the row, {@code false} when a
+     *         schedule with that id already existed
+     * @throws IllegalArgumentException
+     *             when the schedule carries no id
+     */
+    boolean createScheduleIfAbsent(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException;
+
     ScheduleConfiguration readSchedule(String scheduleId) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #readSchedule}, answered by the copy every write lands on first, so a
+     * row written or changed a moment ago is seen as it is now. For a decision that
+     * reads a missing row as "gone" or a stale reason as "withdrawn": a MongoDB
+     * client that reads the nearest member could otherwise be answered by a
+     * secondary that has not seen the insert yet. A store with one copy
+     * (PostgreSQL) answers it like {@link #readSchedule}.
+     */
+    default ScheduleConfiguration readScheduleFromPrimary(String scheduleId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readSchedule(scheduleId);
+    }
 
     /**
      * Replace the editable configuration of a schedule.
@@ -75,6 +105,23 @@ public interface IScheduleStore {
      */
     void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
+
+    /**
+     * Moves a schedule that is disabled for exactly {@code expectedReason} on to
+     * {@code newReason}, or enables it when {@code newReason} is {@code null} — one
+     * conditional write, never an insert. Nothing else about the row changes: its
+     * next fire, fire status and fail count stay as they are, unlike
+     * {@link #setScheduleEnabled}, which resets them.
+     * <p>
+     * Self-continuation's crash recovery writes its row disabled and enables it
+     * only through this, and a cancel moves such a row to a withdrawn reason
+     * through it, so whichever of the two writes first decides whether the row can
+     * ever fire.
+     *
+     * @return whether this call changed the row — {@code false} when it is missing,
+     *         enabled, or disabled for another reason
+     */
+    boolean transitionDisabledSchedule(String scheduleId, String expectedReason, String newReason) throws IResourceStore.ResourceStoreException;
 
     /**
      * Gives a next fire time to a schedule that has none — and only to one that has

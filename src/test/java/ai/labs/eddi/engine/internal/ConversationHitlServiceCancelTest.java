@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -41,11 +43,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -153,6 +157,19 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("a turn-bound cancel whose withdrawal failed is not confirmed: the flag is raised, and the failure reaches the caller")
+    void turnBoundCancelWithAFailedWithdrawalIsNotConfirmed() throws Exception {
+        IConversationMemory running = mock(IConversationMemory.class);
+        inFlight.put(ID, running);
+        doReturn(ConversationContinuations.WITHDRAWAL_FAILED).when(conversationService).disarmContinuations(ID);
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> service.cancelLocalTurn(ID, running, "client"));
+
+        verify(running).setCancelled(true);
+        assertSame(running, inFlight.get(ID), "the turn stays registered: it unwinds on its own");
+    }
+
+    @Test
     @DisplayName("a later turn cannot register while a turn-bound cancel withdraws continuations")
     void turnBoundCancelFencesALaterTurnOutOfItsWithdrawal() throws Exception {
         // The withdrawal deletes by conversation, so a later turn that registered, ran
@@ -239,6 +256,19 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("a cancel between two turns whose stored decision could not be withdrawn fails instead of reporting CANCELLED")
+    void cancelBetweenTurnsWhoseDecisionStays() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        when(conversationService.disarmContinuations(ID)).thenReturn(ConversationContinuations.WITHDRAWAL_FAILED);
+
+        // The conversation stays READY, so the recovery sweep could arm the job again:
+        // the caller must hear that the cancel did not take, and retry.
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+    }
+
+    @Test
     @DisplayName("an idle conversation without a pending continuation still has nothing to cancel")
     void idleWithoutContinuation() throws Exception {
         when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
@@ -259,6 +289,25 @@ class ConversationHitlServiceCancelTest {
         service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner");
 
         verify(conversationService).disarmContinuations(ID);
+    }
+
+    @Test
+    @DisplayName("a settled READY turn still registered: a withdrawal that failed is not confirmed, one that worked is")
+    void settledTurnStillRegistered() throws Exception {
+        // The turn committed READY and attempted its arm, but has not unregistered yet:
+        // both compare-and-sets miss, and only the withdrawal can stop its decision.
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        inFlight.put(ID, mock(IConversationMemory.class));
+        when(conversationService.disarmContinuations(ID)).thenReturn(ConversationContinuations.WITHDRAWAL_FAILED);
+
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"),
+                "the stored decision is still armable: the caller must retry");
+
+        when(conversationService.disarmContinuations(ID)).thenReturn(1);
+        assertEquals(IConversationService.CancelOutcome.CANCELLED,
+                service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
     }
 
     @Test

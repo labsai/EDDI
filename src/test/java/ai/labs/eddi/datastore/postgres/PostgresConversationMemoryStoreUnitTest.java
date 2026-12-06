@@ -62,6 +62,66 @@ class PostgresConversationMemoryStoreUnitTest {
         store = new PostgresConversationMemoryStore(dataSourceInstance, jsonSerialization);
     }
 
+    // ─── the recovery sweep's index build ───
+
+    /** The build's session lock is granted; the unlock answers {@code unlocked}. */
+    private PreparedStatement buildLockGranted() throws Exception {
+        PreparedStatement lock = mock(PreparedStatement.class);
+        ResultSet granted = mock(ResultSet.class);
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lock);
+        when(lock.executeQuery()).thenReturn(granted);
+        when(granted.next()).thenReturn(true);
+        when(granted.getBoolean(1)).thenReturn(true);
+        PreparedStatement unlock = mock(PreparedStatement.class);
+        when(connection.prepareStatement("SELECT pg_advisory_unlock(?, 0)")).thenReturn(unlock);
+        return unlock;
+    }
+
+    @Test
+    void indexBuild_unlockThatFailsDiscardsTheSessionAndKeepsTheBuildError() throws Exception {
+        PreparedStatement unlock = buildLockGranted();
+        when(unlock.executeQuery()).thenThrow(new SQLException("unlock failed"));
+        // No index yet (the validity probe finds no row), and the build itself fails.
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+        when(statement.execute(startsWith("CREATE INDEX"))).thenThrow(new SQLException("build failed"));
+
+        SQLException thrown = assertThrows(SQLException.class, () -> store.buildPendingContinuationIndex());
+
+        assertEquals("build failed", thrown.getMessage(), "the build's failure, not the unlock's, reaches the caller");
+        verify(connection).abort(any());
+    }
+
+    @Test
+    void indexBuild_unlockThatFailsAfterABuiltIndexStillDiscardsTheSession() throws Exception {
+        PreparedStatement unlock = buildLockGranted();
+        when(unlock.executeQuery()).thenThrow(new SQLException("unlock failed"));
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getBoolean(1)).thenReturn(true);
+
+        assertDoesNotThrow(() -> store.buildPendingContinuationIndex());
+
+        verify(connection).abort(any());
+    }
+
+    @Test
+    void indexBuild_releasedLockReturnsTheSessionToThePool() throws Exception {
+        PreparedStatement unlock = buildLockGranted();
+        ResultSet released = mock(ResultSet.class);
+        when(unlock.executeQuery()).thenReturn(released);
+        when(released.next()).thenReturn(true);
+        when(released.getBoolean(1)).thenReturn(true);
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getBoolean(1)).thenReturn(true);
+
+        store.buildPendingContinuationIndex();
+
+        verify(connection, never()).abort(any());
+        verify(connection).close();
+    }
+
     // ─── storeConversationMemorySnapshot ───
 
     @Test

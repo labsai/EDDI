@@ -15,6 +15,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlPauseIdPolicy;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
@@ -221,12 +222,18 @@ class ConversationHitlService {
      *
      * @return {@link IConversationService.CancelOutcome#NOTHING_TO_CANCEL} once the
      *         turn no longer runs here
+     * @throws ResourceStoreException
+     *             when the withdrawal failed: the flag is raised, but a decision
+     *             the turn already stored may still be armed by the recovery sweep,
+     *             so the cancel is not confirmed — as on the other cancel paths
      */
-    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) {
+    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy)
+            throws ResourceStoreException {
         if (turn == null || conversationId == null) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
         var acted = new AtomicBoolean();
+        var withdrawalFailed = new AtomicBoolean();
         // The identity check, the flag and the withdrawal run under the map's lock for
         // this conversation: while they do, the turn cannot be unregistered and no
         // later
@@ -237,8 +244,11 @@ class ConversationHitlService {
         inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
             if (inFlightMemory == turn) {
                 inFlightMemory.setCancelled(true);
-                if (!inFlightMemory.isLeaseLost()) {
-                    conversationService.disarmContinuations(id);
+                if (!inFlightMemory.isLeaseLost()
+                        && conversationService.disarmContinuations(id) == ConversationContinuations.WITHDRAWAL_FAILED) {
+                    // Thrown once the map's lock is released: a checked exception cannot
+                    // leave the lambda.
+                    withdrawalFailed.set(true);
                 }
                 acted.set(true);
             }
@@ -246,6 +256,9 @@ class ConversationHitlService {
         });
         if (!acted.get()) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
+        if (withdrawalFailed.get()) {
+            throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
         }
         LOGGER.infof("Signalled in-flight cancellation of conversation %s (%s)", sanitize(conversationId), cancelledBy);
         return IConversationService.CancelOutcome.CANCELLED;
@@ -372,9 +385,13 @@ class ConversationHitlService {
         if (inFlightMemory != null || remoteSignalled) {
             // Nothing persisted to flip, but a running pipeline was signalled —
             // it will stop at the next task boundary and persist its own state.
-            // A cancelled job must not start its next turn either.
-            if (!pausedOnly) {
-                conversationService.disarmContinuations(conversationId);
+            // A cancelled job must not start its next turn either. The turn may have
+            // settled READY already and still be registered — committed, its arm
+            // attempted — so the signal no longer reaches its decision: a withdrawal
+            // that failed leaves a decision the recovery sweep could arm, and the
+            // cancel is not confirmed, exactly as between two turns.
+            if (!pausedOnly && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED) {
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
             }
             return IConversationService.CancelOutcome.CANCELLED;
         }
@@ -382,8 +399,17 @@ class ConversationHitlService {
         // paused, but the job is still live: its next turn is queued. Withdrawing it
         // is what cancelling that job means. Never on the approver's paused-only
         // cancel, which may stop a pending approval and nothing else.
-        if (!pausedOnly && conversationService.disarmContinuations(conversationId) > 0) {
-            return IConversationService.CancelOutcome.CANCELLED;
+        if (!pausedOnly) {
+            int withdrawn = conversationService.disarmContinuations(conversationId);
+            if (withdrawn == ConversationContinuations.WITHDRAWAL_FAILED) {
+                // The schedules are gone, but the stored decision is not, and the
+                // conversation stays READY: the recovery sweep could arm the job again.
+                // Not a cancel to confirm — the caller retries.
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
+            }
+            if (withdrawn > 0) {
+                return IConversationService.CancelOutcome.CANCELLED;
+            }
         }
         // READY / ENDED / ERROR / EXECUTION_INTERRUPTED: nothing paused, nothing
         // running. Use endConversation to close a READY conversation.
@@ -1155,7 +1181,7 @@ class ConversationHitlService {
                         // A resumed turn that settled may ask to continue, like any turn:
                         // decided before the store, armed below once it is committed.
                         if (!rePaused) {
-                            conversationService.decideContinuation(memory);
+                            conversationService.decideContinuation(memory, environment);
                         }
                         boolean persisted;
                         try {

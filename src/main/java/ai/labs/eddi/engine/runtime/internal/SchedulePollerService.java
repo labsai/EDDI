@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -720,12 +721,24 @@ public class SchedulePollerService {
      * tight re-fire loop. Those fall through to {@link #onFireFailed}, which
      * retries them with backoff and eventually dead-letters: for a one-shot that is
      * the honest outcome, because the single delivery it existed for really never
-     * happened.
+     * happened. The exception is a self-continuation: its fire is skipped only when
+     * it was deferred behind a newer decision that is not armed yet
+     * ({@code ContinuationFireHandler}), and it is re-armed
+     * {@link ConversationContinuations#DEFER_INTERVAL} later, like a HITL timeout,
+     * without counting a failure. The handler bounds how long that goes on.
      */
     private void onFireSkipped(ScheduleConfiguration schedule) {
         try {
             Instant due = schedule.getNextFire();
             Instant nextFire = due != null && due.isAfter(Instant.now()) ? due : computeNextFire(schedule);
+            if (nextFire == null && ConversationContinuations.isContinuationSchedule(schedule.getMetadata())) {
+                Instant retryAt = Instant.now().plus(ConversationContinuations.DEFER_INTERVAL);
+                scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+                fireSkippedCounter.increment();
+                LOGGER.infof("[SCHEDULE] Continuation schedule '%s' (id=%s) deferred behind a newer decision; re-armed for %s",
+                        schedule.getName(), schedule.getId(), retryAt);
+                return;
+            }
             if (nextFire == null) {
                 onFireFailed(schedule);
                 return;
