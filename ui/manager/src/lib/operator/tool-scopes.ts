@@ -290,6 +290,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /ragstore/rags/{id}/ingestion/{ingestionId}/status",
   "GET /ragstore/rags/{id}/sources/{sourceId}/runs",
   "GET /ragstore/rags/{id}/sources/{sourceId}/files",
+  // Which embedding model the vectors were made with against the one the
+  // configuration names (VIEW, no side effect): the answer to "retrieval
+  // fails after I changed the embedding model". Its fix, `POST …/reembed`,
+  // removes every vector and re-runs every source, so it stays excluded with
+  // the other ingestion writes.
+  "GET /ragstore/rags/{id}/vector-space",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was
@@ -1025,6 +1031,11 @@ export function grantsOversightReads(endpoints: readonly string[]): boolean {
   return OVERSIGHT_READS.every((entry) => set.has(entry));
 }
 
+/** Whether a knowledge base's recorded and configured embedding space can be compared. */
+export function grantsVectorSpaceReads(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("GET /ragstore/rags/{id}/vector-space");
+}
+
 /** Whether an upload source's stored files can be listed. */
 export function grantsIngestionFileReads(endpoints: readonly string[]): boolean {
   return new Set(endpoints).has("GET /ragstore/rags/{id}/sources/{sourceId}/files");
@@ -1048,6 +1059,7 @@ export function grantsKnowledgeBaseAuthoring(endpoints: readonly string[]): bool
     // prompt appending "you cannot create a knowledge base" to an agent that can.
     set.has("POST /ragstore/rags/{id}") ||
     set.has("POST /ragstore/rags/{id}/ingest") ||
+    set.has("POST /ragstore/rags/{id}/reembed") ||
     set.has("DELETE /ragstore/rags/{id}/documents")
   );
 }

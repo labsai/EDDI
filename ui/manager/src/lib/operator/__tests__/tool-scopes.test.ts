@@ -15,6 +15,7 @@ import {
   grantsIngestionStatusReads,
   grantsIngestionRunReads,
   grantsIngestionFileReads,
+  grantsVectorSpaceReads,
   grantsKnowledgeBaseAuthoring,
   grantsKnowledgeBaseBinding,
   grantsRatingReads,
@@ -116,7 +117,14 @@ describe("tool-scopes", () => {
       expect(grantsIngestionFileReads(["GET /ragstore/rags/{id}"])).toBe(false);
     });
 
-    it("never grants a source's run, preview, upload, file delete or purge", () => {
+    it("can compare a knowledge base's stored and configured embedding space, in both scopes", () => {
+      expect(READ_ENDPOINTS).toContain("GET /ragstore/rags/{id}/vector-space");
+      expect(grantsVectorSpaceReads(endpointsForScope("read_only"))).toBe(true);
+      expect(grantsVectorSpaceReads(["GET /ragstore/rags/{id}"])).toBe(false);
+      expect(grantsKnowledgeBaseAuthoring(["POST /ragstore/rags/{id}/reembed"])).toBe(true);
+    });
+
+    it("never grants a source's run, preview, upload, file delete, purge or a re-embed", () => {
       // Each of those rewrites what every agent using the knowledge base
       // retrieves (or spends embedding money) — ingestion stays reads only.
       const all = endpointsForScope("read_write");
@@ -126,6 +134,7 @@ describe("tool-scopes", () => {
         "POST /ragstore/rags/{id}/sources/{sourceId}/files",
         "DELETE /ragstore/rags/{id}/sources/{sourceId}/files/{fileId}",
         "DELETE /ragstore/rags/{id}/sources/{sourceId}/documents",
+        "POST /ragstore/rags/{id}/reembed",
       ]) {
         expect(all, verb).not.toContain(verb);
       }
