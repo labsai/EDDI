@@ -6394,6 +6394,8 @@
     "conversationIdHint": "任意。この統合が応答する 19:… の会話。個人チャットに対応する場合は空のままにします。",
     "downloadFailed": "アプリ パッケージをダウンロードできませんでした (HTTP {{status}})。",
     "saveBeforeDownload": "アプリ パッケージをダウンロードするには、チャネルを Teams 統合として保存してください。",
+    "packageVersion": "パッケージ バージョン",
+    "packageVersionHint": "インストール済みアプリを更新するたびに上げてください。バージョンが上がっていない更新は Teams に拒否されます。3 つの数字 (例: 1.0.1)。",
     "endpointHint": "この URL を Azure Bot の [構成] → [メッセージング エンドポイント] に貼り付けます。すべての Teams 統合で共有されます。",
     "appPackageHint": "アプリ パッケージを Teams（アプリ → アプリを管理 → アプリをアップロード）または Teams 管理センターでアップロードします。",
     "downloadAppPackage": "アプリ パッケージをダウンロード"

@@ -29,7 +29,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * {@code POST /integrations/teams/messages} this mechanism, ordered just before
  * OIDC, produces the anonymous identity; the endpoint then verifies the token
  * itself ({@code TeamsTokenVerifier}). Every other path is left to the other
- * mechanisms.
+ * mechanisms. Under a {@code quarkus.http.root-path} the path compared is the
+ * root-prefixed one, which is what the security layer sees.
  *
  * @since 6.7.0
  */
@@ -39,15 +40,33 @@ public class TeamsWebhookAuthMechanism implements HttpAuthenticationMechanism {
     static final String MESSAGES_PATH = "/integrations/teams/messages";
 
     private final int priority;
+    private final String messagesPath;
 
     @Inject
-    public TeamsWebhookAuthMechanism(@ConfigProperty(name = "quarkus.oidc.priority", defaultValue = "1001") int oidcPriority) {
+    public TeamsWebhookAuthMechanism(@ConfigProperty(name = "quarkus.oidc.priority", defaultValue = "1001") int oidcPriority,
+            @ConfigProperty(name = "quarkus.http.root-path", defaultValue = "/") String rootPath) {
         this.priority = oidcPriority == Integer.MAX_VALUE ? Integer.MAX_VALUE : oidcPriority + 1;
+        this.messagesPath = messagesPath(rootPath);
+    }
+
+    /**
+     * The messaging endpoint's full request path: the security layer sees the path
+     * with {@code quarkus.http.root-path} in front of it.
+     */
+    static String messagesPath(String rootPath) {
+        String root = rootPath == null ? "" : rootPath.trim();
+        while (root.endsWith("/")) {
+            root = root.substring(0, root.length() - 1);
+        }
+        if (!root.isEmpty() && !root.startsWith("/")) {
+            root = "/" + root;
+        }
+        return root + MESSAGES_PATH;
     }
 
     @Override
     public Uni<SecurityIdentity> authenticate(RoutingContext context, IdentityProviderManager identityProviderManager) {
-        if (!appliesTo(context)) {
+        if (!appliesTo(context, messagesPath)) {
             return Uni.createFrom().nullItem();
         }
         return identityProviderManager.authenticate(HttpSecurityUtils.setRoutingContextAttribute(new AnonymousAuthenticationRequest(), context));
@@ -63,11 +82,11 @@ public class TeamsWebhookAuthMechanism implements HttpAuthenticationMechanism {
         return priority;
     }
 
-    static boolean appliesTo(RoutingContext context) {
+    static boolean appliesTo(RoutingContext context, String messagesPath) {
         if (context == null || context.request() == null || context.request().method() != HttpMethod.POST) {
             return false;
         }
         String path = context.normalizedPath();
-        return path != null && MESSAGES_PATH.equals(HttpSecurityUtils.normalizePath(path)) && MESSAGES_PATH.equals(path);
+        return path != null && messagesPath.equals(HttpSecurityUtils.normalizePath(path)) && messagesPath.equals(path);
     }
 }

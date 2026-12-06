@@ -21,7 +21,8 @@ import java.util.Locale;
  * became of them ({@code handled}, {@code duplicate}, {@code no_integration},
  * {@code tenant_refused}, {@code identity_mismatch},
  * {@code identity_unverified} (the token endpoint could not be reached to prove
- * the connection), {@code targeted_ignored}, {@code bot_removed}).</li>
+ * the connection), {@code targeted_ignored}, {@code bot_removed}, {@code busy}
+ * (refused with 503 because every processing slot was taken)).</li>
  * </ul>
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
@@ -39,6 +40,8 @@ public class TeamsMetrics {
     public static final String IDENTITY_UNVERIFIED = "identity_unverified";
     public static final String TARGETED_IGNORED = "targeted_ignored";
     public static final String BOT_REMOVED = "bot_removed";
+    /** Refused with 503: every processing slot was taken. */
+    public static final String BUSY = "busy";
 
     private final MeterRegistry meterRegistry;
 

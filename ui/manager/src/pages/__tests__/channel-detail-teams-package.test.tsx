@@ -54,4 +54,29 @@ describe("ChannelDetailPage — the Teams app package", () => {
     await user.click(button);
     expect(await screen.findByText("Could not download the app package (HTTP 403).")).toBeInTheDocument();
   });
+
+  it("downloads the package version the administrator chose, and refuses one Teams would not accept", async () => {
+    let requested: URL | null = null;
+    server.use(
+      http.get("*/channelstore/channels/teams1", () => HttpResponse.json(TEAMS)),
+      http.get("*/channelstore/teams/teams1/app-package", ({ request }) => {
+        requested = new URL(request.url);
+        return new HttpResponse(null, { status: 403 });
+      }),
+    );
+    const user = userEvent.setup();
+    render("teams1");
+    const input = await screen.findByTestId("teams-package-version");
+    expect(input).toHaveValue("1.0.0");
+
+    await user.clear(input);
+    await user.type(input, "1.02.0");
+    expect(screen.getByTestId("teams-app-package-download")).toBeDisabled();
+
+    await user.clear(input);
+    await user.type(input, "1.0.1");
+    await user.click(screen.getByTestId("teams-app-package-download"));
+    await screen.findByText("Could not download the app package (HTTP 403).");
+    expect(requested!.searchParams.get("packageVersion")).toBe("1.0.1");
+  });
 });

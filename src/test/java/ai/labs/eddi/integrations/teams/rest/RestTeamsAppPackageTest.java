@@ -86,11 +86,26 @@ class RestTeamsAppPackageTest {
 
     @Test
     void authMechanismCoversOnlyThePostToTheMessagingEndpoint() {
-        assertTrue(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/messages")));
-        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.GET, "/integrations/teams/messages")));
-        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/messages/x")));
-        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/channelstore/teams/abc/app-package")));
-        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/../../agentstore/agents")));
+        assertTrue(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/messages"), "/integrations/teams/messages"));
+        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.GET, "/integrations/teams/messages"), "/integrations/teams/messages"));
+        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/messages/x"), "/integrations/teams/messages"));
+        assertFalse(
+                TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/channelstore/teams/abc/app-package"), "/integrations/teams/messages"));
+        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/../../agentstore/agents"),
+                "/integrations/teams/messages"));
+    }
+
+    @Test
+    void authMechanismMatchesTheRootPrefixedPathUnderAQuarkusRootPath() {
+        assertEquals("/integrations/teams/messages", TeamsWebhookAuthMechanism.messagesPath("/"));
+        assertEquals("/integrations/teams/messages", TeamsWebhookAuthMechanism.messagesPath(null));
+        assertEquals("/eddi/integrations/teams/messages", TeamsWebhookAuthMechanism.messagesPath("/eddi/"));
+        assertEquals("/eddi/integrations/teams/messages", TeamsWebhookAuthMechanism.messagesPath("eddi"));
+
+        String underRoot = TeamsWebhookAuthMechanism.messagesPath("/eddi");
+        assertTrue(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/eddi/integrations/teams/messages"), underRoot));
+        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/integrations/teams/messages"), underRoot));
+        assertFalse(TeamsWebhookAuthMechanism.appliesTo(context(HttpMethod.POST, "/eddi/agentstore/agents"), underRoot));
     }
 
     private static RoutingContext context(HttpMethod method, String path) {

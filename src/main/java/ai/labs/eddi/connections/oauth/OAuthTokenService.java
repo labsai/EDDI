@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.connections.AccessTokenSupplier;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.CredentialReferenceResolver;
@@ -215,8 +216,13 @@ public class OAuthTokenService implements AccessTokenSupplier {
         return singleFlight(flightKey(tenantId, connection, principal), () -> mintServiceGrant(connection, tenantId, principal));
     }
 
+    /**
+     * The OAuth identity is part of the key: a caller that already sees a changed
+     * client, endpoint, scope, audience or key must not join a flight still
+     * acquiring a token for the previous one.
+     */
     private static String flightKey(String tenantId, ConnectionConfiguration connection, String principal) {
-        return tenantId + "|" + connection.getName() + "|" + principal;
+        return tenantId + "|" + connection.getName() + "|" + principal + "|" + OAuthConfig.identityFingerprint(connection.getOauth());
     }
 
     /**
@@ -665,13 +671,17 @@ public class OAuthTokenService implements AccessTokenSupplier {
             throw new ConnectionException(ConnectionException.Reason.NOT_FOUND,
                     "Connection '" + connection.getName() + "' no longer exists; no token was requested for it.");
         }
+        requireCurrentIdentity(tenantId, connection, "no token was requested for it");
         TokenResponse token = mintServiceToken(connection);
         ConnectionGrant stored = persistNew(connection, tenantId, principal, token, token.refreshToken());
         String afterWrite;
+        boolean identityKept;
         try {
             afterWrite = currentIdOf(tenantId, connection);
+            identityKept = OAuthConfig.sameIdentity(connection.getOauth(), currentOAuthOf(tenantId, connection));
         } catch (ConnectionException e) {
             afterWrite = null;
+            identityKept = false;
         }
         if (!connectionId.equals(afterWrite)) {
             grantStore.deleteIfSealedWith(tenantId, connection.getName(), principal, stored.getAccessTokenIv());
@@ -680,8 +690,44 @@ public class OAuthTokenService implements AccessTokenSupplier {
             throw new ConnectionException(ConnectionException.Reason.NOT_FOUND,
                     "Connection '" + connection.getName() + "' was deleted or replaced while its token was being requested.");
         }
+        if (!identityKept) {
+            // The connection's OAuth identity was edited during the exchange. Its
+            // cleanup may already have run, so this token, the old identity's, would
+            // otherwise survive it and be served as the new one's.
+            grantStore.deleteIfSealedWith(tenantId, connection.getName(), principal, stored.getAccessTokenIv());
+            LOGGER.warnf("Connection '%s' changed its OAuth identity while its service token was being minted; the grant just stored is "
+                    + "discarded", sanitize(connection.getName()));
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE,
+                    "Connection '" + connection.getName() + "' changed its OAuth identity while its token was being requested; retry.");
+        }
         increment("eddi.connection.token.refresh.count", "outcome", "minted");
         return token.accessToken();
+    }
+
+    /**
+     * Refuses to mint for a connection document that is no longer the stored one's
+     * OAuth identity (a caller holding a copy from before an edit).
+     */
+    private void requireCurrentIdentity(String tenantId, ConnectionConfiguration connection, String consequence) {
+        if (!OAuthConfig.sameIdentity(connection.getOauth(), currentOAuthOf(tenantId, connection))) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "Connection '" + connection.getName()
+                    + "' has changed its OAuth identity since it was read; " + consequence + ". Retry.");
+        }
+    }
+
+    /** The OAuth block the connection's name resolves to now, uncached. */
+    private OAuthConfig currentOAuthOf(String tenantId, ConnectionConfiguration connection) {
+        try {
+            ConnectionConfiguration current = connectionStore.readByName(tenantId, connection.getName());
+            if (current == null) {
+                throw new ConnectionException(ConnectionException.Reason.NOT_FOUND,
+                        "Connection '" + connection.getName() + "' no longer exists.");
+            }
+            return current.getOauth();
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new ConnectionException(ConnectionException.Reason.NOT_FOUND,
+                    "Could not read connection '" + connection.getName() + "': " + e.getClass().getSimpleName(), e);
+        }
     }
 
     /** The id the connection's name resolves to now, uncached; null when absent. */

@@ -4,6 +4,7 @@ import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import {
   downloadTeamsAppPackage,
+  TEAMS_PACKAGE_VERSION,
   TeamsAppPackageError,
   getChannelCurrentVersion,
   parseChannelResourceUri,
@@ -306,6 +307,8 @@ export function ChannelDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [packageVersion, setPackageVersion] = useState("1.0.0");
+  const packageVersionValid = TEAMS_PACKAGE_VERSION.test(packageVersion.trim());
   // The stored configuration the draft was seeded from (or last saved as), as
   // JSON. The draft differing from it is what "unsaved changes" means here.
   const [baseline, setBaselineState] = useState<string | null>(null);
@@ -771,14 +774,28 @@ export function ChannelDetailPage() {
         ) : isTeams ? (
           <div className="text-xs text-muted-foreground space-y-2">
             <p>{t("teamsChannel.appPackageHint", "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.")}</p>
+            <div className="space-y-1">
+              <label htmlFor="teams-package-version" className="text-xs font-medium text-foreground">
+                {t("teamsChannel.packageVersion", "Package version")}
+              </label>
+              <Input
+                id="teams-package-version"
+                data-testid="teams-package-version"
+                className="h-8 w-32 font-mono text-xs"
+                value={packageVersion}
+                aria-invalid={!packageVersionValid}
+                onChange={(e) => setPackageVersion(e.target.value)}
+              />
+              <p>{t("teamsChannel.packageVersionHint", "Raise it for every update of an installed app: Teams refuses an update whose version did not increase. Three numbers, e.g. 1.0.1.")}</p>
+            </div>
             <Button
               size="sm"
               variant="outline"
               data-testid="teams-app-package-download"
-              disabled={!id || config?.channelType !== "teams"}
+              disabled={!id || config?.channelType !== "teams" || !packageVersionValid}
               onClick={() => {
                 if (!id) return;
-                downloadTeamsAppPackage(id, version).catch((err) =>
+                downloadTeamsAppPackage(id, version, packageVersion.trim()).catch((err) =>
                   toast.error(
                     err instanceof TeamsAppPackageError
                       ? t("teamsChannel.downloadFailed", "Could not download the app package (HTTP {{status}}).", { status: err.status })

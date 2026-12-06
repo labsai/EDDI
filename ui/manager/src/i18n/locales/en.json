@@ -6394,6 +6394,8 @@
     "conversationIdHint": "Optional. A 19:… conversation this integration answers in. Leave empty to serve personal chats.",
     "downloadFailed": "Could not download the app package (HTTP {{status}}).",
     "saveBeforeDownload": "Save the channel as a Teams integration to download its app package.",
+    "packageVersion": "Package version",
+    "packageVersionHint": "Raise it for every update of an installed app: Teams refuses an update whose version did not increase. Three numbers, e.g. 1.0.1.",
     "endpointHint": "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.",
     "appPackageHint": "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.",
     "downloadAppPackage": "Download app package"

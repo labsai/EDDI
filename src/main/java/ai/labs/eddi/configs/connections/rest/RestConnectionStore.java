@@ -39,7 +39,6 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -192,13 +191,7 @@ public class RestConnectionStore implements IRestConnectionStore {
     }
 
     static boolean sameOAuthIdentity(OAuthConfig a, OAuthConfig b) {
-        if (a == null || b == null) {
-            return a == b;
-        }
-        return Objects.equals(a.getClientId(), b.getClientId()) && Objects.equals(a.getTokenUrl(), b.getTokenUrl())
-                && Objects.equals(a.getScopes(), b.getScopes()) && Objects.equals(a.getAudience(), b.getAudience())
-                // A JWT-bearer service account is named by its key, not by a client id.
-                && Objects.equals(a.getPrivateKey(), b.getPrivateKey()) && Objects.equals(a.getPrivateKeyId(), b.getPrivateKeyId());
+        return OAuthConfig.sameIdentity(a, b);
     }
 
     /**

@@ -55,14 +55,16 @@ class OAuthTokenServiceJwtBearerTest {
     private InMemoryConnectionGrantStore grantStore;
     private OAuthTokenClient tokenClient;
     private SecretResolver secretResolver;
+    private IConnectionStore connectionStore;
     private OAuthTokenService service;
 
     @BeforeEach
     void setUp() throws Exception {
         grantStore = new InMemoryConnectionGrantStore();
         tokenClient = mock(OAuthTokenClient.class);
-        IConnectionStore connectionStore = mock(IConnectionStore.class);
+        connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
+        lenient().when(connectionStore.readByName(anyString(), anyString())).thenAnswer(inv -> connection());
         ISecretProvider secretProvider = mock(ISecretProvider.class);
         lenient().when(secretProvider.sealAll(anyString(), any(), any())).thenAnswer(i -> {
             List<String> plaintexts = i.getArgument(1);
@@ -146,13 +148,14 @@ class OAuthTokenServiceJwtBearerTest {
 
     @Test
     @DisplayName("private_key_jwt client_credentials resolves oauth.privateKey, not oauth.clientSecret")
-    void privateKeyJwtResolvesThePrivateKey() {
+    void privateKeyJwtResolvesThePrivateKey() throws Exception {
         when(tokenClient.clientCredentials(any(), anyString())).thenReturn(new TokenResponse("eyJ.entra", null, Duration.ofHours(1), List.of()));
         ConnectionConfiguration connection = JwtAssertionsTest.privateKeyJwtConnection();
         connection.setTenantId("default");
         connection.getOauth().setClientSecret(null);
         connection.getOauth().setClientAuthMethod(OAuthConfig.CLIENT_AUTH_PRIVATE_KEY_JWT);
         assertEquals(AuthType.OAUTH2_CLIENT_CREDENTIALS, connection.getAuthType());
+        when(connectionStore.readByName(anyString(), anyString())).thenReturn(connection);
 
         assertEquals("eyJ.entra", service.accessToken(connection, ConnectionResolver.SERVICE_PRINCIPAL));
         verify(secretResolver).resolveValue("${vault:entra-key}");

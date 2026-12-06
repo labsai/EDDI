@@ -34,8 +34,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -92,12 +95,14 @@ public class TeamsActivityHandler {
     private final int requestTimeoutSeconds;
     private final TeamsMetrics metrics;
     private final ExecutorService executor;
+    private final Semaphore inFlight;
 
     @Inject
     public TeamsActivityHandler(ChannelTargetRouter router, TeamsChannelType channelType, ChannelConnectionCredentials credentials,
             ChatThreadConversations threads, IConversationService conversationService, TeamsConnectorClient connector,
             ITeamsConversationReferenceStore references, TeamsMetrics metrics,
-            @ConfigProperty(name = "eddi.teams.request-timeout-seconds", defaultValue = "60") int requestTimeoutSeconds) {
+            @ConfigProperty(name = "eddi.teams.request-timeout-seconds", defaultValue = "60") int requestTimeoutSeconds,
+            @ConfigProperty(name = "eddi.teams.max-in-flight", defaultValue = "200") int maxInFlight) {
         this.metrics = metrics != null ? metrics : TeamsMetrics.none();
         this.router = router;
         this.channelType = channelType;
@@ -108,6 +113,7 @@ public class TeamsActivityHandler {
         this.references = references;
         this.requestTimeoutSeconds = requestTimeoutSeconds;
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
+        this.inFlight = new Semaphore(Math.max(1, maxInFlight));
     }
 
     @PreDestroy
@@ -128,15 +134,42 @@ public class TeamsActivityHandler {
         return router.declaresApplication(TeamsChannelType.ID, appId);
     }
 
-    /** Processes a verified activity in the background. */
+    /**
+     * Processes a verified activity in the background.
+     * <p>
+     * At most {@code eddi.teams.max-in-flight} activities are processed at once,
+     * from acceptance until the answer was posted. Beyond that this throws
+     * {@link RejectedExecutionException} instead of accepting more, so the webhook
+     * answers 503 and a later redelivery is processed, rather than the node piling
+     * up work it acknowledged but cannot get to.
+     *
+     * @throws RejectedExecutionException
+     *             when no slot is free or the node is shutting down
+     */
     public void handleAsync(String verifiedAppId, JsonNode activity) {
-        executor.submit(() -> {
-            try {
-                handle(verifiedAppId, activity);
-            } catch (Exception e) {
-                LOGGER.errorf(e, "Error handling Teams activity for app %s", sanitize(verifiedAppId));
-            }
-        });
+        if (!inFlight.tryAcquire()) {
+            metrics.activity(TeamsMetrics.BUSY);
+            throw new RejectedExecutionException("Too many Teams activities in progress");
+        }
+        try {
+            executor.submit(() -> {
+                try {
+                    handle(verifiedAppId, activity);
+                } catch (Exception e) {
+                    LOGGER.errorf(e, "Error handling Teams activity for app %s", sanitize(verifiedAppId));
+                } finally {
+                    inFlight.release();
+                }
+            });
+        } catch (RuntimeException e) {
+            inFlight.release();
+            throw e;
+        }
+    }
+
+    /** Free processing slots. Package-private for tests. */
+    int freeSlots() {
+        return inFlight.availablePermits();
     }
 
     /** The parsed fields of an activity this handler uses. */
@@ -432,6 +465,9 @@ public class TeamsActivityHandler {
         var inputData = new InputData();
         inputData.setInput(message);
         inputData.setContext(Map.of("teams", new Context(Context.ContextType.string, "true")));
+        // The wait below gives up at this moment; a turn still queued then is
+        // dropped by the engine instead of running unseen later.
+        inputData.setCallerGivesUpAtEpochMs(System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds));
         var future = new CompletableFuture<SimpleConversationMemorySnapshot>();
         conversationService.say(conversationId, false, true, Collections.emptyList(), inputData, false,
                 new IConversationService.ConversationResponseHandler() {
@@ -451,8 +487,24 @@ public class TeamsActivityHandler {
                                 ? SKIPPED_STILL_AWAITING
                                 : state == ConversationState.ENDED ? SKIPPED_ENDED : SKIPPED_NOT_ACTIVE);
                     }
+
+                    @Override
+                    public void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
+                        // Dropped at the deadline stamped above: this wait has run out
+                        // too, so it is the timeout, not an ended or busy conversation.
+                        future.completeExceptionally(new TimeoutException("The turn was still queued when the wait ran out"));
+                    }
                 });
-        return future.get(requestTimeoutSeconds, TimeUnit.SECONDS);
+        try {
+            return future.get(requestTimeoutSeconds, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            // A turn dropped at the deadline completes the future with a timeout; it
+            // must reach the caller as one, not as a generic failure.
+            if (e.getCause() instanceof TimeoutException timeout) {
+                throw timeout;
+            }
+            throw e;
+        }
     }
 
     private void reply(ChannelIntegrationConfiguration integration, Activity activity, String text) {

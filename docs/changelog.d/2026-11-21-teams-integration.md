@@ -45,7 +45,7 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   ignored rather than answered for the whole channel. Group targets and HITL cards answer with a notice for now.
 - **`TeamsMetrics`**: `eddi_teams_requests_refused_total{reason}` (the failed token check) and
   `eddi_teams_activities_total{outcome}` (`handled`, `duplicate`, `no_integration`, `tenant_refused`,
-  `identity_mismatch`, `targeted_ignored`, `bot_removed`), both with fixed tag values, charted in the Full Metrics dashboard ("Teams requests and activities", both copies). `eddi.teams.max-body-bytes` and `eddi.teams.request-timeout-seconds` are in the configuration reference.
+  `identity_mismatch`, `targeted_ignored`, `bot_removed`, `busy`), both with fixed tag values, charted in the Full Metrics dashboard ("Teams requests and activities", both copies). `eddi.teams.max-body-bytes` and `eddi.teams.request-timeout-seconds` are in the configuration reference.
 - **`TeamsConnectorClient`** over `OutboundHttp` (STRICT SSRF, no redirects): token from
   `ChannelConnectionCredentials.resolve(integration, activityUri)` per attempt, pacing per conversation (7/1 s, 8/2 s,
   60/30 s, 1800/h; waits up to 30 s, refuses beyond), backoff on 429/412/502/504 (2–20 s, ±20 % jitter, three
@@ -149,6 +149,33 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 - **Docs.** `microsoft-365.md`: the client-secret alternative now switches `clientAuthMethod`, and conversation mode
   over IMAP/SMTP grants `SendAs`. A test fixture's app id now has hex letters, so the case-normalisation test can fail.
 
+### Fixes from the second PR review round (#1588)
+
+- **Under a `quarkus.http.root-path`, OIDC no longer rejects the Bot Connector.** `TeamsWebhookAuthMechanism` compared
+  the request path with the unprefixed endpoint, while the security layer sees the root-prefixed one, so with OIDC on
+  the bearer reached the OIDC mechanism and got 401. It now compares with `<root-path>/integrations/teams/messages`.
+  The `permit` rule needed no change: Quarkus resolves permission paths against the root path itself (checked in
+  `AbstractPathMatchingHttpSecurityPolicy` of the pinned Quarkus).
+- **Accepted work is bounded.** `TeamsActivityHandler.handleAsync` takes one of `eddi.teams.max-in-flight` slots
+  (default 200) from acceptance until the answer is posted. Without a free slot it refuses, the webhook answers 503 and
+  releases the de-duplication key, so a redelivery by the Bot Connector is processed. New activity outcome `busy`, logged
+  at DEBUG rather than one WARN per refused request. A turn dropped at its caller deadline ends the wait as the timeout
+  (`onCallerGone`), not as a busy or ended conversation.
+- **A queued turn no longer runs after the handler stopped waiting.** The turn's `InputData` carries
+  `callerGivesUpAtEpochMs` equal to the end of the `eddi.teams.request-timeout-seconds` wait, so the engine drops a
+  turn still queued then instead of running it unseen (and repeating an action when the user asks again).
+- **A service-token mint is bound to the OAuth identity it started with** (`OAuthTokenService`). The single-flight key
+  includes a digest of the identity (`OAuthConfig.identityFingerprint`), so a caller that already sees an edited client,
+  endpoint, scope, audience or key never joins a mint for the previous one; a caller holding a copy from before an edit
+  mints nothing; and after the grant is written the stored connection's identity is read again, and a grant minted
+  for an identity that changed meanwhile is deleted (`deleteIfSealedWith`) instead of surviving the edit's cleanup.
+  The comparison moved to `OAuthConfig.sameIdentity`, which `RestConnectionStore` now uses too.
+- **The Manager's download chooses the package version** (`teamsChannel.packageVersion` and `packageVersionHint` in all
+  11 locales); a value Teams would refuse disables the button.
+- Docs: group and channel messages must @mention the bot (the app requests no permission to read the others); the two
+  delivery outcomes (503 is retried by Teams, a failure after 200 is not); an answer finished after the timeout is
+  not posted; the new setting in the configuration reference.
+
 ### Design decisions
 
 - **Routing keys follow the Phase 0 default** (`conversationId`, else the app key), not "both": indexing both would
@@ -165,6 +192,10 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 ### What's next
 
 - Test against a real Azure Bot through a tunnel (not done here).
+- Review round two left three cluster and concurrency races answered on the PR, not fixed here: a duplicate that
+  arrives while the original's hand-off is still pending is acknowledged; a rollback of the shared de-duplication
+  claim while NATS is unreachable may clear only the local copy; two first messages in a new group chat can each
+  choose a target. Each needs a pending/claimed state in a shared store.
 - Teams HITL approval cards (`hitlApprovalConversationId`, `hitlApproverAadObjectIds`) and group-discussion targets.
 - Move `SlackEventHandler` onto `ChatThreadConversations`; extract `ChatHitlNotices` (0.7); the Teams handler borrows
   `SlackHitlSupport.extractSlackResponseText` until then.

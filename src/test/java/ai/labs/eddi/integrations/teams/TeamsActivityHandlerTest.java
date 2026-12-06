@@ -15,7 +15,9 @@ import ai.labs.eddi.engine.api.IDeploymentStatusReader;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
@@ -37,15 +39,22 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -110,7 +119,7 @@ class TeamsActivityHandlerTest {
         connector = mock(TeamsConnectorClient.class);
         references = mock(ITeamsConversationReferenceStore.class);
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                TeamsMetrics.none(), 5);
+                TeamsMetrics.none(), 5, 200);
     }
 
     private ChannelIntegrationConfiguration integration(String name, String appId, String conversationId, String agentId) throws Exception {
@@ -180,6 +189,75 @@ class TeamsActivityHandlerTest {
     }
 
     @Test
+    @DisplayName("the turn carries the moment the handler stops waiting, so a turn still queued then is dropped")
+    void turnCarriesTheCallerDeadline() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        var input = new AtomicReference<InputData>();
+        doAnswer(inv -> {
+            input.set(inv.getArgument(4, InputData.class));
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        long before = System.currentTimeMillis();
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        long after = System.currentTimeMillis();
+        Long givesUpAt = input.get().getCallerGivesUpAtEpochMs();
+        assertNotNull(givesUpAt);
+        assertTrue(givesUpAt >= before + 5_000 && givesUpAt <= after + 5_000, "deadline " + givesUpAt);
+    }
+
+    @Test
+    @DisplayName("no more activities are accepted than there are slots; a finished one frees its slot")
+    void acceptedWorkIsBounded() throws Exception {
+        handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
+                TeamsMetrics.none(), 5, 1);
+        integration("dm", APP, null, "agent-dm");
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(inv -> {
+            started.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        handler.handleAsync(APP, message("a:personal-1", "personal", TENANT, "first"));
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+        assertEquals(0, handler.freeSlots());
+        assertThrows(RejectedExecutionException.class, () -> handler.handleAsync(APP, message("a:personal-1", "personal", TENANT, "second")));
+
+        release.countDown();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (handler.freeSlots() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, handler.freeSlots());
+    }
+
+    @Test
+    @DisplayName("a turn the engine dropped at the caller deadline ends as the timeout, not as an ended conversation")
+    void droppedAtTheDeadlineIsTheTimeout() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.ENDED);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onCallerGone(snapshot);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
+        verify(threads, never()).replaceEnded(anyString(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a submission the executor refuses gives its slot back")
+    void refusedSubmissionFreesItsSlot() throws Exception {
+        handler.shutdown();
+        assertThrows(RejectedExecutionException.class, () -> handler.handleAsync(APP, message("a:personal-1", "personal", TENANT, "hello")));
+        assertEquals(200, handler.freeSlots());
+    }
+
+    @Test
     @DisplayName("a tenant the integration does not accept is dropped, before anything is stored or answered")
     void foreignTenant() throws Exception {
         integration("dm", APP, null, "agent-dm");
@@ -223,7 +301,7 @@ class TeamsActivityHandlerTest {
     void identityUnverified() throws Exception {
         var registry = new SimpleMeterRegistry();
         handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                new TeamsMetrics(registry), 5);
+                new TeamsMetrics(registry), 5, 200);
         integration("dm", APP, null, "agent-dm");
         when(credentials.checkRequiredIdentity(any(), any())).thenReturn(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED);
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));

@@ -30,14 +30,20 @@ export class TeamsAppPackageError extends Error {
   }
 }
 
+/** A Teams app version: three numbers of at most three digits, no leading zeros. */
+export const TEAMS_PACKAGE_VERSION = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/;
+
 /**
  * Downloads the Teams app package (manifest.json and icons) of a `teams`
  * integration. A blob download, so a raw `fetch` with the auth header.
+ * `packageVersion` is the app's version in the manifest; the endpoint uses
+ * `1.0.0` when it is left out.
  *
  * @throws TeamsAppPackageError when the endpoint answers with an error
  */
-export async function downloadTeamsAppPackage(id: string, version: number): Promise<void> {
-  const url = `${api.getBaseUrl()}/channelstore/teams/${seg(id)}/app-package?version=${version}`;
+export async function downloadTeamsAppPackage(id: string, version: number, packageVersion?: string): Promise<void> {
+  const query = packageVersion ? `&packageVersion=${encodeURIComponent(packageVersion)}` : "";
+  const url = `${api.getBaseUrl()}/channelstore/teams/${seg(id)}/app-package?version=${version}${query}`;
   const res = await fetch(url, { headers: api.getAuthHeader() });
   if (!res.ok) {
     throw new TeamsAppPackageError(res.status);

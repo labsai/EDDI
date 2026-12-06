@@ -30,6 +30,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.concurrent.RejectedExecutionException;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -133,13 +134,18 @@ public class RestTeamsWebhook {
         try {
             handler.handleAsync(verification.appId(), activity);
         } catch (RuntimeException e) {
-            // Nothing took the activity (the node is shutting down): release the key so
-            // the Bot Connector's retry, perhaps on another node, is handled, not
-            // dropped as a duplicate.
+            // Nothing took the activity (every processing slot is busy, or the node is
+            // shutting down): release the key so a redelivery, perhaps on another
+            // node, is handled, not dropped as a duplicate.
             if (key != null) {
                 dedup.remove(key, Boolean.TRUE);
             }
-            LOGGER.warnf("Teams activity %s could not be handed on: %s", sanitize(activityId), e.getMessage());
+            if (e instanceof RejectedExecutionException) {
+                // Busy: counted as such; one WARN per request would flood the log under load.
+                LOGGER.debugf("Teams activity %s refused: %s", sanitize(activityId), e.getMessage());
+            } else {
+                LOGGER.warnf("Teams activity %s could not be handed on: %s", sanitize(activityId), e.getMessage());
+            }
             return Response.status(503).build();
         }
         return Response.ok().build();

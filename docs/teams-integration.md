@@ -4,7 +4,8 @@
 
 A **Teams integration** connects an EDDI agent to Microsoft Teams through an Azure Bot. People chat with the bot in
 personal chats, group chats and channel threads, and every message they send starts one agent turn; the answer is
-posted back in the same conversation. It is a channel integration with `channelType: "teams"`, so it reuses what
+posted back in the same conversation. In a group chat or a channel, Teams delivers only messages that @mention the bot
+(replies in a thread included): the app does not request the permission to read the others. It is a channel integration with `channelType: "teams"`, so it reuses what
 channels already have: the `targets` routing table with trigger keywords, `defaultTargetName`, the Manager's Channels
 page and the MCP `create_channel_integration` tool.
 
@@ -122,7 +123,13 @@ most three digits each, without leading zeros.
    `serviceUrl`, and the signing key endorsed for the activity's channel (`msteams`). There is no setting to switch
    any check off. A refused request gets 401 (403 for a missing endorsement).
 2. **Acknowledgement.** A verified activity is de-duplicated by app id, conversation and activity id (shared across
-   nodes in cluster mode, cache `teams-activity-dedup`), answered 200 at once, and processed in the background.
+   nodes in cluster mode, cache `teams-activity-dedup`), answered 200 at once, and processed in the background. Two
+   outcomes matter for whether Teams sends it again:
+   - **503**: the node could not take the activity on (all `eddi.teams.max-in-flight` slots are busy, or it is shutting
+     down). The activity is not acknowledged and its de-duplication key is released, so a redelivery by the Bot
+     Connector is processed rather than dropped as a duplicate. Whether and when it redelivers is up to Microsoft.
+   - **200**: the activity was accepted. If processing then fails, Teams does not redeliver it; the user gets an error
+     notice where one can still be posted, and has to send the message again.
 3. **Tenant.** The activity's tenant must be `tenantId` or one of `allowedTenantIds`. A single-tenant bot gets no
    tenant isolation from the platform for this, so the check is the boundary. Anything else is dropped.
 4. **Routing.** The bot's own mention (`<at>…</at>`) is removed from the text; mentions of other people stay.
@@ -134,7 +141,10 @@ most three digits each, without leading zeros.
    The user is `teams:<tenantId>:<aadObjectId>`: the user's Entra object id, stable across chats. This is a channel
    identity, not an authenticated EDDI login, so a `PER_USER` connection is never resolved for it. Messages without an
    Entra object id (other bots, and any sender Teams delivers without one) are ignored.
-6. **The answer** is posted in the same conversation as a reply to the message, with `textFormat: extendedmarkdown`.
+6. **The answer** is posted in the same conversation if it arrives within `eddi.teams.request-timeout-seconds`. After
+   that the user gets a "still working" notice instead, and the answer is **not** posted when the turn finishes later
+   (it is in the conversation's history). A message still queued behind another turn at that moment is dropped without
+   running. Otherwise the answer is posted as a reply to the message, with `textFormat: extendedmarkdown`.
    Text longer than 20,000 characters is split, so each message stays under the 80 KB Teams guarantees to deliver. Sends are paced to Teams' per-conversation limits (7 a second, 8 in 2 seconds, 60 in
    30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff. The token comes from the connection
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
@@ -152,11 +162,12 @@ sent later. A personal chat's record names its user and is removed with that use
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `eddi.teams.max-body-bytes` | `262144` | Largest activity accepted (413 above). |
-| `eddi.teams.request-timeout-seconds` | `60` | How long a message waits for the agent before a "still working" notice. |
+| `eddi.teams.request-timeout-seconds` | `60` | How long a message waits for the agent before a "still working" notice. An answer that finishes later is not posted, and a turn still queued at that moment does not run. |
+| `eddi.teams.max-in-flight` | `200` | Most activities a node processes at once, from acceptance until the answer is posted. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed. |
 
 The endpoint is public at the HTTP layer (`quarkus.http.auth.permission.teams`, POST only). Its bearer token is not an
 OIDC token, so a dedicated authentication mechanism keeps the OIDC mechanism from rejecting it first; the endpoint then
-validates the token itself.
+validates the token itself. Under a `quarkus.http.root-path` both apply to the endpoint below the root path.
 
 ## Troubleshooting
 

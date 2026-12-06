@@ -6394,6 +6394,8 @@
     "conversationIdHint": "可选。此集成在其中回复的 19:… 会话。留空则服务个人聊天。",
     "downloadFailed": "无法下载应用包（HTTP {{status}}）。",
     "saveBeforeDownload": "请先将频道保存为 Teams 集成，然后再下载其应用包。",
+    "packageVersion": "包版本",
+    "packageVersionHint": "每次更新已安装的应用时都要提高它：Teams 会拒绝版本未提高的更新。三个数字，例如 1.0.1。",
     "endpointHint": "将此 URL 粘贴到 Azure 机器人的“配置 → 消息传递终结点”字段。所有 Teams 集成共用此地址。",
     "appPackageHint": "在 Teams 中上传应用包（应用 → 管理你的应用 → 上传应用）或在 Teams 管理中心上传。",
     "downloadAppPackage": "下载应用包"
