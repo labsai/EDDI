@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.schedule.rest;
 
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
@@ -1123,7 +1124,7 @@ public class RestScheduleStore implements IRestScheduleStore {
      */
     private Response rejectAlertBody(ScheduleConfiguration schedule, String operation) {
         if (schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())
-                || HitlAutonomySchedules.claims(schedule))) {
+                || HitlAutonomySchedules.claims(schedule) || AuditCheckpointSchedules.claims(schedule))) {
             LOGGER.warnf("Refused %s of a schedule whose body declares %s — alert schedules are minted internally only", operation,
                     AlertSchedules.METADATA_TYPE_KEY);
             return Response.status(Response.Status.BAD_REQUEST)
@@ -1175,9 +1176,17 @@ public class RestScheduleStore implements IRestScheduleStore {
         LOGGER.warnf("Refused %s of the system schedule %s", operation, sanitize(stored.getName()));
         return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(ErrorResponses.body(SYSTEM_SCHEDULE,
-                        "The " + stored.getName() + " schedule is managed by the server and cannot be changed or deleted (" + operation
-                                + "). It runs alert retries, digests and retention."))
+                        "The " + stored.getName() + " schedule is managed by the server and cannot be changed or deleted (" + operation + "). "
+                                + systemSchedulePurpose(stored)))
                 .build();
+    }
+
+    /** What a system schedule is for, as the refusal tells the caller. */
+    static String systemSchedulePurpose(ScheduleConfiguration stored) {
+        if (AuditCheckpointSchedules.isSystem(stored)) {
+            return "It writes the audit ledger's checkpoints. To stop them, set eddi.audit.checkpoints.enabled=false.";
+        }
+        return "It runs alert retries, digests and retention.";
     }
 
     /** Error code of a refused change to a system-managed schedule. */
@@ -1187,7 +1196,7 @@ public class RestScheduleStore implements IRestScheduleStore {
     public static boolean isSystemSchedule(ScheduleConfiguration schedule) {
         return schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata())
                 || AlertSchedules.SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
-                || HitlAutonomySchedules.isSystem(schedule));
+                || HitlAutonomySchedules.isSystem(schedule) || AuditCheckpointSchedules.isSystem(schedule));
     }
 
     /**

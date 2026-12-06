@@ -326,6 +326,9 @@ public class EmailChannelSupport {
             if (outcome.result().chain().untrusted()) {
                 warnings.add(EmailChannelSettings.WARNING_SMIME_UNTRUSTED_CHAIN);
             }
+            if (outcome.result().key() != null && outcome.result().key().belowRecommended()) {
+                warnings.add(EmailChannelSettings.WARNING_SMIME_WEAK_KEY);
+            }
         }
         return warnings;
     }

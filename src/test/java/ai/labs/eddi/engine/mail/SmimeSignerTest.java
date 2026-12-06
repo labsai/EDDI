@@ -116,6 +116,38 @@ public class SmimeSignerTest {
         }
 
         @Test
+        @DisplayName("P-256 keeps SHA-256; P-384 signs with SHA-384 and P-521 with SHA-512, the micalg says so, and the CMS verifies")
+        void digestFollowsTheCurve() throws Exception {
+            assertDigest("secp256r1", "sha-256", "2.16.840.1.101.3.4.2.1", "1.2.840.10045.4.3.2");
+            assertDigest("secp384r1", "sha-384", "2.16.840.1.101.3.4.2.2", "1.2.840.10045.4.3.3");
+            assertDigest("secp521r1", "sha-512", "2.16.840.1.101.3.4.2.3", "1.2.840.10045.4.3.4");
+        }
+
+        private void assertDigest(String curve, String micalg, String digestOid, String signatureOid) throws Exception {
+            var issued = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS).ec(), SmimeTestCertificates.ecKey(curve));
+            byte[] signed = SmimeSigner.sign(rendered("EC signed on " + curve), issued.identity());
+
+            String contentType = parse(signed).getContentType().toLowerCase();
+            assertTrue(contentType.contains("micalg=" + micalg), curve + ": " + contentType);
+            SignerInformation signer = new SMIMESigned((MimeMultipart) parse(signed).getContent()).getSignerInfos().getSigners().iterator()
+                    .next();
+            assertEquals(digestOid, signer.getDigestAlgOID(), curve + " digest");
+            assertEquals(signatureOid, signer.getEncryptionAlgOID(), curve + " signature algorithm");
+            assertTrue(bouncyCastleVerifies(signed), curve);
+            assertEquals(SmimeSigner.Verification.VERIFIED, SmimeSigner.verify(signed).verification(), curve);
+        }
+
+        @Test
+        @DisplayName("RSA stays SHA256withRSA whatever its size")
+        void rsaStaysSha256() throws Exception {
+            var issued = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS), SmimeTestCertificates.rsaKey(3072));
+            byte[] signed = SmimeSigner.sign(rendered("RSA 3072"), issued.identity());
+            assertTrue(parse(signed).getContentType().toLowerCase().contains("micalg=sha-256"));
+            assertTrue(bouncyCastleVerifies(signed));
+            assertEquals("SHA256withRSA", SmimeSigner.algorithmFor(issued.identity()));
+        }
+
+        @Test
         @DisplayName("format=flowed trailing spaces are quoted-printable inside the signed part: a relay that strips them breaks nothing")
         void trailingSpacesSurviveARelayThatStripsThem() throws Exception {
             var issued = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS));

@@ -284,6 +284,18 @@ eddi:
       cpu: "4"
       memory: 3Gi
 
+  # Extra JVM options appended to the image's JDK_JAVA_OPTIONS. Empty (the
+  # default) sets nothing, and the image's own value applies unchanged. A pod env
+  # var replaces an image ENV rather than adding to it, so when this is set the
+  # chart restates the image's flags (--add-modules=jdk.incubator.vector
+  # -XX:+ExitOnOutOfMemoryError -XX:-UseBASE64Intrinsics) and appends this after
+  # them. Meant for JSSE properties such as the TLS named groups, e.g.
+  #   "-Djdk.tls.namedGroups=X25519MLKEM768,SecP384r1MLKEM1024,secp384r1,secp521r1,ffdhe3072,ffdhe4096"
+  # — keep X25519MLKEM768 first, or post-quantum key exchange is off. See
+  # docs/cryptography.md, TLS key exchange.
+  jvm:
+    extraJdkJavaOptions: ""
+
   # Startup probe. It checks LIVENESS, not readiness, on purpose. Readiness is
   # false for as long as the startup migrations run, and the first boot of a
   # database migrated from EDDI 5 can take many minutes on a large or throttled

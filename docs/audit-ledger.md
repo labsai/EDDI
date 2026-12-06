@@ -33,6 +33,7 @@ Every time a conversation turn is processed, each lifecycle task (parser, behavi
 | `eddi.audit.verify.recover-legacy`  | `true`  | Let verification reconstruct the timestamp precision of pre-v4 rows |
 | `eddi.audit.verify.recover-legacy-max-rows` | `500` | Cap on how many rows one verification may try to recover |
 | `eddi.compliance.audit-signing-required` | `false` | `true` makes a missing signing key a startup failure |
+| `eddi.audit.checkpoints.enabled`    | `false` | Sign a Merkle root over the ledger's new entries on a schedule, with a post-quantum key. This and the other `eddi.audit.checkpoints.*` settings are described under [Checkpoints](#checkpoints) |
 
 > **Note:** If neither `EDDI_VAULT_MASTER_KEY` nor `eddi.audit.hmac-key` is set, audit entries are stored without HMAC integrity hashes. The ledger logs an INFO line that signing is disabled, and the compliance startup checks log a warning (or refuse to start with `eddi.compliance.audit-signing-required=true`).
 
@@ -312,6 +313,216 @@ discovering it at verify time.
   maximum consistent with both counters, and only `/auditstore/verify` sees that duplicate.
 - Cost is one indexed `MAX(sequence)` read per conversation per flush, on the ledger's writer
   thread — never on the pipeline thread.
+
+## Checkpoints
+
+> **Status:** Available since v6.8.0. Off by default.
+
+A checkpoint is a signed statement about a set of ledger entries: "these entries, with these HMACs and these agent signatures, were in the ledger when this was signed". It is signed with a post-quantum key (ML-DSA-87, FIPS 204), and it is computed from values anyone holding an exported row can recompute, without the ledger's HMAC key.
+
+It does two things the HMAC and the agent signatures cannot do on their own:
+
+- **A third party can check it.** The HMAC is symmetric, so only a holder of the key can verify it. A checkpoint is verified with a public key.
+- **It keeps agent signatures meaningful if Ed25519 is broken.** An agent's signature on an entry is Ed25519. Someone who can forge Ed25519 and write to the database can add an entry with a forged signature and an old timestamp. A checkpoint signed *before* such an attack existed proves which entries and which agent signatures were already there. Entries that no checkpoint covers have no such proof, and a checkpoint cannot be made for the past: every period without one is evidence that can no longer be created.
+
+### What a checkpoint covers, and what it does not
+
+A checkpoint commits to each covered entry's `id`, `conversationId`, `sequence`, `hmac` and agent signature. It does not contain the entry's content. The content is bound through the HMAC, which covers every field of the entry, so:
+
+- **Without the HMAC key** an auditor can show that an entry with this id, chain position, HMAC and agent signature existed when the checkpoint was signed, and (for a signing agent) verify the agent's signature over that HMAC with the agent's public key.
+- **With the HMAC key** (`/auditstore/verify`, or the checkpoint verification below, which runs the same check) the entry's content is shown to be the content that HMAC was computed over.
+
+A checkpoint proves nothing about entries written without an HMAC (no signing key configured) beyond their id and position.
+
+**Limits to know about:**
+
+- A checkpoint is stored in the deployment's own database. Someone who can write to that database, and holds neither the vault's keys nor the ledger's HMAC key, cannot forge a checkpoint, cannot make an uncovered entry look covered, and cannot change a covered entry unnoticed. What they can still do is:
+  - **delete the newest checkpoints.** Nothing after them names them, so verification cannot see it. The entries they covered are covered again by the next run, but only from that later time on;
+  - **stop new checkpoints, loudly.** A row written by hand as the newest checkpoint is not chained onto. Every run then fails with a message naming the row, is counted in `eddi_audit_checkpoint_runs_total{outcome="failed"}` and is written to the schedule's fire log as failed, until the row is removed. Alert on that counter;
+  - **break what verification reports**: remove or alter rows so that checkpoints read `CHAIN_BROKEN`, `ROOT_MISMATCH` or `ENTRIES_CHANGED`. That is detection working, not evidence forged.
+
+  Until roots are published outside the deployment (see [Next steps](#next-steps)), keep your own copy: export the checkpoints regularly and store them where a database administrator cannot reach.
+- The time in a checkpoint (`created`) is the signing node's clock. It is signed, so it cannot be changed afterwards, but nothing outside the deployment attests it. A copy you exported on a known date is what proves a checkpoint existed by then.
+- The private key is in the secrets vault. Someone who holds the vault master key can sign anything.
+
+### Enabling
+
+| Property | Default | Description |
+| --- | --- | --- |
+| `eddi.audit.checkpoints.enabled` | `false` | Write checkpoints on a schedule. Needs the secrets vault (`EDDI_VAULT_MASTER_KEY`), which holds the signing key |
+| `eddi.audit.checkpoints.interval` | `PT1H` | Period of the scheduled run (ISO-8601 duration, at least one minute) |
+| `eddi.audit.checkpoints.settle-delay` | `PT5M` | How far behind the clock a checkpoint's window ends. Entries reach the database a few seconds after the event they record (longer while the store is failing), so a window that ended "now" would close before its last entries arrived |
+| `eddi.audit.checkpoints.lookback` | `PT6H` | How far before the previous window's end each run looks for entries that arrived after their window had closed. Such an entry is covered by the next checkpoint; one that arrives later than this is reported as uncovered |
+| `eddi.audit.checkpoints.max-entries` | `10000` | Target number of entries per checkpoint (1 to 100000). A backlog, such as the whole existing ledger on the first run, is cut into several checkpoints, at most 50 per run |
+| `eddi.audit.checkpoints.key-version` | `1` | Version of the checkpoint key new checkpoints are signed with. See [Checkpoint key](#checkpoint-key) |
+
+With the flag on, EDDI creates a system schedule named `audit-checkpoints` at startup. It cannot be created, changed or deleted over the schedule API. Changing the interval takes effect at the next restart. With the flag off, nothing is written: an `audit-checkpoints` schedule left from before keeps firing and does nothing.
+
+The first run covers the existing ledger from its first entry, so agent signatures made before checkpoints were switched on are covered too.
+
+A failed run never affects the ledger: entries are written, signed and verified exactly as without checkpoints. The run is counted (`eddi_audit_checkpoint_runs_total{outcome="failed"}`), logged, recorded as a failed fire of the schedule, and the next run covers what it missed.
+
+### Checkpoint key
+
+One ML-DSA-87 key pair per deployment and key version. It is generated the first time it is needed and stored in the secrets vault as a sealed system value, next to the ledger's pinned HMAC key: it is not listed, resolvable or deletable through the secrets API, it survives a rotation of the vault master key, and every replica uses the same one.
+
+```
+GET /auditstore/checkpoints/keys
+```
+
+returns the public half of every key version: `version`, `algorithm`, `keyId` (SHA-256 of the key's X.509 SubjectPublicKeyInfo, as hex), `publicKey` (Base64 DER) and `publicKeyPem`. With checkpoints enabled, the call creates the current version if it does not exist yet.
+
+**Pin the public key outside the deployment** as soon as checkpoints are enabled: read it once, and record the `keyId` and the key where your auditors will find it (a signed document, your compliance system, a second organisation). Every checkpoint names the `key-id` it was signed with inside the signed statement. An auditor compares that with the pinned value and does not have to trust the deployment's answer at verification time.
+
+**Rotation.** Set `eddi.audit.checkpoints.key-version` to the next number on every node and restart. New checkpoints are signed with a new key pair; pin its public half as above. Earlier versions stay in the vault and their checkpoints keep verifying. There is no revocation and no way to delete a version: if a private key is suspected to be compromised, rotate, and treat checkpoints signed by the old version after the suspected time as unproven. Lowering the number again signs with the older key. The number can be at most 1000.
+
+**A key version that has signed a checkpoint is never created a second time.** If the vault no longer holds it, for example after a restore from a backup taken before the key was made, the run fails with a message that names the checkpoint and the key id, and writes nothing. A new pair under the same version number would sign checkpoints your pinned public key does not verify. Restore the vault's system values, or move to an unused `key-version` and pin the new public key.
+
+### Format (version 1)
+
+The format is permanent: a checkpoint written today must be verifiable in ten years by someone who has only this page. A change to any byte of it is a new version with a new prefix (`eddi-audit-checkpoint-v2`), verified alongside this one. All hashes are SHA-256. `||` is concatenation. Integers are big-endian.
+
+**Leaf.** One per covered entry:
+
+```
+leaf hash = SHA-256( 0x00
+                  || "eddi-audit-checkpoint-v1:leaf\n"
+                  || text(id)
+                  || text(conversationId)
+                  || int64(sequence)
+                  || text(hmac)
+                  || digest(agentSignature) )
+
+text(x)   = 0x00                                    if x is absent (null)
+          = 0x01 || uint32(byte length) || UTF-8(x)  otherwise (an empty string is present)
+
+digest(s) = 0x00                                    if the entry has no agent signature
+          = 0x01 || SHA-256( "eddi-audit-checkpoint-v1:agent-signature\n" || UTF-8(s) )   otherwise (32 raw bytes)
+```
+
+- `id`, `conversationId`, `hmac` and `agentSignature` are the strings exactly as the REST API returns them (`agentSignature` including its `v<keyVersion>:` prefix; `hmac` including its `v5:<keyId>:` prefix). On PostgreSQL the id is the lower-case UUID.
+- `sequence` is the entry's chain position as a signed 64-bit integer; `-1` for an entry outside a chain.
+- The two domain strings end with a line feed (`0x0A`).
+- The user id, the timestamp and the content are deliberately not part of the leaf. An erasure replaces the user id and the content, and the HMAC already covers all three.
+
+**Order.** Leaves are ordered by the entry's timestamp in whole milliseconds, then by the UTF-8 bytes of its id. The order is also stored with the checkpoint (`/leaves`), so a verifier never has to derive it.
+
+**Tree.** RFC 6962, section 2.1, over the leaf hashes in order:
+
+```
+root({})            = SHA-256("")                                  (never signed: EDDI writes no empty checkpoint)
+root({l0})          = l0
+root({l0 … ln-1})   = SHA-256( 0x01 || root({l0 … lk-1}) || root({lk … ln-1}) )
+                      where k is the largest power of two smaller than n
+```
+
+The `0x00` in front of the leaf data and the `0x01` in front of an inner node keep one from being passed off as the other.
+
+**Statement.** What is signed: eleven ASCII lines, each ended by one line feed, in this order, with no other bytes.
+
+```
+eddi-audit-checkpoint-v1
+number=<decimal, 0-based position in the chain>
+previous=<64 hex: SHA-256 of the previous checkpoint's statement; 64 zeros for number 0>
+from=<decimal epoch milliseconds, inclusive>
+to=<decimal epoch milliseconds, exclusive>
+leaves=<decimal number of leaves>
+root=<64 hex: the Merkle root>
+created=<decimal epoch milliseconds: when it was signed>
+key-version=<decimal>
+key-id=<64 hex: SHA-256 of the signing key's SubjectPublicKeyInfo>
+algorithm=ML-DSA-87
+```
+
+Hex is lower-case. `from` equals the previous checkpoint's `to` (0 for the first), so the windows join without a gap.
+
+**Signature.** ML-DSA-87 as specified in FIPS 204 (pure ML-DSA: no pre-hash, empty context string) over the statement bytes, Base64. The signature is randomised, so signing the same statement twice gives different bytes; that is why `previous` is the hash of the statement and not of the signature.
+
+**What the window means.** Every entry with a timestamp in `[from, to)` that the ledger held when the checkpoint was made is a leaf of this checkpoint or of an earlier one. A checkpoint may also contain leaves with a timestamp *before* its `from`: entries that reached the database after their window had been closed. An entry with a timestamp inside a closed window that is a leaf of no checkpoint was not in the ledger when that window was closed.
+
+### GDPR erasure after a checkpoint
+
+An [erasure](#gdpr-erasure-redaction-not-deletion) rewrites the erased user's rows: the content is removed, the row gets a new HMAC over its redacted form, and the agent signature is made afresh or dropped. The leaf of such a row can therefore no longer be recomputed from the row alone. Two things make it recomputable anyway, without keeping any of the erased data:
+
+- the redaction marker keeps the row's `originalHmac`, inside the new HMAC;
+- the checkpoint stores, next to each leaf, the digest of the agent signature the entry carried (`signatureDigest`, the `digest(agentSignature)` value above).
+
+Verification recomputes the leaf from the row's `id`, `conversationId`, `sequence`, the marker's `originalHmac` and the stored `signatureDigest`. If that gives the leaf hash, the entry is reported as **redacted after the checkpoint**, and the checkpoint stays valid: it still proves the original entry and its agent signature existed. A row that was changed in any other way, including a row carrying a redaction marker that does not lead back to its leaf, is reported as **changed**.
+
+A marker is text in the row, and someone who can write to the database can write one. That is why checkpoint verification also runs the ledger's own check (`ledgerIntegrity` below) on every covered row: a genuinely redacted row verifies under the ledger's HMAC key. A row dressed up as redacted by someone who does **not** hold that key does not, and the checkpoint is then reported as `LEDGER_CHECK_FAILED` with the row's id.
+
+Someone who **does** hold the ledger's HMAC key can re-sign a row, so that check does not stop them. Two things still hold. A row is accepted as redacted only in the exact shape an erasure leaves: `input` holds the marker and nothing else, and `output`, `llmDetail` and `toolCalls` are gone. A marker next to content of any kind is reported as **changed**. And what remains possible for a holder of that key, removing an entry's content the way an erasure does, is reported as a redaction, which it then is in effect: the content is gone, the checkpoint still proves the original entry existed, and nothing else can be put in its place.
+
+Leaf hashes and signature digests are hashes of keyed or high-entropy values (an HMAC, a signature). They contain nothing of the erased content and cannot be reversed to it.
+
+### Checkpoint REST API
+
+All endpoints require the `eddi-admin` role.
+
+```
+GET  /auditstore/checkpoints?skip=0&limit=50          # newest first
+GET  /auditstore/checkpoints/status                   # enabled, interval, count, newest checkpoint, public keys
+GET  /auditstore/checkpoints/keys                     # public keys, to pin
+GET  /auditstore/checkpoints/{number}                 # one checkpoint, its statement text and its hash
+GET  /auditstore/checkpoints/{number}/leaves?skip=0&limit=1000   # entry id, leaf hash and signature digest, in tree order
+GET  /auditstore/checkpoints/verify?from=0&limit=10   # verify checkpoints against the ledger
+POST /auditstore/checkpoints?lookback=P7D             # write a checkpoint now
+```
+
+`POST` runs the same job as the schedule and answers with its `outcome` (`CREATED`, `IDLE` when nothing was waiting, `LOST_RACE` when another node wrote the checkpoint first, `BUSY` when this node is already writing one), the number of checkpoints written and the entries they cover. It is refused with `409` while checkpoints are switched off. The optional `lookback` (ISO-8601 duration, at most `P366D`) replaces the configured look-back for this run: use it to cover entries that arrived too late for the scheduled runs.
+
+**Verification** checks, for each checkpoint and in this order:
+
+| `status` | Meaning |
+| --- | --- |
+| `VALID` | Everything below checks out |
+| `KEY_UNAVAILABLE` | The vault is unavailable or holds no key of the checkpoint's key version, so the signature could not be checked here |
+| `SIGNATURE_INVALID` | The signature does not verify under the vault's key of that version, the `key-id` differs from that key, or a signed field is malformed: the checkpoint was altered or is not this deployment's |
+| `CHAIN_BROKEN` | The checkpoint does not continue the one before it: the predecessor is missing, `previous` is not the hash of its statement, or the windows do not join. A checkpoint was removed, replaced or inserted |
+| `ROOT_MISMATCH` | The stored leaves do not hash to the signed root, their number differs from the signed count, or a leaf row is stored at a position the checkpoint does not sign: the leaf list was altered |
+| `ENTRIES_CHANGED` | The checkpoint is intact, but the ledger no longer matches it: a covered entry is gone (`missingEntries`) or its id, conversation, chain position, HMAC or agent signature changed other than by a recorded erasure (`changedEntries`) |
+| `LEDGER_CHECK_FAILED` | The checkpoint is intact and every covered row still matches its leaf, but a covered row fails the ledger's own check (`ledgerFailedEntries`, with ids): its `/auditstore/verify` verdict is `INVALID`, `UNKNOWN_KEY` or `AGENT_SIGNATURE_INVALID`. The leaf binds the HMAC and only the ledger's key binds the HMAC to the content, so this is how rewritten content shows: under an untouched HMAC, or behind a redaction marker written by hand. Not raised for an unsigned row or for an agent signature that merely cannot vouch (missing, revoked or unavailable key); those are counted in `ledgerIntegrity` only. Never raised when the ledger has no signing key |
+
+Each result also reports `intactEntries`, `redactedEntries` (see above), up to 20 ids each of the missing, changed and uncovered entries, and:
+
+- `uncoveredEntries`: entries the ledger holds with a timestamp inside this checkpoint's window that are a leaf of no checkpoint. They do not make the checkpoint invalid, which never claimed them. They are either late arrivals that missed the look-back (cover them with `POST …?lookback=`; they are then proven from that later checkpoint's time on) or entries inserted afterwards with an old timestamp. Entries newer than the look-back can show up here until the next run. An entry counts as covered when any checkpoint with a valid signature lists it, including checkpoints outside the range being verified, so read this number together with a sweep of the whole chain.
+- `ledgerFailedEntries` and up to 20 `ledgerFailedEntryIds`: see `LEDGER_CHECK_FAILED` above.
+- `ledgerIntegrity`: for the covered entries, how many have each [per-entry verdict](#verify-a-conversations-integrity) of `/auditstore/verify`, checked with the deployment's HMAC key and the agents' public keys. Empty when the ledger has no signing key.
+
+**What covers an entry.** Only a leaf of a checkpoint whose signature verifies: a leaf row at a position from 0 to that checkpoint's leaf count less one, under a checkpoint numbered 0 or higher, and the signature of that checkpoint is checked (once per run or per verification call) before its leaves count. This holds for the writer deciding what still needs covering as well as for `uncoveredEntries`. The rows are in a database someone may be able to write to. A leaf row added at any other position covers nothing and turns its checkpoint into `ROOT_MISMATCH`; a checkpoint row numbered below 0 (or, on MongoDB, with an `_id` that is not a number) covers nothing, is left out of every read of the chain and is counted in the report's `strayCheckpointRows`. For a checkpoint whose signature does not verify, `uncoveredEntries` is not computed: a row that is no checkpoint has no window.
+
+The report's `allValid` is true when every checkpoint in it is `VALID` and `strayCheckpointRows` is 0.
+
+**One call does a bounded amount of work.** `limit` defaults to 10 checkpoints and is capped at 100. Verifying reads every covered entry in full and checks it under the ledger's keys, so a call also stops once it has checked 50,000 leaves (it always finishes the first checkpoint, whatever its size). When it stopped for that reason `truncated` is true. `nextFrom` is the number of the first checkpoint the call did not verify, or null when the chain was verified to its end: sweep a long chain by passing it as `from` until it is null.
+
+What verification cannot see is the removal of the **newest** checkpoints: nothing after them names them. Compare `totalCheckpoints` and the newest checkpoint's hash with your exported copy.
+
+### Verifying without EDDI
+
+Everything needed is served by the endpoints above and the ledger read endpoints: export the checkpoints, their leaves and the entries, then recompute each leaf from the entry, the root from the leaves, the statement from the checkpoint's fields, and check the ML-DSA-87 signature with the pinned public key, for example with OpenSSL 3.5 or later or any FIPS 204 library. EDDI does not ship a tool for this yet.
+
+### One writer in a cluster
+
+**A writer verifies the newest checkpoint before it continues the chain.** It checks the signature and that the window does not end later than its own clock allows (two minutes of tolerance). If the newest row does not verify, or was signed by a node whose clock runs ahead, the run fails with a message that says which, and nothing is written. A window that ends in the future would otherwise close a period whose entries have not been written yet; they would then never be covered. Fix the clocks, wait until they have passed the window's end, and cover the entries written in between with `POST /auditstore/checkpoints?lookback=`.
+
+The `audit-checkpoints` schedule is claimed by one node per fire, like every schedule. That is a lease, and two nodes can still end up running at once (a duplicate schedule after a simultaneous first start, a manual `POST` during a scheduled run). What guarantees a single chain is the store: a checkpoint's `number` is its primary key (`_id` in MongoDB, `PRIMARY KEY` in PostgreSQL). Each writer stores its leaves under a fresh attempt id, then inserts the checkpoint; of several writers of the same number exactly one insert succeeds, and the others discard their leaves and report `LOST_RACE`. Their entries are covered by the next run. Leaves of an attempt that never committed (a node that died in between) belong to no checkpoint and are ignored.
+
+### Checkpoint storage
+
+| | MongoDB | PostgreSQL |
+| --- | --- | --- |
+| Checkpoints | `audit_checkpoints`, `_id` = number | `audit_checkpoints`, primary key `number` |
+| Leaves | `audit_checkpoint_leaves`, one document per leaf | `audit_checkpoint_leaves`, primary key `(checkpoint_id, leaf_index)` |
+
+Both are created on first use. A committed checkpoint and its leaves are never updated or deleted. The one delete EDDI performs removes the leaves of an attempt that lost its commit to another node. Leaves of an attempt that never reached its commit, because the node died in between, stay in the table: they belong to no checkpoint, cover nothing, and nothing collects them yet. A leaf is about 200 bytes; a checkpoint about 6.5 KB, most of it the 4,627-byte signature. They are not part of a GDPR erasure or export: they hold entry ids and hashes, no personal data.
+
+### Next steps
+
+Not built yet:
+
+- **Publication outside the deployment**: sending each root to an operator-chosen sink or a transparency log, which is what removes the need to trust the deployment's own database and clock.
+- **An offline verification tool** that takes an export and a pinned public key.
+- **Key lifecycle tooling** beyond the version number: scheduled rotation, an audited record of each rotation.
 
 ## Secret Redaction
 

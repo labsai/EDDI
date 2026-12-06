@@ -33,11 +33,25 @@ import java.util.Base64;
  * and carries no cause: a JSON parser's exception quotes the source it choked
  * on, and the source is the key. {@link #toString()} is redacted for the same
  * reason — a key that reaches a log line by accident is a key to rotate.
+ *
+ * <h3>Key size</h3> An RSA key below {@link #MIN_RSA_BITS} is always refused.
+ * An operator can raise that floor with
+ * {@code eddi.connections.jwt.min-rsa-bits} (see
+ * {@link #parse(String, String, int)}); a lower configured value never lowers
+ * it. {@link #belowRecommended()} flags a key under
+ * {@link #RECOMMENDED_RSA_BITS} for a warning: RS256 is the only algorithm,
+ * because the token endpoint dictates it, so the key size is the one lever.
  */
 public final class SigningKey {
 
     /** Below this an RSA key is not a credential worth sending a token for. */
-    static final int MIN_RSA_BITS = 2048;
+    public static final int MIN_RSA_BITS = 2048;
+
+    /**
+     * Below this an RSA key works, with a warning (see
+     * {@code docs/cryptography.md}).
+     */
+    public static final int RECOMMENDED_RSA_BITS = 3072;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -50,11 +64,13 @@ public final class SigningKey {
     private final PrivateKey privateKey;
     private final String keyId;
     private final String clientEmail;
+    private final int rsaBits;
 
     private SigningKey(PrivateKey privateKey, String keyId, String clientEmail) {
         this.privateKey = privateKey;
         this.keyId = keyId;
         this.clientEmail = clientEmail;
+        this.rsaBits = privateKey instanceof RSAPrivateKey rsa ? rsa.getModulus().bitLength() : 0;
     }
 
     /**
@@ -69,17 +85,37 @@ public final class SigningKey {
      *             the material
      */
     public static SigningKey parse(String material, String connectionName) {
+        return parse(material, connectionName, MIN_RSA_BITS);
+    }
+
+    /**
+     * As {@link #parse(String, String)}, refusing an RSA key below
+     * {@code minRsaBits} — or below {@link #MIN_RSA_BITS}, whichever is larger.
+     *
+     * @param minRsaBits
+     *            {@code eddi.connections.jwt.min-rsa-bits}
+     */
+    public static SigningKey parse(String material, String connectionName, int minRsaBits) {
         if (material == null || material.isBlank()) {
             throw invalid(connectionName, "the vault entry referenced by oauth.privateKey is empty");
         }
+        int floor = effectiveMinRsaBits(minRsaBits);
         String trimmed = material.strip();
         if (trimmed.startsWith("{")) {
-            return parseJsonKeyFile(trimmed, connectionName);
+            return parseJsonKeyFile(trimmed, connectionName, floor);
         }
-        return new SigningKey(parsePem(trimmed, connectionName), null, null);
+        return new SigningKey(parsePem(trimmed, connectionName, floor), null, null);
     }
 
-    private static SigningKey parseJsonKeyFile(String json, String connectionName) {
+    /**
+     * The floor actually applied: {@code configured}, but never below
+     * {@link #MIN_RSA_BITS}.
+     */
+    public static int effectiveMinRsaBits(int configured) {
+        return Math.max(MIN_RSA_BITS, configured);
+    }
+
+    private static SigningKey parseJsonKeyFile(String json, String connectionName, int floor) {
         JsonNode node;
         try {
             node = MAPPER.readTree(json);
@@ -100,10 +136,10 @@ public final class SigningKey {
         if (pem == null || pem.isBlank()) {
             throw invalid(connectionName, "the JSON key file in the vault has no private_key field");
         }
-        return new SigningKey(parsePem(pem.strip(), connectionName), text(node, "private_key_id"), text(node, "client_email"));
+        return new SigningKey(parsePem(pem.strip(), connectionName, floor), text(node, "private_key_id"), text(node, "client_email"));
     }
 
-    private static PrivateKey parsePem(String pem, String connectionName) {
+    private static PrivateKey parsePem(String pem, String connectionName, int floor) {
         if (pem.contains("BEGIN RSA PRIVATE KEY")) {
             throw invalid(connectionName, "the key is PKCS#1 (BEGIN RSA PRIVATE KEY). Convert it to PKCS#8 with "
                     + "'openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem' and store the result in the vault");
@@ -131,8 +167,9 @@ public final class SigningKey {
         } catch (Exception e) {
             throw invalid(connectionName, "the private key is not an RSA key in PKCS#8 form. Only RS256 signing is supported");
         }
-        if (key instanceof RSAPrivateKey rsa && rsa.getModulus().bitLength() < MIN_RSA_BITS) {
-            throw invalid(connectionName, "the RSA key is " + rsa.getModulus().bitLength() + " bits; at least " + MIN_RSA_BITS + " are required");
+        if (key instanceof RSAPrivateKey rsa && rsa.getModulus().bitLength() < floor) {
+            throw invalid(connectionName, "the RSA key is " + rsa.getModulus().bitLength() + " bits; at least " + floor + " are required"
+                    + (floor > MIN_RSA_BITS ? " (eddi.connections.jwt.min-rsa-bits)" : ""));
         }
         return key;
     }
@@ -151,6 +188,19 @@ public final class SigningKey {
         return privateKey;
     }
 
+    /** The RSA modulus length in bits. Not secret. */
+    public int rsaBits() {
+        return rsaBits;
+    }
+
+    /**
+     * Whether the key is shorter than {@link #RECOMMENDED_RSA_BITS}: usable, but
+     * worth a warning.
+     */
+    public boolean belowRecommended() {
+        return rsaBits < RECOMMENDED_RSA_BITS;
+    }
+
     /** The JSON key file's {@code private_key_id}, or null. Not secret. */
     public String keyId() {
         return keyId;
@@ -163,6 +213,6 @@ public final class SigningKey {
 
     @Override
     public String toString() {
-        return "SigningKey[key=<REDACTED>, keyId=" + keyId + ", clientEmail=" + clientEmail + "]";
+        return "SigningKey[key=<REDACTED>, rsaBits=" + rsaBits + ", keyId=" + keyId + ", clientEmail=" + clientEmail + "]";
     }
 }
