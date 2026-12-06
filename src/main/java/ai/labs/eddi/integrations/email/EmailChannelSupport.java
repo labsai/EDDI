@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
@@ -30,9 +31,11 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -63,6 +66,10 @@ public class EmailChannelSupport {
     /** The message ledger, for the mail log. Field-injected like the above. */
     @Inject
     Instance<IEmailMessageLedger> ledger;
+
+    /** The sender-list audit; field-injected for the same reason. */
+    @Inject
+    Instance<EmailSenderListAudit> senderListAudit;
 
     /**
      * The grants of {@code MAILBOX} connections, read for the
@@ -109,6 +116,23 @@ public class EmailChannelSupport {
      *             naming every rule that failed
      */
     public void validateAgainstDeployment(ChannelIntegrationConfiguration configuration, String excludeId) {
+        validateAgainstDeployment(configuration, excludeId, null);
+    }
+
+    /**
+     * {@link #validateAgainstDeployment(ChannelIntegrationConfiguration, String)}
+     * for an update: the refusal of targets whose agent holds a guarded tool looks
+     * only at the targets this save adds or repoints, not at those that already
+     * pointed at the same agent in {@code previous}. An edit that changes no
+     * target, such as tightening the sender lists, therefore stays possible for
+     * exactly the integration whose agent gained such a tool since it was saved;
+     * the runtime refusal is the boundary either way.
+     *
+     * @param previous
+     *            the stored version this save replaces; null on create or when it
+     *            could not be read, and then every target is inspected
+     */
+    public void validateAgainstDeployment(ChannelIntegrationConfiguration configuration, String excludeId, ChannelIntegrationConfiguration previous) {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration);
         List<String> errors = new ArrayList<>();
         try {
@@ -181,8 +205,51 @@ public class EmailChannelSupport {
                 break;
             }
         }
+        // Email plan v3 §5.3, best effort: an agent a mail can reach must not hold a
+        // tool that changes channel integrations or decides approvals. The runtime
+        // refusal is the boundary; this tells the author at save time.
+        List<String> guarded = toolsInspector.targetsHoldingGuardedTools(targetsNotIn(configuration.getTargets(), previous));
+        if (!guarded.isEmpty()) {
+            errors.add("A mail-started turn may never change channel integrations or their senders, nor decide approvals, and these "
+                    + "targets give their agent such a tool: " + String.join("; ", guarded) + ". Remove the tool from that agent, or "
+                    + "point the target at an agent without it.");
+        }
         if (!errors.isEmpty()) {
             throw new BadRequestException(String.join(" ", errors));
+        }
+    }
+
+    /**
+     * The targets of {@code targets} whose type and target id {@code previous} did
+     * not already have.
+     */
+    static List<ChannelTarget> targetsNotIn(List<ChannelTarget> targets, ChannelIntegrationConfiguration previous) {
+        if (targets == null || previous == null || previous.getTargets() == null) {
+            return targets;
+        }
+        Set<String> known = new HashSet<>();
+        for (ChannelTarget target : previous.getTargets()) {
+            if (target != null && target.getTargetId() != null) {
+                known.add(target.getType() + ":" + target.getTargetId());
+            }
+        }
+        List<ChannelTarget> added = new ArrayList<>();
+        for (ChannelTarget target : targets) {
+            if (target == null || target.getTargetId() == null || !known.contains(target.getType() + ":" + target.getTargetId())) {
+                added.add(target);
+            }
+        }
+        return added;
+    }
+
+    /**
+     * Records a change of the integration's sender lists in the audit ledger
+     * ({@link EmailSenderListAudit}). Never throws.
+     */
+    public void auditSenderListChange(String integrationId, Integer previousVersion, Integer newVersion, List<String> added,
+                                      List<String> removed, String reason, boolean allowlistEmptied) {
+        if (senderListAudit != null && senderListAudit.isResolvable()) {
+            senderListAudit.get().changed(integrationId, previousVersion, newVersion, added, removed, reason, allowlistEmptied);
         }
     }
 

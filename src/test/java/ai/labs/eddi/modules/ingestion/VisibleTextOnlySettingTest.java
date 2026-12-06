@@ -232,6 +232,24 @@ class VisibleTextOnlySettingTest {
     }
 
     @Test
+    @DisplayName("a page cut at the size cap before any visible text keeps its chunks: the text may lie past the cut")
+    void aCappedPrefixThatConvertsToNothingIsNotWithdrawn() {
+        var source = visibleOnlyWebSource();
+        pipelineServing(VISIBLE).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+        assertTrue(storedText().contains("Visible words about returns."), storedText());
+
+        // Hidden markup first, the visible text only past the cap.
+        String hiddenPrefix = "<html><body><main><p style=\"display:none\">" + "x".repeat(4096) + "</p>"
+                + "<p>Visible words about returns.</p></main></body></html>";
+        source.getSettings().setMaxBytesPerPage(1024L);
+        var capped = pipelineServing(hiddenPrefix).run(KB_ID, knowledgeBase(), source, Mode.INGEST);
+
+        assertTrue(storedText().contains("Visible words about returns."), "a cut page is no evidence the page is all hidden");
+        assertEquals(0, capped.documentsTombstoned());
+        assertFalse(pageState(source).tombstoned());
+    }
+
+    @Test
     @DisplayName("a withdrawal whose removal fails is tried again on the next run")
     void aFailedRemovalIsRetried() {
         var source = visibleOnlyWebSource();

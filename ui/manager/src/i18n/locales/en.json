@@ -5995,6 +5995,8 @@
       "toolsWithoutApprovals": "Saved, but an agent this integration targets has tools and no tool approvals. Mail content is untrusted input: add hitlConfig.toolApprovals for tools that change things.",
       "aiDisclosureDisabled": "Saved, but replies no longer say that an AI wrote them. Transparency rules such as the EU AI Act expect people to know they are talking to an AI.",
       "honorReplyTo": "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
+      "allowlistEmptied": "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication.",
+      "allowlistBroad": "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
@@ -6048,6 +6050,27 @@
     "targetAllowedSendersHint": "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants."
+  },
+  "emailSenders": {
+    "loading": "Loading the sender lists…",
+    "invalidEntry": "Use user@domain, *@domain or *@*.domain.",
+    "onBothLists": "That sender is on the other list. Remove it there first.",
+    "saved": "Sender lists saved as version {{version}}.",
+    "nothingChanged": "Nothing changed: those entries were already in that state.",
+    "conflict": "Someone changed this integration meanwhile. The lists were reloaded; check them and apply again.",
+    "emptyAllowlist": "None — every sender is allowed (subject to sender authentication).",
+    "emptyBlocklist": "None.",
+    "keep": "Keep {{entry}}",
+    "remove": "Remove {{entry}}",
+    "addLabel": "Add to {{list}}",
+    "add": "Add",
+    "hint": "Prefer exact addresses. Each applied change is a new version of this integration and is recorded, best effort, in the audit log with its reason. A conversation that an email started can never change these lists.",
+    "saveFirst": "Save or discard your other changes first; the sender lists are applied on their own.",
+    "reason": "Why (for the audit log)",
+    "reasonPlaceholder": "e.g. new supplier, contract 2026-114",
+    "confirmOpen": "I understand: with an empty allowlist every sender can make the agent run.",
+    "apply": "Apply sender changes",
+    "discard": "Discard"
   },
   "feedback": {
     "title": "Feedback",

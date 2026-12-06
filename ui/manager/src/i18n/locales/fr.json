@@ -6050,6 +6050,8 @@
       "toolsWithoutApprovals": "Enregistré, mais un agent ciblé par cette intégration a des outils sans approbation d'outils. Le contenu des e-mails est une entrée non fiable : ajoutez hitlConfig.toolApprovals pour les outils qui modifient des choses.",
       "aiDisclosureDisabled": "Enregistré, mais les réponses n'indiquent plus qu'une IA les a rédigées. Les règles de transparence comme l'AI Act européen attendent que les gens sachent qu'ils parlent à une IA.",
       "honorReplyTo": "Enregistré, mais les réponses vont à l'adresse Reply-To, que DMARC n'authentifie pas : quiconque peut envoyer un e-mail authentifié depuis un domaine autorisé décide où va la réponse.",
+      "allowlistEmptied": "Enregistré, mais la liste d'autorisation est désormais vide : tout expéditeur peut faire agir l'agent, limité seulement par l'authentification de l'expéditeur.",
+      "allowlistBroad": "Enregistré, mais une entrée de la liste d'autorisation admet tout un suffixe public (comme *@*.co.uk) ou le propre domaine de cette intégration. Préférez des adresses exactes.",
       "mailboxNotLinked": "Enregistré, mais la boîte n’est pas encore associée à sa connexion de boîte dédiée et ne peut donc pas être lue. Un administrateur l’associe sous Connexions → Autorisations de boîtes aux lettres."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
@@ -6103,6 +6105,27 @@
     "targetAllowedSendersHint": "Si défini, seuls les expéditeurs authentifiés correspondant à l'un de ces motifs atteignent cette cible, quel que soit l'acheminement de l'e-mail. Les autres sont refusés, jamais envoyés à la cible par défaut à la place.",
     "mailboxLinked": "Cette boîte est associée à la connexion.",
     "mailboxNotLinked": "Cette boîte n’est pas encore associée à la connexion et ne peut donc pas être lue. Associez-la sous Connexions → Autorisations de boîtes aux lettres."
+  },
+  "emailSenders": {
+    "loading": "Chargement des listes d'expéditeurs…",
+    "invalidEntry": "Utilisez user@domain, *@domain ou *@*.domain.",
+    "onBothLists": "Cet expéditeur figure sur l'autre liste. Retirez-le d'abord de celle-ci.",
+    "saved": "Listes d'expéditeurs enregistrées en version {{version}}.",
+    "nothingChanged": "Rien n'a changé : ces entrées étaient déjà dans cet état.",
+    "conflict": "Quelqu'un a modifié cette intégration entre-temps. Les listes ont été rechargées ; vérifiez-les et appliquez à nouveau.",
+    "emptyAllowlist": "Aucune — tout expéditeur est autorisé (sous réserve de l'authentification de l'expéditeur).",
+    "emptyBlocklist": "Aucune.",
+    "keep": "Conserver {{entry}}",
+    "remove": "Retirer {{entry}}",
+    "addLabel": "Ajouter à {{list}}",
+    "add": "Ajouter",
+    "hint": "Préférez des adresses exactes. Chaque modification appliquée est une nouvelle version de cette intégration et est consignée, dans la mesure du possible, dans le journal d'audit avec sa raison. Une conversation lancée par un e-mail ne peut jamais modifier ces listes.",
+    "saveFirst": "Enregistrez ou abandonnez d'abord vos autres modifications ; les listes d'expéditeurs s'appliquent séparément.",
+    "reason": "Pourquoi (pour le journal d'audit)",
+    "reasonPlaceholder": "p. ex. nouveau fournisseur, contrat 2026-114",
+    "confirmOpen": "Je comprends : avec une liste d'autorisation vide, tout expéditeur peut faire agir l'agent.",
+    "apply": "Appliquer les modifications",
+    "discard": "Abandonner"
   },
   "feedback": {
     "title": "Avis",
