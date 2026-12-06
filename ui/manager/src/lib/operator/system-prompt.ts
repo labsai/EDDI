@@ -761,7 +761,8 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 const BODY_HEALTH = `Agent Health (docs page "agent-health", section "Diagnosing a worse agent"):
 - \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
   \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\`.
-- GREY = too little data. Null \`status\` and effectiveness are expected.
+- GREY = informational (no thresholds) or too little data. Null \`status\` and
+  effectiveness are expected.
 - \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.`;
 
 /**
