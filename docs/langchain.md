@@ -1120,6 +1120,21 @@ Identity masking prepends identity concealment rules to the system prompt. This 
 
 ## Input and Output Guardrails
 
+<!-- The subsections below moved to guardrails.md; these ids keep old links to them landing here. -->
+<a id="actions"></a>
+<a id="built-in-types"></a>
+<a id="pii-kinds-and-countries"></a>
+<a id="the-classifier-type-a-safety-classifier-model"></a>
+<a id="example-granite-guardian-33-on-vllm"></a>
+<a id="example-shieldgemma-on-ollama"></a>
+<a id="the-judge-type-grading-the-answer-with-issue-codes"></a>
+<a id="when-the-retries-run-out-onexhausted"></a>
+<a id="the-expression-type-a-deterministic-check-over-a-json-answer"></a>
+<a id="where-guardrails-run"></a>
+<a id="streaming"></a>
+<a id="audit-events-and-metrics"></a>
+<a id="compatibility"></a>
+
 A task can screen the **user's message before the model is called** (`inputGuardrails`) and the **model's answer before it is stored or delivered** (`outputGuardrails`). Both are ordered lists; each entry names a guardrail `type` and what a finding does (`action`). Nothing is screened unless you configure it — a task without these lists runs no guardrail code at all.
 
 Every guardrail type, its parameters, the actions, what a failing guardrail does, streaming, audit and metrics are on their own page: **[Input and Output Guardrails](guardrails.md)**. Guardrails on tool-call arguments are [Tool-Call Guardrails](tool-call-guardrails.md).
