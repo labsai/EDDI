@@ -408,6 +408,11 @@ other two are redone here:
   enforcing CNI the component's NetworkPolicy still needs its own egress rule for that
   target (an Ollama on TCP 11434, an internal API, an MCP server); the shipped PostgreSQL
   on 5432 is already covered.
+- **Turning SSRF protection off on a Kustomize install.** [`docs/security.md`](../security.md)
+  gave only the Helm value for an in-cluster MCP server or A2A peer on images up to 6.7.1;
+  it now names the Kustomize equivalent (`EDDI_SECURITY_SSRF_PROTECTION_ENABLED: "false"`
+  in the production component's `eddi-config` patch, or a later patch) and the pod
+  restart a re-apply needs, since `eddi-config` is read only at container start.
 - **`eddi update` without a hash tool, before 6.6.0.** [`docs/security.md`](../security.md)
   now names the one unverified path: the bash CLI updating to a release older than 6.6.0
   on a host with neither `sha256sum` nor `shasum` warns and installs without checksums.

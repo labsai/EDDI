@@ -753,7 +753,12 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > install that uses an in-cluster MCP server or A2A peer needs
 > `eddi.security.ssrfProtection.enabled=false` until it runs a newer image. The
 > `k8s/overlays/production` component sets the same two properties, with the same
-> effect on a running install it is applied to. Docker Compose keeps the application default (service names are
+> effect on a running install it is applied to, and the Helm value does not reach
+> it: on a Kustomize install set `EDDI_SECURITY_SSRF_PROTECTION_ENABLED` to `"false"`
+> instead, in the component's `eddi-config` patch or in a ConfigMap patch of your
+> own listed after the component. EDDI reads `eddi-config` only at container start,
+> so if the component was already applied, restart the pods after reapplying
+> (`kubectl rollout restart deployment/eddi -n eddi`). Docker Compose keeps the application default (service names are
 > its internal APIs). The compose files pass `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
 > (default `false`) and `EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS` (default
 > `127.0.0.1:7070,localhost:7070`) to the container, so setting them in `.env`
