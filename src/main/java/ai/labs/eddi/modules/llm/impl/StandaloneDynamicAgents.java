@@ -475,17 +475,25 @@ public class StandaloneDynamicAgents {
      * sweep, one thread.
      */
     public final class OriginIndex {
+        /** How often one sweep tries to read the deployed agents' origins. */
+        static final int MAX_LOADS = 3;
+
         private Map<String, List<Map.Entry<String, DynamicOrigin>>> byConversation;
-        private boolean unreadable;
+        /**
+         * Failed loads so far: a later lookup retries until {@link #MAX_LOADS}, so a
+         * store that recovers during the sweep still serves the conversations after it.
+         * A successful load is kept for the whole sweep.
+         */
+        private int failedLoads;
 
         private OriginIndex() {
         }
 
         List<String> tagged(String conversationId, String owner) {
-            if (byConversation == null && !unreadable) {
+            if (byConversation == null && failedLoads < MAX_LOADS) {
                 load();
             }
-            if (unreadable) {
+            if (byConversation == null) {
                 // As originTagged: logged, and the snapshot path still ran.
                 return List.of();
             }
@@ -513,8 +521,9 @@ public class StandaloneDynamicAgents {
                 }
                 byConversation = index;
             } catch (Exception e) {
-                unreadable = true;
-                LOGGER.warnf("[DYNAMIC] Could not list the deployed sub-agents for this sweep: %s", sanitize(e.getMessage()));
+                failedLoads++;
+                LOGGER.warnf("[DYNAMIC] Could not list the deployed sub-agents for this sweep (attempt %d of %d): %s", failedLoads,
+                        MAX_LOADS, sanitize(e.getMessage()));
             }
         }
     }
@@ -625,7 +634,13 @@ public class StandaloneDynamicAgents {
             if (state != null) {
                 return state == ConversationState.ENDED ? EndState.ENDED : EndState.OPEN;
             }
-            return conversationMemoryStore.loadConversationMemorySnapshot(conversationId) == null ? EndState.ENDED : EndState.OPEN;
+            // No state of its own (a legacy document): the snapshot decides — gone, or
+            // ended since the read above, is over.
+            var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
+            if (snapshot == null) {
+                return EndState.ENDED;
+            }
+            return snapshot.getConversationState() == ConversationState.ENDED ? EndState.ENDED : EndState.OPEN;
         } catch (IResourceStore.ResourceNotFoundException gone) {
             return EndState.ENDED;
         } catch (Exception e) {
@@ -743,6 +758,9 @@ public class StandaloneDynamicAgents {
         SubAgentLocks.markTearingDown(agentId);
         List<FlippedRecord> flipped = new ArrayList<>();
         boolean deleted = false;
+        // Set just before the permanent delete: on MongoDB it removes the current
+        // version, then the history, with no transaction between them.
+        boolean deleteStarted = false;
         // Counted against its user's cap until the delete is final: from here the
         // records stop counting it, and a failed teardown puts them back.
         AtomicInteger tearing = tearingDownByUser.computeIfAbsent(
@@ -792,6 +810,7 @@ public class StandaloneDynamicAgents {
                 countCleanup(latest != null && latest.isRetained() ? "retained" : "skipped");
                 return false;
             }
+            deleteStarted = true;
             agentStore.deleteAllPermanently(agentId);
             deleted = true;
             try {
@@ -805,6 +824,17 @@ public class StandaloneDynamicAgents {
         } catch (Exception e) {
             LOGGER.warnf("[DYNAMIC] Could not tear down sub-agent '%s' of conversation %s: %s", sanitize(agentId), sanitize(conversationId),
                     sanitize(e.getMessage()));
+            if (!deleted && deleteStarted && currentVersionGone(agentId)) {
+                // A partial delete: the current version is gone, so the agent can no
+                // longer run, but its history may remain. Its records stay undeployed —
+                // put back, they would name an agent without a configuration, and no
+                // later cleanup could find it by its origin. The history delete is
+                // retried once here.
+                deleted = true;
+                finishPartialDelete(agentId);
+                countCleanup("deleted");
+                return true;
+            }
             countCleanup(deleted ? "deleted" : "failed");
             return false;
         } finally {
@@ -814,6 +844,40 @@ public class StandaloneDynamicAgents {
                 restoreRecords(agentId, flipped);
             }
             tearing.decrementAndGet();
+        }
+    }
+
+    /**
+     * Whether the agent's current version is confirmed gone — not merely
+     * unreadable.
+     */
+    private boolean currentVersionGone(String agentId) {
+        try {
+            return agentStore.getCurrentResourceId(agentId) == null;
+        } catch (IResourceStore.ResourceNotFoundException gone) {
+            return true;
+        } catch (Exception unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * After a permanent delete that removed the current version and then failed:
+     * retries the delete (idempotent: it removes what is left of the history) and
+     * clears the deployment records. A second failure is logged for an operator;
+     * the records stay undeployed either way.
+     */
+    private void finishPartialDelete(String agentId) {
+        try {
+            agentStore.deleteAllPermanently(agentId);
+        } catch (Exception e) {
+            LOGGER.errorf("[DYNAMIC] Sub-agent '%s' is deleted, but its version history could not be removed: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+        }
+        try {
+            deploymentStore.deleteDeploymentInfos(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
         }
     }
 

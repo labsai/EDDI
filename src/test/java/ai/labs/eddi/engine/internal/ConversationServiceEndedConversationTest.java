@@ -41,12 +41,15 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,6 +63,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -295,6 +299,54 @@ class ConversationServiceEndedConversationTest {
             verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
             verify(standalone, never()).cleanup(anyString());
             assertFalse(conversationService.isEnding(CONVERSATION_ID));
+        }
+
+        @Test
+        @DisplayName("a committed end's teardown runs without a pending interrupt, and the interrupt is restored afterwards")
+        void committedEndTeardownIgnoresAPendingInterrupt() {
+            StandaloneDynamicAgents standalone = standalone();
+            IConversationMemory turn = mock(IConversationMemory.class);
+            AtomicBoolean interruptedDuringTeardown = new AtomicBoolean();
+            doAnswer(invocation -> {
+                interruptedDuringTeardown.set(Thread.currentThread().isInterrupted());
+                return null;
+            }).when(standalone).cleanup(CONVERSATION_ID, turn);
+
+            Thread.currentThread().interrupt();
+            try {
+                conversationService.tearDownSubAgentsOfCommittedEnd(CONVERSATION_ID, turn);
+                assertFalse(interruptedDuringTeardown.get(), "a lease wait under a set flag gives up at once");
+                assertTrue(Thread.currentThread().isInterrupted(), "the watchdog's interrupt is not swallowed");
+            } finally {
+                Thread.interrupted();
+            }
+            verify(standalone, times(1)).cleanup(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("an interrupt that lands during a committed end's teardown costs one more pass by origin, not the remaining agents")
+        void interruptDuringCommittedEndTeardownIsMadeUp() {
+            StandaloneDynamicAgents standalone = standalone();
+            IConversationMemory turn = mock(IConversationMemory.class);
+            // The watchdog's deadline passes while the first pass waits for a lease.
+            doAnswer(invocation -> {
+                Thread.currentThread().interrupt();
+                return null;
+            }).when(standalone).cleanup(CONVERSATION_ID, turn);
+            List<Boolean> interruptedPerOriginPass = new ArrayList<>();
+            doAnswer(invocation -> {
+                interruptedPerOriginPass.add(Thread.currentThread().isInterrupted());
+                return null;
+            }).when(standalone).cleanup(CONVERSATION_ID);
+
+            try {
+                conversationService.tearDownSubAgentsOfCommittedEnd(CONVERSATION_ID, turn);
+                assertTrue(Thread.currentThread().isInterrupted(), "the interrupt is restored once the teardown is done");
+            } finally {
+                Thread.interrupted();
+            }
+            // The first origin pass ran under the interrupt; the second, without it.
+            assertEquals(List.of(true, false), interruptedPerOriginPass);
         }
     }
 }

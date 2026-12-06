@@ -1404,13 +1404,36 @@ public class ConversationService implements IConversationService, UserErasurePar
      * may have created one that only its discarded memory named. Run after the
      * caller has its answer, never for a write that failed, a cancelled resume or a
      * re-pause. Failures are logged, not thrown: the end is already stored.
+     * <p>
+     * Not cut short by the turn's deadline: this runs in the completion callback
+     * the turn watchdog governs, and once the deadline passes the watchdog
+     * interrupts the thread. An interrupt makes every later sub-agent lease wait
+     * give up, so each remaining agent would be skipped. The flag is therefore
+     * cleared for the teardown and set again afterwards; one that arrives during it
+     * costs one more pass by {@code dynamicOrigin}, which finds what the
+     * interrupted pass skipped.
      */
     void tearDownSubAgentsOfCommittedEnd(String conversationId, IConversationMemory memory) {
+        boolean interrupted = Thread.interrupted();
         try {
-            tearDownStandaloneSubAgents(conversationId, memory);
-            tearDownStandaloneSubAgents(conversationId);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            try {
+                tearDownStandaloneSubAgents(conversationId, memory);
+                tearDownStandaloneSubAgents(conversationId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
+            if (Thread.interrupted()) {
+                interrupted = true;
+                try {
+                    tearDownStandaloneSubAgents(conversationId);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

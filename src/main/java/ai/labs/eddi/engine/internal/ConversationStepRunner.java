@@ -1035,6 +1035,11 @@ class ConversationStepRunner {
                         // Set once this turn has stored ENDED: its sub-agents are torn down
                         // after the answer is delivered.
                         boolean endCommitted = false;
+                        // Set when the write was refused (a pause commit missed, a fence, a
+                        // conflict): if the winner ended the conversation, the sub-agents this
+                        // turn created go with it — after the refusal is delivered, so a slow
+                        // teardown cannot turn it into the watchdog's outcome_unknown.
+                        boolean tearDownIfEndedAfterDelivery = false;
                         try {
                             // #2 (say path parity with resume): a concurrent cancel/end
                             // may have signalled this in-flight memory (e.g. a group
@@ -1151,8 +1156,8 @@ class ConversationStepRunner {
                                     // approval the store never held, and /resume then failed.
                                     refreshCachedState(conversationId);
                                     // Not stored: if that writer ended the conversation, the
-                                    // sub-agents this turn created go with it.
-                                    tearDownSubAgentsIfEnded(conversationId, conversationMemory);
+                                    // sub-agents this turn created go with it (after delivery).
+                                    tearDownIfEndedAfterDelivery = true;
                                     // The turn is not stored, so its caller is told that — not a
                                     // completed turn carrying the winner's state. The end won
                                     // (410), or another writer rewrote the document (409).
@@ -1267,7 +1272,7 @@ class ConversationStepRunner {
                             conversationService.forgetUnpersistedTurn(conversationId);
                             recordForTheWaitingDispatcher(fencedTurns, conversationId, e, dispatcherGaveUp);
                             refreshCachedState(conversationId);
-                            tearDownSubAgentsIfEnded(conversationId, conversationMemory);
+                            tearDownIfEndedAfterDelivery = true;
                             notStored = reportTurnNotStored(loggingContext, conversationMemory, e);
                         } catch (ConcurrentConversationModificationException e) {
                             // The turn ran, its reply is held back until this persist (see
@@ -1290,8 +1295,8 @@ class ConversationStepRunner {
                             refreshCachedState(conversationId);
                             // The writer that won may have ended the conversation (the idle
                             // sweep, an end): this turn's memory is not stored, so the
-                            // sub-agents it created are known to it alone.
-                            tearDownSubAgentsIfEnded(conversationId, conversationMemory);
+                            // sub-agents it created are known to it alone (after delivery).
+                            tearDownIfEndedAfterDelivery = true;
                             // S8: refused because the conversation was ended meanwhile — that
                             // is the end winning (410), not a race worth retrying (409).
                             notStored = lostRace
@@ -1359,6 +1364,10 @@ class ConversationStepRunner {
                             }
                             if (endCommitted) {
                                 conversationService.tearDownSubAgentsOfCommittedEnd(conversationId, conversationMemory);
+                            } else if (tearDownIfEndedAfterDelivery) {
+                                // Still decided by the stored state: a plain cancel or a
+                                // conflict with a live writer leaves the sub-agents in place.
+                                tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                             }
                         }
                     }

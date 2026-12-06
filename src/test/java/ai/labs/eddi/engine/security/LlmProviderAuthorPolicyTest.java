@@ -544,6 +544,30 @@ class LlmProviderAuthorPolicyTest {
             assertDoesNotThrow(() -> policy.requireMayAuthor(azure.replace("\"deploymentName\"", "\"temperature\":\"0.2\",\"deploymentName\""),
                     azure, "langchain"));
         }
+
+        @Test
+        @DisplayName("a parameter named like the Dream model cannot mask a changed top-level llmModel; a prompt edit still passes")
+        void dreamTopLevelModelNotMaskedByParameter() {
+            String stored = "{\"dream\":{\"enabled\":true,\"llmProvider\":\"bedrock\",\"llmModel\":\"approved\",\"prompt\":\"p\"}}";
+            // The runtime selects the model by the top-level llmModel
+            // (SummarizationService):
+            // the approved value copied into parameters must not stand in for it.
+            String masked = "{\"dream\":{\"enabled\":true,\"llmProvider\":\"bedrock\",\"llmModel\":\"other\",\"prompt\":\"p\","
+                    + "\"parameters\":{\"llmModel\":\"approved\"}}}";
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(masked, stored, "agent"));
+            assertThrows(ForbiddenException.class,
+                    () -> asEditor().requireMayAuthor(stored.replace("\"approved\"", "\"other\""), stored, "agent"));
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(stored.replace("\"p\"", "\"new prompt\""), stored, "agent"));
+            // Approved as stored with both: an unchanged save still passes.
+            assertDoesNotThrow(() -> asEditor().requireMayAuthor(masked, masked, "agent"));
+        }
+
+        @Test
+        @DisplayName("a logging flag switched on at the top level is not hidden by a parameter of the same name switched off")
+        void shadowedLogFlagCounts() {
+            String candidate = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"logRequests\":\"true\",\"parameters\":{\"logRequests\":\"false\"}}]}";
+            assertThrows(ForbiddenException.class, () -> asEditor().requireMayAuthor(candidate, null, "langchain"));
+        }
     }
 
     @Nested

@@ -650,18 +650,12 @@ public class ConverseWithAgentTool {
     }
 
     /**
-     * Whether the delegated turn ran but its write was never confirmed
-     * ({@link TurnNotStored.Reason#OUTCOME_UNKNOWN},
-     * {@link TurnNotStored.Reason#STORE_FAILURE}): the conversation may have been
-     * stored as the turn left it, paused for approval included, and a reviewer
-     * could then resume it within the allowance it was handed.
+     * Whether the delegated turn ran but its write was never confirmed — see
+     * {@link TurnNotStored#mayHaveBeenStored}: a reviewer could then resume it
+     * within the allowance it was handed.
      */
     private static boolean mayHaveBeenStored(SimpleConversationMemorySnapshot snapshot) {
-        if (!TurnNotStored.isNotStored(snapshot.getError())) {
-            return false;
-        }
-        TurnNotStored.Reason reason = TurnNotStored.reasonOf(snapshot.getError());
-        return reason == TurnNotStored.Reason.OUTCOME_UNKNOWN || reason == TurnNotStored.Reason.STORE_FAILURE;
+        return TurnNotStored.mayHaveBeenStored(snapshot.getError());
     }
 
     /**

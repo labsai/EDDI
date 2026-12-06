@@ -52,8 +52,10 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import com.mongodb.MongoException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -322,6 +324,33 @@ class ConversationServiceTurnNotStoredTest {
 
         assertEquals("conversation_ended", answer.getError().errorType());
         assertEquals(410, TurnNotStored.reasonOf(answer.getError()).httpStatus());
+    }
+
+    @Test
+    @Timeout(30)
+    @SuppressWarnings("unchecked")
+    @DisplayName("a write refused because an end won is answered first; the sub-agents the turn created are torn down after that")
+    void refusalIsDeliveredBeforeTheSubAgentTeardown() throws Exception {
+        when(conversationMemoryStore.storeConversationMemorySnapshot(any())).thenAnswer(inv -> {
+            when(conversationMemoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.ENDED);
+            throw new ConcurrentConversationModificationException(CONVERSATION_ID, 3L);
+        });
+        StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+        doAnswer(inv -> {
+            events.add("sub-agents torn down");
+            return null;
+        }).when(standalone).cleanup(eq(CONVERSATION_ID), any(IConversationMemory.class));
+        Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+        doReturn(true).when(instance).isResolvable();
+        doReturn(standalone).when(instance).get();
+        conversationService.standaloneDynamicAgents = instance;
+
+        SimpleConversationMemorySnapshot answer = runSay();
+
+        assertEquals("conversation_ended", answer.getError().errorType());
+        // A slow teardown must not stand between the caller and the refusal, or the
+        // watchdog's backstop answers outcome_unknown instead.
+        assertEquals(List.of("delivered", "sub-agents torn down"), events.stream().filter(e -> !e.startsWith("store")).toList());
     }
 
     @Test

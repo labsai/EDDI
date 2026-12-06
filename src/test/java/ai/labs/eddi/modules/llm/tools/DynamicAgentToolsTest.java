@@ -319,13 +319,14 @@ class DynamicAgentToolsTest {
             gc.setId("gc-7");
             var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
                     createdAgentIds, retainedAgentIds, "conv-1", "gc-7", gc);
+            stubParentsOnRequestedModel();
             when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any())).thenThrow(new AssertionError("setup broke"));
 
-            try {
-                memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null);
-            } catch (AssertionError expected) {
-                // the Error propagates; what matters is the slot
-            }
+            // Reaches setup (the parent runs on the requested model), and the Error
+            // propagates; what matters is the slot.
+            assertThrows(AssertionError.class,
+                    () -> memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null));
+            verify(agentSetupService).setupAgent(any(SetupAgentRequest.class), any());
 
             assertTrue(gc.tryReserveAgentCreation(1), "no agent was committed, so the only slot is free again");
         }

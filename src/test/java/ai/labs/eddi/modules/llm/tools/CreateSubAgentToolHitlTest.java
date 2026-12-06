@@ -151,6 +151,50 @@ class CreateSubAgentToolHitlTest {
     }
 
     @Test
+    void initialTurnWithUnconfirmedWrite_keepsTheRestHeldAsAPauseWould() throws Exception {
+        // The write's outcome is unknown: the turn may be stored paused, though its
+        // snapshot reads ERROR. Releasing the hold would let a resumed turn, or another
+        // delegation of this turn, spend the same allowance again.
+        when(conversationService.getConversationMemorySnapshot("conv-init")).thenReturn(new ConversationMemorySnapshot());
+        for (TurnNotStored.Reason reason : List.of(TurnNotStored.Reason.OUTCOME_UNKNOWN, TurnNotStored.Reason.STORE_FAILURE)) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationCost(0.25);
+            TurnNotStored.withoutAnswer(snapshot, reason.error());
+            doAnswer(invocation -> {
+                ConversationResponseHandler handler = invocation.getArgument(8);
+                handler.onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+            var budget = new RecordingBudget();
+
+            String result = budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+            assertTrue(result.contains("Initial message storage problem"), result);
+            assertEquals(List.of("charge 0.25", "keep 0.25"), budget.settled, reason.name());
+        }
+    }
+
+    @Test
+    void initialTurnRefusedAsConflict_releasesTheRest() throws Exception {
+        // Refused, not unconfirmed: the stored document is another writer's, so this
+        // turn cannot be paused there and its allowance is free again.
+        when(conversationService.getConversationMemorySnapshot("conv-init")).thenReturn(new ConversationMemorySnapshot());
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationCost(0.25);
+        TurnNotStored.withoutAnswer(snapshot, TurnNotStored.Reason.CONFLICT.error());
+        doAnswer(invocation -> {
+            ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+        var budget = new RecordingBudget();
+
+        budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertEquals(List.of("charge 0.25", "release"), budget.settled);
+    }
+
+    @Test
     void startTurnPausing_withNothingLeft_reportsThePause_andSendsNothing() throws Exception {
         var callee = new ConversationMemory("abcdef0123456789abcdef01", "sub-1", 1, "user-1");
         callee.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.5));

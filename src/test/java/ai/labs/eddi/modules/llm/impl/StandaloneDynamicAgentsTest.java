@@ -348,6 +348,31 @@ class StandaloneDynamicAgentsTest {
     }
 
     @Test
+    @DisplayName("a retained agent whose conversation state could not be confirmed is in the retained set and not promised a teardown")
+    void unconfirmedRetainedAgentIsTrackedAsRetained() throws Exception {
+        var setup = mock(AgentSetupService.class);
+        when(setup.setupAgent(any(), any())).thenReturn(SetupResult.builder().action("setup_complete").agentId("kept").build());
+        var config = new DynamicAgentConfig();
+        config.setEnabled(true);
+        config.setAllowCreation(true);
+        Set<String> retained = ConcurrentHashMap.newKeySet();
+        var tool = new CreateSubAgentTool(setup, mock(IConversationService.class), "parent", "user-1", config, new ArrayList<>(), retained,
+                CONVERSATION, null, null, null, agentId -> CreateSubAgentTool.AfterCreate.UNCONFIRMED);
+
+        String result = tool.createSubAgent("Helper", "You help", null, null, null, true);
+
+        assertEquals(Set.of("kept"), retained);
+        assertFalse(result.contains("torn down when the conversation ends"), result);
+        assertTrue(result.contains("retained"), result);
+
+        Set<String> notRetained = ConcurrentHashMap.newKeySet();
+        var plain = new CreateSubAgentTool(setup, mock(IConversationService.class), "parent", "user-1", config, new ArrayList<>(), notRetained,
+                CONVERSATION, null, null, null, agentId -> CreateSubAgentTool.AfterCreate.UNCONFIRMED);
+        assertTrue(plain.createSubAgent("Helper", "You help", null, null, null, false).contains("torn down when the conversation ends"));
+        assertTrue(notRetained.isEmpty());
+    }
+
+    @Test
     @DisplayName("creation gate passed, then a purge deletes the conversation, then setup completes: the new agent is torn down")
     void purgedWhileSettingUp() throws Exception {
         agent("late", new DynamicOrigin("parent", CONVERSATION, null, "user-1"));
@@ -841,13 +866,25 @@ class StandaloneDynamicAgentsTest {
         recordDeployed(Environment.production, "sub-1");
         var standalone = service(1);
         CountDownLatch admissionCounting = new CountDownLatch(1);
+        CountDownLatch teardownStarted = new CountDownLatch(1);
         CountDownLatch flipped = new CountDownLatch(1);
-        // The admission has read the teardown count (0) and now reads the records: it
-        // waits there for the teardown's flip, which the shared monitor holds off.
+        AtomicReference<Thread> tearing = new AtomicReference<>();
+        // The admission has read the teardown count (0) and now reads the records. It
+        // answers once the teardown has either flipped the record (it got past the
+        // monitor: the admission sees no record, and must still see the count) or is
+        // blocked entering the shared monitor in teardownLocked. No timeout picks the
+        // answer: one only fails a stalled test.
         when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenAnswer(invocation -> {
             admissionCounting.countDown();
-            boolean flippedMeanwhile = flipped.await(500, TimeUnit.MILLISECONDS);
-            return flippedMeanwhile ? List.of() : List.of(deployed("sub-1"));
+            assertTrue(teardownStarted.await(5, TimeUnit.SECONDS), "the teardown never started");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (flipped.getCount() > 0 && !blockedInTeardown(tearing.get())) {
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("the teardown neither flipped the record nor blocked on the admission monitor");
+                }
+                Thread.onSpinWait();
+            }
+            return flipped.getCount() == 0 ? List.of() : List.of(deployed("sub-1"));
         });
         doAnswer(invocation -> {
             flipped.countDown();
@@ -858,10 +895,110 @@ class StandaloneDynamicAgentsTest {
         admitting.start();
         assertTrue(admissionCounting.await(5, TimeUnit.SECONDS));
 
-        standalone.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
-        admitting.join(5_000);
+        Thread teardown = new Thread(() -> standalone.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of())));
+        tearing.set(teardown);
+        teardown.start();
+        teardownStarted.countDown();
+        admitting.join(10_000);
+        teardown.join(10_000);
 
         assertNotNull(admission.get(), "the only slot is the child's until its deletion is final");
+    }
+
+    /** Whether {@code thread} waits to enter a monitor inside the teardown. */
+    private static boolean blockedInTeardown(Thread thread) {
+        if (thread == null || thread.getState() != Thread.State.BLOCKED) {
+            return false;
+        }
+        for (StackTraceElement frame : thread.getStackTrace()) {
+            if ("teardownLocked".equals(frame.getMethodName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Test
+    @DisplayName("an origin index whose first load fails is read again by a later lookup of the same sweep")
+    void failedOriginIndexLoadIsRetried() throws Exception {
+        String other = "fedcba9876543210fedcba98";
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(memoryStore.loadConversationMemorySnapshot(other))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(other, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenThrow(new IResourceStore.ResourceStoreException("blip"))
+                .thenReturn(List.of(deployed("second")));
+        agent("second", new DynamicOrigin("parent", other, null, "user-1"));
+        var service = service(20);
+        var index = service.newOriginIndex();
+
+        service.cleanupInSweep(CONVERSATION, index);
+        service.cleanupInSweep(other, index);
+
+        verify(agentStore).deleteAllPermanently("second");
+    }
+
+    @Test
+    @DisplayName("an origin index that keeps failing is given up after a bounded number of reads")
+    void originIndexRetriesAreBounded() throws Exception {
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenThrow(new IResourceStore.ResourceStoreException("down"));
+        var service = service(20);
+        var index = service.newOriginIndex();
+
+        for (int i = 0; i < 5; i++) {
+            service.cleanupInSweep(CONVERSATION, index);
+        }
+
+        verify(deploymentStore, times(StandaloneDynamicAgents.OriginIndex.MAX_LOADS)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+    }
+
+    @Test
+    @DisplayName("a conversation with no state of its own whose snapshot says ENDED is ended, not open")
+    void stateLessSnapshotThatEndedIsEnded() throws Exception {
+        when(memoryStore.getConversationState(CONVERSATION)).thenReturn(null);
+        var ended = ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1"));
+        ended.setConversationState(ConversationState.ENDED);
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION)).thenReturn(ended);
+
+        assertTrue(service(20).isEndedOrGone(CONVERSATION));
+        assertNotNull(service(20).endedRefusal(CONVERSATION));
+    }
+
+    @Test
+    @DisplayName("a permanent delete that removed the current version and then failed keeps the records undeployed and retries the history")
+    void partialPermanentDeleteKeepsTheRecordsUndeployed() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            // MongoDB: the current version went, the history delete failed.
+            when(agentStore.getCurrentResourceId("sub-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            throw new IllegalStateException("history delete failed");
+        }).doNothing().when(agentStore).deleteAllPermanently("sub-1");
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(agentStore, times(2)).deleteAllPermanently("sub-1");
+        verify(deploymentStore).deleteDeploymentInfos("sub-1");
+    }
+
+    @Test
+    @DisplayName("a permanent delete that failed with the agent still there puts its records back")
+    void failedPermanentDeleteWithAgentIntactRestoresTheRecords() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            throw new IllegalStateException("store down");
+        }).when(agentStore).deleteAllPermanently("sub-1");
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        verify(agentStore, times(1)).deleteAllPermanently("sub-1");
     }
 
     @Test

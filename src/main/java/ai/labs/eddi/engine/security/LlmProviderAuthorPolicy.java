@@ -525,7 +525,7 @@ public class LlmProviderAuthorPolicy {
 
         if (!contentLoggingEditorsAllowed) {
             for (String flag : LOG_FLAGS) {
-                if (isOn(settings.get(flag))) {
+                if (isOn(settings.get(flag)) || isOn(settings.get(SHADOWED + flag))) {
                     facts.privileged.add("log|" + path + "|" + flag);
                 }
             }
@@ -599,16 +599,36 @@ public class LlmProviderAuthorPolicy {
         return null;
     }
 
-    /** The object's own scalar fields plus those of its parameter maps. */
+    /**
+     * Prefixes the key of an object's own scalar that a parameter of the same name
+     * shadows in {@link #settingsOf}.
+     */
+    static final String SHADOWED = "^";
+
+    /**
+     * The object's own scalar fields plus those of its parameter maps, a parameter
+     * winning over an own field of the same name. The own field is kept too, as
+     * {@value #SHADOWED}{@code name}, when the two differ: which one the runtime
+     * uses depends on the object — an agent's Dream settings and a group's
+     * consolidation settings select the model by the top-level {@code llmModel},
+     * whatever their {@code parameters} say ({@code SummarizationService}) — so a
+     * parameter must not mask a changed top-level selector.
+     */
     private static Map<String, String> settingsOf(JsonNode node) {
-        Map<String, String> settings = new TreeMap<>();
-        scalars(node, settings);
+        Map<String, String> own = new TreeMap<>();
+        scalars(node, own);
+        Map<String, String> settings = new TreeMap<>(own);
         for (String field : PARAMETER_FIELDS) {
             JsonNode parameters = node.get(field);
             if (parameters != null && parameters.isObject()) {
                 scalars(parameters, settings);
             }
         }
+        own.forEach((key, value) -> {
+            if (!value.equals(settings.get(key))) {
+                settings.put(SHADOWED + key, value);
+            }
+        });
         return settings;
     }
 

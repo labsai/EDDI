@@ -591,6 +591,14 @@ public class CreateSubAgentTool {
             if (outcome == AfterCreate.UNCONFIRMED) {
                 // Tracked by the caller (it belongs to this conversation until its end), but
                 // not used: the conversation may have ended while it was created.
+                if (Boolean.TRUE.equals(retain)) {
+                    // Its durable flag already says retained: the set this conversation's
+                    // unretain_agent and teardown_agent read must say so too.
+                    retainedAgentIds.add(agentId);
+                    return ("⚠️ Sub-agent %s was created and retained, but whether this conversation is still open could not be "
+                            + "checked, so it was not used and no initial message was sent. Being retained, it outlives this "
+                            + "conversation until it is torn down.").formatted(agentId);
+                }
                 return ("⚠️ Sub-agent %s was created, but whether this conversation is still open could not be checked, so it "
                         + "was not used and no initial message was sent. It stays with this conversation and is torn down when the "
                         + "conversation ends.").formatted(agentId);
@@ -708,9 +716,13 @@ public class CreateSubAgentTool {
                     // Charge-back: the new conversation's whole spend so far is this
                     // tool's doing.
                     double spent = DelegationBudget.spentSince(0.0, snapshot);
-                    if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    if (snapshot != null && (snapshot.getConversationState() == ConversationState.AWAITING_HUMAN
+                            || TurnNotStored.mayHaveBeenStored(snapshot.getError()))) {
                         // Paused for approval, not finished: a reviewer can resume the turn
-                        // within the allowance it was handed, so the rest stays held.
+                        // within the allowance it was handed, so the rest stays held. The
+                        // same for a turn whose write was never confirmed: it may have been
+                        // stored paused (its snapshot reads ERROR either way), so it is
+                        // settled as a pause would be (as converse_with_agent does).
                         DelegationBudget.settlePaused(budget, hold, spent, remaining);
                     } else {
                         budget.charge(spent);
