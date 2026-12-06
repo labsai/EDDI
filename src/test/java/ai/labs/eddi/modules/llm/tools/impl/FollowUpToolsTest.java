@@ -112,6 +112,23 @@ class FollowUpToolsTest {
         assertTrue(parse(tools().scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
         assertEquals("new", stored.get(0).getConversationStrategy());
         assertNull(stored.get(0).getPersistentConversationId());
+        assertEquals(FollowUpTools.TARGET_AGENT, stored.get(0).getMetadata().get(FollowUpTools.METADATA_TARGET));
+    }
+
+    @Test
+    void theBookingRecordsItsTarget_soOnlyAConversationTargetCheckBackSparesTheConversationItPointsAt() throws Exception {
+        assertTrue(parse(tools().scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertTrue(parse(tools().scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+        ScheduleConfiguration ownChat = stored.get(0);
+        ScheduleConfiguration fresh = stored.get(1);
+        assertEquals(FollowUpTools.TARGET_CONVERSATION, ownChat.getMetadata().get(FollowUpTools.METADATA_TARGET));
+        assertTrue(FollowUpTools.continuesBookersConversation(ownChat));
+
+        // An edit switched the agent-target check-back to persistent and a fire
+        // recorded the conversation it created.
+        fresh.setConversationStrategy("persistent");
+        fresh.setPersistentConversationId("fire-created");
+        assertFalse(FollowUpTools.continuesBookersConversation(fresh));
     }
 
     @Test

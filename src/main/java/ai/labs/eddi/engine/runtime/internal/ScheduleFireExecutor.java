@@ -45,6 +45,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -1726,12 +1727,18 @@ public class ScheduleFireExecutor {
      * within {@link #END_WAIT}. The end runs in the conversation's turn order
      * ({@code IConversationService.endInTurnOrder}). One that is running or paused
      * on a human is left as it is, for the same reason a rollover leaves it, and so
-     * is one the schedule does not own (another agent's, another user's, or gone).
-     * Never throws.
+     * is one the schedule does not own (another agent's, another user's, gone, or
+     * the conversation an agent check-back was booked into: that one is the user's
+     * chat, which the check-back only continues). Never throws.
      */
     public boolean endPersistentConversation(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
         if (conversationId == null || conversationId.isBlank()) {
+            return false;
+        }
+        if (FollowUpTools.continuesBookersConversation(schedule)) {
+            LOGGER.debugf("[SCHEDULE] Check-back %s continues conversation %s it did not create — not ended", sanitize(schedule.getId()),
+                    sanitize(conversationId));
             return false;
         }
         try {

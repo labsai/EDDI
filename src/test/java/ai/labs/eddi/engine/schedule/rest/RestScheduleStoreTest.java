@@ -21,6 +21,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.ForbiddenException;
@@ -2344,6 +2345,178 @@ class RestScheduleStoreTest {
 
         assertEquals(409, rest.resetPersistentConversation("r-raced").getStatus());
         verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackBookedIntoTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cb");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cb")).thenReturn(stored);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cb").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofAnAgentTargetCheckBackSwitchedToPersistent_resetsTheConversationItsFireCreated() throws Exception {
+        // Booked with target 'agent' (no booked conversation), then edited to
+        // persistent: the conversation it points at is one its own fire created.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cba");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("fire-created");
+        stored.setFireId("r-cba_last-claim");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent", "bookedByAgentId", "agent-1")));
+        when(scheduleStore.readSchedule("r-cba")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cba").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cba", "fire-created", stored.getFireStatus(), "r-cba_last-claim");
+        verify(fireExecutor).endPersistentConversation(stored);
+    }
+
+    @Test
+    void update_ofAConversationTargetCheckBack_cannotRelabelItAsAgentTarget() throws Exception {
+        // The marker that lets a reset through must not be forgeable by an edit:
+        // relabelled, the user's chat would be reset and ended.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbt");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cbt")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbt");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent")));
+
+        assertEquals(200, rest.updateSchedule("u-cbt", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbt"), written.capture());
+        assertEquals("conversation", written.getValue().getMetadata().get("followupTarget"));
+        assertEquals("user-chat", written.getValue().getMetadata().get("conversationId"));
+    }
+
+    @Test
+    void update_ofALegacyCheckBackWithoutATarget_cannotAddOne() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cbl")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbl");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupTarget", "agent")));
+
+        assertEquals(200, rest.updateSchedule("u-cbl", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbl"), written.capture());
+        assertFalse(written.getValue().getMetadata().containsKey("followupTarget"));
+    }
+
+    @Test
+    void update_ofACheckBack_keepsItsMarkers_soALaterDeleteStillSparesTheUsersConversation() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cb");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cb")).thenReturn(stored);
+        var body = makeCronSchedule("u-cb");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("note", "edited")));
+
+        assertEquals(200, rest.updateSchedule("u-cb", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cb"), written.capture());
+        assertEquals("agent_followup", written.getValue().getMetadata().get("followupType"));
+        assertEquals("user-chat", written.getValue().getMetadata().get("conversationId"));
+        assertEquals("edited", written.getValue().getMetadata().get("note"), "the edit itself still applies");
+    }
+
+    /**
+     * PUTs a check-back whose stored metadata carries {@code storedOrigin} (none
+     * when null) with {@code bodyMetadata} as the body's metadata, and returns the
+     * metadata that reached the store.
+     */
+    private Map<String, Object> updateCheckBack(String storedOrigin, Map<String, Object> bodyMetadata) throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbo");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        Map<String, Object> storedMetadata = new HashMap<>(
+                Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId", "user-chat"));
+        if (storedOrigin != null) {
+            storedMetadata.put(TurnOrigin.CONTEXT_KEY, storedOrigin);
+        }
+        stored.setMetadata(storedMetadata);
+        when(scheduleStore.readSchedule("u-cbo")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbo");
+        body.setUserId("editor-1");
+        body.setMetadata(bodyMetadata);
+
+        assertEquals(200, rest.updateSchedule("u-cbo", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbo"), written.capture());
+        return written.getValue().getMetadata();
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_replacingItsMetadata_keepsTheEmailOrigin() throws Exception {
+        Map<String, Object> written = updateCheckBack(TurnOrigin.EMAIL, new HashMap<>(Map.of("note", "edited")));
+
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(written), "an edit must not launder the fire past the escalation guard");
+        assertEquals("edited", written.get("note"), "the edit itself still applies");
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_withEmptyMetadata_keepsTheEmailOrigin() throws Exception {
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(updateCheckBack(TurnOrigin.EMAIL, new HashMap<>())));
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_withNullMetadata_keepsTheEmailOrigin() throws Exception {
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(updateCheckBack(TurnOrigin.EMAIL, null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"web", "", "none"})
+    void update_ofAMailBookedCheckBack_cannotOverwriteTheEmailOrigin(String origin) throws Exception {
+        Map<String, Object> written = updateCheckBack(TurnOrigin.EMAIL, new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, origin)));
+
+        assertEquals(TurnOrigin.EMAIL, written.get(TurnOrigin.CONTEXT_KEY));
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_cannotNullTheEmailOrigin() throws Exception {
+        Map<String, Object> body = new HashMap<>();
+        body.put(TurnOrigin.CONTEXT_KEY, null);
+
+        assertEquals(TurnOrigin.EMAIL, updateCheckBack(TurnOrigin.EMAIL, body).get(TurnOrigin.CONTEXT_KEY));
+    }
+
+    @Test
+    void update_ofAnUntaintedCheckBack_cannotForgeAnOrigin() throws Exception {
+        Map<String, Object> written = updateCheckBack(null, new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, "note", "edited")));
+
+        assertFalse(written.containsKey(TurnOrigin.CONTEXT_KEY), "only the booking turn decides the origin");
+        assertEquals("edited", written.get("note"));
     }
 
     @Test

@@ -327,6 +327,22 @@ resolved. In a cluster the
 end runs under the conversation's lease, with its write fenced like a turn's; against turns
 queued on other nodes the order is the order in which the nodes obtain that lease.
 
+An agent check-back booked into its own conversation (`schedule_followup` with the default
+target `conversation`, metadata `followupType: agent_followup`) points at the user's chat,
+which it continues but did not create. While the check-back still points at that booked
+conversation, deleting it never ends the conversation, and `reset-conversation` refuses it with
+`409`. A fire can move it off that conversation: when the booked chat has ended, or when a
+rollover (`eddi.schedule.persistent-conversation-max-steps` above `0`) finds the chat idle at
+the step limit — the rollover **ends the user's chat**, as it ends any persistent conversation,
+and continues in a new one. From then on the check-back points at a conversation its own fire
+created, which a delete ends and `reset-conversation` resets like any other schedule's.
+A check-back booked with target `agent` (metadata `followupTarget: agent`) never points at the
+user's chat: should an edit switch it to `persistent`, the conversation its fire creates is its
+own, under the same rules. A `PUT` whose body brings its own `metadata` keeps the stored
+check-back markers — `followupType`, `followupTarget`, `bookedByAgentId`, `conversationId` and
+the email origin taint `turnOrigin` — whatever the body says about them: an edit can neither
+drop the taint of a check-back a mail-started turn booked nor add one.
+
 ### Who Can See and Manage a Schedule
 
 With authorization on, schedule access follows who the schedule **runs as**:

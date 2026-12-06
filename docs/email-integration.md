@@ -602,7 +602,8 @@ led to, can never change channel integrations or sender lists or decide an appro
 
 A conversation whose root turn came from a mail carries the **origin taint** `origin=email`, and so does every
 conversation it leads to: a delegate (`converseWithAgent`) or sub-agent it starts or continues, a group discussion
-and every member and nested discussion of it, a check-back it books (`schedule_followup`), and a peer EDDI it calls
+and every member and nested discussion of it, a check-back it books (`schedule_followup`; the taint rides in the
+schedule's `metadata.turnOrigin`, which an edit through `/schedulestore` can neither drop nor add), and a peer EDDI it calls
 over A2A (the `X-Eddi-Turn-Origin` header). **Known limit of this revision:** a tainted turn that calls EDDI's own
 API (an httpcall to `POST /agents/{id}/start` or the schedule store, or the MCP tools `chat_with_agent`,
 `create_schedule` and `start_group_discussion`) starts a conversation that does not inherit the taint; the guard
