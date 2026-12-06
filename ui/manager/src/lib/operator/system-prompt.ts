@@ -753,29 +753,16 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
 
 /**
- * Agent Health — gated on {@link grantsHealthReads}: every line names one of the
- * five health reads, so the section is absent rather than wrong when they are
- * not granted. Self-contained on purpose (many changes touch this file).
+ * Agent Health — gated on {@link grantsHealthReads}: it names all five health
+ * reads, so the section is absent rather than wrong when they are not granted.
+ * Kept short for the cost budget; the diagnosis routine is in the docs page.
+ * Self-contained on purpose (many changes touch this file).
  */
-const BODY_HEALTH = `Agent Health (usage and quality of an agent over time; measures, thresholds,
-attribution and retention: docs page "agent-health"):
-- \`GET /agents/{agentId}/usage\`: point-in-time counts. \`GET /agents/{agentId}/health\`:
-  the report over \`period\` (7d, 30d default, 90d) or \`from\`/\`to\`,
-  optionally \`version\` and \`origin\`.
-- Each measure: \`value\`, \`n\`, \`baseline\`, \`delta\`, \`significant\` (a
-  real change, not noise), \`band\` (GREY = too little data, see \`hint\`).
-  Null \`status\` and effectiveness measures are expected until health profiles
-  and outcomes exist: say so.
-- "Why is agent X red / worse?": name the RED/AMBER measures and the
-  \`significant\` changes the wrong way, with value, baseline and n. Read
-  \`/health/series\` for them (\`groupBy=version\` or \`origin\`): a step change
-  right after one of its \`markers\` points at that change. If
-  \`platformFailureRate\` rose rather than \`agentFailureRate\` (the agent's
-  own), the cause is outside the agent: the model provider (\`breakdown\`:
-  TRANSIENT, RATE_LIMITED, TIMEOUT) or the platform (interrupted turns, tenant
-  budget stops); \`platformIncidents\` of \`GET /health/agents\` (agents needing
-  attention first) only support that. Versions: \`/health/compare?from=7&to=8\`.
-- \`dataThrough\` says how far the numbers are complete. Thresholds are the admin's.`;
+const BODY_HEALTH = `Agent Health (docs page "agent-health", section "Diagnosing a worse agent"):
+- \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
+  \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\`.
+- GREY = too little data. Null \`status\` and effectiveness are expected.
+- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert

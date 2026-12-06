@@ -452,6 +452,35 @@ version deployed to production (any version when none is deployed): `PASS` or
 `FAIL`, `UNKNOWN` when no run finished (an `ERROR`, aborted or cancelled run
 says nothing about the agent), `stale` when older than 14 days.
 
+## Diagnosing a worse agent
+
+The Platform Operator's prompt points here; it is the routine for "why is agent
+X red?" or "why did X get worse?".
+
+1. Read the report (`GET /agents/{agentId}/health`, `period` 7d, 30d or 90d, or
+   `from`/`to`; optionally `version` and `origin`). Name the `RED` and `AMBER`
+   measures and the `significant` changes in the wrong direction, each with its
+   `value`, `baseline` and `n`. A `GREY` band means too little data: say so and
+   quote the `hint` rather than reading anything into the value.
+2. Read `/health/series` for those measures, grouped by `version` or `origin`.
+   A step change right after one of the period's change markers points at that
+   change: a deployment, a global-variable or snippet change, a version's first
+   turn.
+3. Separate the agent from the platform. If `platformFailureRate` rose rather
+   than `agentFailureRate` (the failures the agent is accountable for), the
+   cause is outside the agent: the model provider (its `breakdown` by
+   `TRANSIENT`, `RATE_LIMITED`, `TIMEOUT`) or the platform (interrupted turns,
+   tenant-budget stops). The `platformIncidents` of `GET /health/agents` (the
+   portfolio, agents needing attention first) only corroborate that; they do
+   not prove it.
+4. For a new version, compare it with the previous one:
+   `/health/compare?from=7&to=8`.
+
+`dataThrough` says how far the numbers are complete. A null `status` and null
+effectiveness measures are expected until health profiles and outcomes exist:
+say so rather than calling them missing. The thresholds are the
+administrator's to set, not the operator's.
+
 ## MCP
 
 Three read-only tools mirror the endpoints, with the same rules for the MCP
