@@ -1,0 +1,60 @@
+## ✨ feat(configs): record who changed a configuration version, how and why (2026-12-06)
+
+**Repo:** EDDI (`feat/config-change-log`)
+
+### What changed and why
+
+A new configuration version used to say nothing about who made it or why. Phase 1 of the [change-tracking plan](../../planning/config-change-tracking-plan.md) records it. Every configuration descriptor write now appends one row to an append-only change log: resource and version, kind (`CREATE`, `UPDATE`, `DELETE`, `DELETE_PERMANENT`, `RENAME`, `SHARING`, `IMPORT`, `SYNC`, `ROLLBACK`), time, actor, origin, client, an optional note and a changeset id. The rows outlive the resource, a permanent delete included. See [Configuration Change History](../config-change-history.md).
+
+- **Store:** `IConfigChangeStore` with a MongoDB (`configchanges`) and a PostgreSQL (`config_changes`) twin, selected in `DataStoreProducers`, with a shared contract test run against both (`ConfigChangeStoreContract`).
+- **Every writer has to say what it records.** The five descriptor writes moved off the generic `IDescriptorStore` onto `IDocumentDescriptorStore` (with a required `ChangeKind`) and `IConversationDescriptorStore` (unchanged). Every configuration writer stopped compiling until it named a kind. The compiler listed 31 call sites, two more than a search had found. `ChangeKind.NONE` marks housekeeping (index backfills, name mirroring, a sync's descriptor catch-up), with a comment at each use.
+- **Deletes record once.** `RestVersionInfo` records the soft or permanent delete. `DocumentDescriptorFilter`'s repeat of the same write records nothing. A permanent delete of a resource that was soft-deleted before is still recorded. `TeardownAgentTool` and a group's ephemeral cleanup deleted agents without touching their descriptor. Both now flag it through `DescriptorRetirement`.
+- **Origin is server-established.** `ConfigChangeRequestFilter` attaches an `API` context to every REST write, or `IMPORT` / `SYNC` from the endpoint path. `McpAuditInterceptor` binds `MCP`, `AgentCascadeService` binds `CASCADE`, `CreateSubAgentTool` binds `AGENT`, and migrations bind `SYSTEM`. Writes that re-enter the API over the loopback carry the context in `X-EDDI-Change-Context`, signed with HMAC-SHA256 under a per-process random key (`ChangeContextCodec`). A missing, forged, foreign or stale signature is ignored.
+- **Notes:** `X-EDDI-Change-Note` (percent-encoded), with `eddi.config-changes.note.mode` = `off` / `optional` (default) / `required` and `note.max-length` (280). In `required` mode a configuration write without a note answers `400` before anything is written. A note that is too long or looks like a credential is refused, never truncated or stored.
+- **Ledger link:** the admin-action records of configuration writes gain `resultUri` and `changesetId` in `input`. No new canonical-form version is needed; [audit-ledger.md](../audit-ledger.md#administrative-actions) is updated.
+- **CORS** allows `x-eddi-client`, `x-eddi-change-note`, `x-eddi-changeset` and `x-eddi-restored-from`. `x-eddi-client` was already sent by the Manager but was missing from the list.
+- **Metrics:** `config_changes.recorded`, `config_changes.unbound` (a write with no context: a writer path to fix) and `config_changes.append_failures`. A failed append never fails the write.
+
+### Verified
+
+- **Unit tests:** 1,132 tests in the 43 classes touched, all passing. The import, formatting, documentation and changelog guards included.
+- **Mutation-checked:**
+  - removing the signature check
+  - dropping the update's recording
+  - recording a repeated delete twice
+  - adopting an unsigned header
+
+  Each makes its test class fail.
+- **Live, on MongoDB and PostgreSQL**, with authentication off and `note.mode=required`:
+  - REST create, update, rename, sharing, duplicate, soft and permanent delete
+  - a forged context header
+  - the required-note refusal and the credential refusal
+  - a cascade (two rows sharing the request's note and changeset)
+  - an MCP `update_resource` through the loopback
+  - a ZIP import
+  - a sync in each direction between the two instances, create and update
+
+  Each produced exactly one row with the expected kind and origin, and `config_changes.unbound` stayed 0. 44 of 44 checks passed on each store. The run found two bugs, both fixed:
+  - an anonymous MCP caller was attributed to `system`
+  - a sync's creates were labelled `IMPORT`
+
+### Not covered yet
+
+- **Dynamic agents** (`create_sub_agent`) and the teardown tool are covered by unit tests, not by a live run: they need a model that calls the tool.
+- **Actor attribution with real authentication** (an OIDC principal through the loopback) was not run live. With authentication off, every actor is `anonymous`.
+- **Partial cascades** are not checked live.
+
+### What's next
+
+Phase 2 of the plan:
+- the REST and MCP read surfaces, with access-level redaction
+- a `changeNote` argument on the MCP tools, so `required` mode covers them
+- the GDPR participant
+- the retention sweep
+
+```decision-log
+| 2026-12-06 | The change log is its own append-only store keyed by resource version, not a field on the descriptor | Descriptors are copied forward and rewritten in place, so a missed stamp misattributes the next version and deletes, renames and sharing overwrite it | A `change` object on each descriptor version |
+| 2026-12-06 | `ChangeKind` is a required parameter of every configuration descriptor write | A recorder that writers must remember to call misses the writer nobody remembered; the compiler found two such call sites | An interceptor on the generic storage; a runtime "unbound" check alone |
+| 2026-12-06 | The loopback carries the change context in a header signed with a per-process random key | MCP, cascade, import and agent writes land in an inner request; without a signature any client could claim the `IMPORT` exemption from a required note | Trusting a plain header; a key shared across replicas (the loopback only calls its own process) |
+| 2026-12-06 | No `ledgerRef` column; the ledger record and the rows share the `changesetId` | The ledger entry is written by a later response filter, so its id is unknown when the row is appended | Writing the row after the ledger; looking the entry up by timestamp |
+```
