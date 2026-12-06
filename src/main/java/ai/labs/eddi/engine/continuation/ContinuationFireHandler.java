@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.continuation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
+import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -448,6 +449,11 @@ public class ContinuationFireHandler {
     }
 
     private Result outcomeOf(String conversationId, int number, Exception e) {
+        if (e instanceof TurnIdempotencyService.TurnAlreadyRecordedException) {
+            // The turn found this number already run in the conversation it loaded:
+            // another delivery committed it after this fire's own check.
+            return stop(ConversationContinuations.REASON_DUPLICATE, conversationId, "continuation " + number + " already ran");
+        }
         if (e instanceof IConversationService.ConversationEndedException) {
             return stop(ConversationContinuations.REASON_ENDED, conversationId, "the conversation has ended");
         }

@@ -8,6 +8,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
+import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
@@ -222,6 +223,20 @@ class ContinuationFireHandlerTest {
             verify(conversationService, times(1)).say(any(), any(), any(), any(), any(), anyBoolean(), any());
             assertEquals(1.0, run());
             assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
+        }
+
+        @Test
+        @DisplayName("the turn refuses a number the conversation it loaded already ran: completed as a duplicate, not retried")
+        void refusedOnItsFirstBuildIsADuplicate() throws Exception {
+            // This fire's own check read the conversation before the other delivery's
+            // commit; the turn loaded it after, and refused on its first build.
+            doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doThrow(new TurnIdempotencyService.TurnAlreadyRecordedException(CONVERSATION_ID)).when(conversationService).say(eq(CONVERSATION_ID),
+                    any(), any(), any(), any(InputData.class), anyBoolean(), any());
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
+            assertEquals(0.0, run());
         }
 
         @Test
@@ -777,8 +792,8 @@ class ContinuationFireHandlerTest {
         }
 
         @Test
-        @DisplayName("past the bound, an enabled row whose record is not marked does not retire A: the recovery that enabled it "
-                + "can still take it back")
+        @DisplayName("past the bound, an enabled row whose record is not marked does not retire A: it waits for the sweep to "
+                + "confirm the row")
         void pastTheBoundAnUnconfirmedRowDefers() throws Exception {
             // A recovery enabled B's row and has not marked B's record yet.
             newerRow(true, null);
@@ -787,10 +802,10 @@ class ContinuationFireHandlerTest {
             assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "A is not retired on an unconfirmed row");
 
-            // An ordinary turn took B's record before the recovery's mark, so the
-            // recovery deleted B's row again: A is what carries the job on.
+            // An ordinary turn took B's record before the sweep confirmed it: A finds no
+            // newer decision and runs (B's row stays armed; whichever of the two fires
+            // second is a duplicate of the same number).
             doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
-            doThrow(new IResourceStore.ResourceNotFoundException("deleted")).when(scheduleStore).readScheduleFromPrimary(newerRow);
             turnSettles(ConversationState.READY, false);
 
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
@@ -806,6 +821,21 @@ class ContinuationFireHandlerTest {
             row.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
             doReturn(row).when(scheduleStore).readScheduleFromPrimary(newerRow);
             newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            assertEquals(0.0, deferred());
+        }
+
+        @Test
+        @DisplayName("inside the bound too, a newer row the poller dead-lettered retires A: it will not fire again")
+        void insideTheBoundADeadLetteredNewerRowRetires() throws Exception {
+            var row = new ScheduleConfiguration();
+            row.setId(newerRow);
+            row.setEnabled(true);
+            row.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
+            doReturn(row).when(scheduleStore).readScheduleFromPrimary(newerRow);
+            newerDecisionPending(ConversationState.READY, 1);
 
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
             assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));

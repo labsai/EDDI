@@ -196,7 +196,17 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     void buildPendingContinuationIndex() throws SQLException {
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             conn.setAutoCommit(true); // CREATE INDEX CONCURRENTLY refuses to run inside a transaction
-            if (!advisoryLock(conn, "SELECT pg_try_advisory_lock(?, 0)")) {
+            boolean locked;
+            try {
+                locked = advisoryLock(conn, "SELECT pg_try_advisory_lock(?, 0)");
+            } catch (SQLException | RuntimeException e) {
+                // The server may have granted the lock before reading or closing the
+                // answer failed: the outcome is unknown, so the session is discarded
+                // rather than handed back to the pool possibly still holding it.
+                discardSession(conn);
+                throw e;
+            }
+            if (!locked) {
                 throw new SQLException("another instance is building " + PENDING_CONTINUATION_INDEX, "55P03");
             }
             try (Statement stmt = conn.createStatement()) {
@@ -232,11 +242,19 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             released = false;
         }
         if (!released) {
-            try {
-                conn.abort(Runnable::run);
-            } catch (SQLException | RuntimeException e) {
-                LOGGER.warnf("Discarding the connection that built %s failed: %s", PENDING_CONTINUATION_INDEX, e.getMessage());
-            }
+            discardSession(conn);
+        }
+    }
+
+    /**
+     * Ends the physical session ({@link Connection#abort}), and with it any session
+     * lock it holds. Never throws.
+     */
+    private static void discardSession(Connection conn) {
+        try {
+            conn.abort(Runnable::run);
+        } catch (SQLException | RuntimeException e) {
+            LOGGER.warnf("Discarding the connection that built %s failed: %s", PENDING_CONTINUATION_INDEX, e.getMessage());
         }
     }
 

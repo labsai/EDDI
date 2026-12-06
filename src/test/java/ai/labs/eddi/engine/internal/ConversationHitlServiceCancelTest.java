@@ -292,6 +292,19 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("an interrupted running turn whose continuation could not be withdrawn: the cancel is not confirmed")
+    void interruptedTurnWithAFailedWithdrawalIsNotConfirmed() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.IN_PROGRESS);
+        when(store.compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(true);
+        when(conversationService.disarmContinuations(ID)).thenReturn(ConversationContinuations.WITHDRAWAL_FAILED);
+
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+        // The state change itself still went through and was cached.
+        verify(conversationService).cacheConversationState(ID, ConversationState.EXECUTION_INTERRUPTED);
+    }
+
+    @Test
     @DisplayName("a settled READY turn still registered: a withdrawal that failed is not confirmed, one that worked is")
     void settledTurnStillRegistered() throws Exception {
         // The turn committed READY and attempted its arm, but has not unregistered yet:

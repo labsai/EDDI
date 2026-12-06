@@ -1944,7 +1944,10 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // The same check for a continuation turn, on its own marker: it holds with
                 // the Idempotency-Key feature switched off and never expires, so two
                 // deliveries of one continuation that met in the coordinator run it once.
-                if (memory != conversationMemory && inputData != null && inputData.getContinuationNumber() != null
+                // On the first build too, as for a permanent key: the fire's own check reads
+                // the conversation before the turn is queued, so a delivery that loaded the
+                // conversation after another one's commit is caught only here.
+                if (inputData != null && inputData.getContinuationNumber() != null
                         && ConversationContinuations.ranIn(convertConversationMemory(memory), inputData.getContinuationNumber())) {
                     throw new TurnIdempotencyService.TurnAlreadyRecordedException(conversationId);
                 }

@@ -146,8 +146,8 @@ class ConversationServiceHealthStartTest {
     }
 
     @Test
-    @DisplayName("the start turn is in flight once it has an id, so a cancel after its descriptor exists reaches its arm")
-    void startTurnIsCancellableUntilItsArm() throws Exception {
+    @DisplayName("the start turn is registered in flight while its descriptor is written, and deregistered once it returned")
+    void startTurnIsRegisteredWhileItsDescriptorIsWritten() throws Exception {
         doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
         var signalled = new AtomicBoolean();
         // A cancel that finds the conversation once its descriptor is written.

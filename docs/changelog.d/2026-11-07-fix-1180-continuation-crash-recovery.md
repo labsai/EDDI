@@ -288,6 +288,46 @@ Merging `main` again: #1607 shortened the Operator prompt's quick-reference bloc
 self-continuation additions (the recovery sweep, and how to read a missing schedule) are folded
 into main's shorter wording; operator revision 94.
 
+### Review follow-up: the recovery keeps a row it enabled (2026-12-06)
+
+- **A recovery no longer takes back a row it enabled when its mark misses** (`ConversationContinuations.recover`).
+  The mark misses when a turn or a cancel took the record between the enable and the mark. Deleting the row
+  there lost the job twice over. A row the poller had already claimed lost its retry when its turn failed.
+  And with two overlapping recoveries, one confirmed the row (so the older decision retired), an ordinary
+  turn took the record, and the other's missed mark deleted the confirmed row, leaving nothing to run. The
+  row now stays armed, as any armed continuation does when a later turn takes the record, and its fire
+  decides (deferred, `superseded`, run or `duplicate`). This reverses the earlier "kept for cancel safety"
+  choice: a cancel's own delete by name already removes the row, because the row exists before the
+  cancel clears the record. The delete only mattered when the cancel's delete by name failed, which leaves
+  every other armed row behind too, as on `main`. `recover` now returns `RECOVERED` for that case.
+- **A dead-lettered newer row retires the older fire at any age**, inside the defer bound too
+  (`supersession`), instead of re-arming it every 30 s until the bound passes.
+- **An existing row is read before the outbox** (`armExistingRow`). With the sweep off, a write that landed
+  but reported a failure and then met a failing outbox read was retired and announced as
+  `job.finished`/`schedule_failed` although its enabled row would still fire. A row that can fire now counts
+  as armed without the outbox read. When the row's state cannot be read, the job is neither retired nor
+  announced.
+- **A continuation turn checks its number on the first build too** (`ConversationService`), not only when it
+  is rebuilt over a newer document. The fire's own check reads the conversation before the turn is queued,
+  so a delivery that loaded the conversation after another one's commit ran the number again. The fire
+  handler answers that refusal as `duplicate` instead of a failed fire.
+- **The descriptor check reads the primary** (`IConversationDescriptorStore.readDescriptorFromPrimary`,
+  `DescriptorStore`). On MongoDB, a lagging nearest member's miss made the sweep drop a decision whose
+  descriptor existed.
+- **The PostgreSQL index build discards its session when taking the lock throws** (`PostgresConversationMemoryStore`).
+  The server may have granted the lock before the answer failed, and the pooled session would keep it.
+- **A cancel that interrupts a running turn is not confirmed when the withdrawal failed**
+  (`ConversationHitlService`). It still audits, notifies and clears the bookmark, then throws as the other
+  cancel branches do.
+- Tests: `ConversationContinuationsTest` (`enabledThenRecordTakenStaysArmed`,
+  `aConfirmedRowSurvivesTheOtherRecoverysMissedMark`, `landedWriteCountsWithoutTheOutboxRead`,
+  `existingRowOfUnknownStateIsNotAnnounced`, `descriptorReadFromThePrimary`), `ContinuationFireHandlerTest`
+  (`insideTheBoundADeadLetteredNewerRowRetires`, `refusedOnItsFirstBuildIsADuplicate`),
+  `ConversationServiceContinuationTest.firstBuildRefusesANumberThatRan`,
+  `DescriptorStoreTest.readDescriptorFromPrimaryReadsThePrimary`,
+  `ConversationHitlServiceCancelTest.interruptedTurnWithAFailedWithdrawalIsNotConfirmed`,
+  `PostgresConversationMemoryStoreUnitTest.indexBuild_lockAcquisitionThatThrowsDiscardsTheSessionAndRethrows`.
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
@@ -321,6 +361,8 @@ into main's shorter wording; operator revision 94.
 [`IScheduleStore.java`](../../src/main/java/ai/labs/eddi/engine/schedule/IScheduleStore.java),
 [`ConversationService.java`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationService.java),
 [`PostgresScheduleStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresScheduleStore.java),
+[`DescriptorStore.java`](../../src/main/java/ai/labs/eddi/datastore/DescriptorStore.java),
+[`IConversationDescriptorStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/descriptor/IConversationDescriptorStore.java),
 [`long-jobs.md`](../long-jobs.md),
 [`metrics.md`](../metrics.md)
 

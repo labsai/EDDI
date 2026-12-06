@@ -423,6 +423,26 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
+        @DisplayName("a delivery that loads the conversation after the first one committed is refused on its first build")
+        void firstBuildRefusesANumberThatRan() throws Exception {
+            conversationService.turnIdempotency = null;
+            say(continuationInput(1));
+            runQueuedTurns(1);
+            ConversationMemorySnapshot committed = persistedSnapshot();
+
+            // The second delivery's fire checked the conversation before that commit, but
+            // its turn loads the committed document: no rebuild, so the first build checks.
+            doReturn(committed).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            ConversationResponseHandler duplicate = mock(ConversationResponseHandler.class);
+            assertThrows(TurnIdempotencyService.TurnAlreadyRecordedException.class,
+                    () -> conversationService.say(CONVERSATION_ID, false, true, List.of(), continuationInput(1), false, duplicate));
+
+            verify(conversation, times(1)).say(anyString(), any());
+            verify(conversationCoordinator, times(1)).submitInOrder(eq(CONVERSATION_ID), any());
+            verify(duplicate, never()).onComplete(any());
+        }
+
+        @Test
         @DisplayName("the lease check holds on the continuation marker alone, with the Idempotency-Key feature off")
         void leaseCheckWithoutIdempotencyKeys() throws Exception {
             conversationService.turnIdempotency = null;

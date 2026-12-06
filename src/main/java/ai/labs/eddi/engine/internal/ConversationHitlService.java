@@ -359,9 +359,12 @@ class ConversationHitlService {
             // finished pause is harmless: its fire finds nothing awaiting a decision
             // and completes.
             deleteHitlTimeoutSchedule(conversationId);
-            if (!pausedOnly) {
-                conversationService.disarmContinuations(conversationId);
-            }
+            // A withdrawal that failed leaves a decision the recovery sweep could arm once
+            // the conversation is READY again (an admin reset): the cancel is not
+            // confirmed, as in the branches below — but only after the audit, the
+            // notification and the bookmark, which this state change already owes.
+            boolean withdrawalFailed = !pausedOnly
+                    && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED;
             conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
             if (pauseCancelled) {
                 // A pending human approval was terminally resolved outside resume:
@@ -379,6 +382,9 @@ class ConversationHitlService {
                 } catch (Exception e) {
                     LOGGER.warnf("Failed to clear HITL bookmark on cancel of %s: %s", conversationId, e.getMessage());
                 }
+            }
+            if (withdrawalFailed) {
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
             }
             return IConversationService.CancelOutcome.CANCELLED;
         }

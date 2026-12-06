@@ -48,6 +48,15 @@ class PostgresConversationMemoryStoreUnitTest {
     private ResultSet resultSet;
     @Mock
     private IJsonSerialization jsonSerialization;
+    /** The index build's session-lock statements and their answers. */
+    @Mock
+    private PreparedStatement lockStatement;
+    @Mock
+    private ResultSet lockResult;
+    @Mock
+    private PreparedStatement unlockStatement;
+    @Mock
+    private ResultSet unlockResult;
 
     private PostgresConversationMemoryStore store;
 
@@ -64,23 +73,46 @@ class PostgresConversationMemoryStoreUnitTest {
 
     // ─── the recovery sweep's index build ───
 
-    /** The build's session lock is granted; the unlock answers {@code unlocked}. */
-    private PreparedStatement buildLockGranted() throws Exception {
-        PreparedStatement lock = mock(PreparedStatement.class);
-        ResultSet granted = mock(ResultSet.class);
-        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lock);
-        when(lock.executeQuery()).thenReturn(granted);
-        when(granted.next()).thenReturn(true);
-        when(granted.getBoolean(1)).thenReturn(true);
-        PreparedStatement unlock = mock(PreparedStatement.class);
-        when(connection.prepareStatement("SELECT pg_advisory_unlock(?, 0)")).thenReturn(unlock);
-        return unlock;
+    /** The build's session lock is granted; the unlock is stubbed by each test. */
+    private void buildLockGranted() throws Exception {
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenReturn(true);
+        when(lockResult.getBoolean(1)).thenReturn(true);
+        when(connection.prepareStatement("SELECT pg_advisory_unlock(?, 0)")).thenReturn(unlockStatement);
+    }
+
+    @Test
+    void indexBuild_lockAcquisitionThatThrowsDiscardsTheSessionAndRethrows() throws Exception {
+        // The server may have granted the lock before reading its answer failed.
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenThrow(new SQLException("connection reset"));
+
+        SQLException thrown = assertThrows(SQLException.class, () -> store.buildPendingContinuationIndex());
+
+        assertEquals("connection reset", thrown.getMessage(), "the acquisition's own failure reaches the caller");
+        verify(connection).abort(any());
+        verify(statement, never()).execute(startsWith("CREATE INDEX"));
+    }
+
+    @Test
+    void indexBuild_lockHeldElsewhereReturnsTheSessionToThePool() throws Exception {
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenReturn(true);
+        when(lockResult.getBoolean(1)).thenReturn(false);
+
+        assertThrows(SQLException.class, () -> store.buildPendingContinuationIndex());
+
+        verify(connection, never()).abort(any());
+        verify(connection).close();
     }
 
     @Test
     void indexBuild_unlockThatFailsDiscardsTheSessionAndKeepsTheBuildError() throws Exception {
-        PreparedStatement unlock = buildLockGranted();
-        when(unlock.executeQuery()).thenThrow(new SQLException("unlock failed"));
+        buildLockGranted();
+        when(unlockStatement.executeQuery()).thenThrow(new SQLException("unlock failed"));
         // No index yet (the validity probe finds no row), and the build itself fails.
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(false);
@@ -94,8 +126,8 @@ class PostgresConversationMemoryStoreUnitTest {
 
     @Test
     void indexBuild_unlockThatFailsAfterABuiltIndexStillDiscardsTheSession() throws Exception {
-        PreparedStatement unlock = buildLockGranted();
-        when(unlock.executeQuery()).thenThrow(new SQLException("unlock failed"));
+        buildLockGranted();
+        when(unlockStatement.executeQuery()).thenThrow(new SQLException("unlock failed"));
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true);
         when(resultSet.getBoolean(1)).thenReturn(true);
@@ -107,11 +139,10 @@ class PostgresConversationMemoryStoreUnitTest {
 
     @Test
     void indexBuild_releasedLockReturnsTheSessionToThePool() throws Exception {
-        PreparedStatement unlock = buildLockGranted();
-        ResultSet released = mock(ResultSet.class);
-        when(unlock.executeQuery()).thenReturn(released);
-        when(released.next()).thenReturn(true);
-        when(released.getBoolean(1)).thenReturn(true);
+        buildLockGranted();
+        when(unlockStatement.executeQuery()).thenReturn(unlockResult);
+        when(unlockResult.next()).thenReturn(true);
+        when(unlockResult.getBoolean(1)).thenReturn(true);
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true);
         when(resultSet.getBoolean(1)).thenReturn(true);

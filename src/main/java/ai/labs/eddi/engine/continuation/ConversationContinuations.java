@@ -586,11 +586,13 @@ public class ConversationContinuations {
             return false;
         }
         pruneUsedUp(conversationId);
+        boolean existingRow = false;
         try {
             var schedule = schedule(conversationId, memory.getAgentId(), memory.getUserId(),
                     environment != null ? environment.toString() : null, number.intValue(), policy.maxContinuations(), policy.input(),
                     decisionId, bookedByAdmin(step, memory.getUserId()));
             if (!createWithRetry(schedule)) {
+                existingRow = true;
                 Boolean armed = armExistingRow(conversationId, schedule.getId(), number.intValue(), decisionId);
                 if (armed == null) {
                     // A recovery's disabled row, and the record no longer names this
@@ -616,6 +618,17 @@ public class ConversationContinuations {
                     sanitize(conversationId));
             return true;
         } catch (Exception e) {
+            if (existingRow) {
+                // The decision's row exists, and reading or enabling it failed: whether it
+                // can fire is unknown. It may well fire (an earlier attempt of this write
+                // landed enabled), so the job is neither retired nor announced as ended;
+                // the record stays for the recovery sweep.
+                refuse(REASON_SCHEDULE_FAILED, conversationId, "the state of the continuation's existing schedule could not be read: "
+                        + e.getMessage());
+                LOGGER.warnf("Continuation %d of conversation %s has a schedule whose state could not be read; its end is not announced",
+                        number.intValue(), sanitize(conversationId));
+                return false;
+            }
             refuse(REASON_SCHEDULE_FAILED, conversationId, "the schedule could not be written: " + e.getMessage());
             if (recoveryWillArm(memory, number.intValue())) {
                 // Not the end of the job: the decision is stored with the committed step,
@@ -788,32 +801,6 @@ public class ConversationContinuations {
     }
 
     /**
-     * Deletes the row a recovery wrote for a continuation withdrawn meanwhile, with
-     * the arm's retries: once the record is gone nothing selects the candidate
-     * again, so a delete given up on leaves a row that can still fire.
-     */
-    private void deleteWithRetry(String scheduleId) throws Exception {
-        for (int attempt = 1;; attempt++) {
-            try {
-                scheduleStore.deleteSchedule(scheduleId);
-                return;
-            } catch (Exception e) {
-                if (attempt >= ARM_ATTEMPTS) {
-                    throw e;
-                }
-                LOGGER.warnf("Withdrawing a recovered continuation schedule failed (attempt %d of %d), retrying: %s", attempt, ARM_ATTEMPTS,
-                        e.toString());
-                try {
-                    Thread.sleep(ARM_RETRY_BACKOFF_MS * attempt);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw e;
-                }
-            }
-        }
-    }
-
-    /**
      * Writes the schedule, retrying a failed write a few times with a short pause.
      * The turn is already committed with its decision, so a write that fails for a
      * moment would otherwise stop the job; a write that keeps failing is reported
@@ -863,16 +850,30 @@ public class ConversationContinuations {
             // No outbox, no recovery: the row can only be an earlier attempt of this arm.
             return Boolean.TRUE;
         }
+        // The row first: only a recovery's disabled row needs the record read before
+        // it is enabled. A row that can fire already (an earlier attempt of this arm
+        // that reported a failure but landed) counts as armed without the outbox read,
+        // so a failing outbox read never reports a fireable row as schedule_failed.
+        Boolean state = armedState(readRow(scheduleId));
+        if (state != null) {
+            return state;
+        }
         if (namesDecision(memoryStore.readPendingContinuation(conversationId), number, decisionId)
                 && scheduleStore.transitionDisabledSchedule(scheduleId, DISABLED_ARMING, null)) {
             return Boolean.TRUE;
         }
-        ScheduleConfiguration row;
-        try {
-            row = scheduleStore.readScheduleFromPrimary(scheduleId);
-        } catch (IResourceStore.ResourceNotFoundException e) {
-            return Boolean.FALSE;
-        }
+        // Not enabled here: the record moved on, or someone else moved the row first (a
+        // recovery enabled it, a cancel fenced or deleted it). Read it again.
+        return armedState(readRow(scheduleId));
+    }
+
+    /**
+     * {@link #armExistingRow}'s reading of a row: {@code false} when a cancel took
+     * it (deleted or {@link #DISABLED_WITHDRAWN}), {@code null} while it is a
+     * recovery's {@link #DISABLED_ARMING} row, {@code true} otherwise (enabled, or
+     * spent).
+     */
+    private static Boolean armedState(ScheduleConfiguration row) {
         if (row == null) {
             return Boolean.FALSE;
         }
@@ -1210,8 +1211,9 @@ public class ConversationContinuations {
          */
         NO_DESCRIPTOR,
         /**
-         * Between the read and the arm the record was removed or replaced (a cancel, an
-         * end, a newer turn): the row this sweep wrote was withdrawn.
+         * Between the read and the enable the record was removed or replaced (a cancel,
+         * an end, a newer turn), or a cancel took the row: the row this sweep wrote was
+         * never enabled, and was withdrawn.
          */
         SUPERSEDED
     }
@@ -1252,7 +1254,13 @@ public class ConversationContinuations {
      * takes it out of the sweep's index. Both the mark and the removal match the
      * decision id, not only the number, so a later decision of the same number is
      * never marked or removed in this one's name. Two sweeps write one row and both
-     * keep it.</li>
+     * keep it. A mark that misses — a turn or a cancel took the record after the
+     * enable — leaves the enabled row in place: it is armed, like any armed
+     * continuation whose record a later turn takes. A cancel deletes it by name
+     * (the row existed before the cancel removed the record), and its fire decides
+     * the rest. It is never taken back here: that could not tell a cancel from an
+     * ordinary turn, and it deleted the retry of a row the poller had already
+     * claimed, and a row another sweep had already confirmed.</li>
      * </ol>
      * The decision itself — {@code maxContinuations}, the cost ceiling, a group
      * member's turn — was taken by the turn and is not taken again; everything the
@@ -1260,9 +1268,8 @@ public class ConversationContinuations {
      * conversation, a decision a newer turn replaced) still applies when the
      * recovered schedule fires. The last one covers the window this method cannot
      * fence: a newer turn that replaces the record after step 3 read it, while this
-     * method enables the row. The row is then enabled, and step 5 deletes it, but a
-     * poller may claim it first; its fire finds the newer decision and runs nothing
-     * ({@code superseded}).
+     * method enables the row. That row's fire then finds the newer decision and is
+     * deferred, retired or run by {@link #supersession}.
      * <p>
      * The owner's {@code USE} re-check applies too: the row carries the booking the
      * deciding turn recorded in the record ({@link #recoveredBookedByAdmin}) — an
@@ -1342,15 +1349,21 @@ public class ConversationContinuations {
         if (!enabled) {
             return Recovery.ALREADY_ARMED;
         }
-        if (!stillPending) {
-            // Enabled before a cancel or a newer turn took the record: armed before the
-            // cancel began, which deletes it with the others; take it back here as well.
-            deleteWithRetry(schedule.getId());
-            LOGGER.infof("Recovered continuation %d of conversation %s withdrawn: the conversation moved on meanwhile", number,
-                    sanitize(conversationId));
-            return Recovery.SUPERSEDED;
-        }
         meterRegistry.counter(METRIC_RECOVERED).increment();
+        if (!stillPending) {
+            // Enabled, and then a turn or a cancel took the record before the mark. The
+            // row is armed and stays, like any armed continuation whose record a later
+            // turn takes: a cancel's delete by name removes it (the row existed before
+            // the cancel cleared the record), and its fire decides the rest — a newer
+            // decision, a duplicate, an ended or paused conversation. Taking it back here
+            // could not tell those cases apart and lost the job: a row the poller had
+            // already claimed lost its retry, and a row another sweep had confirmed
+            // (which let the older decision retire) was gone with nothing left to carry
+            // the job on.
+            LOGGER.infof("Continuation %d of conversation %s armed by the recovery; the conversation moved on before its record "
+                    + "was marked, so its fire decides whether it runs", number, sanitize(conversationId));
+            return Recovery.RECOVERED;
+        }
         LOGGER.warnf("Continuation %d of conversation %s was decided but never armed (the node stopped after the commit); armed it now",
                 number, sanitize(conversationId));
         return Recovery.RECOVERED;
@@ -1386,27 +1399,27 @@ public class ConversationContinuations {
      * its record is marked handled, which a recovery writes only after it enabled
      * the row and the record still named the decision — or when a cancel has fenced
      * its row ({@link #DISABLED_WITHDRAWN}): a cancel always wins.</li>
+     * <li>{@link Supersession#RETIRE} at any age when the poller dead-lettered the
+     * newer decision's row: it was armed, fired and will not fire again, so it
+     * settled the job as far as a schedule can.</li>
      * <li>{@link Supersession#DEFER} otherwise, while the newer decision is younger
-     * than {@link #deferBound}. A row that is merely enabled does not retire it: a
-     * recovery that enabled the row deletes it again when a turn took the record
-     * before its mark. If a later turn removes the record without deciding again,
-     * the next fire finds no newer decision and runs, as it did before the fence;
-     * if the newer decision's own fire runs first, the older one is a
-     * {@code duplicate} of the same number.</li>
+     * than {@link #deferBound}. A row that is merely enabled does not retire it:
+     * only the handled mark confirms the arm. If a later turn removes the record
+     * without deciding again, the next fire finds no newer decision and runs, as it
+     * did before the fence; if the newer decision's own fire runs first, the older
+     * one is a {@code duplicate} of the same number.</li>
      * <li>Past the bound, {@link Supersession#RUN} when the newer decision has no
      * row, or only a recovery's unfinished {@link #DISABLED_ARMING} row: it was
      * never armed, and the older one runs as it would have before the fence.
-     * Otherwise the row was armed. With the sweep off nothing takes an armed row
-     * back but a cancel, so it carries the job: {@link Supersession#RETIRE}. With
-     * the sweep on, an enabled row whose record is not marked handled still
-     * {@link Supersession#DEFER}s, at any age: the recovery that enabled it may be
-     * between its enable and its mark, and deletes the row when a turn takes the
-     * record in that moment — retiring the older one on it would leave neither.
-     * That wait ends when the sweep marks the record (its next pass marks any
-     * record whose row exists), when the newer row fires (the older one is then a
-     * {@code duplicate}), when the recovery takes the row back (the older one then
-     * runs), when the poller dead-letters the newer row (retired: it was armed), or
-     * with a cancel.</li>
+     * Otherwise the row was armed. With the sweep off nothing marks the record, and
+     * nothing takes an armed row back but a cancel, so it carries the job:
+     * {@link Supersession#RETIRE}. With the sweep on, an enabled row whose record
+     * is not marked handled still {@link Supersession#DEFER}s, at any age, until
+     * the sweep confirms it: its next pass marks any record whose row exists. The
+     * wait also ends when the newer row fires (the older one is then a
+     * {@code duplicate}), when a turn removes the newer record (the older one then
+     * runs, and whichever of the two fires second is a {@code duplicate}), or with
+     * a cancel.</li>
      * </ul>
      * Nothing is written. A record without a number, which cannot name a row, is
      * retired as before.
@@ -1423,6 +1436,11 @@ public class ConversationContinuations {
         if (row != null && !row.isEnabled() && DISABLED_WITHDRAWN.equals(row.getDisabledReason())) {
             return Supersession.RETIRE;
         }
+        if (row != null && row.isEnabled() && row.getFireStatus() == ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
+            // Armed, fired and given up on: it will not fire again, so waiting for it,
+            // inside the bound or past it, only re-arms the older one for nothing.
+            return Supersession.RETIRE;
+        }
         if (clock.millis() < newer.getDecidedAt() + deferBound().toMillis()) {
             return Supersession.DEFER;
         }
@@ -1430,12 +1448,10 @@ public class ConversationContinuations {
         if (!armed) {
             return Supersession.RUN;
         }
-        // Unmarked (decidedAt is still set): an enabled row is not proof of a finished
-        // arm while a recovery may still take it back. One the poller dead-lettered is
-        // past that: it was armed and will not fire again, so it no longer keeps the
-        // older one waiting (it would otherwise re-fire every DEFER_INTERVAL for good).
-        boolean stillFireable = row.isEnabled() && row.getFireStatus() != ScheduleConfiguration.FireStatus.DEAD_LETTERED;
-        return recoveryEnabled && stillFireable ? Supersession.DEFER : Supersession.RETIRE;
+        // Unmarked (decidedAt is still set): with the sweep on, the older one waits for
+        // the sweep to confirm the enabled row (its next pass marks the record). A
+        // dead-lettered row retired it above.
+        return recoveryEnabled && row.isEnabled() ? Supersession.DEFER : Supersession.RETIRE;
     }
 
     /**
@@ -1471,16 +1487,19 @@ public class ConversationContinuations {
     }
 
     /**
-     * Whether the conversation's live descriptor exists. Only a definite answer
-     * counts as missing — not found, or {@code null}; a store that fails throws, so
-     * the record stays and the next sweep tries again.
+     * Whether the conversation's live descriptor exists, read from the primary.
+     * Only a definite answer counts as missing — not found, or {@code null}; a
+     * store that fails throws, so the record stays and the next sweep tries again.
      */
     private boolean hasLiveDescriptor(String conversationId) throws IResourceStore.ResourceStoreException {
         if (conversationDescriptorStore == null) {
             return true;
         }
         try {
-            return conversationDescriptorStore.readDescriptor(conversationId, 0) != null;
+            // From the primary: the sweep drops the decision on a miss, and the start turn
+            // writes the descriptor just before it arms, so a lagging replica's miss would
+            // drop a job that is merely unconfirmed.
+            return conversationDescriptorStore.readDescriptorFromPrimary(conversationId, 0) != null;
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;
         }

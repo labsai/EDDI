@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -824,11 +825,13 @@ class ConversationContinuationsTest {
         }
 
         @Test
-        @DisplayName("the original arm writes under the derived id, and a row the sweep already wrote counts as armed")
+        @DisplayName("the original arm writes under the derived id, with the decision in its metadata")
         void armUsesTheDerivedId() throws Exception {
             var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             continuations.decide(memory, Environment.production);
-            doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            // An existing row is armExistingRow's business (armCountsAnEnabledRow and the
+            // tests around it, which have a memory store); here the insert succeeds.
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
 
             assertTrue(continuations.armIfDecided(CONVERSATION_ID, memory, Environment.production));
 
@@ -1106,11 +1109,13 @@ class ConversationContinuationsTest {
             var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             withStore.decide(memory, Environment.production);
             String id = existingRowOf(memory, memoryStore, true);
+            doReturn(rowWith(id, false, ConversationContinuations.DISABLED_ARMING)).when(scheduleStore).readScheduleFromPrimary(id);
             doReturn(true).when(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null);
 
             assertTrue(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
 
             var order = inOrder(memoryStore, scheduleStore);
+            order.verify(scheduleStore).readScheduleFromPrimary(id);
             order.verify(memoryStore).readPendingContinuation(CONVERSATION_ID);
             order.verify(scheduleStore).transitionDisabledSchedule(id, ConversationContinuations.DISABLED_ARMING, null);
             verify(scheduleStore, never()).updateSchedule(anyString(), any());
@@ -1160,6 +1165,54 @@ class ConversationContinuationsTest {
             doReturn(rowWith(id, true, null)).when(scheduleStore).readScheduleFromPrimary(id);
 
             assertTrue(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+        }
+
+        @Test
+        @DisplayName("sweep off: a write that landed but reported a failure is armed, even when the outbox cannot be read")
+        void landedWriteCountsWithoutTheOutboxRead() throws Exception {
+            var publisher = mock(UserEventPublisher.class);
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            withStore.userEventPublisher = publisher;
+            withStore.recoveryEnabled = false;
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            withStore.decide(memory, Environment.production);
+            String id = ConversationContinuations.scheduleId(CONVERSATION_ID, 1,
+                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION));
+            // The first insert committed and then reported an error; the retry finds the
+            // row.
+            doThrow(new IResourceStore.ResourceStoreException("lost reply")).doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(rowWith(id, true, null)).when(scheduleStore).readScheduleFromPrimary(id);
+            doThrow(new IResourceStore.ResourceStoreException("outbox down")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+
+            assertTrue(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            verify(publisher, never()).publish(any(), any());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SCHEDULE_FAILED));
+        }
+
+        @Test
+        @DisplayName("sweep off: an existing row whose state cannot be read is not reported as the end of the job")
+        void existingRowOfUnknownStateIsNotAnnounced() throws Exception {
+            var publisher = mock(UserEventPublisher.class);
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            withStore.userEventPublisher = publisher;
+            withStore.recoveryEnabled = false;
+            var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
+            withStore.decide(memory, Environment.production);
+            String id = ConversationContinuations.scheduleId(CONVERSATION_ID, 1,
+                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION));
+            doThrow(new IResourceStore.ResourceStoreException("lost reply")).doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            doThrow(new IResourceStore.ResourceStoreException("schedules down")).when(scheduleStore).readScheduleFromPrimary(id);
+
+            assertFalse(withStore.armIfDecided(CONVERSATION_ID, memory, Environment.production));
+
+            // The row may well fire: the decision is neither retired nor announced as
+            // ended.
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            verify(publisher, never()).publish(any(), any());
         }
     }
 
@@ -1259,7 +1312,7 @@ class ConversationContinuationsTest {
         void noDescriptor() throws Exception {
             var descriptors = mock(IConversationDescriptorStore.class);
             recovering.conversationDescriptorStore = descriptors;
-            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptor(CONVERSATION_ID, 0);
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
 
             assertEquals(ConversationContinuations.Recovery.NO_DESCRIPTOR, recovering.recover(candidate(ConversationState.READY)));
 
@@ -1274,7 +1327,7 @@ class ConversationContinuationsTest {
         void descriptorStoreFailure() throws Exception {
             var descriptors = mock(IConversationDescriptorStore.class);
             recovering.conversationDescriptorStore = descriptors;
-            doThrow(new IResourceStore.ResourceStoreException("down")).when(descriptors).readDescriptor(CONVERSATION_ID, 0);
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
 
             assertThrows(IResourceStore.ResourceStoreException.class, () -> recovering.recover(candidate(ConversationState.READY)));
 
@@ -1283,11 +1336,28 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("a descriptor a lagging replica has not applied yet is read from the primary: the decision is recovered, not dropped")
+        void descriptorReadFromThePrimary() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            lenient().doThrow(new IResourceStore.ResourceNotFoundException("not on this replica yet")).when(descriptors)
+                    .readDescriptor(CONVERSATION_ID, 0);
+            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+        }
+
+        @Test
         @DisplayName("a conversation with its descriptor is recovered as before")
         void withDescriptor() throws Exception {
             var descriptors = mock(IConversationDescriptorStore.class);
             recovering.conversationDescriptorStore = descriptors;
-            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptor(CONVERSATION_ID, 0);
+            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
             doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
             recordStillThere();
             doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
@@ -1390,16 +1460,47 @@ class ConversationContinuationsTest {
         }
 
         @Test
-        @DisplayName("a row enabled just before a cancel took the record is taken back, with retries")
-        void enabledThenWithdrawnIsDeletedWithRetries() throws Exception {
+        @DisplayName("a row enabled before a turn took the record stays armed: a claimed row keeps its retry, its fire decides")
+        void enabledThenRecordTakenStaysArmed() throws Exception {
             doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
             recordStillThere();
             doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            // The poller claimed the row and its turn committed (or an ordinary turn, or a
+            // cancel, took the record) between the enable and the mark.
             doReturn(false).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
-            doThrow(new IResourceStore.ResourceStoreException("blip")).doNothing().when(scheduleStore).deleteSchedule(rowId);
 
-            assertEquals(ConversationContinuations.Recovery.SUPERSEDED, recovering.recover(candidate(ConversationState.READY)));
-            verify(scheduleStore, times(2)).deleteSchedule(rowId);
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
+            verify(scheduleStore, never()).deleteSchedule(anyString());
+            verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), eq(ConversationContinuations.DISABLED_WITHDRAWN));
+        }
+
+        @Test
+        @DisplayName("two recoveries: one confirms the row, a turn then takes the record, the other's missed mark keeps the row")
+        void aConfirmedRowSurvivesTheOtherRecoverysMissedMark() throws Exception {
+            var other = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            // X writes and enables the row; Y finds it there and enabled.
+            doReturn(true).doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).doReturn(false).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING,
+                    null);
+            row(true, null);
+            var outcomeOfY = new AtomicReference<ConversationContinuations.Recovery>();
+            var marks = new AtomicInteger();
+            doAnswer(inv -> {
+                if (marks.incrementAndGet() == 1) {
+                    // X paused between its enable and its mark: Y runs, confirms the row
+                    // (its mark matches, so the older decision may retire on it), and then an
+                    // ordinary turn takes the record — X's own mark misses.
+                    outcomeOfY.set(other.recover(candidate(ConversationState.READY)));
+                    return false;
+                }
+                return true;
+            }).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
+
+            assertEquals(ConversationContinuations.Recovery.ALREADY_ARMED, outcomeOfY.get());
+            verify(scheduleStore, never()).deleteSchedule(anyString());
         }
 
         @Test
