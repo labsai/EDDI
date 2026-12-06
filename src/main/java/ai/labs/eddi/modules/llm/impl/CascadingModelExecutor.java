@@ -53,6 +53,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.function.BooleanSupplier;
 
@@ -124,6 +125,14 @@ class CascadingModelExecutor {
      * only uses them when its {@code circuitBreaker.enabled} is true.
      */
     private volatile LlmCircuitBreakers circuitBreakers;
+    /**
+     * The millisecond clock the cascade measures itself with: the duration ceiling
+     * ({@code maxTotalDurationMs}), the remaining budget a step's timeout is capped
+     * to, and each step's traced duration. Always the wall clock in production; a
+     * test replaces it so the ceiling can be driven without real waits. It does not
+     * replace the real-time bound on a step's future.
+     */
+    private volatile LongSupplier clock = System::currentTimeMillis;
 
     CascadingModelExecutor(ChatModelRegistry registry, GlobalVariableResolver globalVariableResolver, ITemplatingEngine templatingEngine,
             LegacyChatExecutor legacyChatExecutor, StreamingLegacyChatExecutor streamingLegacyChatExecutor, MeterRegistry meterRegistry,
@@ -151,6 +160,11 @@ class CascadingModelExecutor {
 
     void setCircuitBreakers(LlmCircuitBreakers circuitBreakers) {
         this.circuitBreakers = circuitBreakers;
+    }
+
+    /** Test seam: replaces the cascade's clock; null restores the wall clock. */
+    void setClock(LongSupplier clock) {
+        this.clock = clock != null ? clock : System::currentTimeMillis;
     }
 
     /**
@@ -482,7 +496,7 @@ class CascadingModelExecutor {
 
         Long maxTotalDurationMs = cascade.getMaxTotalDurationMs();
         Double maxCostPerRun = cascade.getMaxCostPerRun();
-        long cascadeStart = System.currentTimeMillis();
+        long cascadeStart = clock.getAsLong();
         // The turn's deadline caps the cascade's own duration ceiling: time spent by
         // earlier tasks (a slow HTTP call, a previous LLM task) is already gone from
         // what remains, so the cascade is shrunk by it without being told.
@@ -516,7 +530,7 @@ class CascadingModelExecutor {
 
             // Ceiling checks before starting a step (step 0 always runs).
             if (i > 0) {
-                long elapsed = System.currentTimeMillis() - cascadeStart;
+                long elapsed = clock.getAsLong() - cascadeStart;
                 if (maxTotalDurationMs != null && elapsed >= maxTotalDurationMs) {
                     LOGGER.warnf("Cascade duration ceiling reached (%dms >= %dms) before step %d; returning best so far", elapsed, maxTotalDurationMs,
                             i);
@@ -599,7 +613,7 @@ class CascadingModelExecutor {
             }
 
             LOGGER.debugf("Cascade step %d/%d: trying %s/%s", i, steps.size() - 1, modelType, modelName);
-            long stepStart = System.currentTimeMillis();
+            long stepStart = clock.getAsLong();
 
             Map<String, Object> stepTrace = new LinkedHashMap<>();
             stepTrace.put("step", i);
@@ -690,7 +704,7 @@ class CascadingModelExecutor {
                 } else {
                     stepTimeout = step.getTimeoutMs() != null ? step.getTimeoutMs() : 30000L;
                     if (maxTotalDurationMs != null) {
-                        long remaining = maxTotalDurationMs - (System.currentTimeMillis() - cascadeStart);
+                        long remaining = maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
                         stepTimeout = Math.max(1L, Math.min(stepTimeout, remaining));
                     }
                 }
@@ -761,7 +775,7 @@ class CascadingModelExecutor {
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
                 }
 
-                long durationMs = System.currentTimeMillis() - stepStart;
+                long durationMs = clock.getAsLong() - stepStart;
                 double stepCost = computeCost(step, cascade, stepResult.tokenUsage);
                 // The judge's tokens are real spend of this step too (M-H11b).
                 double judgeCost = judgeCost(cascade.getJudgeModel(), stepResult.judgeTokenUsage);
@@ -936,7 +950,7 @@ class CascadingModelExecutor {
                 totals.llmCostUsd += stepPrices.cost(abandonedUsage);
                 mergeTokenUsage(totals.tokenUsage, abandonedUsage);
                 carryCompletedExchange(cascade, totals, carried, stepExchange, stepTrace);
-                long durationMs = System.currentTimeMillis() - stepStart;
+                long durationMs = clock.getAsLong() - stepStart;
                 stepTrace.put("status", "timeout");
                 stepTrace.put("durationMs", durationMs);
                 // The live final step was abandoned after part of its answer reached the
@@ -1020,7 +1034,7 @@ class CascadingModelExecutor {
                 totals.toolTrace.addAll(UnrecordedToolTrace.drain(e));
                 totals.llmCostUsd += failedStep.llmCostUsd();
                 mergeTokenUsage(totals.tokenUsage, failedStep.tokenUsage());
-                long durationMs = System.currentTimeMillis() - stepStart;
+                long durationMs = clock.getAsLong() - stepStart;
                 // A step stopped because the turn was cancelled is not a model failure:
                 // no escalation, no "best so far", no circuit-breaker strike. The text it
                 // had streamed is already kept as error detail by its stream policy.

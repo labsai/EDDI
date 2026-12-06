@@ -179,7 +179,8 @@ public interface IRestAgentStore extends IRestVersionInfo {
 
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
-    @Operation(description = "Create agent.")
+    @Operation(description = "Create agent. identity and dynamicOrigin are engine-owned and dropped from the body: a new agent "
+            + "starts with no signing keys and no sub-agent provenance (only create_sub_agent records one, server-side).")
     Response createAgent(AgentConfiguration agentConfiguration);
 
     @POST

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
@@ -96,6 +97,8 @@ public class CreateSubAgentTool {
     }
     /** Run after setup when the gate admitted the creation. May be null. */
     private final Runnable releaseGate;
+    /** The live discussion slots are reserved on, or null outside a discussion. */
+    private final GroupConversation liveDiscussion;
 
     public CreateSubAgentTool(AgentSetupService agentSetupService,
             IConversationService conversationService,
@@ -126,7 +129,30 @@ public class CreateSubAgentTool {
             String callerConversationId,
             String groupConversationId) {
         this(agentSetupService, conversationService, parentAgentId, userId, config, createdAgentIds, retainedAgentIds,
-                callerConversationId, groupConversationId, null);
+                callerConversationId, groupConversationId, (DelegationBudget) null);
+    }
+
+    /**
+     * @param liveDiscussion
+     *            the running discussion this conversation is a member of, or
+     *            {@code null}. When present, every creation first reserves a slot
+     *            on it ({@link GroupConversation#tryReserveAgentCreation}), so
+     *            {@code maxCreatedAgentsPerDiscussion} holds across members whose
+     *            turns run in parallel — {@code createdAgentIds} alone is the total
+     *            as of this turn's dispatch
+     */
+    public CreateSubAgentTool(AgentSetupService agentSetupService,
+            IConversationService conversationService,
+            String parentAgentId,
+            String userId,
+            DynamicAgentConfig config,
+            List<String> createdAgentIds,
+            Set<String> retainedAgentIds,
+            String callerConversationId,
+            String groupConversationId,
+            GroupConversation liveDiscussion) {
+        this(agentSetupService, conversationService, parentAgentId, userId, config, createdAgentIds, retainedAgentIds,
+                callerConversationId, groupConversationId, null, null, null, null, liveDiscussion);
     }
 
     /**
@@ -214,6 +240,34 @@ public class CreateSubAgentTool {
             Supplier<String> creationGate,
             Function<String, AfterCreate> afterCreate,
             Runnable releaseGate) {
+        this(agentSetupService, conversationService, parentAgentId, userId, config, createdAgentIds, retainedAgentIds,
+                callerConversationId, groupConversationId, budget, creationGate, afterCreate, releaseGate, null);
+    }
+
+    /**
+     * @param liveDiscussion
+     *            the running discussion this conversation is a member of, or
+     *            {@code null}. When present, every creation first reserves a slot
+     *            on it ({@link GroupConversation#tryReserveAgentCreation}), so
+     *            {@code maxCreatedAgentsPerDiscussion} holds across members whose
+     *            turns run in parallel — {@code createdAgentIds} alone is the total
+     *            as of this turn's dispatch
+     */
+    public CreateSubAgentTool(AgentSetupService agentSetupService,
+            IConversationService conversationService,
+            String parentAgentId,
+            String userId,
+            DynamicAgentConfig config,
+            List<String> createdAgentIds,
+            Set<String> retainedAgentIds,
+            String callerConversationId,
+            String groupConversationId,
+            DelegationBudget budget,
+            Supplier<String> creationGate,
+            Function<String, AfterCreate> afterCreate,
+            Runnable releaseGate,
+            GroupConversation liveDiscussion) {
+        this.liveDiscussion = liveDiscussion;
         this.releaseGate = releaseGate;
         this.afterCreate = afterCreate;
         this.creationGate = creationGate;
@@ -227,6 +281,13 @@ public class CreateSubAgentTool {
         this.config = config != null ? config : new DynamicAgentConfig();
         this.createdAgentIds = createdAgentIds != null ? createdAgentIds : new CopyOnWriteArrayList<>();
         this.retainedAgentIds = retainedAgentIds != null ? retainedAgentIds : ConcurrentHashMap.newKeySet();
+    }
+
+    /** Gives back the discussion-wide slot a failed creation reserved. */
+    private void releaseReservation() {
+        if (liveDiscussion != null) {
+            liveDiscussion.releaseAgentCreation();
+        }
     }
 
     /**
@@ -474,11 +535,24 @@ public class CreateSubAgentTool {
                          // shared-key case this field exists for
             );
 
+            // --- Guardrail: a discussion-wide slot, claimed atomically ---
+            // The size check above reads this turn's dispatch-time snapshot, which
+            // parallel members all share; the reservation is what bounds the total.
+            if (liveDiscussion != null && !liveDiscussion.tryReserveAgentCreation(config.getMaxCreatedAgentsPerDiscussion())) {
+                return "⚠️ Maximum created agents (%d) reached for this discussion."
+                        .formatted(config.getMaxCreatedAgentsPerDiscussion());
+            }
             SetupResult result;
             try {
                 result = agentSetupService.setupAgent(request,
                         origin(Boolean.TRUE.equals(retain)));
+            } catch (RuntimeException | Error e) {
+                // An Error too: the slot was reserved for an agent that was never
+                // committed, and the live discussion may survive it.
+                releaseReservation();
+                throw e;
             } catch (AgentSetupException e) {
+                releaseReservation();
                 // Inheritance was asked for but supplied no key: say why, instead of
                 // leaving the model with a bare "API key is required" it cannot act on.
                 if (config.isInheritParentModel() && inheritedApiKey == null) {
@@ -507,6 +581,9 @@ public class CreateSubAgentTool {
                 // the cleanup when this turn settles. Not used either way.
                 return "⚠️ This conversation ended while the sub-agent was being created, so it is not used. It could not be "
                         + "torn down yet and is left for the conversation's cleanup.";
+            }
+            if (liveDiscussion != null) {
+                liveDiscussion.commitAgentCreation(agentId, Boolean.TRUE.equals(retain));
             }
             createdAgentIds.add(agentId);
             if (Boolean.TRUE.equals(retain)) {
