@@ -952,8 +952,9 @@ const BODY_TEAM_BUDGETS = `Team budgets (a monthly dollar cap per standing team)
 - The window is the UTC calendar month. The cap is the base plus this month's
   adjustment; next month starts at the base again.
 - The ROOT discussion's group pays: ad-hoc discussions, cadence runs, follow-ups
-  and continuations included; a nested child charges its parent. Only priced
-  spend counts (an unpriced model is $0 here too). Metering never fails a
+  and continuations included; a nested child charges its parent, is closed once
+  its answer is read, and cannot be continued or followed up itself (409). Only
+  priced spend counts (an unpriced model is $0 here too). Metering never fails a
   discussion.
 - At the cap: a new discussion, follow-up or continuation is refused (409 "Team
   '…' has spent $x of its $y budget for YYYY-MM; it resets …"); a cadence fire
@@ -1756,8 +1757,10 @@ your tool schemas do not cover it, not as a routine first step:
 - TASK_FORCE groups: maxReworks (0-5, default 0) sends a task that fails VERIFY
   back to its member with the verifier's feedback, up to that many times per
   task, within protocol.maxTurns and the cost ceiling; it is not applied when the
-  EXECUTE phase gates tasks for approval. An unparseable verdict still
-  auto-verifies, counted as eddi_group_verify_unparseable_total. A repeating
+  EXECUTE phase gates tasks for approval. An unparseable (or ambiguous) verdict
+  auto-verifies by default, counted as eddi_group_verify_unparseable_total;
+  taskListConfig.onUnparseableVerdict "FAIL" (recommended) fails those tasks
+  instead and reads a verdict entry without "passed" as not passed. A repeating
   phase's convergence.mode "VERDICT" ends it once the moderator's review of the
   latest repeat passes (default "SIMILARITY", the agreement score).
 - convergence.judge "SERVICE" (a convergence.service block naming a model)
@@ -1944,7 +1947,7 @@ your tool schemas do not cover it, not as a routine first step:
   read the conversation with returnDetailed=true. It never runs for an ENDED or
   AWAITING_HUMAN conversation; ending or cancelling the conversation withdraws
   the next turn. Docs "long-jobs".
-- Channel integrations: channelType "slack", "webhook", "email" or "teams". A webhook
+- Channel integrations: channelType "slack", "webhook" or "email". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -1961,11 +1964,9 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
-- Teams channel (channelType "teams", Azure Bot endpoint POST
-  /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
-  nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
-  that the connection is not the app's own; outcome identity_unverified means
-  Entra was unreachable. Fields, setup, app package: docs "teams-integration".
+- Teams channel (channelType "teams"): a silent bot means the tenant is not in
+  allowedTenantIds or the connection is not the app's own (the log WARNs which);
+  outcome identity_unverified: Entra was unreachable. Docs "teams-integration".
 - Email channel (channelType "email"): the platform polls an IMAP mailbox and
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the
@@ -2033,7 +2034,6 @@ nothing smaller does.
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
-- Microsoft Teams channel (Azure Bot, app package, tenant checks): "teams-integration"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"
 - memory: "conversation-memory", "user-memory", "properties"
 - embedding the chat widget in another site (the /chat/embed.js launcher,
