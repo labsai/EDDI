@@ -47,7 +47,7 @@ class McpToolAuditCoverageTest {
             "read_audit_trail", "discover_agents",
             // administration
             "get_deployment_status", "list_workflows", "read_workflow", "read_resource", "list_agent_resources", "list_agent_triggers",
-            "list_schedules", "read_schedule", "list_channel_integrations", "read_channel_integration",
+            "list_schedules", "read_schedule", "list_channel_integrations", "read_channel_integration", "list_email_senders",
             // groups
             "describe_discussion_styles", "list_groups", "read_group", "read_group_conversation", "list_group_conversations", "list_team_backlog",
             "list_group_templates",
@@ -86,7 +86,8 @@ class McpToolAuditCoverageTest {
      */
     private static final Set<String> REST_BACKED = Set.of("create_agent", "delete_agent", "update_resource", "create_resource",
             "delete_resource", "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "create_channel_integration",
-            "update_channel_integration", "delete_channel_integration", "run_email_self_test", "register_discord_commands");
+            "update_channel_integration", "delete_channel_integration", "run_email_self_test", "register_discord_commands", "update_email_senders",
+            "register_discord_commands");
 
     /**
      * The conversational data plane, audited per pipeline task like a chat message

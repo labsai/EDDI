@@ -1992,6 +1992,8 @@ your tool schemas do not cover it, not as a routine first step:
   "email-integration". A continuation's sender passes when any target of
   its agent admits it; the routed target's allowedSenders decide only when
   no target names that agent any more.
+  Senders: GET/POST /channelstore/channels/{id}/email-senders; 409:
+  reread; confirmOpen only if asked. Docs "email-integration".
   A Google Workspace dedicated mailbox uses an OAUTH2_AUTHORIZATION_CODE
   connection bound MAILBOX (needs OIDC on; setup in docs "connections"): an
   eddi-admin links each mailbox on the connection's page ("Link mailbox", signing
@@ -2006,12 +2008,11 @@ your tool schemas do not cover it, not as a routine first step:
   to call a platform "webhook" channel, and answer through httpcalls against the
   helpdesk API with a connection. Admins set it up on the Channels page; point
   them there and to the "email-integration" page.
-- Discord channel (channelType "discord"): /eddi in the bound channel answers in a thread;
-  the same user's command there continues it. Command missing = not registered (channel page,
-  MCP register_discord_commands); endpoint not verified = wrong Interactions URL or publicKey;
-  answers outside threads = missing thread permissions; answers stop = repeated 401/403 paused
-  it (check the bot token). Only platformConfig.hitlApproverUserIds can use approval cards; a
-  paused group discussion is decided, and its run read, outside Discord.
+- Discord (channelType "discord"): /eddi answers in a thread; the same user's command there
+  continues it. No command = not registered (channel page); endpoint not verified = wrong
+  Interactions URL or publicKey; no threads = missing thread permissions; answers stop =
+  401/403 paused it (bot token). Only hitlApproverUserIds can use approval cards; a paused
+  group discussion is decided, and read, outside Discord.
 
 Docs map — go STRAIGHT to the page when depth is needed (list pages first only
 if the one you want is missing; this deployment may ship a subset). A page is
