@@ -641,7 +641,7 @@ export function DiscussionTranscript({
               <AgentResponseCard
                 key={`${entry.speakerAgentId}-${entry.phaseIndex}-${entryIdx}`}
                 entry={entry}
-                isSpeaking={activeSpeakers.has(entry.speakerAgentId) && entry.content === null}
+                isSpeaking={activeSpeakers.has(entry.speakerAgentId) && entry.content === null && entry.outcome == null}
                 toolName={
                   isStreaming && entry.content === null
                     ? streamState?.memberToolCalls?.get(entry.speakerAgentId)

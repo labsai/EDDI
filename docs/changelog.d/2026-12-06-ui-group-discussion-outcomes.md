@@ -48,6 +48,11 @@ without an answer showed a green "Completed", and a failed turn could be shown a
   the outcome. Stop on a 202 shows "Stopping…" until the stream ends, and "Stop and start new"
   waits for it.
 - The overview digest counts a turn as failed by its outcome too.
+- An entry that carries an outcome is never an open live placeholder (`isOpenPlaceholder`), so a
+  stored timed-out turn is not overwritten by the next round's `speaker_complete` for the same
+  member and phase, nor shown as "responding…". A failed synthesis turn no longer takes the
+  decision card's place on the Workforce board, and the approvals inbox's group cancel reads the
+  answer like the Stop buttons do.
 
 ### Design decisions
 

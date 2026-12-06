@@ -362,7 +362,7 @@ function closePlaceholders(
   const next = transcript.map((entry) => {
     if (!isOpenPlaceholder(entry) || !matches(entry)) return entry;
     changed = true;
-    return { ...entry, type: "SKIPPED" as TranscriptEntryType };
+    return { ...entry, type: "SKIPPED" as TranscriptEntryType, outcome: "SKIPPED" as const };
   });
   return changed ? next : transcript;
 }
@@ -373,11 +373,15 @@ function closePlaceholders(
  * Every renderer draws a null-content member entry as "still typing", so one
  * left open after its turn ended types forever. SKIPPED/ERROR rows carry null
  * content legitimately (`member_pause_skipped`, a no-content outcome) and are
- * closed already.
+ * closed already. So is any entry that says how its turn ended (`outcome`): a
+ * stored turn that timed out keeps its phase type and has no content, and is
+ * not a member still answering — read as open, the next round's
+ * `speaker_complete` for the same member and phase index would overwrite it.
  */
 export function isOpenPlaceholder(entry: TranscriptEntry): boolean {
   return (
     entry.content === null &&
+    entry.outcome == null &&
     entry.type !== "SKIPPED" &&
     entry.type !== "ERROR" &&
     entry.type !== "QUESTION" &&
@@ -755,9 +759,12 @@ export class GroupDiscussion<A = unknown> {
         // stream (if this is it) carries the released turns and the terminal
         // event. Closing it now would lose both, and claiming CANCELLED would be
         // premature — it may still finish first.
-        this.update((s) =>
-          s.conversationId === gcId ? { ...s, cancelRequested: false, stopping: s.isStreaming } : s,
-        );
+        // A discussion followed without a stream has no entry, and gets none.
+        if (this.store.get()) {
+          this.update((s) =>
+            s.conversationId === gcId ? { ...s, cancelRequested: false, stopping: s.isStreaming } : s,
+          );
+        }
         return "stopping";
       }
       const state = answer?.data?.state;

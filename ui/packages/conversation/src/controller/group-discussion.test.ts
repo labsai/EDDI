@@ -299,6 +299,53 @@ describe("GroupDiscussion", () => {
     });
   });
 
+  describe("closed turns stay closed", () => {
+    it("does not reopen a stored timed-out turn when the next round's same member and phase complete", async () => {
+      const stream = feed();
+      const discussion = new GroupDiscussion({
+        groupId: "g1",
+        transport: transport({ continueRound: () => stream.events }),
+      });
+      const timedOut = {
+        speakerAgentId: "a1",
+        speakerDisplayName: "a1",
+        content: null,
+        phaseIndex: 0,
+        phaseName: "Opinions",
+        type: "OPINION" as const,
+        timestamp: "2026-11-20T10:00:00Z",
+        errorReason: "Timeout after 60s",
+        targetAgentId: null,
+        outcome: "TIMED_OUT" as const,
+      };
+      const seed = {
+        id: "gc-1",
+        transcript: [timedOut],
+        roundStartTranscriptIndex: 0,
+      } as unknown as Parameters<typeof discussion.continueRound>[2];
+      const run = discussion.continueRound("gc-1", "again", seed);
+      stream.send("round_start", { groupConversationId: "gc-1", round: 2, question: "again", phaseCount: 1 });
+      stream.send("phase_start", { phaseIndex: 0, phaseName: "Opinions", phaseType: "OPINION" });
+      stream.send("speaker_start", { agentId: "a1", displayName: "a1", phaseIndex: 0 });
+      stream.send("speaker_complete", { agentId: "a1", displayName: "a1", response: "Now yes.", phaseIndex: 0 });
+      stream.send("group_complete", { state: "COMPLETED", synthesizedAnswer: null, outcome: "ANSWERED" });
+      await run;
+
+      const a1 = discussion.getSnapshot().transcript.filter((e) => e.speakerAgentId === "a1");
+      expect(a1.map((e) => [e.outcome, e.content, e.errorReason])).toEqual([
+        ["TIMED_OUT", null, "Timeout after 60s"],
+        ["ANSWERED", "Now yes.", null],
+      ]);
+    });
+  });
+
+  it("a 202 for a discussion followed without a stream creates no stream state", async () => {
+    const cancel = vi.fn().mockResolvedValue({ status: 202, data: { state: "IN_PROGRESS" } });
+    const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ cancel }) });
+    await expect(discussion.cancel("gc-other")).resolves.toBe("stopping");
+    expect(discussion.hasStream()).toBe(false);
+  });
+
   describe("cancel answers", () => {
     it("on 202 keeps the stream open as stopping, until the stream says how it ended", async () => {
       const stream = feed();

@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { BoardTranscript } from "@/components/workforce/board-transcript";
 import { SessionHistory } from "@/components/workforce/session-history";
+import { ConversationViewer } from "@/components/workforce/conversation-viewer";
 import { generateMarkdown } from "@/lib/group-transcript-export";
-import type { GroupConversation, TranscriptEntry } from "@eddi/app-kit/lib/api/groups";
+import type { DecisionRecord, GroupConversation, TranscriptEntry } from "@eddi/app-kit/lib/api/groups";
 
 /*
  * The group-discussion outcome contract (labsai/EDDI#1479) on the Workforce
@@ -104,6 +105,46 @@ describe("BoardTranscript — discussion outcome", () => {
     expect(screen.queryByTestId("discussion-outcome-notice")).not.toBeInTheDocument();
     rerender(<BoardTranscript boardId="g-1" transcript={[entry()]} state="COMPLETED" outcome="ANSWERED" />);
     expect(screen.queryByTestId("discussion-outcome-notice")).not.toBeInTheDocument();
+  });
+});
+
+describe("BoardTranscript — a failed synthesis turn", () => {
+  it("renders it as a failure and still shows the decision card", () => {
+    const decision = {
+      type: "VERDICT",
+      outcome: "Ship",
+      winner: "Pro",
+      tally: {},
+      dissents: [],
+      decidedAt: "2026-11-20T10:05:00Z",
+    } as unknown as DecisionRecord;
+    renderWithProviders(
+      <BoardTranscript
+        boardId="g-1"
+        decision={decision}
+        transcript={[
+          entry(),
+          entry({ type: "SYNTHESIS", outcome: "FAILED", content: null, errorReason: "Agent execution failed" }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("board-error-entry")).toHaveTextContent("Failed — Agent execution failed");
+    expect(screen.getByTestId("decision-record")).toBeInTheDocument();
+  });
+});
+
+describe("ConversationViewer — discussion outcome", () => {
+  it("passes the stored outcome to the transcript", async () => {
+    server.use(
+      http.get("*/groups/:groupId/conversations/:convId", () =>
+        HttpResponse.json(conversation({ outcome: "FAILED", outcomeReason: "NO_MEMBER_ANSWERED" })),
+      ),
+    );
+    renderWithProviders(<ConversationViewer groupId="g-1" conversationId="gc-1" />);
+    await waitFor(() =>
+      expect(screen.getByTestId("discussion-outcome-notice")).toHaveAttribute("data-verdict", "failed"),
+    );
+    expect(screen.getByTestId("discussion-outcome-reason")).toHaveTextContent("No member answered.");
   });
 });
 

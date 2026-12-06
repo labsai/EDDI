@@ -10,7 +10,7 @@ import { entryTypeInfo } from "@eddi/app-kit/lib/api/groups";
 import type { ConvergenceProgress } from "@eddi/app-kit/hooks/use-group-discussion-stream";
 import { isAgentFailurePlaceholder, parseTranscriptContent } from "@eddi/conversation/team";
 import { AgentFailedNotice, DiscussionOutcomeNotice, turnOutcomeLabel } from "@eddi/conversation/team";
-import { entryTurnOutcome } from "@eddi/core/groups";
+import { entryTurnOutcome, isUnansweredEntry } from "@eddi/core/groups";
 import { ConversationMarkdown } from "@eddi/conversation/i18next";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -554,7 +554,11 @@ function BoardTranscript({
   }, [transcript.length, lastContent, synthesizedAnswer, isLive, header, decision, convergence, follow]);
 
   // Check if transcript already contains a SYNTHESIS entry
-  const hasSynthesisEntry = transcript.some((e) => e.type === "SYNTHESIS");
+  // An unanswered synthesis turn (failed, timed out) keeps type SYNTHESIS but is
+  // rendered as a failure notice, so it is not where the answer or the decision
+  // card goes.
+  const isAnsweredSynthesis = (e: TranscriptEntry) => e.type === "SYNTHESIS" && !isUnansweredEntry(e);
+  const hasSynthesisEntry = transcript.some(isAnsweredSynthesis);
 
   // Where the structured decision card goes: immediately before the LAST
   // synthesis element (the judge's reasoning argues FOR the finding, so the
@@ -565,7 +569,7 @@ function BoardTranscript({
   let lastSynthesisIdx = -1;
   if (showDecision) {
     for (let i = transcript.length - 1; i >= 0; i--) {
-      if (transcript[i]!.type === "SYNTHESIS") {
+      if (isAnsweredSynthesis(transcript[i]!)) {
         lastSynthesisIdx = i;
         break;
       }

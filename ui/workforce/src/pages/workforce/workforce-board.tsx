@@ -745,7 +745,10 @@ function WorkforceBoard() {
     if (stopped === "stopping") {
       // Still running until its next turn: a live stream is left to deliver how
       // it ended, and the new discussion starts once it has.
-      if (isStreaming && askedOn) setNewAfterCancel(askedOn);
+      // Only when the stopped discussion is the one this tab streams; a stopped
+      // background one has no stream to wait for.
+      const streamsStopped = isStreaming && (!targetId || targetId === streamState.conversationId);
+      if (streamsStopped && askedOn) setNewAfterCancel(askedOn);
       else startFresh();
     } else if (stopped) startFresh();
     else if (pendingBefore && askedOn) setNewAfterCancel(askedOn);

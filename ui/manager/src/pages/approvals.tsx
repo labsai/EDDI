@@ -50,6 +50,7 @@ import type {
   DecisionReview,
   PendingToolCallView,
 } from "@eddi/app-kit/lib/api/hitl";
+import { groupCancelResult } from "@eddi/app-kit/lib/api/hitl";
 import { isPauseChanged, shownPauseOf, type ShownPause } from "@eddi/app-kit/lib/hitl-pause-binding";
 import { humanizeToolName } from "@eddi/app-kit/lib/tool-labels";
 
@@ -831,10 +832,24 @@ export function ApprovalsPage() {
 
     if (item.groupId) {
       const groupId = item.groupId;
+      // The answer says whether it was cancelled: a discussion that resumed in
+      // the meantime is stopping (202), or finished first (200 + its state).
+      let answer: Awaited<ReturnType<typeof groupCancelMutation.mutateAsync>> | undefined;
       void runForRow(
         item.conversationId,
-        () => groupCancelMutation.mutateAsync({ groupId, gcId: item.conversationId }),
-        ok,
+        async () => {
+          answer = await groupCancelMutation.mutateAsync({ groupId, gcId: item.conversationId });
+        },
+        () => {
+          const result = groupCancelResult(answer);
+          if (result === "stopping") {
+            toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends before its next turn"));
+          } else if (result === "ended") {
+            toast.info(t("hitl.discussionAlreadyEnded", "The discussion had already finished"));
+          } else {
+            ok();
+          }
+        },
       );
       return;
     }
