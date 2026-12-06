@@ -111,3 +111,7 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   `docs/email-integration.md` and the sweeper's comment no longer say a slow digest run skips at most one sweep: the
   digests are mailed one integration and one owner after another, so the node skips every sweep that falls due while
   they are still going out, which can be several.
+- The operator prompt's mail-log paragraph is down to the endpoint, the one failure mode an admin misreads (a
+  `RECEIVED` row with a reason is deferred, not refused) and a pointer to the Troubleshooting section of
+  `docs/email-integration.md`, which already holds the filters, the reason table and the no-row checks. With main's
+  #1566 and #1567 the `read_write` prompt had grown past its 125,000-character budget (`operator-prompt-size.test.ts`).

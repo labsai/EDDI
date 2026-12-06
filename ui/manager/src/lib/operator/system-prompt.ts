@@ -2001,20 +2001,8 @@ your tool schemas do not cover it, not as a routine first step:
   /connections/{name}/mailbox-grants and tell the admin to link it again. A
   MAILBOX grant serves only the email channel's IMAP/SMTP login; httpcalls, MCP,
   A2A and the system mailer are refused.
-- "Why didn't the platform answer / act on my mail?": read the integration's
-  mail log, GET /channelstore/channels/<id>/email-log (filters direction
-  IN|OUT, kind, state, reason = a whole category such as loop or blocked, not
-  loop:own_address, which is a 400, since/until ISO-8601, limit up to 200,
-  after = the previous page's nextCursor; ask the admin for the integration id
-  and roughly when the mail was sent). Rows carry state, reason,
-  conversationId and counterpart. Reasons: loop:*, blocked:*,
-  unauthenticated:<verdict> (no aligned DKIM pass), unroutable, too_large,
-  parse_error, stranded (a node died mid-turn); a RECEIVED row with a reason
-  (budget, throttled, quota, ...) is deferred and will be retried, not
-  refused. No row: first rule out your filters and paging; then it may have
-  expired (30 days by default) or was never fetched (another folder, spam).
-  A lookup by Message-ID is the Look up box in the Manager's Mail log section
-  (you have no tool for it).
+- Unanswered mail: GET /channelstore/channels/<id>/email-log; a RECEIVED row
+  with a reason is deferred, not refused (more: docs "email-integration").
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: use the helpdesk's trigger
   to call a platform "webhook" channel, and answer through httpcalls against the
