@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -197,6 +198,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
 
     DynamicAgentToolsProvider withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
         this.descriptorStore = descriptorStore;
+        return this;
+    }
+
+    /**
+     * Attributes a sub-agent's configuration writes; {@code null} in hand-built
+     * tests.
+     */
+    private ConfigChangeContext changeContext;
+
+    DynamicAgentToolsProvider withChangeContext(ConfigChangeContext changeContext) {
+        this.changeContext = changeContext;
         return this;
     }
 
@@ -395,7 +407,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         if (allows(whitelist, whitelistOmitted, "create_sub_agent") && agentSetupService != null && conversationService != null) {
             tools.add(new CreateSubAgentTool(agentSetupService,
                     conversationService, parentAgentId, userId, dynamicConfig,
-                    sharedCreatedIds, sharedRetainedIds, callerConversationId, groupConversationId));
+                    sharedCreatedIds, sharedRetainedIds, callerConversationId, groupConversationId).withChangeContext(changeContext));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
             anyDynamicToolAdded = true;

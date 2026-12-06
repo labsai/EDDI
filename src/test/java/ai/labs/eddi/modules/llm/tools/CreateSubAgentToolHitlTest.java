@@ -71,7 +71,11 @@ class CreateSubAgentToolHitlTest {
     }
 
     @Test
-    void theSubAgentIsWrittenAsTheParentAgentsChangeForItsUser() throws Exception {
+    void theSubAgentIsWrittenAsTheParentAgentsChangeByTheVerifiedCaller() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        ChangeContext derived = new ChangeContext("alice", ChangeOrigin.AGENT, null, "sub-agent of parent-1", null, "cs", null, null);
+        when(changes.derive(ChangeOrigin.AGENT, "sub-agent of parent-1")).thenReturn(derived);
+        tool.withChangeContext(changes);
         AtomicReference<ChangeContext> bound = new AtomicReference<>();
         SetupResult setupResult = SetupResult.builder()
                 .action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
@@ -83,9 +87,7 @@ class CreateSubAgentToolHitlTest {
 
         tool.createSubAgent("helper", "You help.", null, null, null, false);
 
-        assertEquals(ChangeOrigin.AGENT, bound.get().origin());
-        assertEquals("user-1", bound.get().actor());
-        assertEquals("sub-agent of parent-1", bound.get().via());
+        assertEquals(derived, bound.get(), "the actor is the verified caller, not the conversation's userId (user-1)");
         assertNull(ConfigChangeContext.bound(), "restored after the setup");
     }
 

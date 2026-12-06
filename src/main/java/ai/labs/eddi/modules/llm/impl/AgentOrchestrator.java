@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
@@ -291,6 +292,10 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile IDocumentDescriptorStore documentDescriptorStore;
+
+    /** Attributes a sub-agent's configuration writes to the verified caller. */
+    @Inject
+    volatile ConfigChangeContext configChangeContext;
 
     @Inject
     volatile AttachmentTextExtractor attachmentTextExtractor;
@@ -1384,7 +1389,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                                 caller != null && caller.isAdminActingAs(principal))
                         : null,
                 new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
-                .withDescriptorStore(documentDescriptorStore);
+                .withDescriptorStore(documentDescriptorStore)
+                .withChangeContext(configChangeContext);
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.changes;
 
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -74,8 +76,9 @@ public class ConfigChangeContext {
     public ChangeContext derive(ChangeOrigin origin, String via) {
         ChangeContext current = current();
         if (current != null) {
-            return new ChangeContext(current.actor(), origin, current.client(), via, current.note(), current.changesetId(),
-                    current.restoredFrom(), null);
+            // restoredFrom is left behind: it names a version of the resource the
+            // request addressed, not of the others the derived work writes.
+            return new ChangeContext(current.actor(), origin, current.client(), via, current.note(), current.changesetId(), null, null);
         }
         return new ChangeContext(currentActor(), origin, null, via, null, UUID.randomUUID().toString(), null, null);
     }
@@ -110,6 +113,35 @@ public class ConfigChangeContext {
             LOGGER.debugf("No bound caller to attribute a change to: %s", e.getMessage());
         }
         return anonymousRequest ? ChangeContext.ANONYMOUS_ACTOR : ChangeContext.SYSTEM_ACTOR;
+    }
+
+    /** Key of the set of events already recorded for the request. */
+    static final String RECORDED_KEY = "eddi.configChangesRecorded";
+
+    /**
+     * Whether {@code key} is seen for the first time in the active HTTP request,
+     * and remembers it. Without a request (a worker thread, a startup task) every
+     * call is a first one.
+     */
+    @SuppressWarnings("unchecked")
+    public boolean firstInRequest(String key) {
+        try {
+            if (currentVertxRequest == null || !currentVertxRequest.isResolvable()) {
+                return true;
+            }
+            var routingContext = currentVertxRequest.get().getCurrent();
+            if (routingContext == null) {
+                return true;
+            }
+            Set<String> seen = routingContext.get(RECORDED_KEY);
+            if (seen == null) {
+                seen = ConcurrentHashMap.newKeySet();
+                routingContext.put(RECORDED_KEY, seen);
+            }
+            return seen.add(key);
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     /** Attaches a context to the active HTTP request. */

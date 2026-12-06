@@ -63,6 +63,18 @@ public class CreateSubAgentTool {
     private final IConversationService conversationService;
     private final String parentAgentId;
     private final String userId;
+
+    /** Attributes the sub-agent's writes; {@code null} in hand-built tests. */
+    private ConfigChangeContext changeContext;
+
+    /**
+     * The change context the sub-agent's configuration writes are attributed
+     * through.
+     */
+    public CreateSubAgentTool withChangeContext(ConfigChangeContext changeContext) {
+        this.changeContext = changeContext;
+        return this;
+    }
     private final DynamicAgentConfig config;
     private final List<String> createdAgentIds;
     private final Set<String> retainedAgentIds;
@@ -323,8 +335,14 @@ public class CreateSubAgentTool {
                 // Recorded as the parent agent's change on its user's behalf: the
                 // sub-agent's versions are written through the loopback, which forwards
                 // this context, signed.
-                ChangeContext agentContext = new ChangeContext(userId != null && !userId.isBlank() ? userId : ChangeContext.SYSTEM_ACTOR,
-                        ChangeOrigin.AGENT, null, "sub-agent of " + parentAgentId, null, UUID.randomUUID().toString(), null, null);
+                // The actor is the verified caller (the request's principal or the turn's
+                // bound caller), never the conversation's userId, which a channel or an
+                // unauthenticated client supplies.
+                String via = "sub-agent of " + parentAgentId;
+                ChangeContext agentContext = changeContext != null
+                        ? changeContext.derive(ChangeOrigin.AGENT, via)
+                        : new ChangeContext(ChangeContext.SYSTEM_ACTOR, ChangeOrigin.AGENT, null, via, null, UUID.randomUUID().toString(),
+                                null, null);
                 result = ConfigChangeContext.with(agentContext, () -> agentSetupService.setupAgent(request,
                         new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId)));
             } catch (AgentSetupException e) {

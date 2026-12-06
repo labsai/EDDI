@@ -42,6 +42,20 @@ A new configuration version used to say nothing about who made it or why. Phase 
   - a sync's creates were labelled `IMPORT`
   - an orphan purge recorded its delete twice
 
+### Review fixes
+
+A local review of the branch found these problems, all fixed with tests:
+- **Note bypass:** in `required` mode, a write made through an endpoint outside the configuration collections (agent setup, group templates) reached the stores over the loopback without a note. The inner request now asks for one unless its origin is server-established.
+- **Stray note headers:** a malformed or credential-looking note header could fail a write that records no note, such as a conversation turn. The header is now read only where a note is recorded.
+- **Header replay:** a signed context header could be replayed for five minutes. Each header now carries a one-time id.
+- **Mislabelled rows:**
+  - a ZIP upgrade import was recorded as `SYNC`
+  - derived writes (a cascade) inherited the request's `restoredFrom`
+  - a sub-agent's actor came from the conversation's unverified userId
+- **Smaller fixes:**
+  - a soft delete at a lagging descriptor version could record two rows
+  - a matrix parameter could hide a configuration path from the checks
+
 ### Not covered yet
 
 - **Dynamic agents** (`create_sub_agent`) and the teardown tool are covered by unit tests, not by a live run: they need a model that calls the tool.

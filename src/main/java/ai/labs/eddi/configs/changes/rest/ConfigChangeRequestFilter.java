@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.changes.rest;
 
+import java.util.stream.Collectors;
+import jakarta.ws.rs.core.PathSegment;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.changes.ChangeContextCodec;
 import ai.labs.eddi.configs.changes.ChangeNotePolicy;
@@ -87,28 +89,45 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         if (method == null || !WRITES.contains(method.toUpperCase())) {
             return;
         }
-        String path = request.getUriInfo().getPath();
+        String path = pathOf(request);
         // Only an agent save carries the flag; a delete or a duplicate has none.
         boolean agentSave = isAgentWrite(path) && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method));
         Boolean compatible = agentSave ? Boolean.valueOf(request.getUriInfo().getQueryParameters().getFirst("compatible")) : null;
 
+        boolean configWrite = isConfigWrite(path);
         var forwarded = codec.decode(request.getHeaderString(ChangeContextCodec.HEADER));
         if (forwarded.isPresent()) {
-            // The note was checked where this context was established.
-            context.attachToRequest(forwarded.get().withCompatible(compatible));
+            ChangeContext inner = forwarded.get();
+            // A server-established origin (MCP, cascade, import, agent…) answers for its
+            // own note where it was bound. A forwarded API context does not: the outer
+            // request may have been an endpoint outside the configuration collections
+            // (agent setup, a group template), whose loopback writes would otherwise
+            // land without the note required here.
+            if (inner.origin() == ChangeOrigin.API && configWrite && notePolicy.mode() == ChangeNotePolicy.Mode.REQUIRED
+                    && inner.note() == null) {
+                reject(request, "This deployment requires a change note: send the X-EDDI-Change-Note header with the request that "
+                        + "made this change (percent-encoded UTF-8, at most " + notePolicy.maxLength() + " characters)");
+                return;
+            }
+            context.attachToRequest(inner.withCompatible(compatible));
             return;
         }
 
-        String note;
-        try {
-            note = notePolicy.accept(decodeNote(request.getHeaderString(NOTE_HEADER)), isConfigWrite(path));
-        } catch (ChangeNotePolicy.NoteRejectedException e) {
-            request.abortWith(Response.status(Response.Status.BAD_REQUEST).type(MediaType.TEXT_PLAIN).entity(e.getMessage()).build());
-            return;
+        String p = normalize(path);
+        boolean importOrSync = p.startsWith(IMPORT_PATH);
+        String note = null;
+        // A note is read only where one is recorded; elsewhere the header is ignored,
+        // so a stray or malformed header cannot fail a conversation or other write.
+        if (configWrite || importOrSync) {
+            try {
+                note = notePolicy.accept(decodeNote(request.getHeaderString(NOTE_HEADER)), configWrite);
+            } catch (ChangeNotePolicy.NoteRejectedException e) {
+                reject(request, e.getMessage());
+                return;
+            }
         }
         ChangeOrigin origin = ChangeOrigin.API;
         String via = null;
-        String p = normalize(path);
         // The endpoint invoked, not anything the caller says: imports and syncs write
         // their versions in-process, on this request.
         if (p.startsWith(SYNC_PATH)) {
@@ -121,6 +140,23 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         context.attachToRequest(new ChangeContext(actor(), origin, client(request.getHeaderString(CLIENT_HEADER)), via, note,
                 changeset(request.getHeaderString(CHANGESET_HEADER)), restoredFrom(request.getHeaderString(RESTORED_FROM_HEADER)),
                 compatible));
+    }
+
+    private static void reject(ContainerRequestContext request, String message) {
+        request.abortWith(Response.status(Response.Status.BAD_REQUEST).type(MediaType.TEXT_PLAIN).entity(message).build());
+    }
+
+    /**
+     * The request path from its segments, so a matrix parameter
+     * ({@code /agentstore/agents;x=1/…}) cannot hide a configuration path from the
+     * checks below. Falls back to {@link jakarta.ws.rs.core.UriInfo#getPath()}.
+     */
+    static String pathOf(ContainerRequestContext request) {
+        List<PathSegment> segments = request.getUriInfo().getPathSegments();
+        if (segments == null || segments.isEmpty()) {
+            return request.getUriInfo().getPath();
+        }
+        return segments.stream().map(PathSegment::getPath).filter(s -> s != null && !s.isEmpty()).collect(Collectors.joining("/", "/", ""));
     }
 
     /** The source instance of a sync, as {@code sync from host:port}. */

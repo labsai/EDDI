@@ -51,7 +51,8 @@ class ConfigChangeContextTest {
 
         ChangeContext derived = ConfigChangeContext.supply(api, () -> context(null, null).derive(ChangeOrigin.CASCADE, "cascade"));
 
-        assertEquals(new ChangeContext("alice", ChangeOrigin.CASCADE, "manager", "cascade", "why", "cs-1", 2, null), derived);
+        assertEquals(new ChangeContext("alice", ChangeOrigin.CASCADE, "manager", "cascade", "why", "cs-1", null, null), derived,
+                "restoredFrom names the addressed resource's version, not the derived writes'");
     }
 
     @Test

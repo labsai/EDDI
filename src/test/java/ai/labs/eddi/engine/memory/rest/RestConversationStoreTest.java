@@ -888,7 +888,7 @@ class RestConversationStoreTest {
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-a");
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-b");
             verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot("conv-stuck");
-            verify(documentDescriptorStore, never()).deleteAllDescriptor("conv-stuck", ChangeKind.NONE);
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(eq("conv-stuck"), any());
             assertEquals(Map.of("r2", "conv-stuck"), rows, "kept, with its rows, for the next run");
         }
 
@@ -950,7 +950,7 @@ class RestConversationStoreTest {
             assertEquals(0, restConversationStore.permanentlyDeleteEndedConversationLogs(30));
 
             verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot("conv-old");
-            verify(documentDescriptorStore, never()).deleteAllDescriptor("conv-old", ChangeKind.NONE);
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(eq("conv-old"), any());
             verify(conversationDescriptorStore, never()).deleteAllDescriptor("conv-old");
         }
 

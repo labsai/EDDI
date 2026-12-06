@@ -49,6 +49,16 @@ class ChangeContextCodecTest {
     }
 
     @Test
+    void aHeaderIsAcceptedOnceAndRefusedWhenReplayed() {
+        ChangeContextCodec codec = codec(KEY, NOW);
+        String header = codec.encode(MCP);
+
+        assertTrue(codec.decode(header).isPresent());
+        assertTrue(codec.decode(header).isEmpty(), "a captured header cannot be used again");
+        assertTrue(codec.decode(codec.encode(MCP)).isPresent(), "every encode is a fresh header");
+    }
+
+    @Test
     void aContextSignedUnderAnotherKeyIsIgnored() {
         String header = codec(OTHER_KEY, NOW).encode(MCP);
 

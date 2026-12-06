@@ -693,7 +693,7 @@ public class UpgradeExecutor {
             descriptor.setName(name);
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.SYNC);
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
             return true;
         } catch (Exception e) {
             LOGGER.warnf(e, "Created %s '%s' but could not write its descriptor",
@@ -1112,7 +1112,7 @@ public class UpgradeExecutor {
             descriptor.setName(source.name());
             descriptor.setSyncedVersion(created.getVersion());
             documentDescriptorStore.createDescriptor(created.getId(), created.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.SYNC);
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
             outcome.created++;
             LOGGER.infof("Created %s '%s': %s", LogSanitizer.sanitize(source.type()),
                     LogSanitizer.sanitize(source.name()), LogSanitizer.sanitize(why));
@@ -1511,7 +1511,7 @@ public class UpgradeExecutor {
             descriptor.setName(sourceWf.name());
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.SYNC);
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
 
             return createdUri;
         } catch (Exception e) {
@@ -2097,7 +2097,9 @@ public class UpgradeExecutor {
             // descriptor a deployment of that version looks up.
             descriptor = catchUpLaggingDescriptor(resourceId, previousVersion);
         }
-        advanceDescriptor(resourceId, previousVersion, descriptor, ChangeKind.SYNC);
+        // IMPORT: this executor serves a ZIP upgrade and a live sync alike; the
+        // recorder records SYNC when the request's origin is a sync.
+        advanceDescriptor(resourceId, previousVersion, descriptor, ChangeKind.IMPORT);
     }
 
     /**

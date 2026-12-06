@@ -109,13 +109,23 @@ public class ConfigChangeRecorder {
                         sanitize(resourceId));
                 ctx = ChangeContext.system(null, null);
             }
-            // A sync creates what it is missing through the import's create path, which
-            // says IMPORT. The origin, taken from the endpoint, says which one it was.
+            // Import and sync share their writers (the import's create path, the
+            // upgrade executor), which say IMPORT. The origin, taken from the endpoint,
+            // says which one it was.
             if (kind == ChangeKind.IMPORT && ctx.origin() == ChangeOrigin.SYNC) {
                 kind = ChangeKind.SYNC;
             }
+            // One delete of a resource is one row, even where two layers flag its
+            // descriptor in the same request (RestVersionInfo and DocumentDescriptorFilter,
+            // at descriptor versions that can differ).
+            if ((kind == ChangeKind.DELETE || kind == ChangeKind.DELETE_PERMANENT)
+                    && !context.firstInRequest(kind.name() + ":" + resourceId)) {
+                return;
+            }
+            // Versions start at 1; 0 is what a URI without one parses to.
+            Integer version = resourceVersion != null && resourceVersion > 0 ? resourceVersion : null;
             Instant at = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
-            store.append(new ConfigChange(null, resourceType, resourceId, resourceVersion, kind, at, ctx.actor(), ctx.origin(), ctx.client(),
+            store.append(new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(), ctx.client(),
                     ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible()));
             recorded.increment();
         } catch (RuntimeException e) {

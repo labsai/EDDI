@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +41,30 @@ class ConfigChangeRecorderTest {
         context = mock(ConfigChangeContext.class);
         meters = new SimpleMeterRegistry();
         recorder = new ConfigChangeRecorder(store, context, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+        when(context.firstInRequest(any())).thenReturn(true);
+    }
+
+    @Test
+    void aSecondDeleteOfTheSameResourceInOneRequestIsNotRecordedAgain() {
+        when(context.current()).thenReturn(ChangeContext.system("test", null));
+        when(context.firstInRequest("DELETE:6740832a2b0f614abcaee7a1")).thenReturn(true, false);
+
+        recorder.record(ChangeKind.DELETE, AGENT_V3, null);
+        recorder.record(ChangeKind.DELETE, AGENT_V3, null);
+        recorder.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+        verify(store, times(2)).append(any());
+    }
+
+    @Test
+    void aVersionlessUriIsRecordedWithoutAVersion() {
+        when(context.current()).thenReturn(ChangeContext.system("test", null));
+
+        recorder.record(ChangeKind.RENAME, URI.create("eddi://ai.labs.agent/agentstore/agents/6740832a2b0f614abcaee7a1"), null);
+
+        ArgumentCaptor<ConfigChange> row = ArgumentCaptor.forClass(ConfigChange.class);
+        verify(store).append(row.capture());
+        assertEquals(null, row.getValue().resourceVersion());
     }
 
     @Test

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.changes;
 
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -62,6 +64,16 @@ public class ChangeContextCodec {
 
     private final byte[] key;
     private final Clock clock;
+    private final SecureRandom random = new SecureRandom();
+
+    /**
+     * The ids of the headers already accepted, with the time each stops being
+     * valid. Every loopback request gets a header of its own, so a header is used
+     * once; one seen again was captured somewhere (a proxy, a trace, a log) and is
+     * refused, rather than letting whoever holds it write as its actor for five
+     * minutes.
+     */
+    private final Map<String, Long> used = new ConcurrentHashMap<>();
 
     public ChangeContextCodec() {
         this(randomKey(), Clock.systemUTC());
@@ -82,6 +94,9 @@ public class ChangeContextCodec {
     public String encode(ChangeContext context) {
         ObjectNode json = MAPPER.createObjectNode();
         json.put("iat", clock.millis());
+        byte[] id = new byte[16];
+        random.nextBytes(id);
+        json.put("jti", Base64.getUrlEncoder().withoutPadding().encodeToString(id));
         json.put("actor", context.actor());
         json.put("origin", context.origin() == null ? null : context.origin().name());
         json.put("client", context.client());
@@ -124,7 +139,12 @@ public class ChangeContextCodec {
                 return Optional.empty();
             }
             String origin = text(json, "origin");
-            if (origin == null) {
+            String jti = text(json, "jti");
+            if (origin == null || jti == null) {
+                return Optional.empty();
+            }
+            if (!firstUse(jti, issuedAt + MAX_AGE.toMillis(), now)) {
+                LOGGER.debug("Ignoring a change context that was already used");
                 return Optional.empty();
             }
             return Optional.of(new ChangeContext(text(json, "actor"), ChangeOrigin.valueOf(origin), text(json, "client"), text(json, "via"),
@@ -135,6 +155,13 @@ public class ChangeContextCodec {
             LOGGER.debugf("Ignoring a malformed change context: %s", sanitize(e.getMessage()));
             return Optional.empty();
         }
+    }
+
+    private boolean firstUse(String jti, long expiresAt, long now) {
+        if (used.size() > 10_000) {
+            used.values().removeIf(expiry -> expiry < now);
+        }
+        return used.putIfAbsent(jti, expiresAt) == null;
     }
 
     private static String text(JsonNode json, String field) {

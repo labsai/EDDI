@@ -116,6 +116,30 @@ class ConfigChangeRequestFilterTest {
     }
 
     @Test
+    void aForwardedApiContextWithoutANoteIsRefusedInRequiredMode() {
+        // agent setup is outside the configuration collections, so its outer request
+        // was
+        // not asked; the inner loopback write to the agent store must be
+        String signed = codec.encode(new ChangeContext("bob", ChangeOrigin.API, null, null, null, "cs", null, null));
+        ContainerRequestContext request = request("POST", "/agentstore/agents", Map.of(ChangeContextCodec.HEADER, signed), Map.of());
+
+        filter("required").filter(request);
+
+        verify(request).abortWith(any());
+        verify(context, never()).attachToRequest(any());
+    }
+
+    @Test
+    void aNoteHeaderOutsideTheRecordedPathsIsIgnoredNotRefused() {
+        ContainerRequestContext request = request("POST", "/agents/agent-1/conv-1", Map.of("X-EDDI-Change-Note", "100%"), Map.of());
+
+        filter("required").filter(request);
+
+        verify(request, never()).abortWith(any());
+        assertNull(attached().note());
+    }
+
+    @Test
     void requiredModeRefusesAConfigWriteWithoutANote() {
         ContainerRequestContext request = request("POST", "/workflowstore/workflows", Map.of(), Map.of());
 

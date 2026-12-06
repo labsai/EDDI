@@ -173,7 +173,9 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
         if (described != null) {
             recorder.record(kind, described, null);
         } else {
-            recorder.record(kind, null, resourceId, version, null);
+            // The descriptor could not be read, so its version says nothing about the
+            // resource's: recorded without one.
+            recorder.record(kind, null, resourceId, null, null);
         }
     }
 
@@ -182,8 +184,13 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
         if (resource == null) {
             return null;
         }
-        IResourceId id = RestUtilities.extractResourceId(resource);
-        return id == null || id.getVersion() == null || id.getVersion() <= 1 ? null : id.getVersion() - 1;
+        try {
+            IResourceId id = RestUtilities.extractResourceId(resource);
+            return id == null || id.getVersion() == null || id.getVersion() <= 1 ? null : id.getVersion() - 1;
+        } catch (RuntimeException e) {
+            // Recording must never fail a write that already succeeded.
+            return null;
+        }
     }
 
     @Override
