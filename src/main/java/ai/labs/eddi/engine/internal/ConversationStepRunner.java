@@ -1057,8 +1057,12 @@ class ConversationStepRunner {
                                 LOGGER.infof("Turn of conversation %s completed after a cancel signal — "
                                         + "discarding its outcome (no pause persisted/armed)", conversationId);
                                 if (dispatcherGaveUp.getAsBoolean()) {
-                                    // Abandoned by the watchdog: inert (see the method doc).
+                                    // Abandoned by the watchdog: inert (see the method doc) — but
+                                    // an end-signalled turn still owes the teardown of the
+                                    // sub-agents it created, which only its live memory knows.
+                                    // Nothing is stored, no state is written.
                                     refreshCachedState(conversationId);
+                                    tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                                     return;
                                 }
                                 if (discardLeaseLostTurn(conversationId, conversationMemory)) {
@@ -1069,6 +1073,7 @@ class ConversationStepRunner {
                                     return;
                                 }
                                 settleCancelledTurn(conversationId);
+                                tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                                 return;
                             }
                             boolean awaitingHuman = conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN;
@@ -1142,6 +1147,9 @@ class ConversationStepRunner {
                                     // commit ran. Left there, the state endpoint advertised a pending
                                     // approval the store never held, and /resume then failed.
                                     refreshCachedState(conversationId);
+                                    // Not stored: if that writer ended the conversation, the
+                                    // sub-agents this turn created go with it.
+                                    tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                                     // The turn is not stored, so its caller is told that — not a
                                     // completed turn carrying the winner's state. The end won
                                     // (410), or another writer rewrote the document (409).
@@ -1236,6 +1244,17 @@ class ConversationStepRunner {
                                 }
                                 clearMarkers = runDeferredWork(conversationMemory);
                                 conversationService.armContinuation(conversationId, conversationMemory, environment);
+                                if (conversationMemory.getConversationState() == ConversationState.ENDED) {
+                                    // The turn ended the conversation (CONVERSATION_END): its
+                                    // standalone sub-agents go with it, as on an explicit end.
+                                    conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
+                                    // Also those found by their dynamicOrigin, as the explicit
+                                    // end does: an earlier turn that was cancelled and never
+                                    // stored may have created one that only its discarded
+                                    // memory named. Its retain flag is read again under the
+                                    // agent's lease, so a retained one stays.
+                                    conversationService.tearDownStandaloneSubAgents(conversationId);
+                                }
                             }
                         } catch (ConversationFencedException e) {
                             // Cluster mode: another node took the conversation over while this
@@ -1249,6 +1268,7 @@ class ConversationStepRunner {
                             conversationService.forgetUnpersistedTurn(conversationId);
                             recordForTheWaitingDispatcher(fencedTurns, conversationId, e, dispatcherGaveUp);
                             refreshCachedState(conversationId);
+                            tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                             notStored = reportTurnNotStored(loggingContext, conversationMemory, e);
                         } catch (ConcurrentConversationModificationException e) {
                             // The turn ran, its reply is held back until this persist (see
@@ -1269,6 +1289,10 @@ class ConversationStepRunner {
                             }
                             conversationService.forgetUnpersistedTurn(conversationId);
                             refreshCachedState(conversationId);
+                            // The writer that won may have ended the conversation (the idle
+                            // sweep, an end): this turn's memory is not stored, so the
+                            // sub-agents it created are known to it alone.
+                            tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                             // S8: refused because the conversation was ended meanwhile — that
                             // is the end winning (410), not a race worth retrying (409).
                             notStored = lostRace
@@ -1383,14 +1407,17 @@ class ConversationStepRunner {
                             if (dispatcherGaveUp.getAsBoolean()) {
                                 // The late outcome of a turn the watchdog abandoned: inert (see the
                                 // method doc). The watchdog recorded its state; the next turn of
-                                // the conversation may already have committed its own.
+                                // the conversation may already have committed its own. Only
+                                // the teardown an end owes runs, from the live memory.
                                 refreshCachedState(conversationId);
+                                tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                             } else if (conversationMemory.isCancelled() && !discardLeaseLostTurn(conversationId, conversationMemory)) {
                                 // Same settlement as a cancelled turn that completed: the
                                 // pipeline's own failure handling may have cached ERROR on its
                                 // way out, and for a /cancel or GDPR stop of a say turn nothing
                                 // else records a state (the say path never persists IN_PROGRESS).
                                 settleCancelledTurn(conversationId);
+                                tearDownSubAgentsIfEnded(conversationId, conversationMemory);
                             }
                         } else if (t instanceof IConversation.ConversationNotReadyException) {
                             String msg = "Conversation not ready! (conversationId=%s)";
@@ -1734,6 +1761,41 @@ class ConversationStepRunner {
      * persisted state is still READY — so without this a cancelled turn that failed
      * left the conversation READY, and one that completed was handled here already.
      */
+    /**
+     * A turn whose memory is not stored (cancelled, abandoned, or its write lost to
+     * a concurrent writer such as the idle sweep) in a conversation that was really
+     * ended: the sub-agents it created may exist only in this live memory, so tear
+     * them down from here, now that the turn has stopped creating any. Never before
+     * {@code ENDED} is stored: an end that fails before that leaves the
+     * conversation open, and its agents with it. A plain cancel leaves them too.
+     * <ul>
+     * <li>{@code ENDED} stored: torn down here.</li>
+     * <li>An end under way on this node, not stored yet: the memory is handed to
+     * it, and it tears down once it has stored {@code ENDED}
+     * ({@code ConversationService#handOverToEnd}).</li>
+     * <li>Otherwise (no end, or one running on another node): nothing here. That
+     * end's own cleanup, after it stored {@code ENDED}, finds the agents by their
+     * {@code dynamicOrigin}.</li>
+     * </ul>
+     */
+    void tearDownSubAgentsIfEnded(String conversationId, IConversationMemory conversationMemory) {
+        try {
+            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED) {
+                conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
+                return;
+            }
+            if (conversationService.handOverToEnd(conversationId, conversationMemory)) {
+                return;
+            }
+            // The end may have finished between the read above and the hand-over.
+            if (conversationMemoryStore.getConversationState(conversationId) == ConversationState.ENDED) {
+                conversationService.tearDownStandaloneSubAgents(conversationId, conversationMemory);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+        }
+    }
+
     void settleCancelledTurn(String conversationId) {
         try {
             ConversationState runningState = conversationMemoryStore.getConversationState(conversationId);

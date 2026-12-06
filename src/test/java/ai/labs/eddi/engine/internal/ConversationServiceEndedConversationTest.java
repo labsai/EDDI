@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -29,7 +30,9 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -40,13 +43,18 @@ import org.mockito.MockitoAnnotations;
 
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -224,6 +232,69 @@ class ConversationServiceEndedConversationTest {
 
             verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
             verify(conversationMemoryStore, never()).setConversationState(CONVERSATION_ID, ConversationState.READY);
+        }
+
+        @Test
+        @DisplayName("the conversation is marked as ending from before the cancel until after ENDED is stored")
+        void endingMarkCoversTheWindowBeforeEndedIsStored() {
+            AtomicBoolean markedWhileStoring = new AtomicBoolean();
+            doAnswer(invocation -> {
+                markedWhileStoring.set(conversationService.isEnding(CONVERSATION_ID));
+                return null;
+            }).when(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+
+            conversationService.endConversation(CONVERSATION_ID, "user:alice");
+
+            assertTrue(markedWhileStoring.get(), "a turn settling before ENDED is stored must see the mark");
+            assertFalse(conversationService.isEnding(CONVERSATION_ID), "the mark is cleared once the end is done");
+        }
+
+        @SuppressWarnings("unchecked")
+        private StandaloneDynamicAgents standalone() {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            doReturn(true).when(instance).isResolvable();
+            doReturn(standalone).when(instance).get();
+            conversationService.standaloneDynamicAgents = instance;
+            return standalone;
+        }
+
+        @Test
+        @DisplayName("a cancelled turn that settles before ENDED is stored hands its memory over; it is torn down once ENDED is stored")
+        void handedOverTurnIsTornDownAfterEndedIsStored() {
+            StandaloneDynamicAgents standalone = standalone();
+            IConversationMemory turn = mock(IConversationMemory.class);
+            AtomicBoolean handedOver = new AtomicBoolean();
+            // The turn settles while the end reads the state, before it stores ENDED.
+            doAnswer(invocation -> {
+                handedOver.set(conversationService.handOverToEnd(CONVERSATION_ID, turn));
+                return ConversationState.READY;
+            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+
+            conversationService.endConversation(CONVERSATION_ID, "user:alice");
+
+            assertTrue(handedOver.get(), "an end under way takes the memory");
+            InOrder order = inOrder(conversationMemoryStore, standalone);
+            order.verify(conversationMemoryStore).setConversationState(CONVERSATION_ID, ConversationState.ENDED);
+            order.verify(standalone).cleanup(CONVERSATION_ID, turn);
+            assertFalse(conversationService.handOverToEnd(CONVERSATION_ID, turn), "once the end is over, nothing is taken");
+        }
+
+        @Test
+        @DisplayName("an end that fails before it stores ENDED tears down nothing, not even what a cancelled turn handed over")
+        void failedEndTearsNothingDown() {
+            StandaloneDynamicAgents standalone = standalone();
+            IConversationMemory turn = mock(IConversationMemory.class);
+            doAnswer(invocation -> {
+                conversationService.handOverToEnd(CONVERSATION_ID, turn);
+                throw new IllegalStateException("store down");
+            }).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+
+            assertThrows(IllegalStateException.class, () -> conversationService.endConversation(CONVERSATION_ID, "user:alice"));
+
+            verify(standalone, never()).cleanup(anyString(), any(IConversationMemory.class));
+            verify(standalone, never()).cleanup(anyString());
+            assertFalse(conversationService.isEnding(CONVERSATION_ID));
         }
     }
 }

@@ -123,6 +123,8 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
                     (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::drifted));
             cases.add(Arguments.of(backend, "ERROR with a task error and no spend",
                     (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::errored));
+            cases.add(Arguments.of(backend, "spend only delegated, live and undone",
+                    (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::delegatedSpendOnly));
         }
         return cases.stream();
     }
@@ -435,6 +437,29 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         for (int turn = 0; turn < 4; turn++) {
             addTurn(snapshot, turn, 0.5, List.of("answer"), turn < 3);
         }
+        return snapshot;
+    }
+
+    /**
+     * Every cost is {@code audit:delegated_cost} (a delegation's charge-back), on
+     * live steps and on an undone one: a cost selector missing that key, in the
+     * live or the redo read, makes the tail total differ from the full read's.
+     */
+    private static ConversationMemorySnapshot delegatedSpendOnly() {
+        var snapshot = base(ConversationState.READY);
+        for (int turn = 0; turn < 4; turn++) {
+            addTurn(snapshot, turn, null, List.of("answer"), true);
+            snapshot.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks().add(new ResultSnapshot(
+                    MemoryKeys.AUDIT_DELEGATED_COST, 0.07 + turn * 0.0000137, null, new Date(1_760_000_000_000L + turn * 1000L), "wf-2", false));
+        }
+        var undone = new ConversationStepSnapshot();
+        var run = new WorkflowRunSnapshot();
+        run.getLifecycleTasks().add(new ResultSnapshot(MemoryKeys.AUDIT_DELEGATED_COST, 0.0311, null, new Date(1_760_000_100_000L), "wf-2", false));
+        undone.getWorkflows().add(run);
+        var undoneOutput = new ConversationOutput();
+        undoneOutput.put("input", "undone");
+        undone.setConversationOutput(undoneOutput);
+        snapshot.getRedoCache().push(undone);
         return snapshot;
     }
 
