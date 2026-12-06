@@ -17,7 +17,7 @@
 | Catalog appearance on Workforce Home, installing Workforce as an app | [`workforce-guide.md`, "For administrators"](../workforce-guide.md#for-administrators) |
 | Self-continuation | [`long-jobs.md`](../long-jobs.md) |
 
-Sizes (`buildOperatorSystemPrompt` with the longest allowed brand name): read_write 124,364 → 114,097; read_only 104,027 → 93,760.
+Sizes (`buildOperatorSystemPrompt` with the longest allowed brand name): read_write 124,364 → 114,097; read_only 104,027 → 93,760. After merging `main` (which added the email-senders line) and this follow-up: read_write 124,499 on `main` → 114,340; read_only 104,162 → 94,003.
 
 **One correction.** The old guardrail text said an unknown guardrail type "is skipped with a WARN, not rejected". `LlmStore.validateGuardrailTypes` refuses it on an interactive save (400, naming the list, index and known types), and `langchain.md` says the same; the prompt now says it is refused at save. The new text also names the `disclosure` type and the `streaming` field, both documented in the same section.
 
@@ -27,6 +27,6 @@ Sizes (`buildOperatorSystemPrompt` with the longest allowed brand name): read_wr
 
 **Kept in the prompt on purpose:** the `failMode` defaults (and that a classifier or judge outage then blocks every guarded turn), every reason code the Operator meets in audit entries, "keep a safety classifier on `onExhausted: block`", "`retract` is for quality checks only", "you never write an apiKey", the email channel's open-trigger warning and helpdesk advice, the Slack `not_permitted` / 403 rule, and "`continuation:next` is intent, not proof".
 
-**Operator revision:** 90 → 92 (91 on the branch; `main` reached 91 too, so the merge of `main` took 92), fingerprint refreshed with each commit. The prompt lineage already covers revision 90.
+**Operator revision:** 90 → 92 (91 on the branch; `main` reached 91 too, so the merge of `main` took 92), fingerprint refreshed with each commit. The prompt lineage was regenerated through revision 92 (`gen-operator-prompt-lineage.mjs`) and unioned with both parents' lists, so the revision-91 defaults of this branch and of `main` both count as shipped.
 
-**Verification:** `npx vitest run src/lib/operator` in `ui/manager` (20 files, 741 tests) passes.
+**Verification:** `npx vitest run src/lib/operator` in `ui/manager` (20 files, 742 tests after the merge) passes.
