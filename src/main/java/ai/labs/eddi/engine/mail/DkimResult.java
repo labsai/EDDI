@@ -38,9 +38,19 @@ import java.util.Objects;
  *            this one signing of this one message, so a replay of the same
  *            signed mail is recognisable whatever unsigned header was changed;
  *            null unless the signature passed
+ * @param keyAlgorithm
+ *            the algorithm the signature was checked with, as EDDI names it
+ *            ({@code rsa-sha256} or {@code ed25519-sha256}, never the sender's
+ *            spelling), or null when the published key was never read
+ * @param keyBits
+ *            the size of the published key (the RSA modulus; 256 for Ed25519),
+ *            or null when it was never read. Set for a pass, a testing key, a
+ *            signature that does not verify and an RSA key refused for its size
+ *            (below 1024 or above 8192 bits) — what an operator needs to see
+ *            how much mail rests on short RSA keys or on Ed25519
  */
 public record DkimResult(String domain, String selector, String algorithm, Outcome outcome, String reason, List<String> signedHeaders,
-        Long signedAt, String signatureDigest) {
+        Long signedAt, String signatureDigest, String keyAlgorithm, Integer keyBits) {
 
     /** The outcome of one signature. */
     public enum Outcome {
@@ -78,6 +88,12 @@ public record DkimResult(String domain, String selector, String algorithm, Outco
     /** A result without the signature's details. */
     public DkimResult(String domain, String selector, String algorithm, Outcome outcome, String reason) {
         this(domain, selector, algorithm, outcome, reason, List.of(), null, null);
+    }
+
+    /** A result without the key's algorithm and size. */
+    public DkimResult(String domain, String selector, String algorithm, Outcome outcome, String reason, List<String> signedHeaders,
+            Long signedAt, String signatureDigest) {
+        this(domain, selector, algorithm, outcome, reason, signedHeaders, signedAt, signatureDigest, null, null);
     }
 
     /** Whether this signature passed. */

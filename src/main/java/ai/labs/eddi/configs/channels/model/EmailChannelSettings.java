@@ -417,6 +417,15 @@ public record EmailChannelSettings(
     }
 
     /**
+     * {@code emailControl.smime.minimumKey}, default
+     * {@link EmailControl.MinimumKey#ANY}.
+     */
+    public EmailControl.MinimumKey smimeMinimumKey() {
+        EmailControl.Smime smime = emailControl == null ? null : emailControl.getSmime();
+        return smime == null || smime.getMinimumKey() == null ? EmailControl.MinimumKey.ANY : smime.getMinimumKey();
+    }
+
+    /**
      * Whether mail this integration sends is to be signed: {@code sign} is
      * {@code true} and a signing connection is named, or {@code sign} is
      * {@code required} (which holds the mail when signing is impossible).
@@ -855,6 +864,12 @@ public record EmailChannelSettings(
      * root, so recipients' clients will show the signature as untrusted.
      */
     public static final String WARNING_SMIME_UNTRUSTED_CHAIN = "email.smime-untrusted-chain";
+    /**
+     * The certificate is usable but its key is P-256 or RSA below 3072 bits: below
+     * the strength {@code docs/cryptography.md} recommends.
+     * {@code emailControl.smime.minimumKey: "strong"} refuses such a key instead.
+     */
+    public static final String WARNING_SMIME_WEAK_KEY = "email.smime-weak-key";
 
     /**
      * Replies no longer say an AI wrote them ({@code aiDisclosure} emptied) — see

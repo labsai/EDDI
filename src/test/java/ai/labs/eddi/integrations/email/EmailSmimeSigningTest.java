@@ -95,6 +95,28 @@ class EmailSmimeSigningTest {
         }
 
         @Test
+        @DisplayName("minimumKey 'strong': an RSA-2048 certificate holds the mail, a P-384 one signs with SHA-384")
+        void strongMinimum() throws Exception {
+            Map<String, String> pc = new HashMap<>();
+            pc.put("smtpHost", "smtp.contoso.com");
+            var configuration = EmailInboundProcessorTest.integration(pc);
+            configuration.setEmailControl(
+                    new EmailControl(new EmailControl.Smime(EmailControl.SignMode.REQUIRED, "cert", EmailControl.MinimumKey.STRONG)));
+            EmailChannelSettings strong = EmailChannelSettings.from(configuration);
+
+            certificate(SmimeTestCertificates.Leaf.valid(ADDRESS));
+            var e = assertThrows(MailSendException.class, () -> signing.prepare("i", strong, mime));
+            assertTrue(e.getMessage().contains("minimumKey"), e.getMessage());
+
+            String pem = SmimeTestCertificates
+                    .pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS).ec(), SmimeTestCertificates.ecKey("secp384r1")));
+            when(resolver.resolveSmimeSigning(eq(REFERENCE), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+            var prepared = signing.prepare("i", strong, mime);
+            assertTrue(prepared.signed());
+            assertEquals(SmimeSigner.Verification.VERIFIED, SmimeSigner.verify(prepared.mime()).verification());
+        }
+
+        @Test
         @DisplayName("an expired certificate holds the mail")
         void expired() throws Exception {
             certificate(SmimeTestCertificates.Leaf.valid(ADDRESS).expired());
