@@ -16,7 +16,7 @@ An agent can now keep a document beyond its conversation: save a file to the use
 - **Operator properties** (`DocumentSettings`, `application.properties`, [`configuration-reference.md`](../configuration-reference.md)): `eddi.documents.library.allow-self-asserted` (`false`), `.allowed-scopes` (`self,global,team`), `.tools.max-changes-per-turn` (3), `.tools.max-opens-per-turn` (5).
 - **Meters:** `eddi.document.library.documents{scope}` and `eddi.document.library.refused{reason}`, in [`metrics.md`](../metrics.md) and the Full Metrics Reference dashboard.
 - **Docs:** [`document-handover.md`](../document-handover.md) "The personal library", [`hitl.md`](../hitl.md) (the approval pattern for `removeFromLibrary`), [`langchain.md`](../langchain.md), [`attachments-guide.md`](../attachments-guide.md).
-- **Tests:** `DocumentLibraryServiceTest`, `LibraryToolsProviderGateTest`, `LibraryToolsTest`, `DocumentLibraryAuthorizationMatrixTest` (path = tool), extensions of `DocumentsConfigValidatorTest` and `EffectiveDocumentsConfigTest`; `InMemoryAttachmentStore` gains a small library.
+- **Tests:** `DocumentLibraryServiceTest`, `LibraryToolsProviderGateTest`, `LibraryToolsTest`, `DocumentLibraryAuthorizationMatrixTest` (path = tool), extensions of `DocumentsConfigValidatorTest`, `EffectiveDocumentsConfigTest`, `DocumentSettingsDefaultsTest` and `AgentOrchestratorLocalToolAssemblyTest` (the wiring on both assembly paths); `InMemoryAttachmentStore` gains a small library. The zero-re-extraction acceptance runs on that in-memory store; the real stores' grantee reads of a promoted root are covered by WP-5a.1's `LibraryStoreContract`.
 
 ### Design decisions
 
@@ -26,6 +26,7 @@ An agent can now keep a document beyond its conversation: save a file to the use
 - **The visible set is this agent's `self` documents plus `global` ones**, whatever the task's `library.scopes`: scopes govern where the agent saves, not what the user's library shows.
 - **Names resolve by slug, then title, then file name**, among the caller's own visible documents; more than one match is refused with the candidates.
 - **A store failure is a neutral refusal** naming nothing from the store; logs carry the conversation id and the exception class only.
+- **An opened document is recorded like a part, not as input.** The cost: the forwarder's "files from earlier turns" note skips recorded entries, so later turns carry no reminder of an opened document; `listAttachments` still lists it. Accepted rather than editing the forwarder in this package.
 
 ### Open / next
 

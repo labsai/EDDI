@@ -26,11 +26,14 @@ import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
 import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTools;
+import ai.labs.eddi.modules.llm.tools.impl.ReadAttachmentTool;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -163,6 +166,32 @@ class LibraryToolsTest {
         assertEquals("book.pdf", a.getFileName());
         assertEquals("application/pdf", a.getMimeType());
         assertTrue(AttachmentContextExtractor.isRecordedDerived(a), "the forwarder never sends it as this step's input");
+    }
+
+    @Test
+    @DisplayName("an opened non-PDF switches readAttachment on, on this step and later ones, and it can read the file")
+    void openSwitchesOnReadAttachment() {
+        String notes = "6560a1b2c3d4e5f6a7b8c9d7";
+        store.put(notes, "notes.txt", "text/plain", "meeting notes".getBytes(StandardCharsets.UTF_8), CONV_1);
+        ConversationMemory first = memory(CONV_1, "alice");
+        attach(first, "text/plain", "notes.txt", notes);
+        saveTool(first, Set.of(Scope.GLOBAL), 3).saveToLibrary("notes.txt", null, null);
+
+        ConversationMemory second = memory(CONV_2, "alice");
+        var contextual = new ContextualToolsProvider(null, store, new AttachmentTextExtractor(50_000), null, null);
+        List<Object> before = new ArrayList<>();
+        contextual.addReadAttachmentToolIfEnabled(before, second);
+        assertTrue(before.isEmpty(), "no file yet, no readAttachment");
+
+        tools(second, 3, 5).openLibraryDocument("mine/notes");
+        for (int turn = 0; turn < 2; turn++) {
+            List<Object> after = new ArrayList<>();
+            contextual.addReadAttachmentToolIfEnabled(after, second);
+            assertEquals(1, after.size(), "turn " + turn);
+            String read = ((ReadAttachmentTool) after.get(0)).readAttachment("notes.txt", 0);
+            assertTrue(read.contains("meeting notes"), read);
+            second.startNextStep();
+        }
     }
 
     @Test

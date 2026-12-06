@@ -99,7 +99,7 @@ A document can outlive its conversation: the agent saves it to the user's **pers
 |---|---|---|
 | `library.enabled` | `false` | Gives the agent the library tools — in **every** conversation of a verified user, with or without files |
 | `library.promote` | `TOOL` | `TOOL`: the agent may save files itself (`saveToLibrary`) and tells the user it did. `NEVER`: no `saveToLibrary`; the agent can still list, open and remove |
-| `library.scopes` | `["self"]` | Where the agent may save: `self` (only this agent sees the document) and/or `global` (all of the user's agents). The first offered is the default; narrowed to the deployment's `eddi.documents.library.allowed-scopes`. `team` is reserved for the team library and refused at save |
+| `library.scopes` | `["self"]` | Where the agent may save: `self` (only this agent sees the document) and/or `global` (all of the user's agents), narrowed to the deployment's `eddi.documents.library.allowed-scopes`. A save without a scope uses `self` when it is offered, else `global`. `team` is reserved for the team library and refused at save |
 
 `library.teams`, `library.memoryCard`, `library.maxCardsRecalled` and `library.retentionDays` are reserved for later versions and refused at save.
 
@@ -128,7 +128,7 @@ Titles were written by a user or an agent, possibly in another conversation, so 
 
 **Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. See [Attachments → Library documents](attachments-guide.md#library-documents).
 
-Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation.
+Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
 
 ## Availability
 
