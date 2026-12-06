@@ -176,6 +176,8 @@ check, worked in one batch.
   its cost budget. A seventh merge brought the email sender-list MCP tools: the tool lists
   are the union (124 tools), `main` is at operator revision 91 and this branch at 92, and the
   Discord block lost the MCP tool name (the operator calls REST) to fit the budget again.
+  An eighth merge took `main`'s shortened operator prompt (#1607) whole and re-added the
+  three Discord lines to it; `main` is at revision 93 and this branch at 94.
 
 ### Answered without a change
 
