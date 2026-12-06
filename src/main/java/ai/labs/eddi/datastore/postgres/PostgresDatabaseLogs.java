@@ -39,10 +39,10 @@ public class PostgresDatabaseLogs implements IDatabaseLogs {
                 logger_name VARCHAR(512),
                 timestamp TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 environment VARCHAR(64),
-                AGENT_ID VARCHAR(255),
+                AGENT_ID TEXT,
                 AGENT_VERSION INTEGER,
-                conversation_id VARCHAR(255),
-                user_id VARCHAR(255),
+                conversation_id TEXT,
+                user_id TEXT,
                 instance_id VARCHAR(128)
             )
             """;
@@ -62,19 +62,26 @@ public class PostgresDatabaseLogs implements IDatabaseLogs {
 
     @Inject
     public PostgresDatabaseLogs(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(ADD_EXCEPTION_COLUMN);
-            stmt.execute(CREATE_INDEX_TIMESTAMP);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresDatabaseLogs", stmt -> {
+                stmt.execute(CREATE_TABLE);
+                stmt.execute(ADD_EXCEPTION_COLUMN);
+                // ids a client chose: one over-long value used to fail the whole batch of log
+                // entries it was in
+                PostgresSchema.widenToText(stmt, "database_logs", "agent_id");
+                PostgresSchema.widenToText(stmt, "database_logs", "conversation_id");
+                PostgresSchema.widenToText(stmt, "database_logs", "user_id");
+                stmt.execute(CREATE_INDEX_TIMESTAMP);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
-            LOGGER.error("Failed to initialize database_logs table", e);
+            throw new IllegalStateException("Failed to initialize database_logs table", e);
         }
     }
 
@@ -90,7 +97,18 @@ public class PostgresDatabaseLogs implements IDatabaseLogs {
     public void addLogsBatch(List<LogEntry> entries) {
         if (entries == null || entries.isEmpty())
             return;
-        ensureSchema();
+        try {
+            ensureSchema();
+        } catch (IllegalStateException e) {
+            // A failed or backed-off schema step (no DDL rights, a lock timeout) says
+            // nothing about whether the table is there: it usually is, from an earlier
+            // start. BoundedLogStore has already taken this batch off its queue and
+            // does not put it back, so refusing to try would lose entries the existing
+            // table can hold. Write anyway; if the table really is missing, the insert
+            // fails and is reported below, as it always was.
+            LOGGER.warnv("database_logs schema step did not complete ({0}); writing {1} log entries to the existing table anyway",
+                    e.getMessage(), entries.size());
+        }
 
         String sql = """
                 INSERT INTO database_logs (message, level, logger_name, timestamp, environment,

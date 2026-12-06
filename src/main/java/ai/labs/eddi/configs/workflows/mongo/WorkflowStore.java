@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.WorkflowConfigSaveValidator;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.AbstractResourceStore;
@@ -17,7 +18,9 @@ import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
+import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.utils.RestUtilities;
@@ -29,10 +32,14 @@ import jakarta.inject.Provider;
 import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -91,6 +98,8 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
     @Override
     public IResourceStore.IResourceId create(WorkflowConfiguration workflowConfiguration) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkCollectionNoNullElements(workflowConfiguration.getWorkflowSteps(), WORKFLOW_EXTENSIONS_FIELD);
+        WorkflowConfigSaveValidator.validate(workflowConfiguration);
+        trimReferenceUris(workflowConfiguration);
         refuseDocumentIndexSteps(workflowConfiguration);
         return super.create(workflowConfiguration);
     }
@@ -167,6 +176,8 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
     public Integer update(String id, Integer version, WorkflowConfiguration workflowConfiguration)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         RuntimeUtilities.checkCollectionNoNullElements(workflowConfiguration.getWorkflowSteps(), WORKFLOW_EXTENSIONS_FIELD);
+        WorkflowConfigSaveValidator.validate(workflowConfiguration);
+        trimReferenceUris(workflowConfiguration);
         refuseDocumentIndexSteps(workflowConfiguration);
         return super.update(id, version, workflowConfiguration);
     }
@@ -316,6 +327,113 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
             }
         }
         return ret;
+    }
+
+    /**
+     * Stores the two reference fields the reverse lookup queries
+     * ({@link #WORKFLOW_EXTENSIONS_CONFIG_URI_FIELD},
+     * {@link #WORKFLOW_EXTENSIONS_DICTIONARIES_CONFIG_URI_FIELD}) without
+     * surrounding whitespace. The save check and the runtime
+     * ({@code ResourceUris.require}) both trim a padded {@code config.uri}, but the
+     * lookup is an exact match on the stored value: a padded reference was
+     * invisible to it, and the in-use guard let the resource it named be deleted.
+     * The same holds for extra query parameters, so a versioned reference is stored
+     * in its canonical form ({@link #canonicalReference}).
+     */
+    static void trimReferenceUris(WorkflowConfiguration workflow) {
+        if (workflow == null || workflow.getWorkflowSteps() == null) {
+            return;
+        }
+        for (WorkflowConfiguration.WorkflowStep step : workflow.getWorkflowSteps()) {
+            if (step == null) {
+                continue;
+            }
+            step.setConfig(withTrimmedUri(step.getConfig()));
+            if (step.getExtensions() != null && step.getExtensions().get("dictionaries") instanceof List<?> dictionaries) {
+                List<Object> trimmed = new ArrayList<>(dictionaries.size());
+                boolean changed = false;
+                for (Object entry : dictionaries) {
+                    Object next = entry;
+                    if (entry instanceof Map<?, ?> dictionary && dictionary.get("config") instanceof Map<?, ?> config) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> typed = (Map<String, Object>) config;
+                        Map<String, Object> newConfig = withTrimmedUri(typed);
+                        if (newConfig != config) {
+                            Map<Object, Object> copy = new LinkedHashMap<>(dictionary);
+                            copy.put("config", newConfig);
+                            next = copy;
+                            changed = true;
+                        }
+                    }
+                    trimmed.add(next);
+                }
+                if (changed) {
+                    Map<String, Object> extensions = new LinkedHashMap<>(step.getExtensions());
+                    extensions.put("dictionaries", trimmed);
+                    step.setExtensions(extensions);
+                }
+            }
+        }
+    }
+
+    /**
+     * {@code config} itself when its uri is already canonical, else a copy with
+     * {@link #canonicalReference the canonical form}.
+     */
+    private static Map<String, Object> withTrimmedUri(Map<String, Object> config) {
+        if (config == null || !(config.get("uri") instanceof String uri)) {
+            return config;
+        }
+        String canonical = canonicalReference(uri);
+        if (uri.equals(canonical)) {
+            return config;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(config);
+        copy.put("uri", canonical);
+        return copy;
+    }
+
+    /**
+     * A reference trimmed and, when it names a resource version, reduced to
+     * {@code <path>?version=<n>}: the form the in-use guard asks for. The runtime
+     * reads only the id and the version, so {@code ?version=1&extra=x} resolves
+     * like {@code ?version=1} — and stored that way the exact-match lookup could
+     * not find it, so the guard let the version it names be deleted. Anything else
+     * (a template, a malformed or unversioned URI) is only trimmed.
+     */
+    public static String canonicalReference(String uri) {
+        String trimmed = uri.trim();
+        if (!trimmed.startsWith("eddi://") || trimmed.indexOf('?') < 0) {
+            return trimmed;
+        }
+        try {
+            URI parsed = URI.create(trimmed);
+            String path = RestUtilities.pathWithoutVersionQuery(parsed);
+            IResourceStore.IResourceId id = path == null ? null : RestUtilities.extractResourceId(parsed);
+            if (id == null || id.getId() == null || id.getVersion() == null || id.getVersion() < 1) {
+                return trimmed;
+            }
+            return path + VERSION_QUERY_PARAM + id.getVersion();
+        } catch (IllegalArgumentException e) {
+            return trimmed;
+        }
+    }
+
+    @Override
+    public ReferringVersions findWorkflowVersionsReferencing(Collection<String> resourceUris) {
+        List<IResourceStore.IResourceId> live = new ArrayList<>();
+        List<IResourceStore.IResourceId> historical = new ArrayList<>();
+        List<String> uris = new ArrayList<>(new LinkedHashSet<>(resourceUris));
+        // From the primary, for the reason AgentStore.findAgentVersionsListing gives.
+        var storage = resourceStorage.primaryReads();
+        for (int from = 0; from < uris.size(); from += IAgentStore.REFERENCE_QUERY_CHUNK) {
+            List<String> chunk = uris.subList(from, Math.min(uris.size(), from + IAgentStore.REFERENCE_QUERY_CHUNK));
+            for (String field : List.of(WORKFLOW_EXTENSIONS_CONFIG_URI_FIELD, WORKFLOW_EXTENSIONS_DICTIONARIES_CONFIG_URI_FIELD)) {
+                live.addAll(storage.findResourceIdsContainingAny(field, chunk));
+                historical.addAll(storage.findHistoryResourceIdsContainingAny(field, chunk));
+            }
+        }
+        return new ReferringVersions(live, historical);
     }
 
     /** Where a reverse lookup for one resource URI starts. */

@@ -137,6 +137,9 @@ $ProgressPreference = 'SilentlyContinue'
 if ($Database -and $Database -notin @("mongodb", "postgres")) {
     throw "Invalid -Database value '$Database'. Must be 'mongodb' or 'postgres'."
 }
+# -notin is not case-sensitive, and the value is written to EDDI_DATASTORE_TYPE, which
+# EDDI reads as exactly "postgres" (any other spelling selected MongoDB in older releases)
+$Database = $Database.ToLowerInvariant()
 
 # Host ports for the components the overlays publish. The *Requested values are
 # what the caller pinned (empty = "resolve it for me"); the plain ones carry the

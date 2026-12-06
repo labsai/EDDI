@@ -13,16 +13,23 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.ResourceUtilities;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.mongo.WorkflowStore;
 import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
+import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -61,6 +68,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
     public IResourceStore.IResourceId create(AgentConfiguration agentConfiguration) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkCollectionNoNullElements(agentConfiguration.getWorkflows(), WORKFLOWS_FIELD);
         validateWorkflowUris(agentConfiguration);
+        canonicalizeWorkflowUris(agentConfiguration);
         HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
         validateUserMemoryConfig(agentConfiguration);
         validateContinuation(agentConfiguration);
@@ -85,6 +93,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         RuntimeUtilities.checkCollectionNoNullElements(agentConfiguration.getWorkflows(), WORKFLOWS_FIELD);
         validateWorkflowUris(agentConfiguration);
+        canonicalizeWorkflowUris(agentConfiguration);
         HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
         validateUserMemoryConfig(agentConfiguration);
         validateContinuation(agentConfiguration);
@@ -137,6 +146,36 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
                 throw new IllegalArgumentException("workflows[" + i + "] must be a workflow resource URI of the form "
                         + WORKFLOW_RESOURCE_URI + "<id>" + VERSION_QUERY_PARAM + "<version>, got: " + uri);
             }
+        }
+    }
+
+    /**
+     * Stores every entry of {@code workflows} in its canonical form,
+     * {@code <path>?version=<n>} ({@link WorkflowStore#canonicalReference}). The
+     * runtime reads only the id and the version, so {@code ?version=1&extra=x}
+     * resolves like {@code ?version=1}; the in-use guard's reverse lookup
+     * ({@link #findAgentVersionsListing}) is an exact match on the stored string,
+     * and did not find such an entry, so the workflow version it names could be
+     * deleted while the agent still used it.
+     */
+    static void canonicalizeWorkflowUris(AgentConfiguration agentConfiguration) {
+        var workflows = agentConfiguration.getWorkflows();
+        if (workflows == null) {
+            return;
+        }
+        List<URI> canonical = new ArrayList<>(workflows.size());
+        boolean changed = false;
+        for (URI workflow : workflows) {
+            String stored = WorkflowStore.canonicalReference(workflow.toString());
+            if (stored.equals(workflow.toString())) {
+                canonical.add(workflow);
+            } else {
+                canonical.add(URI.create(stored));
+                changed = true;
+            }
+        }
+        if (changed) {
+            agentConfiguration.setWorkflows(canonical);
         }
     }
 
@@ -234,6 +273,23 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         } while (includePreviousVersions && workflowVersion >= 1);
 
         return ret;
+    }
+
+    @Override
+    public ReferringVersions findAgentVersionsListing(Collection<String> workflowUris) {
+        List<IResourceStore.IResourceId> live = new ArrayList<>();
+        List<IResourceStore.IResourceId> historical = new ArrayList<>();
+        List<String> uris = new ArrayList<>(new LinkedHashSet<>(workflowUris));
+        // From the primary: the delete guard acts on this answer, and a lagging
+        // secondary that has not seen the latest agent version would let a workflow
+        // that version lists be deleted.
+        var storage = resourceStorage.primaryReads();
+        for (int from = 0; from < uris.size(); from += REFERENCE_QUERY_CHUNK) {
+            List<String> chunk = uris.subList(from, Math.min(uris.size(), from + REFERENCE_QUERY_CHUNK));
+            live.addAll(storage.findResourceIdsContainingAny(WORKFLOWS_FIELD, chunk));
+            historical.addAll(storage.findHistoryResourceIdsContainingAny(WORKFLOWS_FIELD, chunk));
+        }
+        return new ReferringVersions(live, historical);
     }
 
     /** The workflow's live version from its own store, or null when it has none. */

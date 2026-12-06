@@ -36,6 +36,16 @@ public interface IDeploymentStorage {
     List<DeploymentInfo> readDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException;
 
     /**
+     * As {@link #readDeploymentInfos(String)}, from the authoritative copy (the
+     * replica-set primary on MongoDB). The default reads as
+     * {@link #readDeploymentInfos(String)}: a backend without replicas has nothing
+     * fresher to offer.
+     */
+    default List<DeploymentInfo> readDeploymentInfosFromPrimary(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentStatus);
+    }
+
+    /**
      * As {@link #readDeploymentInfos(String)}, but a record this release cannot
      * read is logged and left out instead of failing the read. Only for callers to
      * which a missing record means nothing worse than not acting on it, such as the

@@ -147,7 +147,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             String... indexes) {
         checkNotNull(dataSource, "dataSource");
         checkNotNull(collectionName, "collectionName");
-        this.dataSource = dataSource;
+        this.dataSource = PostgresSanitizingDataSource.wrap(dataSource);
         this.collectionName = collectionName;
         this.jsonSerialization = jsonSerialization;
         this.documentType = documentType;
@@ -191,15 +191,19 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
 
     private void initSchema(String... indexes) {
         List<PostgresFieldIndexSwaps.Swap> swaps = new ArrayList<>();
-        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_RESOURCES_TABLE);
-            stmt.execute(CREATE_HISTORY_TABLE);
-            for (String createIndex : CREATE_INDEXES) {
-                createIndexQuietly(stmt, createIndex);
-            }
-            for (String index : indexes) {
-                createFieldIndex(conn, stmt, index, swaps);
-            }
+        try {
+            // Not runOnce: the field indexes differ per collection, and the swaps this
+            // run decides on must be found by every storage that asks for them.
+            PostgresSchema.run(dataSource, "PostgresResourceStorage:" + collectionName, (conn, stmt) -> {
+                stmt.execute(CREATE_RESOURCES_TABLE);
+                stmt.execute(CREATE_HISTORY_TABLE);
+                for (String createIndex : CREATE_INDEXES) {
+                    createIndexQuietly(stmt, createIndex);
+                }
+                for (String index : indexes) {
+                    createFieldIndex(conn, stmt, index, swaps);
+                }
+            });
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialize PostgreSQL schema", e);
         }
@@ -346,14 +350,14 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
 
     @Override
     public IResource<T> newResource(T content) throws IOException {
-        String json = jsonSerialization.serialize(content);
+        String json = PostgresText.json(jsonSerialization.serialize(content));
         String id = UUID.randomUUID().toString();
         return new Resource(id, 1, json);
     }
 
     @Override
     public IResource<T> newResource(String id, Integer version, T content) throws IOException {
-        String json = jsonSerialization.serialize(content);
+        String json = PostgresText.json(jsonSerialization.serialize(content));
         return new Resource(id, version, json);
     }
 
@@ -485,6 +489,13 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         // The field path is rendered as a traversal expression rather than bound as
         // a literal key, so a dotted fieldName means the same thing here as it does
         // on MongoDB (which resolves dotted paths natively in its filter).
+        if (expectedValue == null) {
+            // MongoDB's {field: null} matches an absent key; "= NULL" matches nothing in
+            // SQL, so
+            // a CAS that expects the field to be absent could never succeed here.
+            updateIfMatches(newResource, fieldName, null, toTextPathExpression(fieldName) + " IS NULL", List.of());
+            return;
+        }
         updateIfMatches(newResource, fieldName, expectedValue, toTextPathExpression(fieldName) + " = ?");
     }
 
@@ -965,6 +976,57 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    @Override
+    public List<IResourceStore.IResourceId> findResourceIdsContainingAny(String jsonPath, Collection<String> values) {
+        return findContainingAny("resources", jsonPath, values);
+    }
+
+    @Override
+    public List<IResourceStore.IResourceId> findHistoryResourceIdsContainingAny(String jsonPath, Collection<String> values) {
+        return findContainingAny("resources_history", jsonPath, values);
+    }
+
+    /**
+     * One {@code @?} query whose filter ORs the values, answered from the same
+     * {@code jsonb_path_ops} GIN index as the single-value form.
+     */
+    private List<IResourceStore.IResourceId> findContainingAny(String table, String jsonPath, Collection<String> values) {
+        if (values.isEmpty()) {
+            return new LinkedList<>();
+        }
+        String sql = "SELECT id, version FROM " + table + " WHERE collection_name = ?" + JSONPATH_EXISTS;
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, collectionName);
+            ps.setString(2, toContainmentJsonPathAny(jsonPath, values));
+            return extractResourceIds(ps);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to find resources containing any of the values", e);
+        }
+    }
+
+    /**
+     * {@link #toContainmentJsonPath} for several values:
+     * {@code $."a"[*] ? (@ == "x" || @ == "y")}.
+     */
+    static String toContainmentJsonPathAny(String jsonPath, Collection<String> values) {
+        StringBuilder path = new StringBuilder("$");
+        for (String segment : sanitizeJsonPath(jsonPath).split("\\.")) {
+            if (!segment.isEmpty()) {
+                path.append(".\"").append(segment).append("\"[*]");
+            }
+        }
+        path.append(" ? (");
+        boolean first = true;
+        for (String value : values) {
+            if (!first) {
+                path.append(" || ");
+            }
+            path.append("@ == ").append(toJsonStringLiteral(value));
+            first = false;
+        }
+        return path.append(')').toString();
+    }
+
     /**
      * Translate a dot-separated field path plus an expected value into a SQL/JSON
      * path expression.
@@ -991,6 +1053,11 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
      * index.
      */
     static String toContainmentJsonPath(String jsonPath, String value) {
+        // the stored document holds the same replacement (see PostgresText); a lookup
+        // built from the
+        // raw value would not match it, and a NUL in a jsonpath literal is refused by
+        // PostgreSQL
+        value = PostgresText.text(value);
         StringBuilder path = new StringBuilder("$");
         for (String segment : sanitizeJsonPath(jsonPath).split("\\.")) {
             if (!segment.isEmpty()) {
