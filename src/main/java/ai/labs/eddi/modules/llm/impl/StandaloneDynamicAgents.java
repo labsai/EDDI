@@ -605,7 +605,7 @@ public class StandaloneDynamicAgents {
             }
             DynamicOrigin latest = originOf(agentId);
             Integer versionNow = versionOf(agentId);
-            if (latest == null || latest.isRetained() || versionRead == null || !versionRead.equals(versionNow)) {
+            if (latest == null || latest.isRetained() || !versionRead.equals(versionNow)) {
                 LOGGER.warnf("[DYNAMIC] Sub-agent '%s' was retained or changed while it was undeployed — not deleted (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
                 return false;
