@@ -176,7 +176,7 @@ class HealthOutcomeGdprParticipantTest {
         }).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
         when(conversations.loadListingSummaries(anyList())).thenReturn(Map.of());
         // The evaluated conversations have no recent turn rows: their days are read.
-        when(turns.deleteConversationIfDaysKnown(any())).thenReturn(new HealthDeletedRows(0L, Map.of()));
+        when(turns.agentDaysOfConversation(any())).thenReturn(Map.of());
 
         HealthSettings settings = new HealthSettings(true, 10, Duration.ofDays(90), Duration.ofHours(48), 4);
         HealthTurnRetention retention = new HealthTurnRetention(turns, conversationInstance, settings, new HealthMetrics(new SimpleMeterRegistry()),
@@ -216,7 +216,7 @@ class HealthOutcomeGdprParticipantTest {
         }).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
         when(conversations.loadListingSummaries(anyList())).thenReturn(Map.of());
         // The evaluated conversations have no recent turn rows: their days are read.
-        when(turns.deleteConversationIfDaysKnown(any())).thenReturn(new HealthDeletedRows(0L, Map.of()));
+        when(turns.agentDaysOfConversation(any())).thenReturn(Map.of());
 
         HealthSettings settings = new HealthSettings(true, 10, Duration.ofDays(90), Duration.ofHours(48), 4);
         HealthTurnRetention retention = new HealthTurnRetention(turns, conversationInstance, settings, new HealthMetrics(new SimpleMeterRegistry()),
@@ -291,8 +291,9 @@ class HealthOutcomeGdprParticipantTest {
             return null;
         }).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
         HealthDeletedRows old = new HealthDeletedRows(4L, Map.of("agent-1", Set.of(LocalDate.of(2026, 9, 1))));
-        when(turns.deleteConversationIfDaysKnown("old-rows")).thenReturn(old);
-        when(turns.deleteConversationIfDaysKnown("unreadable")).thenReturn(null);
+        when(turns.agentDaysOfConversation("old-rows")).thenReturn(old.agentDays());
+        when(turns.deleteConversationReturningDays("old-rows")).thenReturn(old);
+        when(turns.agentDaysOfConversation("unreadable")).thenThrow(new HealthStoreException("down", null));
         when(outcomes.deleteByConversationId("old-rows")).thenReturn(1L);
         when(conversations.loadListingSummaries(anyList())).thenReturn(Map.of());
 
@@ -305,6 +306,6 @@ class HealthOutcomeGdprParticipantTest {
         verify(dirty).markDeletedRows("old-rows", Set.of(), old);
         verify(outcomes).deleteByConversationId("old-rows");
         verify(outcomes, never()).deleteByConversationId("unreadable");
-        verify(turns, never()).deleteConversationReturningDays(any());
+        verify(turns, never()).deleteConversationReturningDays("unreadable");
     }
 }

@@ -706,9 +706,9 @@ X red?" or "why did X get worse?".
 4. For a new version, compare it with the previous one:
    `/agents/{agentId}/health/compare?from=7&to=8`.
 
-`dataThrough` says how far the numbers are complete. A null `status` and null
-effectiveness measures are expected until health profiles and outcomes exist:
-say so rather than calling them missing. The thresholds are the
+`dataThrough` says how far the numbers are complete. A null `status` is
+expected until health profiles exist, and null effectiveness rates while the
+outcome coverage is below its minimum: say so rather than calling them missing. The thresholds are the
 administrator's to set, not the operator's.
 
 ## MCP

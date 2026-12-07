@@ -314,7 +314,7 @@ public class HealthTurnRetention {
     private long deleteOrphanTurns(String conversationId, Set<String> agents, int[] counts) {
         HealthDeletedRows deleted;
         try {
-            deleted = agents.isEmpty() ? store.deleteConversationIfDaysKnown(conversationId) : store.deleteConversationReturningDays(conversationId);
+            deleted = agents.isEmpty() ? deleteIfDaysKnown(conversationId) : store.deleteConversationReturningDays(conversationId);
         } catch (RuntimeException e) {
             counts[FAILED_DELETES]++;
             return -1L;
@@ -327,6 +327,30 @@ public class HealthTurnRetention {
             dirtyDays.get().markDeletedRows(conversationId, agents, deleted);
         }
         return deleted == null ? 0L : deleted.deleted();
+    }
+
+    /**
+     * Deletes a conversation's turn rows only if their (agent, day) pairs can be
+     * read first, and answers {@code null} — deleting nothing — when they cannot:
+     * with no agent known either, nothing could be re-rolled, so the rows are kept
+     * for the next sweep (or the retention). A store's own delete always deletes
+     * (the purge's rule), so the read comes first here.
+     */
+    private HealthDeletedRows deleteIfDaysKnown(String conversationId) {
+        Map<String, Set<LocalDate>> days;
+        try {
+            days = store.agentDaysOfConversation(conversationId);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (days == null) {
+            return null;
+        }
+        HealthDeletedRows deleted = store.deleteConversationReturningDays(conversationId);
+        if (deleted == null || deleted.agentDays() == null) {
+            return new HealthDeletedRows(deleted == null ? 0L : deleted.deleted(), days);
+        }
+        return deleted;
     }
 
     /**

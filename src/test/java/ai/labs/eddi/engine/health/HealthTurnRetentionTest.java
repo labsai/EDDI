@@ -304,6 +304,8 @@ class HealthTurnRetentionTest {
             }).when(store).forEachConversationAgentUpdatedSince(any(), anyInt(), any());
             HealthDeletedRows deleted = new HealthDeletedRows(3L, Map.of());
             when(store.deleteConversationReturningDays("two-agents")).thenReturn(deleted);
+            // No agent, and its days cannot be read either: nothing could be re-rolled.
+            when(store.agentDaysOfConversation("no-agent")).thenThrow(new HealthStoreException("down", null));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
             when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
             HealthTurnRetention retention = retention(store, conversations, HealthSettings.defaults(), CLOCK);
