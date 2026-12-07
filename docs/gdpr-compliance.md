@@ -599,8 +599,15 @@ consequence of a deployment condition the guarantee states it relies on:
    lists the erasing node's own steps, and a node that runs one the list lacks answers
    with an error, because the erasing node's own copy (its log buffer) is not rewritten.
    What stays unguarded is the window between such an erasure and its re-run.
-   **Upgrade every node before relying on the guarantee**, and re-run erasures made
-   during the rollout.
+   A store the older release does not know is a gap of its own: an erasure or
+   permanent delete coordinated by a release without Agent Health session outcomes
+   (`agentHealthOutcomes`) does not run their participant, so the outcome rows the
+   new nodes wrote stay and are not counted — and that erasure can still report
+   complete. The same holds after a rollback to such a release with the new data
+   left in place.
+   **Upgrade every node before relying on the guarantee**, re-run erasures made
+   during the rollout (or after such a rollback) on an upgraded node, and keep
+   erasure handling on upgraded nodes while their records exist.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
 are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
