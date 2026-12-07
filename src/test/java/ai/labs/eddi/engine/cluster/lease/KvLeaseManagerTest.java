@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -485,6 +486,112 @@ class KvLeaseManagerTest {
         assertDoesNotThrow(() -> a.release(first));
         assertEquals(1, bus.releasesTo("b"), "the waiting node is told the lease is free");
         assertNotNull(bWaiting.get(10, TimeUnit.SECONDS));
+    }
+
+    /**
+     * {@code a}, whose I/O runs inline on the calling thread and whose grace clock
+     * is {@code clock}, holding {@code c.conv1} while node {@code b} — no manager,
+     * only its "waiting" notice — waits for it. Returns {@code a}'s lease.
+     */
+    private LeaseHandle holdWithWaitingNode(KvLeaseManager a) throws Exception {
+        LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
+        bus.nodes.get("a").waiting("c.conv1", "b");
+        return lease;
+    }
+
+    private KvLeaseManager inlineManager(LongSupplier graceClock) {
+        view.live.put("a", "a1");
+        return new KvLeaseManager(kv, new NodeIdentity("a", "a1"), config, scheduler, Runnable::run, bus, view,
+                new SimpleMeterRegistry(), graceClock);
+    }
+
+    @Test
+    @DisplayName("a sweep that read the clock before a release installed a saturated grace keeps the holdback")
+    void sweepWithStaleClockKeepsSaturatedHoldback() throws Exception {
+        config.withLeaseHandoffGrace(Duration.ofDays(365L * 1000)); // saturates at Long.MAX_VALUE ns
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        AtomicReference<Runnable> duringRead = new AtomicReference<>();
+        // The clock is sampled, then — before the caller uses the sample — the hook
+        // runs: a heartbeat sweep interleaved with a concurrent release.
+        KvLeaseManager a = inlineManager(() -> {
+            long sample = now.get();
+            Runnable hook = duringRead.getAndSet(null);
+            if (hook != null) {
+                hook.run();
+            }
+            return sample;
+        });
+        LeaseHandle first = holdWithWaitingNode(a);
+        duringRead.set(() -> {
+            now.addAndGet(1_000);
+            a.release(first);
+        });
+        a.expireUnconfirmed();
+        assertNull(duringRead.get(), "the sweep read the grace clock");
+        assertEquals(1, bus.releasesTo("b"), "the release ran inside the sweep and told the waiting node");
+        var aAgain = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertFalse(aAgain.isDone(), "the sweep must not drop the holdback the release installed");
+        aAgain.cancel(false);
+    }
+
+    @Test
+    @DisplayName("an acquire with no holdback is not held back when the grace clock reads negative")
+    void negativeGraceClockDoesNotHoldBackPlainAcquire() throws Exception {
+        KvLeaseManager a = inlineManager(() -> Long.MIN_VALUE + 1_000);
+        var lease = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(lease.isDone(), "nothing was released to another node, so nothing holds the acquire back");
+        assertNotNull(lease.get());
+    }
+
+    @Test
+    @DisplayName("the handoff grace holds back across the grace clock wrapping from Long.MAX_VALUE to Long.MIN_VALUE")
+    void handoffGraceSurvivesClockWrap() throws Exception {
+        long grace = config.leaseHandoffGrace().toNanos();
+        AtomicLong now = new AtomicLong(Long.MAX_VALUE - grace / 2);
+        KvLeaseManager a = inlineManager(now::get);
+        a.release(holdWithWaitingNode(a));
+        now.addAndGet(grace / 4); // still before the wrap
+        a.expireUnconfirmed();
+        now.addAndGet(grace / 2); // past Long.MAX_VALUE, inside the grace
+        assertTrue(now.get() < 0, "the clock wrapped");
+        a.expireUnconfirmed();
+        var held = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertFalse(held.isDone(), "the grace has not run out");
+        held.cancel(false);
+
+        // Once more, letting the grace run out past the wrap.
+        now.set(Long.MAX_VALUE - grace / 2);
+        a.release(holdWithWaitingNode(a));
+        now.addAndGet(grace + 1);
+        a.expireUnconfirmed();
+        var free = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(free.isDone(), "the grace ran out");
+        assertNotNull(free.get());
+    }
+
+    @Test
+    @DisplayName("an acquire whose wait is too long for nanoseconds waits instead of throwing")
+    void maxWaitBeyondNanosDoesNotThrow() throws Exception {
+        KvLeaseManager a = manager("a", "a1");
+        CompletionStage<LeaseHandle> stage = assertDoesNotThrow(() -> a.acquire("conv1", Duration.ofDays(365L * 1000)));
+        assertNotNull(get(stage));
+    }
+
+    @Test
+    @DisplayName("a holdback compares elapsed time, never a wrapped deadline")
+    void holdbackRemaining() {
+        long max = Long.MAX_VALUE;
+        assertEquals(max, new KvLeaseManager.Holdback(100, max).remainingNanos(100));
+        assertEquals(max, new KvLeaseManager.Holdback(100, max).remainingNanos(40), "a sample older than the release");
+        assertEquals(max - 50, new KvLeaseManager.Holdback(100, max).remainingNanos(150));
+        assertEquals(max - 50, new KvLeaseManager.Holdback(max - 10, max).remainingNanos(Long.MIN_VALUE + 39), "across the wrap");
+        assertEquals(25, new KvLeaseManager.Holdback(5, 30).remainingNanos(10));
+        assertEquals(30, new KvLeaseManager.Holdback(5, 30).remainingNanos(-5), "a sample older than the release");
+        assertTrue(new KvLeaseManager.Holdback(5, 30).remainingNanos(35) <= 0);
+        assertTrue(new KvLeaseManager.Holdback(max - 10, 30).remainingNanos(Long.MIN_VALUE + 30) <= 0, "ran out across the wrap");
+        assertEquals(0, KvLeaseManager.saturatedNanos(Duration.ofSeconds(-1)));
+        assertEquals(max, KvLeaseManager.saturatedNanos(Duration.ofDays(365L * 1000)));
+        assertEquals(25_000_000, KvLeaseManager.saturatedNanos(Duration.ofMillis(25)));
     }
 
     @Test

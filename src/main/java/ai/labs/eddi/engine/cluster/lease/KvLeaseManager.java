@@ -267,10 +267,10 @@ public class KvLeaseManager implements IConversationLeaseManager {
     /** Lease ids a {@link #tryAcquireKey} of this process is writing, per key. */
     private final Map<String, Set<String>> tryAcquiring = new ConcurrentHashMap<>();
     /**
-     * Per key, until when (on {@link #graceClock}) this node holds back its own
-     * next acquire after releasing the lease to another node's waiter.
+     * Per key, the hold-back of this node's own next acquire after releasing the
+     * lease to another node's waiter.
      */
-    private final Map<String, Long> yieldUntil = new ConcurrentHashMap<>();
+    private final Map<String, Holdback> holdbacks = new ConcurrentHashMap<>();
     /**
      * The monotonic nanosecond clock the handoff grace is measured on —
      * {@link System#nanoTime()}; a test supplies its own to hold the grace open or
@@ -413,7 +413,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
 
     @Override
     public CompletionStage<LeaseHandle> acquireKey(String key, Duration maxWait) {
-        Waiter waiter = new Waiter(key, System.nanoTime() + maxWait.toNanos(), newLeaseId());
+        Waiter waiter = new Waiter(key, saturatedNanos(maxWait), newLeaseId());
         if (shuttingDown) {
             waiter.future.completeExceptionally(
                     new LeaseUnavailableException(LeaseUnavailableException.Reason.SHUTTING_DOWN, null, "node is shutting down"));
@@ -425,13 +425,14 @@ public class KvLeaseManager implements IConversationLeaseManager {
         }
         waiters.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet()).add(waiter);
         waiter.future.whenComplete((h, t) -> removeWaiter(waiter));
-        Long until = yieldUntil.remove(key);
-        long delayNanos = until == null ? 0 : until - graceClock.getAsLong();
-        if (delayNanos > 0) {
+        Holdback holdback = holdbacks.remove(key);
+        long holdBackNanos = holdback == null ? 0 : holdback.remainingNanos(graceClock.getAsLong());
+        if (holdBackNanos > 0) {
             waiter.contended = true;
-            waiter.notBeforeNanos = until;
-            long delay = Math.max(1, TimeUnit.NANOSECONDS.toMillis(delayNanos));
-            waiter.next = scheduler.schedule(() -> io.execute(() -> attempt(waiter)), delay, TimeUnit.MILLISECONDS);
+            waiter.holdback = holdback;
+            // Capped at the waiter's own deadline: a grace longer than the wait times
+            // the waiter out instead of parking it past its deadline.
+            reschedule(waiter, Math.max(1, TimeUnit.NANOSECONDS.toMillis(holdBackNanos)));
         } else {
             io.execute(() -> attempt(waiter));
         }
@@ -494,7 +495,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
         }
         w.rerun = false;
         try {
-            if (System.nanoTime() >= w.deadlineNanos) {
+            if (w.remainingWaitNanos(System.nanoTime()) <= 0) {
                 timeout(w);
                 return;
             }
@@ -506,7 +507,8 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 w.future.completeExceptionally(drainingRefusal());
                 return;
             }
-            long holdBack = w.notBeforeNanos - graceClock.getAsLong();
+            Holdback holdback = w.holdback;
+            long holdBack = holdback == null ? 0 : holdback.remainingNanos(graceClock.getAsLong());
             if (holdBack > 0) {
                 // Yielding to another node's waiter (handoff grace): a release
                 // notification must not let this node jump the queue.
@@ -700,7 +702,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
         if (w.future.isDone()) {
             return;
         }
-        long remainingMillis = TimeUnit.NANOSECONDS.toMillis(w.deadlineNanos - System.nanoTime());
+        long remainingMillis = TimeUnit.NANOSECONDS.toMillis(w.remainingWaitNanos(System.nanoTime()));
         if (remainingMillis <= 0) {
             timeout(w);
             return;
@@ -942,7 +944,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
         if (otherNodes.isEmpty()) {
             return;
         }
-        yieldUntil.put(key, graceClock.getAsLong() + handoffGraceNanos(config.leaseHandoffGrace()));
+        holdbacks.put(key, new Holdback(graceClock.getAsLong(), saturatedNanos(config.leaseHandoffGrace())));
         for (String other : otherNodes) {
             try {
                 notifier.publishReleasedTo(other, key, deleteRevision);
@@ -953,18 +955,35 @@ public class KvLeaseManager implements IConversationLeaseManager {
     }
 
     /**
-     * The handoff grace in nanoseconds, saturated at {@link Long#MAX_VALUE}: a
-     * grace too long for a {@code long} of nanoseconds (about 292 years) holds back
-     * for as long as one can, instead of throwing in the middle of a release, after
-     * the delete and before the other nodes are told. The grace is only ever
-     * compared by subtraction, so a sum that wraps still compares correctly.
+     * {@code d} in nanoseconds, between 0 and {@link Long#MAX_VALUE}: a duration
+     * too long for a {@code long} of nanoseconds (about 292 years) — a handoff
+     * grace, an acquire's wait — lasts as long as one can, instead of throwing in
+     * the middle of a release (after the delete, before the other nodes are told)
+     * or out of {@code acquireKey}. A negative duration is over at once.
      */
-    static long handoffGraceNanos(Duration grace) {
+    static long saturatedNanos(Duration d) {
+        if (d.isNegative()) {
+            return 0;
+        }
         try {
-            return grace.toNanos();
+            return d.toNanos();
         } catch (ArithmeticException e) {
             return Long.MAX_VALUE;
         }
+    }
+
+    /**
+     * What is left of a span of {@code totalNanos} (0 to {@link Long#MAX_VALUE})
+     * begun at {@code sinceNanos}, at {@code nowNanos} — all three on one monotonic
+     * clock. Spans are never turned into a deadline {@code since + total}: that sum
+     * wraps once the span saturates, and the difference of a wrapped deadline and a
+     * clock sample read before the span began wraps too, turning "not yet begun"
+     * into "long over". Only the elapsed time is subtracted, and it is clamped at
+     * zero, so a sample older than the span reads as the whole span left.
+     */
+    static long remainingNanos(long sinceNanos, long totalNanos, long nowNanos) {
+        long elapsed = nowNanos - sinceNanos;
+        return elapsed <= 0 ? totalNanos : totalNanos - elapsed;
     }
 
     /**
@@ -1208,8 +1227,10 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 expired(h);
             }
         }
+        // A release may install a hold-back after this sample was read; measured by
+        // elapsed time, such a hold-back reads as not yet begun and stays.
         long graceNow = graceClock.getAsLong();
-        yieldUntil.values().removeIf(until -> until - graceNow < 0);
+        holdbacks.values().removeIf(h -> h.remainingNanos(graceNow) <= 0);
     }
 
     /**
@@ -1284,7 +1305,8 @@ public class KvLeaseManager implements IConversationLeaseManager {
      * concurrently.
      */
     private void renew(List<Held> leases, Duration budget) {
-        long deadline = System.nanoTime() + budget.toNanos();
+        long start = System.nanoTime();
+        long budgetNanos = saturatedNanos(budget);
         leases.sort(Comparator.comparingLong(h -> h.confirmedNanos));
         List<CompletableFuture<Void>> renewals = new ArrayList<>();
         for (Held h : leases) {
@@ -1293,7 +1315,8 @@ public class KvLeaseManager implements IConversationLeaseManager {
             }
             boolean slot;
             try {
-                slot = renewSlots.tryAcquire(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                slot = renewSlots.tryAcquire(Math.max(0, remainingNanos(start, budgetNanos, System.nanoTime())),
+                        TimeUnit.NANOSECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 h.renewing.set(false);
@@ -1322,7 +1345,7 @@ public class KvLeaseManager implements IConversationLeaseManager {
                 renewal.complete(null);
             }
         }
-        awaitAll(renewals, Duration.ofNanos(Math.max(1, deadline - System.nanoTime())));
+        awaitAll(renewals, Duration.ofNanos(Math.max(1, remainingNanos(start, budgetNanos, System.nanoTime()))));
     }
 
     private void renewOne(Held h) {
@@ -1532,9 +1555,23 @@ public class KvLeaseManager implements IConversationLeaseManager {
 
     // ---------------------------------------------------------------- types
 
+    /**
+     * A hold-back of this node's own next acquire of a key, after it released the
+     * lease to another node's waiter: begun at {@code sinceNanos} on the grace
+     * clock, lasting {@code graceNanos}. See
+     * {@link #remainingNanos(long, long, long)} for why it keeps the start and the
+     * length, not a deadline.
+     */
+    record Holdback(long sinceNanos, long graceNanos) {
+        long remainingNanos(long nowNanos) {
+            return KvLeaseManager.remainingNanos(sinceNanos, graceNanos, nowNanos);
+        }
+    }
+
     private static final class Waiter {
         final String key;
-        final long deadlineNanos;
+        /** How long the caller waits, from {@link #startNanos}; saturated. */
+        final long maxWaitNanos;
         final String lid;
         final long startNanos = System.nanoTime();
         final CompletableFuture<LeaseHandle> future = new CompletableFuture<>();
@@ -1545,15 +1582,20 @@ public class KvLeaseManager implements IConversationLeaseManager {
         volatile long markerRevision;
         volatile boolean takenOver;
         volatile boolean rerun;
-        volatile long notBeforeNanos;
+        /** Set while this node yields the key to another node's waiter. */
+        volatile Holdback holdback;
         volatile String lastHolder;
         /** The delete marker's revision from a release notification, or 0. */
         volatile long hint;
 
-        Waiter(String key, long deadlineNanos, String lid) {
+        Waiter(String key, long maxWaitNanos, String lid) {
             this.key = key;
-            this.deadlineNanos = deadlineNanos;
+            this.maxWaitNanos = maxWaitNanos;
             this.lid = lid;
+        }
+
+        long remainingWaitNanos(long nowNanos) {
+            return remainingNanos(startNanos, maxWaitNanos, nowNanos);
         }
     }
 
