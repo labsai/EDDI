@@ -173,4 +173,4 @@ business owner without Manager access can read a **branded, read-only report** t
 - The Platform Operator's `BODY_HEALTH` keeps h3's short form (cost budget) and adds the status, reasons, profile, presets and
   report-link lines in the same style; the profile write section is unchanged. Operator revision 96 (h3 is at 95).
 - `docs/agent-health.md` "Diagnosing a worse agent" no longer says a null `status` is expected: H4 computes it.
-- MCP tool count 129 (h3 added one, H4 three).
+- MCP tool count 131, as `McpToolContractTest` counts it.
