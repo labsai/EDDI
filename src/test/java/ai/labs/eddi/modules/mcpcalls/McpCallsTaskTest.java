@@ -20,6 +20,7 @@ import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager.McpToolsResult;
 import ai.labs.eddi.modules.mcpcalls.impl.McpCallsTask;
+import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.junit.jupiter.api.BeforeEach;
@@ -156,15 +157,20 @@ class McpCallsTaskTest {
         @DisplayName("executes tool on matching action")
         void execute_matchingAction_executesTool() throws Exception {
             MemoryContext ctx = TestMemoryFactory.createWithActions(List.of("trigger"));
+            String agentId = "0123456789abcdef01234567";
+            when(ctx.memory().getAgentId()).thenReturn(agentId);
             McpCallsConfiguration config = createConfigWithCall("trigger", "myTool");
             McpToolsResult toolsResult = createToolsResult("myTool");
-            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(toolsResult);
+            // Only the conversation's own agent gets the tools: an access for no agent,
+            // or one outside agent grants, would skip the secret grant check.
+            when(mcpToolProviderManager.discoverTools(anyList(), eq(SecretAccess.agent(agentId)))).thenReturn(toolsResult);
             when(memoryItemConverter.convert(ctx.memory())).thenReturn(new HashMap<>());
             when(jsonSerialization.serialize(anyMap())).thenReturn("{}");
             when(toolsResult.executors().get("myTool").execute(any(), any())).thenReturn("result");
 
             task.execute(ctx.memory(), config);
 
+            verify(mcpToolProviderManager).discoverTools(anyList(), eq(SecretAccess.agent(agentId)));
             verify(toolsResult.executors().get("myTool")).execute(any(), any());
         }
 

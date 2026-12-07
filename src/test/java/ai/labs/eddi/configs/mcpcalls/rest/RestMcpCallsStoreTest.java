@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
+import ai.labs.eddi.secrets.SecretAccess;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -169,7 +170,11 @@ class RestMcpCallsStoreTest {
             Response response = restStore.discoverTools(new McpToolDiscoveryRequest("https://mcp.example/mcp", "http"), "literal-token");
 
             assertEquals(200, response.getStatus());
-            verify(mcpToolProviderManager).probeTools(argThat(configs -> "literal-token".equals(configs.getFirst().getApiKey())), any());
+            // The probe runs for no agent: an access outside agent grants would send a
+            // vault secret no grant check covered. Matched on the kind, not the purpose
+            // text, which is a diagnostic label.
+            verify(mcpToolProviderManager).probeTools(argThat(configs -> "literal-token".equals(configs.getFirst().getApiKey())),
+                    argThat(access -> access != null && access.kind() == SecretAccess.Kind.WITHOUT_AGENT));
         }
 
         @Test

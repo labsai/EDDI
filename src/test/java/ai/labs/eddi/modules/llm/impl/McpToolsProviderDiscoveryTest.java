@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.spi.ProviderFailure;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
+import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -308,15 +311,19 @@ class McpToolsProviderDiscoveryTest {
         config.setExposeResources(Boolean.TRUE);
         wireWorkflowWith(config);
 
-        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(
+        // Both calls carry the conversation's agent: an access for no agent, or one
+        // outside agent grants, would skip the secret grant check behind the apiKey.
+        when(manager.discoverTools(anyList(), eq(SecretAccess.agent(agentId)))).thenReturn(new McpToolProviderManager.McpToolsResult(
                 List.of(spec("normal")), Map.of("normal", executor())));
-        when(manager.resourceBridgeTools(any(), any())).thenReturn(new McpToolProviderManager.McpResourceBridge(
+        when(manager.resourceBridgeTools(any(), eq(SecretAccess.agent(agentId)))).thenReturn(new McpToolProviderManager.McpResourceBridge(
                 List.of(spec("srv_list_resources")), Map.of("srv_list_resources", executor())));
 
         var discovered = names(provider().discover(memory).toolSpecs());
 
         assertTrue(discovered.contains("srv_list_resources"));
         assertTrue(discovered.contains("normal"));
+        verify(manager).discoverTools(anyList(), eq(SecretAccess.agent(agentId)));
+        verify(manager).resourceBridgeTools(any(), eq(SecretAccess.agent(agentId)));
     }
 
     @Test
