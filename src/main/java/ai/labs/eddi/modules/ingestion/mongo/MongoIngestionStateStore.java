@@ -84,6 +84,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_KNOWLEDGE_BASE = "knowledgeBase";
     private static final String FIELD_SOURCE = "source";
     private static final String FIELD_RECORDED_AT = "recordedAt";
+    private static final String FIELD_DESTINATION = "destination";
+    private static final String FIELD_ATTEMPTS = "attempts";
+    private static final String FIELD_LAST_ATTEMPT_AT = "lastAttemptAt";
+    private static final String FIELD_VECTORS_REMOVED = "vectorsRemoved";
 
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
@@ -136,6 +140,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 new IndexOptions().name("idx_ingestion_pending_cleanup").unique(true).background(true));
         this.pendingCleanups.createIndex(Indexes.ascending(FIELD_RAG_CONFIG_ID, FIELD_RECORDED_AT),
                 new IndexOptions().name("idx_ingestion_pending_cleanup_kb").background(true));
+        this.pendingCleanups.createIndex(Indexes.ascending(FIELD_LAST_ATTEMPT_AT, FIELD_RECORDED_AT, FIELD_CLEANUP_KEY),
+                new IndexOptions().name("idx_ingestion_pending_cleanup_sweep").background(true));
         this.sources.createIndex(Indexes.ascending(FIELD_SOURCE_ID),
                 new IndexOptions().name("idx_ingestion_source").unique(true).background(true));
 
@@ -346,29 +352,61 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_RAG_CONFIG_ID, cleanup.ragConfigId()),
                         Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
                         Updates.set(FIELD_SOURCE, cleanup.source()),
-                        Updates.set(FIELD_RECORDED_AT, Date.from(cleanup.recordedAt()))),
+                        Updates.set(FIELD_RECORDED_AT, Date.from(cleanup.recordedAt())),
+                        Updates.set(FIELD_DESTINATION, cleanup.destination()),
+                        Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
+                        Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
+                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved())),
                 new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public boolean updatePendingCleanup(PendingCleanup cleanup) {
+        // No upsert: a record another retry cleared stays cleared.
+        return translating("update a pending cleanup", () -> pendingCleanups.updateOne(
+                Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()),
+                Updates.combine(
+                        Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
+                        Updates.set(FIELD_SOURCE, cleanup.source()),
+                        Updates.set(FIELD_DESTINATION, cleanup.destination()),
+                        Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
+                        Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
+                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved())))
+                .getMatchedCount() > 0);
     }
 
     @Override
     public List<PendingCleanup> pendingCleanups(String ragConfigId) {
         return translating("list a knowledge base's pending cleanups",
-                () -> readPendingCleanups(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId), Integer.MAX_VALUE));
+                () -> readPendingCleanups(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),
+                        Sorts.ascending(FIELD_RECORDED_AT, FIELD_CLEANUP_KEY), Integer.MAX_VALUE));
     }
 
     @Override
     public List<PendingCleanup> listPendingCleanups(int limit) {
-        return translating("list pending cleanups", () -> readPendingCleanups(new Document(), Math.max(1, limit)));
+        if (limit <= 0) {
+            // Not clamped: MongoDB reads a limit of 0 as "no limit".
+            return List.of();
+        }
+        // Ascending puts a missing or null lastAttemptAt first, which is the order the
+        // contract asks for: never attempted, then least recently attempted.
+        return translating("list pending cleanups", () -> readPendingCleanups(new Document(),
+                Sorts.ascending(FIELD_LAST_ATTEMPT_AT, FIELD_RECORDED_AT, FIELD_CLEANUP_KEY), limit));
     }
 
-    private List<PendingCleanup> readPendingCleanups(Bson filter, int limit) {
+    private List<PendingCleanup> readPendingCleanups(Bson filter, Bson sort, int limit) {
         List<PendingCleanup> found = new ArrayList<>();
-        for (Document row : pendingCleanups.find(filter)
-                .sort(Sorts.ascending(FIELD_RECORDED_AT, FIELD_CLEANUP_KEY)).limit(limit)) {
+        for (Document row : pendingCleanups.find(filter).sort(sort).limit(limit)) {
             Date recordedAt = row.getDate(FIELD_RECORDED_AT);
+            Date lastAttemptAt = row.getDate(FIELD_LAST_ATTEMPT_AT);
+            Number attempts = row.get(FIELD_ATTEMPTS, Number.class);
+            // A row written before these fields existed reads as never attempted,
+            // nothing removed yet, and no destination pinned.
             found.add(new PendingCleanup(row.getString(FIELD_CLEANUP_KEY), row.getString(FIELD_RAG_CONFIG_ID),
                     row.getString(FIELD_KNOWLEDGE_BASE), row.getString(FIELD_SOURCE),
-                    recordedAt != null ? recordedAt.toInstant() : null));
+                    recordedAt != null ? recordedAt.toInstant() : null, row.getString(FIELD_DESTINATION),
+                    attempts == null ? 0 : attempts.intValue(), lastAttemptAt != null ? lastAttemptAt.toInstant() : null,
+                    Boolean.TRUE.equals(row.getBoolean(FIELD_VECTORS_REMOVED))));
         }
         return found;
     }

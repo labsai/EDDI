@@ -265,10 +265,26 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         return pendingCleanups.values().stream()
-                .sorted(PENDING_CLEANUP_ORDER)
-                .limit(Math.max(1, limit))
+                .sorted(SWEEP_ORDER)
+                .limit(limit)
                 .toList();
+    }
+
+    /**
+     * As both backends sort: never attempted first, then least recently attempted.
+     */
+    private static final Comparator<PendingCleanup> SWEEP_ORDER = Comparator
+            .comparing(PendingCleanup::lastAttemptAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized boolean updatePendingCleanup(PendingCleanup cleanup) {
+        return pendingCleanups.computeIfPresent(cleanup.cleanupKey(), (key, existing) -> cleanup) != null;
     }
 
     private static final Comparator<PendingCleanup> PENDING_CLEANUP_ORDER = Comparator

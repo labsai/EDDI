@@ -9,11 +9,19 @@ import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The shared {@link IngestionStateStoreContract} against PostgreSQL.
@@ -43,6 +51,37 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
     @Override
     public IIngestionStateStore store() {
         return store;
+    }
+
+    @Test
+    @DisplayName("a pending-cleanup table of the first shape gains the new columns, and its rows read as never attempted")
+    void anEarlierPendingCleanupTableIsMigrated() throws Exception {
+        try (Connection connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("DROP TABLE rag_ingestion_pending_cleanups");
+            statement.execute("""
+                    CREATE TABLE rag_ingestion_pending_cleanups (
+                        cleanup_key TEXT PRIMARY KEY,
+                        rag_config_id TEXT NOT NULL,
+                        knowledge_base TEXT,
+                        source TEXT,
+                        recorded_at TIMESTAMP
+                    )
+                    """);
+            statement.execute("INSERT INTO rag_ingestion_pending_cleanups VALUES ('kb-1:a@loc', 'kb-1', '{}', '{}', NOW())");
+        }
+
+        // A fresh data source, so the schema step runs again as on the next boot.
+        var upgraded = new PostgresIngestionStateStore(createDataSourceInstance());
+        upgraded.ensureSchema();
+
+        List<IIngestionStateStore.PendingCleanup> owed = upgraded.listPendingCleanups(10);
+        assertEquals(1, owed.size());
+        assertNull(owed.get(0).destination());
+        assertEquals(0, owed.get(0).attempts());
+        assertNull(owed.get(0).lastAttemptAt());
+        assertFalse(owed.get(0).vectorsRemoved());
+        assertTrue(upgraded.updatePendingCleanup(owed.get(0).attempted(Instant.now())));
+        assertEquals(1, upgraded.listPendingCleanups(10).get(0).attempts());
     }
 
     @Override

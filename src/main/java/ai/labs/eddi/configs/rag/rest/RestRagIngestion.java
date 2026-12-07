@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseReembedService;
 import ai.labs.eddi.modules.ingestion.PreviewBusyException;
+import ai.labs.eddi.modules.ingestion.SourceCleanupPendingException;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
@@ -45,6 +46,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -335,11 +337,20 @@ public class RestRagIngestion implements IRestRagIngestion {
             return vectorSpaceRefusal;
         }
 
-        return sourceIngestionService.runAsync(ragConfigId, resolved.knowledgeBase(), resolved.source())
-                // The run id lets a caller follow this run in the history rather than
-                // guessing which RUNNING row is theirs.
-                .map(runId -> Response.accepted(Map.of("status", "started", "sourceId", sourceId, "runId", runId))
-                        .build())
+        Optional<String> started;
+        try {
+            started = sourceIngestionService.runAsync(ragConfigId, resolved.knowledgeBase(), resolved.source());
+        } catch (SourceCleanupPendingException e) {
+            // An earlier source of this id, of the other kind, is still owed a removal:
+            // a state of the knowledge base, not of this request, as for a run in flight.
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage(), "sourceId", sourceId))
+                    .build();
+        }
+        // The run id lets a caller follow this run in the history rather than
+        // guessing which RUNNING row is theirs.
+        return started.map(runId -> Response.accepted(Map.of("status", "started", "sourceId", sourceId, "runId", runId))
+                .build())
                 .orElseGet(() -> Response.status(Response.Status.CONFLICT)
                         .entity(Map.of("error", "A run is already in flight for this source", "sourceId", sourceId))
                         .build());
