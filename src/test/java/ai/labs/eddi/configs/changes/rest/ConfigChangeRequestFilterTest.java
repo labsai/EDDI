@@ -22,9 +22,13 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -95,9 +99,26 @@ class ConfigChangeRequestFilterTest {
         headers.put("X-EDDI-Changeset", "save-42");
         headers.put("X-EDDI-Restored-From", "3");
 
+        Instant before = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         filter("optional").filter(request("PUT", "/agentstore/agents/abc", headers, Map.of("version", "4", "compatible", "true")));
+        Instant after = Instant.now();
 
-        assertEquals(new ChangeContext("alice", ChangeOrigin.API, "manager", null, "Shorter greeting + emoji 😀", "save-42", 3, true), attached());
+        ChangeContext ctx = attached();
+        assertEquals(new ChangeContext("alice", ChangeOrigin.API, "manager", null, "Shorter greeting + emoji 😀", "save-42", 3, true),
+                ctx.withAdmittedAt(null));
+        assertNotNull(ctx.admittedAt(), "the request is stamped with its admission time");
+        assertFalse(ctx.admittedAt().isBefore(before));
+        assertFalse(ctx.admittedAt().isAfter(after));
+    }
+
+    @Test
+    void aForwardedContextKeepsTheOuterRequestsAdmissionTime() {
+        Instant admitted = Instant.parse("2026-12-06T09:59:00.250Z");
+        String signed = codec.encode(new ChangeContext("bob", ChangeOrigin.MCP, null, "update_resource", null, "cs-9", null, null, admitted));
+
+        filter("optional").filter(request("PUT", "/llmstore/llms/abc", Map.of(ChangeContextCodec.HEADER, signed), Map.of()));
+
+        assertEquals(admitted, attached().admittedAt(), "the inner loopback request is not a new admission");
     }
 
     @Test
@@ -253,6 +274,37 @@ class ConfigChangeRequestFilterTest {
         ContainerRequestContext create = request("POST", "/agentstore/agents", Map.of(), Map.of());
         filter("required").filter(create);
         verify(create).abortWith(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/apicallstore/apicalls/discover-endpoints", "/mcpcallsstore/mcpcalls/discover-tools", "/ragstore/rags/kb1/search",
+            "/ragstore/rags/kb1/evaluate/", "/ragstore/rags/kb1/sources/docs/preview"})
+    void readOnlyPostsUnderAConfigurationCollectionAreNeverAskedForANote(String path) {
+        ContainerRequestContext request = request("POST", path, Map.of(), Map.of("version", "1"));
+
+        filter("required").filter(request);
+
+        verify(request, never()).abortWith(any());
+        assertFalse(ConfigChangeRequestFilter.isConfigWrite("POST", path));
+        // Only the POST: the same path with any other method is still a write.
+        for (String method : List.of("PUT", "PATCH", "DELETE")) {
+            assertTrue(ConfigChangeRequestFilter.isConfigWrite(method, path), method + " " + path);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/apicallstore/apicalls", "/apicallstore/apicalls/abc", "/apicallstore/apicalls/discover-endpoints/x",
+            "/mcpcallsstore/mcpcalls", "/mcpcallsstore/mcpcalls/discover-tools/x", "/ragstore/rags", "/ragstore/rags/kb1",
+            "/ragstore/rags/kb1/ingest", "/ragstore/rags/kb1/reembed", "/ragstore/rags/kb1/search/x", "/ragstore/rags/search",
+            "/ragstore/rags/kb1/sources/docs/run", "/ragstore/rags/kb1/sources/docs/files", "/ragstore/rags/kb1/sources/docs/preview/x",
+            "/ragstore/rags/kb1/sources/preview", "/ragstore/rags/kb1/x/sources/docs/preview"})
+    void writesNextToTheReadOnlyPostsAreStillAskedForANote(String path) {
+        ContainerRequestContext request = request("POST", path, Map.of(), Map.of());
+
+        filter("required").filter(request);
+
+        verify(request).abortWith(any());
+        assertTrue(ConfigChangeRequestFilter.isConfigWrite("POST", path));
     }
 
     @Test

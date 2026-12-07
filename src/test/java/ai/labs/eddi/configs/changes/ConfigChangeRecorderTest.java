@@ -5,8 +5,10 @@
 package ai.labs.eddi.configs.changes;
 
 import ai.labs.eddi.datastore.postgres.PostgresText;
+import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.gdpr.ErasedSubjects;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.gdpr.IErasedSubjectStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -19,7 +21,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,6 +62,10 @@ class ConfigChangeRecorderTest {
 
     private static ChangeContext byActor(String actor) {
         return new ChangeContext(actor, ChangeOrigin.API, "manager", null, "why", "cs", null, null);
+    }
+
+    private static ChangeContext byActor(String actor, Instant admittedAt) {
+        return new ChangeContext(actor, ChangeOrigin.API, "manager", null, "why", "cs", null, null, admittedAt);
     }
 
     @Test
@@ -162,6 +173,121 @@ class ConfigChangeRecorderTest {
 
             assertEquals(1.0, meters.counter("eddi.config.changes.erasure_check_failures").count());
             assertEquals(0.0, meters.counter("eddi.config.changes.append_failures").count());
+        }
+
+        @Test
+        @DisplayName("the check is measured from the write's admission, not from the row's later time")
+        void theCheckUsesTheAdmissionTime() {
+            Instant admitted = NOW.minusSeconds(20).truncatedTo(ChronoUnit.MILLIS);
+            when(context.current()).thenReturn(byActor("alice", admitted));
+            when(erasedSubjects.covers("alice", admitted)).thenReturn(true);
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(erasedSubjects).covers("alice", admitted);
+            verify(store).pseudonymizeRow("row-1", "alice", "gdpr-erased:k1");
+        }
+
+        @Test
+        @DisplayName("an admission time later than the row's (clock skew) is not used: the row's time is")
+        void anAdmissionAfterTheRowFallsBackToTheRowTime() {
+            Instant row = NOW.truncatedTo(ChronoUnit.MILLIS);
+            assertEquals(row, ConfigChangeRecorder.erasureCheckTime(byActor("alice", NOW.plusSeconds(5)), row));
+            assertEquals(row, ConfigChangeRecorder.erasureCheckTime(byActor("alice"), row));
+            assertEquals(NOW.minusSeconds(5).truncatedTo(ChronoUnit.MILLIS),
+                    ConfigChangeRecorder.erasureCheckTime(byActor("alice", NOW.minusSeconds(5)), row));
+        }
+    }
+
+    /**
+     * The late write the admission time exists for, against a real
+     * {@link ErasedSubjects} over an in-memory store: the write was admitted before
+     * the erasure, but its row is stored only after the erasure had finished.
+     */
+    @Nested
+    @DisplayName("a write admitted before an erasure that lands after it")
+    class LateWrite {
+
+        private final Map<String, Instant> erasedTokens = new HashMap<>();
+        private ErasedSubjects erasedSubjects;
+        private ConfigChangeRecorder guarded;
+
+        @BeforeEach
+        void setUp() {
+            IErasedSubjectStore erasedStore = new IErasedSubjectStore() {
+                @Override
+                public void record(String token, Instant erasedAt) {
+                    erasedTokens.merge(token, erasedAt, (a, b) -> a.isAfter(b) ? a : b);
+                }
+
+                @Override
+                public Optional<Instant> erasedAt(Collection<String> tokens) {
+                    return tokens.stream().map(erasedTokens::get).filter(Objects::nonNull).max(Instant::compareTo);
+                }
+            };
+            GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+            when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(inv -> "token:" + inv.getArgument(0));
+            when(pseudonymizer.pseudonymFor("alice")).thenReturn("gdpr-erased:k1");
+            erasedSubjects = new ErasedSubjects(erasedStore, pseudonymizer, mock(AuditLedgerService.class));
+            guarded = new ConfigChangeRecorder(store, context, meters, Clock.fixed(NOW, ZoneOffset.UTC), erasedSubjects, pseudonymizer);
+            when(store.append(any())).thenAnswer(inv -> ((ConfigChange) inv.getArgument(0)).withId("row-1"));
+        }
+
+        @Test
+        @DisplayName("admitted before the erasure, stored after it finished: the row is pseudonymised")
+        void admittedBeforeTheErasureIsScrubbed() {
+            erasedSubjects.record("alice", NOW.minusSeconds(10));
+            when(context.current()).thenReturn(byActor("alice", NOW.minusSeconds(20)));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store).pseudonymizeRow("row-1", "alice", "gdpr-erased:k1");
+        }
+
+        @Test
+        @DisplayName("admitted in the same millisecond the erasure was recorded: the row is pseudonymised")
+        void admittedInTheErasuresMillisecondIsScrubbed() {
+            Instant erasedAt = NOW.minusSeconds(10).truncatedTo(ChronoUnit.MILLIS);
+            erasedSubjects.record("alice", erasedAt);
+            when(context.current()).thenReturn(byActor("alice", erasedAt.plusNanos(400_000)));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store).pseudonymizeRow("row-1", "alice", "gdpr-erased:k1");
+        }
+
+        @Test
+        @DisplayName("admitted after the erasure: a returning user's new data, kept")
+        void admittedAfterTheErasureIsKept() {
+            erasedSubjects.record("alice", NOW.minusSeconds(10));
+            when(context.current()).thenReturn(byActor("alice", NOW.minusSeconds(5)));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store).append(any());
+            verify(store, never()).pseudonymizeRow(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("no admission time: checked against the row's time, so an earlier erasure does not touch it")
+        void noAdmissionTimeUsesTheRowTime() {
+            erasedSubjects.record("alice", NOW.minusSeconds(10));
+            when(context.current()).thenReturn(byActor("alice"));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store, never()).pseudonymizeRow(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("another person's erasure does not touch the row")
+        void anotherPersonsErasureIsIgnored() {
+            erasedSubjects.record("bob", NOW.minusSeconds(10));
+            when(context.current()).thenReturn(byActor("alice", NOW.minusSeconds(20)));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store, never()).pseudonymizeRow(anyString(), anyString(), anyString());
         }
     }
 

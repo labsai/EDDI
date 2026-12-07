@@ -67,7 +67,10 @@ public class ConfigChangeContext {
      * A context for work this process does on someone's behalf: an MCP tool call,
      * the cascade, an import, a dynamic agent. It keeps the actor, client, note and
      * changeset of the context in effect, so a cascade still carries the note its
-     * request was saved with, and replaces origin and {@code via}.
+     * request was saved with, and replaces origin and {@code via}. It keeps the
+     * admission time too, so the erasure check of a write the cascade makes on
+     * behalf of a request is measured from that request; with nothing in effect,
+     * the work is admitted now.
      * <p>
      * With nothing in effect, the actor is the authenticated principal of the
      * active request, else the caller bound to this thread by
@@ -78,9 +81,11 @@ public class ConfigChangeContext {
         if (current != null) {
             // restoredFrom is left behind: it names a version of the resource the
             // request addressed, not of the others the derived work writes.
-            return new ChangeContext(current.actor(), origin, current.client(), via, current.note(), current.changesetId(), null, null);
+            return new ChangeContext(current.actor(), origin, current.client(), via, current.note(), current.changesetId(), null, null,
+                    current.admittedAt() != null ? current.admittedAt() : ChangeContext.admittedNow());
         }
-        return new ChangeContext(currentActor(), origin, null, via, null, UUID.randomUUID().toString(), null, null);
+        return new ChangeContext(currentActor(), origin, null, via, null, UUID.randomUUID().toString(), null, null,
+                ChangeContext.admittedNow());
     }
 
     private String currentActor() {

@@ -37,22 +37,31 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Against a concurrent erasure.</b> A write admitted before a GDPR erasure
  * of its actor can store its row after the erasure's {@code configChanges}
- * participant has pseudonymised that actor's rows. So once the row is stored
- * the recorder asks {@link ErasedSubjects} (a fresh read) whether the actor was
- * erased at or after the row's time, and if so rewrites that one row as the
- * participant would have. Erasure records the person before its participants
- * run, so either this check runs after the record and sees it, or the row was
- * stored before the record and the participant's pass reaches it. When the
- * check cannot be read, the row is pseudonymised all the same (fail closed,
- * counted in {@code eddi.config.changes.erasure_check_failures}): it loses who
- * wrote it rather than risk naming an erased person.
+ * participant has pseudonymised that actor's rows — even after the erasure has
+ * finished, when the request was slow. So once the row is stored the recorder
+ * asks {@link ErasedSubjects} (a fresh read) whether the actor was erased at or
+ * after the moment the write was <em>admitted</em>
+ * ({@link ChangeContext#admittedAt()}: when its outermost REST request reached
+ * {@code ConfigChangeRequestFilter}, or its MCP tool call began, carried into
+ * the cascade and across the loopback), and if so rewrites that one row as the
+ * participant would have. A context without an admission time is checked
+ * against the row's time.
  * <p>
- * Two rows escape and keep the actor and the note until the erasure is run
+ * Why that is enough: erasure records the person, with the time it records
+ * them, immediately before its participants run. Either this check reads after
+ * that record, and then it sees an erasure time at or after the admission of
+ * every write admitted at or before the recorded time, or it reads before the
+ * record, and then the row, stored before the check, was stored before the
+ * participants ran and the participant's pass rewrites it. A write admitted
+ * after the erasure's recorded time is the person acting again, new data of a
+ * returning user, and is kept. When the check cannot be read, the row is
+ * pseudonymised all the same (fail closed, counted in
+ * {@code eddi.config.changes.erasure_check_failures}): it loses who wrote it
+ * rather than risk naming an erased person.
+ * <p>
+ * One row escapes and keeps the actor and the note until the erasure is run
  * again, which rewrites every row of the actor: a row whose rewrite fails
- * (counted in the same meter, logged at error with the row's id), and a row
- * stamped after the erasure, because the write reached this recorder only once
- * the erasure had finished. The row's time is all the check has, and a row
- * after the erasure is indistinguishable from new data of a returning user.
+ * (counted in the same meter, logged at error with the row's id).
  * <p>
  * An actor neither backend can match exactly (U+0000, an unpaired surrogate;
  * {@link IConfigChangeStore#isStorableActor}) gets no row, counted as an append
@@ -180,7 +189,7 @@ public class ConfigChangeRecorder {
             ConfigChange stored = store.append(new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(),
                     ctx.client(), ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible()));
             recorded.increment();
-            scrubIfErased(stored, at);
+            scrubIfErased(stored, erasureCheckTime(ctx, at));
         } catch (RuntimeException e) {
             appendFailures.increment();
             LOGGER.warnf(e, "Failed to record a %s of %s/%s in the config change log", kind, sanitize(resourceType), sanitize(resourceId));
@@ -188,10 +197,25 @@ public class ConfigChangeRecorder {
     }
 
     /**
-     * Rewrites a just-stored row as erasure would have, when its actor was erased
-     * at or after the row's time (see the class comment).
+     * The time a row's actor must have been erased at or after for the row to be
+     * rewritten: the admission of the write, else (unknown) the row's own time.
+     * Never later than the row's time, and never {@code null}, which
+     * {@link ErasedSubjects#covers} would read as "any erasure".
      */
-    private void scrubIfErased(ConfigChange stored, Instant at) {
+    static Instant erasureCheckTime(ChangeContext ctx, Instant rowTime) {
+        Instant admitted = ctx.admittedAt();
+        if (admitted == null) {
+            return rowTime;
+        }
+        Instant truncated = admitted.truncatedTo(ChronoUnit.MILLIS);
+        return truncated.isBefore(rowTime) ? truncated : rowTime;
+    }
+
+    /**
+     * Rewrites a just-stored row as erasure would have, when its actor was erased
+     * at or after {@code since}, the write's admission (see the class comment).
+     */
+    private void scrubIfErased(ConfigChange stored, Instant since) {
         if (erasedSubjects == null || pseudonymizer == null || stored == null || stored.id() == null) {
             return;
         }
@@ -202,7 +226,7 @@ public class ConfigChangeRecorder {
         }
         boolean erased;
         try {
-            erased = erasedSubjects.covers(actor, at);
+            erased = erasedSubjects.covers(actor, since);
         } catch (RuntimeException e) {
             erasureCheckFailures.increment();
             LOGGER.warnf("Could not check whether the actor of config change %s was erased; pseudonymising the row: %s",

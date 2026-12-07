@@ -21,6 +21,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
 
@@ -42,7 +43,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * Format: {@code v1.<base64url JSON>.<base64url HMAC of the JSON>}. The JSON
  * holds an issue time, and a header older than {@link #MAX_AGE} is refused,
- * which keeps a header that leaked into a log from being replayed later.
+ * which keeps a header that leaked into a log from being replayed later. It
+ * also holds the context's admission time ({@code adm}), separate from the
+ * issue time: a loopback call can be issued well after the outer request was
+ * admitted, and the erasure check measures from the admission.
  */
 @ApplicationScoped
 public class ChangeContextCodec {
@@ -113,6 +117,9 @@ public class ChangeContextCodec {
         if (context.restoredFrom() != null) {
             json.put("restoredFrom", context.restoredFrom());
         }
+        if (context.admittedAt() != null) {
+            json.put("adm", context.admittedAt().toEpochMilli());
+        }
         byte[] payload = json.toString().getBytes(StandardCharsets.UTF_8);
         Base64.Encoder b64 = Base64.getUrlEncoder().withoutPadding();
         return VERSION + "." + b64.encodeToString(payload) + "." + b64.encodeToString(mac(payload));
@@ -150,7 +157,7 @@ public class ChangeContextCodec {
             }
             return Optional.of(new ChangeContext(text(json, "actor"), ChangeOrigin.valueOf(origin), text(json, "client"), text(json, "via"),
                     text(json, "note"), text(json, "changeset"), json.hasNonNull("restoredFrom") ? json.get("restoredFrom").asInt() : null,
-                    null));
+                    null, json.hasNonNull("adm") ? Instant.ofEpochMilli(json.get("adm").asLong()) : null));
         } catch (IllegalArgumentException | IOException e) {
             // The header is caller-supplied, so the parser's message can quote it.
             LOGGER.debugf("Ignoring a malformed change context: %s", sanitize(e.getMessage()));

@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("ChangeContextCodec: the signed loopback header")
@@ -55,6 +56,18 @@ class ChangeContextCodecTest {
 
         assertEquals(Optional.of(new ChangeContext("alice", ChangeOrigin.MCP, "manager", "update_resource", "fix the prompt", "cs-1", 3, null)),
                 decoded, "compatible belongs to the inner request, so it is not carried");
+    }
+
+    @Test
+    void theAdmissionTimeCrossesTheLoopbackUnchangedNotAsTheIssueTime() {
+        Instant admitted = NOW.minusSeconds(90).plusMillis(123);
+        String header = codec(KEY, NOW).encode(MCP.withAdmittedAt(admitted));
+
+        Optional<ChangeContext> decoded = codec(KEY, NOW.plusSeconds(1)).decode(header);
+
+        assertEquals(admitted, decoded.orElseThrow().admittedAt(), "the outer request's admission, not when the header was signed");
+        assertNull(codec(KEY, NOW.plusSeconds(1)).decode(codec(KEY, NOW).encode(MCP)).orElseThrow().admittedAt(),
+                "an unknown admission stays unknown");
     }
 
     @Test

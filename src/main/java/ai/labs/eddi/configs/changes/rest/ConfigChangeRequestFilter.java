@@ -26,6 +26,7 @@ import jakarta.ws.rs.ext.Provider;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -85,12 +86,31 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
     private static final Set<String> WRITES = Set.of("POST", "PUT", "PATCH", "DELETE");
 
     /**
-     * {@code POST}s under a configuration collection that only read: the
-     * reverse-reference lookups, which take the referenced URI as their body. They
-     * write no version and no row, so a note is never asked for them; their own
-     * visibility checks still apply.
+     * {@code POST}s under a configuration collection that only read. They write no
+     * configuration version, no descriptor and no change-log row, so a note is
+     * never asked for them; their own access checks still apply. Each is a
+     * {@code POST} only because it takes a body:
+     * <ul>
+     * <li>the reverse-reference lookups, whose body is the referenced URI;</li>
+     * <li>OpenAPI endpoint discovery and MCP tool discovery, which fetch a spec or
+     * probe a server and return what they found, for the caller to save afterwards
+     * (a save that is asked);</li>
+     * <li>a knowledge base's test search and retrieval benchmark, which embed
+     * queries and search the vector store as an agent's retrieval does — the
+     * vector-space bookkeeping a first search can record is runtime state, not a
+     * configuration version;</li>
+     * <li>a source preview, which crawls and reports, embedding and recording
+     * nothing ({@code IngestionPipeline.Mode.PREVIEW}).</li>
+     * </ul>
+     * Matched as whole paths: a deeper path, another method on the same path, or a
+     * write to the resource itself is still a configuration write. A source
+     * {@code run} or an {@code ingest} is not here: it writes the knowledge base's
+     * content.
      */
-    private static final Set<String> READ_ONLY_POSTS = Set.of("agentstore/agents/descriptors", "workflowstore/workflows/descriptors");
+    private static final List<Pattern> READ_ONLY_POSTS = List.of(Pattern.compile("agentstore/agents/descriptors"),
+            Pattern.compile("workflowstore/workflows/descriptors"), Pattern.compile("apicallstore/apicalls/discover-endpoints"),
+            Pattern.compile("mcpcallsstore/mcpcalls/discover-tools"), Pattern.compile("ragstore/rags/[^/]+/(search|evaluate)"),
+            Pattern.compile("ragstore/rags/[^/]+/sources/[^/]+/preview"));
 
     private static final String IMPORT_PATH = "backup/import";
     private static final String SYNC_PATH = "backup/import/sync";
@@ -115,6 +135,9 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         if (method == null || !WRITES.contains(method.toUpperCase())) {
             return;
         }
+        // The admission time, taken before anything else runs: the erasure check of
+        // the rows this request writes is measured from here (ConfigChangeRecorder).
+        Instant admittedAt = ChangeContext.admittedNow();
         String path = pathOf(request);
         // Only an agent save carries the flag; a delete or a duplicate has none.
         boolean agentSave = isAgentWrite(path) && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method));
@@ -167,7 +190,7 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         }
         context.attachToRequest(new ChangeContext(actor(), origin, client(request.getHeaderString(CLIENT_HEADER)), via, note,
                 changeset(request.getHeaderString(CHANGESET_HEADER)), restoredFrom(request.getHeaderString(RESTORED_FROM_HEADER)),
-                compatible));
+                compatible, admittedAt));
     }
 
     private static void reject(ContainerRequestContext request, String message) {
@@ -277,12 +300,12 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
     /**
      * Whether a write request ({@code POST}, {@code PUT}, {@code PATCH},
      * {@code DELETE}) to {@code path} writes configuration: one under a
-     * configuration collection, other than the read-only lookups in
+     * configuration collection, other than the read-only {@code POST}s in
      * {@code READ_ONLY_POSTS}.
      */
     public static boolean isConfigWrite(String method, String path) {
         String p = normalize(path);
-        if ("POST".equalsIgnoreCase(method) && READ_ONLY_POSTS.contains(p)) {
+        if ("POST".equalsIgnoreCase(method) && isReadOnlyPost(p)) {
             return false;
         }
         for (String collection : CONFIG_COLLECTIONS) {
@@ -291,6 +314,15 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
                     // The group itself, not its workspace, outcomes, lessons or budget.
                     return p.split("/").length <= 3;
                 }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isReadOnlyPost(String normalizedPath) {
+        for (Pattern readOnly : READ_ONLY_POSTS) {
+            if (readOnly.matcher(normalizedPath).matches()) {
                 return true;
             }
         }

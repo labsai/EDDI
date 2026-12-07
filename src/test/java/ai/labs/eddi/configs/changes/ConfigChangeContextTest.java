@@ -13,8 +13,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.security.Principal;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
@@ -47,12 +50,29 @@ class ConfigChangeContextTest {
 
     @Test
     void deriveKeepsTheContextInEffectAndReplacesOriginAndVia() {
-        ChangeContext api = new ChangeContext("alice", ChangeOrigin.API, "manager", null, "why", "cs-1", 2, true);
+        Instant admitted = Instant.parse("2026-12-06T10:00:00.123Z");
+        ChangeContext api = new ChangeContext("alice", ChangeOrigin.API, "manager", null, "why", "cs-1", 2, true, admitted);
 
         ChangeContext derived = ConfigChangeContext.supply(api, () -> context(null, null).derive(ChangeOrigin.CASCADE, "cascade"));
 
-        assertEquals(new ChangeContext("alice", ChangeOrigin.CASCADE, "manager", "cascade", "why", "cs-1", null, null), derived,
-                "restoredFrom names the addressed resource's version, not the derived writes'");
+        assertEquals(new ChangeContext("alice", ChangeOrigin.CASCADE, "manager", "cascade", "why", "cs-1", null, null, admitted), derived,
+                "restoredFrom names the addressed resource's version, not the derived writes'; the admission is the request's");
+    }
+
+    @Test
+    void aDerivedContextIsAdmittedNowWhenNothingInEffectSaysWhen() {
+        Instant before = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+
+        ChangeContext fresh = context(identity("alice"), null).derive(ChangeOrigin.MCP, "t");
+        ChangeContext fromUnknown = ConfigChangeContext.supply(new ChangeContext("alice", ChangeOrigin.API, null, null, null, "cs", null, null),
+                () -> context(null, null).derive(ChangeOrigin.CASCADE, "cascade"));
+
+        Instant after = Instant.now();
+        for (ChangeContext derived : new ChangeContext[]{fresh, fromUnknown}) {
+            assertNotNull(derived.admittedAt());
+            assertFalse(derived.admittedAt().isBefore(before));
+            assertFalse(derived.admittedAt().isAfter(after));
+        }
     }
 
     @Test
