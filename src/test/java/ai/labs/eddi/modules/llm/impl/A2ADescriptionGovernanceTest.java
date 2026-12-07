@@ -188,7 +188,7 @@ class A2ADescriptionGovernanceTest {
         var cache = (ConcurrentHashMap<String, Object>) cacheField.get(manager);
 
         Class<?> cachedType = Class.forName("ai.labs.eddi.modules.llm.impl.A2AToolProviderManager$CachedAgentInfo");
-        Constructor<?> constructor = cachedType.getDeclaredConstructors()[0];
+        Constructor<?> constructor = cachedType.getDeclaredConstructor(Map.class, long.class);
         constructor.setAccessible(true);
         cache.put(url, constructor.newInstance(card, System.currentTimeMillis()));
     }

@@ -684,6 +684,61 @@ public class ConnectionResolver {
     }
 
     /**
+     * What {@link #resolveBoundForDiscovery} returns: the credential, empty when
+     * withheld from discovery, with the {@link #bindingFingerprint} of the one
+     * connection document it was resolved from.
+     */
+    public record DiscoveryCredential(Optional<ResolvedCredential> credential, String bindingFingerprint) {
+    }
+
+    /**
+     * {@link #resolveForDiscovery}, from ONE read of the connection, together with
+     * that document's {@link #bindingFingerprint}. For a cache keyed on the
+     * binding: a fingerprint read before or after the resolution may belong to
+     * another document than the one the credential came from, when the connection
+     * was rebound (and perhaps rebound back) in between, so a result fetched with
+     * one binding could be cached, or served, as another's (#1179).
+     *
+     * @throws ConnectionException
+     *             as {@link #resolveForDiscovery}, and {@code SECRET_CHANGING} when
+     *             a {@code ${vars:…}} behind the credential changed while it was
+     *             resolved, so the fingerprint cannot name what was sent
+     */
+    public DiscoveryCredential resolveBoundForDiscovery(String reference, URI targetUrl, SecretAccess access) {
+        ConnectionConfiguration connection = load(reference);
+        String fingerprint = fingerprintOf(connection);
+        Optional<ResolvedCredential> credential;
+        if (isWithheldFromDiscovery(connection.getBinding())) {
+            credential = Optional.empty();
+        } else {
+            credential = Optional.of(resolveLoaded(connection, targetUrl, null, access));
+        }
+        requireSettled(connection, fingerprint);
+        return new DiscoveryCredential(credential, fingerprint);
+    }
+
+    /**
+     * Throws when {@code connection}'s fingerprint is no longer {@code before}: a
+     * {@code ${vars:…}} it names was repointed while it was read.
+     */
+    private void requireSettled(ConnectionConfiguration connection, String before) {
+        if (!before.equals(fingerprintOf(connection))) {
+            throw new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "A variable behind the credential of connection '"
+                    + connection.getName() + "' changed while it was read; retrying is reasonable.");
+        }
+    }
+
+    /** One registry read of {@code reference}, a failure counted. */
+    private ConnectionConfiguration load(String reference) {
+        try {
+            return connectionRegistry.require(ConnectionReference.parse(reference));
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+    }
+
+    /**
      * Whether a connection of this binding contributes nothing to a shared, cached
      * session.
      */
@@ -758,29 +813,27 @@ public class ConnectionResolver {
      * fingerprint never holds an entry for a binding other than the one whose grant
      * was checked. For the MCP session, whose cached tool list and client are keyed
      * on it and whose handshake sends only that binding's credential
-     * ({@link #resolveForDiscovery(String, URI, SecretAccess, String)}) (#1179).
+     * ({@link #resolveForDiscovery(String, URI, SecretAccess, String)}), and for the
+     * A2A agent card, compared with the binding the card was fetched with
+     * ({@link #resolveBoundForDiscovery}) (#1179).
      *
      * @return the fingerprint of the checked connection; key material, so digest it
      *         and never log it
      * @throws ConnectionException
      *             {@code SECRET_NOT_GRANTED} when refused, {@code NOT_FOUND} when
-     *             there is no such connection
+     *             there is no such connection, {@code SECRET_CHANGING} when a
+     *             {@code ${vars:…}} behind the credential changed while it was
+     *             checked
      */
     public String requireGrantedBinding(String reference, SecretAccess access) {
-        ConnectionConfiguration connection;
-        try {
-            connection = connectionRegistry.require(ConnectionReference.parse(reference));
-        } catch (ConnectionException e) {
-            countLookupFailure(e);
-            throw e;
-        }
+        ConnectionConfiguration connection = load(reference);
         // The fingerprint and the grant check each expand the document's ${vars:…}: a
-        // variable repointed in between would key the session on a secret the check
-        // never read. Read on both sides of the check, and refused when they differ.
-        String binding = fingerprintOf(connection);
+        // variable repointed in between would key a cache on a secret the check never
+        // read. Read on both sides of the check, and refused when they differ.
+        String fingerprint = fingerprintOf(connection);
         requireCredentialsGranted(connection, access);
-        requireUnchanged(binding, connection, reference);
-        return binding;
+        requireSettled(connection, fingerprint);
+        return fingerprint;
     }
 
     /**
@@ -813,13 +866,7 @@ public class ConnectionResolver {
      *             as {@link #resolveForDiscovery(String, URI, SecretAccess)}
      */
     public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding) {
-        ConnectionConfiguration connection;
-        try {
-            connection = connectionRegistry.require(ConnectionReference.parse(reference));
-        } catch (ConnectionException e) {
-            countLookupFailure(e);
-            throw e;
-        }
+        ConnectionConfiguration connection = load(reference);
         if (expectedBinding != null) {
             requireUnchanged(expectedBinding, connection, reference);
         }
