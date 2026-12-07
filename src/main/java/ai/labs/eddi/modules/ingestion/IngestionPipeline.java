@@ -721,14 +721,27 @@ public class IngestionPipeline {
         // thrown before the state changes, so nothing is tombstoned and the caller
         // reports the refusal instead of asking for a retry that cannot succeed.
         embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+        // The store is acquired before the state changes, too: its lookup checks the
+        // grant again, and a grant narrowed since the check above must refuse with
+        // nothing tombstoned — and as a refusal, not as FAILED, so the caller keeps
+        // the refusal's status instead of asking for a retry that cannot succeed.
+        EmbeddingStore<TextSegment> store;
+        try {
+            store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Could not open the vector store of knowledge base '%s' to remove document '%s'",
+                    LogSanitizer.sanitize(knowledgeBase.getName()), LogSanitizer.sanitize(documentId));
+            return ForgetOutcome.FAILED;
+        }
         // The state row goes first. If the removal below fails, a tombstoned row
         // means the next run re-ingests the document rather than reporting it
         // unchanged over vectors that were never deleted.
         stateStore.markTombstoned(sourceKey, List.of(documentId));
         try {
-            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
-                    .removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                            .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+            store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             return ForgetOutcome.REMOVED;
         } catch (UnsupportedFeatureException e) {
             LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks of "
@@ -1969,6 +1982,19 @@ public class IngestionPipeline {
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
             var embeddings = model().embedAll(textSegments).content();
+            try {
+                // The store's grant, after the embedding call and before anything below
+                // records the knowledge base's model or vector size: a grant narrowed
+                // while the provider was answering must leave an empty knowledge base
+                // unbound, not tied to a model whose vectors were never stored (#1179) —
+                // as RagIngestionService.Embedder does. Checked again right before the
+                // write below.
+                embeddingStore = store();
+            } catch (RuntimeException e) {
+                // Paid for and discarded, like a refusal at the write.
+                discardedSegments += textSegments.size();
+                throw e;
+            }
             if (!dimensionChecked && vectorSpaceGuard != null && !embeddings.isEmpty()) {
                 // The size is only known now. Checked before anything is written, so a
                 // model of another size is refused with a message instead of a driver

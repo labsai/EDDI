@@ -1947,6 +1947,40 @@ class IngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("forgetting a document rethrows a refusal from the store lookup, and tombstones nothing (#1179)")
+        void forgetDocumentRethrowsTheLookupsRefusalBeforeTombstoning() {
+            var stored = fileStore.store(SOURCE_KEY, "secret.md", "text/markdown",
+                    "Confidential".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            // The grant-only pre-check passes; the lookup's check, a moment later, refuses.
+            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
+
+            // Thrown, not FAILED: the REST caller answers with the refusal's own status.
+            assertThrows(SecretResolver.SecretNotGrantedException.class,
+                    () -> pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId()));
+            assertFalse(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().tombstoned(),
+                    "nothing was removed, so the document must not read as deleted");
+            assertFalse(embeddingStore.segments().isEmpty());
+        }
+
+        @Test
+        @DisplayName("forgetting a document whose store cannot be opened reports FAILED and tombstones nothing")
+        void forgetDocumentWithAnUnreachableStoreFails() {
+            var stored = fileStore.store(SOURCE_KEY, "secret.md", "text/markdown",
+                    "Confidential".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any()))
+                    .thenThrow(new IllegalStateException("connection refused"));
+
+            assertEquals(IngestionPipeline.ForgetOutcome.FAILED,
+                    pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId()));
+            assertFalse(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().tombstoned());
+        }
+
+        @Test
         @DisplayName("a document forgotten while the store could not delete says so")
         void forgetDocumentReportsAnUndeletableStore() {
             embeddingStore = new RecordingEmbeddingStore().withoutRemovalSupport();
