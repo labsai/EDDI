@@ -1756,7 +1756,7 @@ public class IngestionPipeline {
                 return;
             }
 
-            int stored = embed(documentId, textSegments);
+            int stored = embed(documentId, textSegments, existing.isPresent());
             if (stored < 0) {
                 discardedSegments += textSegments.size();
                 ownershipUnverified(documentId, existing.isPresent());
@@ -1829,6 +1829,14 @@ public class IngestionPipeline {
                 // back would be embedded next to the chunks that are still there.
                 replaceUnsupported = true;
                 restoreContentVersion(documentId, known);
+                return;
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                // The old text is still retrievable, so the run must not read as complete.
+                // Counted as a failure here (the document was only counted as skipped),
+                // and the run ends with the refusal. The row stays cleared, so the next
+                // run withdraws the document again or embeds its new text.
+                inconclusive++;
+                recordGrantRefusal(e);
                 return;
             } catch (RuntimeException e) {
                 inconclusive++;
@@ -1940,10 +1948,13 @@ public class IngestionPipeline {
          * not an estimate. The draft reported {@code markdown.length() / chunkSize},
          * which its own integration test then asserted on.
          *
+         * @param known
+         *            the document has a state row, whose content version is cleared
+         *            before anything is published (see below)
          * @return the number of segments stored, or -1 when the run lost its source
          *         while the embeddings were being computed and nothing was written
          */
-        private int embed(String documentId, List<TextSegment> textSegments) {
+        private int embed(String documentId, List<TextSegment> textSegments, boolean known) {
             if (textSegments.isEmpty()) {
                 return 0;
             }
@@ -1986,6 +1997,17 @@ public class IngestionPipeline {
                 // The store's grant again, after the embedding call: it can take long
                 // enough for a grant to be narrowed meanwhile (#1179).
                 embeddingStore = store();
+                if (known) {
+                    // Forgotten before the new chunks are published, as before a
+                    // withdrawal. Between the add and recordIngested the store holds both
+                    // versions; a run that stops there (a grant refused before the
+                    // superseded chunks are removed, a store error, a crash) would leave
+                    // the row vouching for the old text, and that text coming back would
+                    // be reported unchanged with the new chunks still answering. Cleared,
+                    // the next run embeds the document again whatever it offers, and that
+                    // replacement removes what this run left behind.
+                    stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                }
                 embeddingStore.addAll(embeddings, textSegments);
 
                 try {

@@ -46,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -294,6 +295,37 @@ class IngestionPipelineTest {
             assertTrue(texts.stream().anyMatch(text -> text.contains("25 euro")), "the new price must be stored");
             assertFalse(texts.stream().anyMatch(text -> text.contains("10 euro")),
                     "the superseded price must be gone, was: " + texts);
+        }
+
+        @Test
+        @DisplayName("a grant refused between publishing the new chunks and removing the old ones does not let the old text pass as unchanged (#1179)")
+        void aReplacementCutShortByARefusalIsReconciled() {
+            FakeSite first = new FakeSite().page(SITE + "/", pageWith("The price is 10 euro."));
+            pipelineFor(first).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+            // Refused only once the new chunks are in the store: the re-check before the
+            // superseded chunks are removed is the one that fails.
+            AtomicBoolean revoked = new AtomicBoolean(true);
+            doAnswer(invocation -> {
+                if (revoked.get() && embeddingStore.textsOf(SITE).stream().anyMatch(text -> text.contains("25 euro"))) {
+                    throw new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
+                }
+                return null;
+            }).when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            FakeSite second = new FakeSite().page(SITE + "/", pageWith("The price is 25 euro."));
+            IngestionReport refused = pipelineFor(second).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+            assertEquals(IngestionReport.Outcome.FAILED, refused.outcome());
+            assertTrue(embeddingStore.textsOf(SITE).stream().anyMatch(text -> text.contains("10 euro")),
+                    "pins the path: the superseded chunks were not removed");
+
+            // The grant comes back, and so does the old text.
+            revoked.set(false);
+            IngestionReport reverted = pipelineFor(first).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+            assertEquals(1, reverted.documentsIngested(), "the old text is not 'unchanged': the new chunks are still there");
+            List<String> texts = embeddingStore.textsOf(SITE);
+            assertFalse(texts.stream().anyMatch(text -> text.contains("25 euro")), "the half-published version is gone: " + texts);
+            assertTrue(texts.stream().anyMatch(text -> text.contains("10 euro")), texts.toString());
         }
 
         @Test
