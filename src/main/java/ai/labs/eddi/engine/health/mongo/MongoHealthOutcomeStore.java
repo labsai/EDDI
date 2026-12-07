@@ -91,6 +91,11 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     static final String FIELD_FIRST_OUTPUT = "firstOutputStep";
     static final String FIELD_LAST_ACTIONS = "lastActions";
     static final String FIELD_EVALUATED = "evaluatedAt";
+    /**
+     * The store-internal rating mark ({@link IHealthOutcomeStore#markDue}); absent
+     * when none is pending.
+     */
+    static final String FIELD_RATING_MARK = "ratingMarkAt";
     static final String FIELD_AT = "at";
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
@@ -143,8 +148,11 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     /**
      * Every value {@code $set} as a literal (an action named {@code "$x"} stays a
-     * string), and {@code dueAt} kept when a mark newer than this evaluation is
-     * stored — removed, not nulled, when there is none (the index is sparse).
+     * string). A rating mark at or after this evaluation's start is kept, and the
+     * row is due at the earlier of it and the row's own due time; otherwise the
+     * mark is removed and {@code dueAt} is the row's — removed, not nulled, when
+     * there is none (the index is sparse). One {@code $set} stage: every expression
+     * reads the stored document as it was before the update.
      */
     static List<Bson> replacePipeline(HealthOutcome row) {
         Document set = new Document();
@@ -154,13 +162,15 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
             }
         });
         Date evaluated = date(row.evaluatedAt() == null ? Instant.EPOCH : row.evaluatedAt());
+        String mark = "$" + FIELD_RATING_MARK;
+        Document markKept = new Document("$and",
+                List.of(new Document("$ne", Arrays.asList(new Document("$ifNull", Arrays.asList(mark, null)), null)),
+                        new Document("$gte", List.of(mark, evaluated)),
+                        new Document("$lte", List.of(mark, new Date(evaluated.getTime() + MARK_WINDOW_MS)))));
         Object fresh = row.dueAt() == null ? "$$REMOVE" : date(row.dueAt());
-        Object kept = row.dueAt() == null ? "$" + FIELD_DUE : new Document("$min", List.of("$" + FIELD_DUE, date(row.dueAt())));
-        Document markedSince = new Document("$and", List.of(
-                new Document("$ne", Arrays.asList(new Document("$ifNull", Arrays.asList("$" + FIELD_DUE, null)), null)),
-                new Document("$gte", List.of("$" + FIELD_DUE, evaluated)),
-                new Document("$lte", List.of("$" + FIELD_DUE, new Date(evaluated.getTime() + MARK_WINDOW_MS)))));
-        set.put(FIELD_DUE, new Document("$cond", Arrays.asList(markedSince, kept, fresh)));
+        Object kept = row.dueAt() == null ? mark : new Document("$min", List.of(mark, date(row.dueAt())));
+        set.put(FIELD_DUE, new Document("$cond", Arrays.asList(markKept, kept, fresh)));
+        set.put(FIELD_RATING_MARK, new Document("$cond", Arrays.asList(markKept, mark, "$$REMOVE")));
         return List.of(new Document("$set", set));
     }
 
@@ -195,16 +205,36 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
         try {
             Date when = Date.from(at);
-            // Every session named, even one due earlier: still due, and the mark now
-            // postdates an evaluation that is running, so its upsert keeps it.
-            List<Bson> filters = new ArrayList<>(List.of(eq(FIELD_CONVERSATION, conversationId)));
-            if (sessionNos != null) {
-                filters.add(in(FIELD_SESSION, sessionNos));
-            }
-            return outcomes.updateMany(and(filters), Updates.set(FIELD_DUE, when)).getModifiedCount();
+            // $min and $max skip a missing field: a session without a due time or a mark
+            // takes this one. The mark only ever moves on, so an older mark stored after
+            // a newer one leaves the newer one.
+            List<Bson> update = List.of(new Document("$set", new Document(FIELD_DUE, new Document("$min", List.of("$" + FIELD_DUE, when)))
+                    .append(FIELD_RATING_MARK, new Document("$max", List.of("$" + FIELD_RATING_MARK, when)))));
+            return outcomes.updateMany(sessions(conversationId, sessionNos), update).getMatchedCount();
         } catch (MongoException e) {
             throw new HealthStoreException("Could not mark health outcomes due", e);
         }
+    }
+
+    @Override
+    public long scheduleDue(String conversationId, Collection<Integer> sessionNos, Instant at) {
+        if (sessionNos != null && sessionNos.isEmpty()) {
+            return 0L;
+        }
+        try {
+            return outcomes.updateMany(sessions(conversationId, sessionNos), Updates.set(FIELD_DUE, Date.from(at))).getMatchedCount();
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not schedule health outcomes", e);
+        }
+    }
+
+    /** The named sessions of a conversation, or all of them for {@code null}. */
+    private static Bson sessions(String conversationId, Collection<Integer> sessionNos) {
+        List<Bson> filters = new ArrayList<>(List.of(eq(FIELD_CONVERSATION, conversationId)));
+        if (sessionNos != null) {
+            filters.add(in(FIELD_SESSION, sessionNos));
+        }
+        return and(filters);
     }
 
     /** The rows a count reads: one agent, its days, origins and version. */

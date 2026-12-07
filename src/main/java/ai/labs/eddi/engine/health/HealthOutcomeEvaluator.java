@@ -544,7 +544,10 @@ public class HealthOutcomeEvaluator {
      * now as its last successful evaluation is before it, between
      * {@link #DUE_RETRY_MIN} and {@link #DUE_RETRY_MAX} — so failing sessions leave
      * the head of the due order to the others instead of filling every pass's page.
-     * Never throws: a session this cannot move is simply due as before.
+     * The back-off moves only the due time
+     * ({@link IHealthOutcomeStore#scheduleDue}): a rating mark the session holds
+     * stays until an evaluation that observed it is stored. Never throws: a session
+     * this cannot move is simply due as before.
      */
     private void backOff(HealthOutcome session) {
         Instant now = clock.instant();
@@ -555,7 +558,7 @@ public class HealthOutcomeEvaluator {
             wait = DUE_RETRY_MAX;
         }
         try {
-            outcomeStore.markDue(session.conversationId(), List.of(session.sessionNo()), now.plus(wait));
+            outcomeStore.scheduleDue(session.conversationId(), List.of(session.sessionNo()), now.plus(wait));
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not put back failed Agent Health session %s of conversation %s: %s", session.sessionNo(),
                     sanitize(session.conversationId()), sanitize(e.getMessage()));

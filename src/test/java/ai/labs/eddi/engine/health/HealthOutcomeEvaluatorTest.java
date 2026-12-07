@@ -912,9 +912,10 @@ class HealthOutcomeEvaluatorTest {
             HealthOutcomeEvaluator.Result result = evaluator.run(NOW.plusSeconds(60));
 
             assertEquals(3, result.failed());
-            verify(outcomes).markDue("old", List.of(0), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MAX));
-            verify(outcomes).markDue("recent", List.of(3), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MIN));
-            verify(outcomes).markDue("middle", List.of(0), NOW.plus(Duration.ofHours(1)));
+            verify(outcomes).scheduleDue("old", List.of(0), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MAX));
+            verify(outcomes).scheduleDue("recent", List.of(3), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MIN));
+            verify(outcomes).scheduleDue("middle", List.of(0), NOW.plus(Duration.ofHours(1)));
+            verify(outcomes, never()).markDue(anyString(), any(), any());
         }
 
         @Test

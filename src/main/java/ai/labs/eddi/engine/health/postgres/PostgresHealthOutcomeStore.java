@@ -78,9 +78,16 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 first_output_step INTEGER,
                 last_actions TEXT[],
                 evaluated_at_ms BIGINT,
+                rating_mark_ms BIGINT,
                 PRIMARY KEY (conversation_id, session_no)
             )
             """;
+
+    /**
+     * The store-internal rating mark ({@link IHealthOutcomeStore#markDue}), added
+     * to a table created before it existed.
+     */
+    static final String ADD_RATING_MARK_COLUMN = "ALTER TABLE health_outcomes ADD COLUMN IF NOT EXISTS rating_mark_ms BIGINT";
 
     static final String[] CREATE_INDEXES = {"CREATE INDEX IF NOT EXISTS idx_health_outcomes_agent_day ON health_outcomes (agent_id, day)",
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_user ON health_outcomes (user_id)",
@@ -101,21 +108,37 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             "started_at_ms", "ended_at_ms", "turns", "cost_usd", "failures", "outcome", "evidence", "provisional", "day", "due_at_ms",
             "first_output_step", "last_actions", "evaluated_at_ms");
 
+    /**
+     * Whether the stored rating mark postdates the start of the evaluation being
+     * written — it observed no rating behind it.
+     */
+    private static final String MARK_KEPT = "health_outcomes.rating_mark_ms IS NOT NULL AND health_outcomes.rating_mark_ms >= "
+            + "EXCLUDED.evaluated_at_ms AND health_outcomes.rating_mark_ms <= EXCLUDED.evaluated_at_ms + " + MARK_WINDOW_MS;
+
     static final String UPSERT = "INSERT INTO health_outcomes (" + String.join(", ", COLUMNS) + ") VALUES ("
             + COLUMNS.stream().map(c -> "?").collect(Collectors.joining(", ")) + ") ON CONFLICT (conversation_id, session_no) DO UPDATE SET "
             + COLUMNS.stream().filter(c -> !c.equals("conversation_id") && !c.equals("session_no") && !c.equals("due_at_ms"))
                     .map(c -> c + " = EXCLUDED." + c).collect(Collectors.joining(", "))
-            // A mark set at or after this evaluation started is kept, as the earlier time.
-            + ", due_at_ms = CASE WHEN health_outcomes.due_at_ms IS NOT NULL AND health_outcomes.due_at_ms >= EXCLUDED.evaluated_at_ms "
-            + "AND health_outcomes.due_at_ms <= EXCLUDED.evaluated_at_ms + " + MARK_WINDOW_MS + " "
-            + "THEN LEAST(health_outcomes.due_at_ms, COALESCE(EXCLUDED.due_at_ms, health_outcomes.due_at_ms)) ELSE EXCLUDED.due_at_ms END";
+            // A rating mark set at or after this evaluation started is kept, and the row
+            // is due at the earlier of it and its own due time; every SET expression reads
+            // the row as it was before the update.
+            + ", due_at_ms = CASE WHEN " + MARK_KEPT + " THEN LEAST(health_outcomes.rating_mark_ms, "
+            + "COALESCE(EXCLUDED.due_at_ms, health_outcomes.rating_mark_ms)) ELSE EXCLUDED.due_at_ms END"
+            + ", rating_mark_ms = CASE WHEN " + MARK_KEPT + " THEN health_outcomes.rating_mark_ms ELSE NULL END";
 
     private static final String SELECT = "SELECT " + String.join(", ", COLUMNS) + " FROM health_outcomes ";
 
     static final String BY_CONVERSATION = SELECT + "WHERE conversation_id = ? ORDER BY session_no";
     static final String DUE = SELECT + "WHERE due_at_ms IS NOT NULL AND due_at_ms <= ? ORDER BY due_at_ms LIMIT ?";
-    static final String MARK_DUE = "UPDATE health_outcomes SET due_at_ms = ? WHERE conversation_id = ?";
+    /**
+     * LEAST and GREATEST skip a NULL: a session without a due time or a mark takes
+     * this one; the mark only ever moves on.
+     */
+    static final String MARK_DUE = "UPDATE health_outcomes SET due_at_ms = LEAST(due_at_ms, ?), rating_mark_ms = GREATEST(rating_mark_ms, ?) "
+            + "WHERE conversation_id = ?";
     static final String MARK_DUE_SESSIONS = MARK_DUE + " AND session_no = ANY(?)";
+    static final String SCHEDULE_DUE = "UPDATE health_outcomes SET due_at_ms = ? WHERE conversation_id = ?";
+    static final String SCHEDULE_DUE_SESSIONS = SCHEDULE_DUE + " AND session_no = ANY(?)";
     static final String BY_USER = SELECT + "WHERE user_id = ? ORDER BY ended_at_ms DESC LIMIT ?";
     static final String EVALUATED_SINCE = "SELECT DISTINCT conversation_id FROM health_outcomes WHERE evaluated_at_ms >= ? LIMIT ?";
     static final String READ_CURSOR = "SELECT name, at_ms, ref FROM health_rollup_state WHERE name IN (?, ?)";
@@ -174,6 +197,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
+            statement.execute(ADD_RATING_MARK_COLUMN);
             for (String index : CREATE_INDEXES) {
                 statement.execute(index);
             }
@@ -260,6 +284,21 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             return 0L;
         }
         return update(sessionNos == null ? MARK_DUE : MARK_DUE_SESSIONS, "Could not mark health outcomes due", (c, s) -> {
+            s.setLong(1, at.toEpochMilli());
+            s.setLong(2, at.toEpochMilli());
+            s.setString(3, conversationId);
+            if (sessionNos != null) {
+                s.setArray(4, c.createArrayOf("integer", new LinkedHashSet<>(sessionNos).toArray(new Integer[0])));
+            }
+        });
+    }
+
+    @Override
+    public long scheduleDue(String conversationId, Collection<Integer> sessionNos, Instant at) {
+        if (sessionNos != null && sessionNos.isEmpty()) {
+            return 0L;
+        }
+        return update(sessionNos == null ? SCHEDULE_DUE : SCHEDULE_DUE_SESSIONS, "Could not schedule health outcomes", (c, s) -> {
             s.setLong(1, at.toEpochMilli());
             s.setString(2, conversationId);
             if (sessionNos != null) {

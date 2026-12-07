@@ -32,19 +32,25 @@ import java.util.function.Consumer;
 public interface IHealthOutcomeStore {
 
     /**
-     * How long after an evaluation's start a stored due time still counts as a mark
-     * made during it (see {@link #upsert}). A window close stored earlier falls
-     * into it only when it is this close anyway — then the session is merely looked
-     * at once more.
+     * How far after an evaluation's start a stored rating mark still counts as one
+     * made during it (see {@link #upsert}) — a bound against a node whose clock
+     * runs far ahead, whose mark would otherwise outlive every evaluation until the
+     * clocks met.
      */
     long MARK_WINDOW_MS = 10 * 60 * 1000L;
 
     /**
-     * Inserts or replaces each row by its key — except {@code dueAt}: a stored due
-     * time within {@link #MARK_WINDOW_MS} after the row's {@code evaluatedAt} (a
-     * rating marked the session due while it was being evaluated) is kept, as the
-     * earlier of the two, so the mark is never lost. A row without a due time
-     * stores none.
+     * Inserts or replaces each row by its key — except the due state. Besides its
+     * {@code dueAt}, each row holds a store-internal <em>rating mark</em>
+     * ({@link #markDue}): the time of the latest rating change not yet judged. The
+     * upsert clears only a mark its evaluation observed — one older than the row's
+     * {@code evaluatedAt}: the rating behind it was stored before the evaluation
+     * started, so before it read the ratings. A mark at or after
+     * {@code evaluatedAt} (up to {@link #MARK_WINDOW_MS} after it) is kept, and the
+     * row is due at the earlier of the mark and its own {@code dueAt}, so a rating
+     * change is never lost to an evaluation that read the ratings before it.
+     * Without a kept mark the row's {@code dueAt} is stored as given (none when it
+     * has none).
      */
     void upsert(Collection<HealthOutcome> outcomes);
 
@@ -64,18 +70,30 @@ public interface IHealthOutcomeStore {
     List<HealthOutcome> findDue(Instant now, int limit);
 
     /**
-     * Makes sessions of a conversation due at {@code at}, the time of the mark (a
-     * rating arrived, or was withdrawn, that may change them) — the given sessions,
-     * or every one when {@code sessionNos} is {@code null}. A session already due
-     * before {@code at} is due at {@code at} afterwards: still due, and the mark
-     * now postdates an evaluation that started before it, so that evaluation's
-     * {@link #upsert} keeps it rather than clearing an overdue time older than the
-     * evaluation. The evaluation also passes a later {@code at} to put a session
-     * whose evaluation failed back in the due order.
+     * A rating change (saved or withdrawn) that may change sessions of a
+     * conversation: marks the given sessions, or every one when {@code sessionNos}
+     * is {@code null}, at {@code at} — a time taken after the rating was stored.
+     * Each becomes due at the earlier of its due time and {@code at}, and its
+     * rating mark moves to the later of the stored mark and {@code at}, never back:
+     * a slow handler storing an older mark after a newer one leaves the newer one,
+     * so an evaluation that read the ratings before the newer change cannot clear
+     * it ({@link #upsert}).
      *
-     * @return the sessions marked
+     * @return the sessions marked (matched, whether or not a value changed)
      */
     long markDue(String conversationId, Collection<Integer> sessionNos, Instant at);
+
+    /**
+     * Makes sessions of a conversation due at {@code at} — later or earlier than
+     * before — without touching their rating mark: what puts a session whose
+     * evaluation failed back in the due order (a back-off), and what makes a
+     * session an evaluation is about to delete due first, so a delete that fails
+     * leaves it to the due pass. A back-off never replaces a rating change: the
+     * mark stays until an evaluation that observed it is stored.
+     *
+     * @return the sessions scheduled
+     */
+    long scheduleDue(String conversationId, Collection<Integer> sessionNos, Instant at);
 
     /**
      * Sessions of one agent that ended in the query's days, versions and origins,

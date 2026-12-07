@@ -88,7 +88,7 @@ public interface HealthOutcomeStoreContract {
 
         assertEquals(1, store().markDue("c4", null, T0.plusSeconds(10)));
         assertEquals(1, store().markDue("c3", List.of(0), T0.plusSeconds(10)), "an earlier due time wins");
-        assertEquals(1, store().markDue("c2", null, T0.plusSeconds(50)), "an already-due session is due at the mark: still due");
+        assertEquals(1, store().markDue("c2", null, T0.plusSeconds(50)), "an already-due session keeps its earlier due time");
         assertEquals(0, store().markDue("c1", List.of(5), T0.plusSeconds(1)), "only the named sessions");
         assertEquals(0, store().markDue("c1", List.of(), T0.plusSeconds(1)));
         List<String> due = store().findDue(T0.plusSeconds(120), 10).stream().map(HealthOutcome::conversationId).toList();
@@ -130,6 +130,65 @@ public interface HealthOutcomeStoreContract {
                 overdue.day(), null, 0, List.of(), evaluatedAt);
         store().upsert(List.of(closed));
         assertEquals(evaluatedAt.plusSeconds(5), store().findByConversation("c1").get(0).dueAt(), "judged again with the new rating");
+    }
+
+    @Test
+    @DisplayName("a rating mark never moves back: an older mark stored after a newer one leaves the newer one, which an evaluation that "
+            + "started between the two keeps")
+    default void ratingMarkIsMonotonic() {
+        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
+        store().upsert(List.of(open));
+        Instant older = T0.plusSeconds(100);
+        Instant newer = T0.plusSeconds(110);
+        // The second rating's handler marks first; the first one's, slow, marks after.
+        assertEquals(1, store().markDue("c1", List.of(0), newer));
+        assertEquals(1, store().markDue("c1", List.of(0), older), "matched, though nothing moved");
+        // An evaluation that started between the two read the ratings before the newer
+        // one was stored.
+        Instant evaluatedAt = T0.plusSeconds(105);
+        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+                open.day(), null, 0, List.of(), evaluatedAt)));
+        assertEquals(newer, store().findByConversation("c1").get(0).dueAt(), "the newer rating is judged again");
+        assertEquals(List.of("c1"), store().findDue(newer, 10).stream().map(HealthOutcome::conversationId).toList());
+
+        // An evaluation that started after the newer mark observed it: cleared.
+        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+                open.day(), null, 0, List.of(), newer.plusSeconds(1))));
+        assertNull(store().findByConversation("c1").get(0).dueAt());
+    }
+
+    @Test
+    @DisplayName("a mark at the very time the evaluation started is kept: it may postdate the ratings read")
+    default void ratingMarkAtTheEvaluationStartIsKept() {
+        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
+        store().upsert(List.of(open));
+        Instant evaluatedAt = T0.plusSeconds(100);
+        store().markDue("c1", null, evaluatedAt);
+        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "OPEN", null, true, open.day(),
+                T0.plusSeconds(86_400), 0, List.of(), evaluatedAt)));
+        assertEquals(evaluatedAt, store().findByConversation("c1").get(0).dueAt(), "the earlier of the mark and the window close");
+    }
+
+    @Test
+    @DisplayName("scheduleDue moves only the due time, either way — a back-off never removes a pending rating mark")
+    default void scheduleDueKeepsTheRatingMark() {
+        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
+        store().upsert(List.of(open, closed("c1", 5, T0, "FAILED", "structural")));
+        Instant mark = T0.plusSeconds(100);
+        store().markDue("c1", List.of(0), mark);
+        // The evaluation of the marked session failed: backed off.
+        Instant later = mark.plus(Duration.ofHours(6));
+        assertEquals(1, store().scheduleDue("c1", List.of(0), later));
+        assertEquals(later, store().findByConversation("c1").get(0).dueAt());
+        assertTrue(store().findDue(mark.plusSeconds(60), 10).isEmpty(), "backed off");
+        assertEquals(0, store().scheduleDue("c1", List.of(), mark));
+        assertEquals(2, store().scheduleDue("c1", null, T0.plusSeconds(1)), "earlier too, every session");
+        assertEquals(T0.plusSeconds(1), store().findByConversation("c1").get(1).dueAt());
+
+        // An evaluation that started before the mark still keeps it.
+        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+                open.day(), null, 0, List.of(), mark.minusSeconds(10))));
+        assertEquals(mark, store().findByConversation("c1").get(0).dueAt(), "the rating mark outlived the back-off");
     }
 
     @Test
