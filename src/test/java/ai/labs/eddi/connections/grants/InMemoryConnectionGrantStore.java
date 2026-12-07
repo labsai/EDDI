@@ -110,19 +110,44 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
-    public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
+    public synchronized boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        return writeRefreshed(grant, expectedVersion, claimantId, lease);
+    }
+
+    @Override
+    public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId) {
+        return writeRefreshed(grant, expectedVersion, claimantId, null);
+    }
+
+    /**
+     * Both real stores' write: the tokens guarded by the version, the lease touched
+     * only while the claim is {@code claimantId}'s (renewed for {@code holdFor}, or
+     * released when it is {@code null}).
+     */
+    private boolean writeRefreshed(ConnectionGrant grant, long expectedVersion, String claimantId, Duration holdFor) {
+        checkNotNull(claimantId, "claimantId");
         String mapKey = key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal());
         ConnectionGrant existing = grants.get(mapKey);
         if (existing == null || existing.getVersion() != expectedVersion) {
             return false;
         }
+        boolean ours = claimantId.equals(existing.getRefreshInProgress());
         ConnectionGrant stored = copy(grant);
         stored.setVersion(expectedVersion + 1);
         stored.setCreatedAt(existing.getCreatedAt());
         stored.setUpdatedAt(Instant.now());
         stored.setLastRefreshAt(Instant.now());
-        stored.setRefreshInProgress(null);
-        stored.setRefreshLeaseExpiresAt(null);
+        if (ours && holdFor == null) {
+            stored.setRefreshInProgress(null);
+            stored.setRefreshLeaseExpiresAt(null);
+        } else {
+            stored.setRefreshInProgress(existing.getRefreshInProgress());
+            stored.setRefreshLeaseExpiresAt(ours ? Instant.now().plus(holdFor) : existing.getRefreshLeaseExpiresAt());
+        }
         grants.put(mapKey, stored);
         return true;
     }
@@ -239,5 +264,16 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
     /** Places a grant directly, for arranging a test. */
     public synchronized void seed(ConnectionGrant grant) {
         upsert(grant);
+    }
+
+    /**
+     * Test seam: what a successor's claim looks like once the current claimant's
+     * lease has expired and been taken over, without waiting the lease out. Leaves
+     * the version alone, as a claim does.
+     */
+    public synchronized void takeOverClaim(String tenantId, String connectionName, String principal, String claimantId, Duration lease) {
+        ConnectionGrant grant = grants.get(key(tenantId, connectionName, principal));
+        grant.setRefreshInProgress(claimantId);
+        grant.setRefreshLeaseExpiresAt(Instant.now().plus(lease));
     }
 }

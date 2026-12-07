@@ -970,7 +970,23 @@ The fix is a claim taken **before** the network call:
 1. **Claim** — one atomic conditional update on the grant row. Cross-replica gate.
 2. The claimant refreshes; non-claimants poll for its result rather than
    refreshing blind.
-3. **Write**, guarded by a version CAS, clearing the lease.
+3. **Keep** the provider's answer at once — the new refresh token, unbound — guarded
+   by a version CAS, holding the claim and renewing its lease. A provider that
+   rotates refresh tokens has retired the stored one by the time it answers, so the
+   checks that still follow (the client credential's fingerprint, a mailbox's
+   account) run with the live token already stored: a claimant that stalls or dies
+   there leaves its successor that token rather than a dead one.
+4. **Bind and release** — a second CAS write binds the grant to the confirmed
+   credential and clears the lease.
+
+Every write and the release are **fenced by the claim's own id** (each claim gets a
+fresh one, so two claims of the same replica are told apart too). A claimant whose
+lease expired and was taken over still writes its tokens if the version holds (they
+are the newest the provider issued), but it never clears or renews the successor's
+claim; clearing it would let a third replica refresh while the successor is in
+flight. A successor whose refresh is then rejected because the row moved on under it
+does not mark the grant `REFRESH_FAILED`: the rejected token was the one replaced,
+and the failure is reported as transient.
 
 The ordering is the design. A version CAS alone is checked at *write* time, by
 which point both replicas have already called the endpoint and the provider has
@@ -1036,10 +1052,15 @@ equal while the value read in between is the other one, and a token minted with 
 would be stored under the restored state's fingerprint. It is read again after the token request. If the
 credential changed while the request was in flight, the token is not handed out
 (`503`, `SECRET_CHANGING`; retry): a service token is discarded, and a refreshed
-grant is stored unbound, so the refresh token a provider may have rotated is not
-lost and the next use renews it again. A refreshed grant whose fingerprint cannot be
-read after the provider answered (the vault briefly unavailable) is stored unbound
-the same way and the request fails with `503`. An authorization-code callback whose
+grant stays unbound (its new tokens were stored, unbound, as soon as the provider
+answered; see [Refresh](#refresh-and-what-happens-when-it-fails)), so the refresh
+token a provider may have rotated is not lost and the next use renews it again. A
+refreshed grant whose fingerprint cannot be read after the provider answered (the
+vault briefly unavailable) stays unbound the same way and the request fails with
+`503`. A request that joins a token acquisition already under way on its node takes
+that token only when it is bound to the credential the connection names now, in
+every grant-enforcement mode; otherwise it acquires one under the current credential.
+An authorization-code callback whose
 credential changed during the exchange, or could not be read after it, completes the
 link and stores the grant unbound, provided the provider issued a refresh token: an
 unbound grant is renewed on its first use, and without a refresh token it could not
@@ -1048,11 +1069,15 @@ A refreshed mailbox grant whose account could not be verified is stored unbound 
 well as already expired, so no replica serves it before it is checked again, whatever
 its clock says.
 
-The secret's `allowedHosts` and its agent grant are checked on the same record,
-before its value is decrypted: nothing is decrypted for a token endpoint the list
-refuses, and the list checked is the one stored with the value sent (the revision
-checksum does not cover the list). A record that cannot be read is a vault outage
-(`503`, retried), not a refusal.
+The secret's `allowedHosts` is checked on the same record, before its value is
+decrypted: nothing is decrypted for a token endpoint the list refuses, and the list
+checked is the one stored with the value sent (the revision checksum does not cover
+the list). A record that cannot be read is a vault outage (`503`, retried), not a
+refusal. The agent grant is not part of this read: the credential is resolved for
+the token endpoint, outside agent grants, because one token serves every agent of
+the connection. The asking agent's grant is checked separately by the connection
+resolver, before the token is acquired and again, against the token's fingerprint,
+before it is released (below).
 
 The check made after the token is obtained compares the token's fingerprint with the
 fingerprint of the credential whose grant it has just checked, expanded once for
@@ -1350,7 +1375,7 @@ who can read the endpoint.
 | `eddi.connection.grant.missing.count` | `binding` | — (incremented alongside a `not_connected` resolve: the per-user "not connected yet" signal) |
 | `eddi.connection.oauth.authorize.count` | `outcome`, `authType` | `issued` |
 | `eddi.connection.oauth.callback.count` | `outcome`, `authType` | `success`, `bad_state`, `binding_mismatch`, `provider_error`, `exchange_failed`, and for mailbox links `account_mismatch`, `account_unverified`, `own_mailbox` |
-| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `account_mismatch` (a refreshed mailbox grant of another account, deleted) |
+| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `credential_changed` (the client credential changed while a token was obtained with it), `account_mismatch` (a refreshed mailbox grant of another account, deleted) |
 | `eddi.connection.token.refresh.claim.count` | `outcome` | `claimed`, `awaited`, `lease_released`, `lease_expired` |
 
 All seven carry the `eddi.` prefix (scraped as `eddi_connection_…_total`), which is

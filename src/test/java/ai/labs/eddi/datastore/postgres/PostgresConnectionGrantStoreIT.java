@@ -92,7 +92,7 @@ class PostgresConnectionGrantStoreIT extends PostgresTestBase implements Connect
         assertNull(legacyRow.getCredentialBinding());
         assertEquals("cipher-legacy", legacyRow.getEncryptedAccessToken());
 
-        migrated.completeRefresh(ConnectionGrantCredentialBindingContract.grant("renewed", "v1:binding-renewed"), legacyRow.getVersion());
+        migrated.completeRefresh(ConnectionGrantCredentialBindingContract.grant("renewed", "v1:binding-renewed"), legacyRow.getVersion(), "claim-1");
         assertEquals("v1:binding-renewed", migrated.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow().getCredentialBinding());
 
         try (Connection connection = createDataSource().getConnection(); Statement statement = connection.createStatement()) {

@@ -147,22 +147,57 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
-    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
-        Instant now = Instant.now();
+    public boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        return writeRefreshed(grant, expectedVersion, claimantId, lease);
+    }
+
+    @Override
+    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId) {
+        return writeRefreshed(grant, expectedVersion, claimantId, null);
+    }
+
+    /**
+     * The write behind {@link #storeRefreshedHoldingClaim} ({@code holdFor} set)
+     * and {@link #completeRefresh} ({@code null}): the tokens, guarded by the
+     * version, and the lease touched only while the claim is {@code claimantId}'s
+     * (renewed, or released). One statement, so the claim is judged on the row the
+     * write lands on. A pipeline update, the only form that can make a field's new
+     * value depend on the row's own claim and write {@code $$NOW}; every value is
+     * wrapped in {@code $literal}, because a pipeline reads a string starting with
+     * '$' as a field path.
+     */
+    private boolean writeRefreshed(ConnectionGrant grant, long expectedVersion, String claimantId, Duration holdFor) {
+        checkNotNull(claimantId, "claimantId");
+        Date now = new Date();
         Bson filter = Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
                 Filters.eq(FIELD_VERSION, expectedVersion));
-        Bson update = Updates.combine(Updates.set(FIELD_ACCESS, grant.getEncryptedAccessToken()),
-                Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()), Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()),
-                Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()), Updates.set(FIELD_DEK, grant.getDekId()),
-                Updates.set(FIELD_EXPIRES, toDate(grant.getExpiresAt())), Updates.set(FIELD_SCOPES, grant.getScopes()),
-                Updates.set(FIELD_STATUS, grant.statusName()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding()),
-                Updates.set(FIELD_UPDATED, Date.from(now)), Updates.set(FIELD_LAST_REFRESH, Date.from(now)), Updates.unset(FIELD_REFRESH_IN_PROGRESS),
-                Updates.unset(FIELD_LEASE_EXPIRES),
-                Updates.inc(FIELD_VERSION, 1L));
+        Document ours = new Document("$eq", List.of("$" + FIELD_REFRESH_IN_PROGRESS, literal(claimantId)));
+        Document set = new Document(FIELD_ACCESS, literal(grant.getEncryptedAccessToken())).append(FIELD_ACCESS_IV, literal(grant.getAccessTokenIv()))
+                .append(FIELD_REFRESH, literal(grant.getEncryptedRefreshToken())).append(FIELD_REFRESH_IV, literal(grant.getRefreshTokenIv()))
+                .append(FIELD_DEK, literal(grant.getDekId())).append(FIELD_EXPIRES, literal(toDate(grant.getExpiresAt())))
+                .append(FIELD_SCOPES, literal(grant.getScopes())).append(FIELD_STATUS, literal(grant.statusName()))
+                .append(FIELD_CREDENTIAL_BINDING, literal(grant.getCredentialBinding())).append(FIELD_UPDATED, literal(now))
+                .append(FIELD_LAST_REFRESH, literal(now)).append(FIELD_VERSION, new Document("$add", List.of("$" + FIELD_VERSION, 1L)));
+        if (holdFor == null) {
+            // $$REMOVE drops the field; a claim that is not ours keeps its own values.
+            set.append(FIELD_REFRESH_IN_PROGRESS, new Document("$cond", List.of(ours, "$$REMOVE", "$" + FIELD_REFRESH_IN_PROGRESS)))
+                    .append(FIELD_LEASE_EXPIRES, new Document("$cond", List.of(ours, "$$REMOVE", "$" + FIELD_LEASE_EXPIRES)));
+        } else {
+            set.append(FIELD_LEASE_EXPIRES,
+                    new Document("$cond", List.of(ours, new Document("$add", List.of("$$NOW", holdFor.toMillis())), "$" + FIELD_LEASE_EXPIRES)));
+        }
         // matchedCount for the same reason as the claim above: a CAS that rewrites
         // identical values still won its version, and reporting a loss would send the
         // caller down the "another writer was ahead" path when nobody was.
-        return grants.updateOne(filter, update).getMatchedCount() == 1;
+        return grants.updateOne(filter, List.of(new Document("$set", set))).getMatchedCount() == 1;
+    }
+
+    private static Document literal(Object value) {
+        return new Document("$literal", value);
     }
 
     @Override

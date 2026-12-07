@@ -29,6 +29,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
@@ -103,11 +104,12 @@ public class SecretResolver {
     private Cache<String, CachedGrant> grantCache;
 
     /**
-     * A cached plaintext and the revision it was read from: the stored row's
-     * checksum, read on both sides of the value by {@link #resolveBound}. Values
-     * read outside that path record the checksum read on both sides of the value
-     * too ({@code resolveOnce}). {@code bound} is {@code false} when the two reads
-     * differed or failed, and the revision is then unknown.
+     * A cached plaintext and the revision it was read from: the checksum of the
+     * very record it was decrypted from, read with it in one read of that record
+     * ({@link #resolveRecord}), in every mode and for every access. So a cached
+     * value is always paired with the revision, and the grant, of its own record.
+     * {@code bound} is {@code false} only for an entry whose revision is unknown,
+     * which is read again on its next hit.
      */
     private record CachedValue(String value, boolean bound, String revision) {
     }
@@ -115,19 +117,21 @@ public class SecretResolver {
     /**
      * A cached grant and the revision (the row's checksum) it was read with. A
      * grant-only edit keeps the checksum, so a value cached before it stays paired
-     * with the grant read after it. {@code readSequence} orders the metadata reads
-     * of this node by when they started (see {@link #publishGrant}); {@code 0} for
-     * one that is never cached.
+     * with the grant read after it. {@code publishedAt} is the value
+     * {@link #grantPublishes} took when the entry was cached (see
+     * {@link #publishGrant}); {@code 0} for one that is never cached.
      */
-    private record CachedGrant(List<String> agents, String revision, long readSequence) {
+    private record CachedGrant(List<String> agents, String revision, long publishedAt) {
     }
 
     /**
-     * Numbers each metadata read of this node as it starts, so a read that finishes
-     * late cannot cache an older state over one a later read already cached; see
+     * Counts the grant entries this node has cached. A read samples it as it
+     * starts, so when it publishes it can tell an entry cached before it started
+     * (an older observation, which it replaces) from one cached while it ran (an
+     * overlapping read, whose order against this one is unknown); see
      * {@link #publishGrant}.
      */
-    private final AtomicLong grantReads = new AtomicLong();
+    private final AtomicLong grantPublishes = new AtomicLong();
 
     /**
      * The {@code warn}-mode log lines already written, one per secret and asker, so
@@ -248,8 +252,8 @@ public class SecretResolver {
     volatile Runnable generationSampledHook;
 
     /**
-     * Test seam: runs in {@link #resolveBound} after the value and its revision
-     * were checked and before the value is cached, so a test can let another
+     * Test seam: runs in {@link #resolveRecord} after the value and its record were
+     * read and checked and before the value is cached, so a test can let another
      * resolution publish a newer revision first. Never set in production.
      */
     volatile Runnable valueCheckedHook;
@@ -651,9 +655,6 @@ public class SecretResolver {
                 }
                 continue;
             }
-            if (resolved == null) {
-                continue; // the vault replaced the value under the read: read it again
-            }
             if (generationOf(key) == generation) {
                 return resolved;
             }
@@ -687,16 +688,13 @@ public class SecretResolver {
      * One grant check and one read, cache or provider; see
      * {@link #resolveReference}.
      *
-     * @return the value, the reference itself when it cannot be resolved, or
-     *         {@code null} when a value read from the vault turned out to be
-     *         replaced under the read (see {@link #resolveBound}); only under
-     *         {@code enforce}, for an access the grant governs
+     * @return the value, or the reference itself when it cannot be resolved
      */
     private String resolveOnce(SecretReference ref, String fullMatch, SecretAccess access) {
         String cacheKey = cacheKey(ref);
         CachedValue cached = cache.getIfPresent(cacheKey);
         if (grantEnforcement == VaultGrantGate.Mode.ENFORCE && access.checksGrant()) {
-            return cached == null ? resolveBound(ref, fullMatch, access) : resolveHit(ref, fullMatch, access, cached);
+            return cached == null ? resolveRecord(ref, fullMatch, access) : resolveHit(ref, fullMatch, access, cached);
         }
         // Not only a grant-checked access needs the value of the current revision: a
         // rotation must reach a caller outside agent grants too (an A2A session, a
@@ -707,48 +705,21 @@ public class SecretResolver {
             cache.asMap().remove(cacheKey, cached);
             cached = null;
         }
-        String resolved = cached != null ? cached.value() : null;
+        if (cached == null) {
+            // Read from the vault with its own record's grant, checked on that record
+            // before anything is decrypted (warn logs and resolves).
+            return resolveRecord(ref, fullMatch, access);
+        }
 
         // The grant before anything is released: the cache is keyed on the secret, not
         // on who asks, so a value one agent put there must not reach another that the
-        // grant leaves out (#1179). A value read from the vault is released on a grant
-        // read from the vault with it, never on a cached one: a value cached here
-        // expires on its own, while a grant cached here may be one that a write on
-        // another node has since narrowed, whose event this node has not received.
-        if (!grantAdmits(ref, access, null, resolved == null)) {
+        // grant leaves out (#1179).
+        if (!grantAdmits(ref, access, null)) {
             // Absent secret: left in place exactly as a failed resolution is.
-            LOGGER.warnf("Vault reference not found: %s — passing through unchanged", fullMatch);
-            resolveErrorCounter.increment();
-            return fullMatch;
+            return absent(fullMatch);
         }
-
-        // Only successful resolutions are cached
-        if (resolved != null) {
-            cacheHitCounter.increment();
-            return resolved;
-        }
-        cacheMissCounter.increment();
-        long generationBefore = invalidations.get();
-        // The row's revision on both sides of the value, so the entry records the
-        // revision it holds (see revisionStillCurrent); unknown when the two differ or
-        // either read fails, and such an entry is read again on its next hit.
-        SecretMetadata before = metadataOrNull(ref);
-        resolved = resolveFromProvider(ref, fullMatch);
-        if (resolved == null) {
-            // Leave the original reference in place if resolution failed
-            return fullMatch;
-        }
-        SecretMetadata after = before == null ? null : metadataOrNull(ref);
-        boolean bound = after != null && Objects.equals(before.checksum(), after.checksum());
-        // Only cache successful resolutions — never cache failures. And not a value
-        // read while an invalidation (a delete or rotation) ran: it may be the old one,
-        // and would otherwise live for the whole TTL. The check and the insertion are
-        // one atomic step on the entry, which the invalidation's eviction of the same
-        // key waits for; the invalidation bumps the counter BEFORE evicting, so either
-        // the check sees it or the eviction lands after the insertion. A put followed
-        // by a check left the entry readable in between.
-        putUnlessInvalidated(cache, cacheKey, new CachedValue(resolved, bound, bound ? after.checksum() : null), generationBefore);
-        return resolved;
+        cacheHitCounter.increment();
+        return cached.value();
     }
 
     /**
@@ -774,17 +745,6 @@ public class SecretResolver {
     }
 
     /**
-     * The row's metadata from the provider, or {@code null} when it cannot be read.
-     */
-    private SecretMetadata metadataOrNull(SecretReference ref) {
-        try {
-            return freshMetadata(ref);
-        } catch (ISecretProvider.SecretNotFoundException | ISecretProvider.SecretProviderException | RuntimeException e) {
-            return null;
-        }
-    }
-
-    /**
      * A cached value, released under {@code enforce} only on a grant of the
      * revision it was read from.
      * <p>
@@ -797,8 +757,7 @@ public class SecretResolver {
      * grant it is checked against carries the same revision; otherwise it is
      * dropped and read again from the vault, bound to its grant. A grant-only edit
      * keeps the checksum, so it costs no read of the value. A value cached without
-     * a known revision (its two metadata reads differed or failed) is read again
-     * too.
+     * a known revision is read again too.
      */
     private String resolveHit(SecretReference ref, String fullMatch, SecretAccess access, CachedValue cached) {
         CachedGrant grant;
@@ -816,7 +775,7 @@ public class SecretResolver {
         if (!cached.bound() || !Objects.equals(cached.revision(), grant.revision())) {
             // Removed only if still the entry read: a newer one may already be there.
             cache.asMap().remove(cacheKey(ref), cached);
-            return resolveBound(ref, fullMatch, access);
+            return resolveRecord(ref, fullMatch, access);
         }
         if (!access.permits(grant.agents())) {
             refuse(ref, access, null, "its grant (allowedAgents) does not include it");
@@ -826,75 +785,102 @@ public class SecretResolver {
     }
 
     /**
-     * A value read from the vault, released only on the grant of the revision it
-     * was read from.
+     * A value read from the vault, released only on the grant of the record it was
+     * decrypted from, and cached with that record's revision.
      * <p>
-     * The grant and the value are two reads of the stored row. A write that
-     * replaces both (a new value granted to other agents) can land between them,
-     * and on another node no invalidation tells this one so in time: the generation
-     * check in {@link #resolveReference} sees only the invalidations this node has
-     * received. So the row is read on both sides of the value. The grant is checked
-     * before anything is decrypted, and again after; the value is released only
-     * when the checksum was the same both times, i.e. the value belongs to the
-     * revision whose grant was checked (#1179). A value replaced under the read
-     * yields {@code null}, and the caller reads again. Not even that binds a write
-     * that replaced the value and then put the old one back within the read; the
-     * value read then is one the row held for that instant. A row without a
-     * checksum is not bound this way either. A checksum rewritten for an unchanged
-     * value (a legacy checksum upgraded by the read itself, or by a DEK rotation
-     * sweep) costs one more read, not a refusal.
+     * One read of the stored record ({@link ISecretProvider#resolveWithMetadata})
+     * answers the value, its checksum and its grant together, and the grant is
+     * checked on that record before anything is decrypted (#1179). Two reads of the
+     * row on either side of a separate value read would not bind them: a write that
+     * replaced the value and then put the old one back within the read leaves both
+     * metadata reads equal while the value read in between is the other one, and
+     * that value would be cached as the restored revision's, to be released later,
+     * on a node that had not applied the invalidations, to agents the restored
+     * grant admits. Every mode and every access fills the value cache through here,
+     * so a cached value always carries the revision of its own record.
+     * <p>
+     * A read that fails before the record's metadata was seen is a grant that could
+     * not be read: refused under {@code enforce} for an access the grant governs,
+     * and otherwise left in place as an unresolved reference. One that fails after
+     * (the value could not be decrypted) is left in place, as before.
      */
-    private String resolveBound(SecretReference ref, String fullMatch, SecretAccess access) {
-        SecretMetadata before = revisionOf(ref, access);
-        if (before == null) {
-            return absent(fullMatch);
-        }
-        admitOrRefuse(ref, access, before);
+    private String resolveRecord(SecretReference ref, String fullMatch, SecretAccess access) {
+        boolean checksGrant = grantEnforcement != VaultGrantGate.Mode.OFF && access.checksGrant();
+        AtomicBoolean recordSeen = new AtomicBoolean();
+        // What the check throws is its verdict and leaves unchanged; anything else
+        // thrown out of the provider is a read that failed.
+        AtomicReference<RuntimeException> refusal = new AtomicReference<>();
+        Consumer<SecretMetadata> check = metadata -> {
+            recordSeen.set(true);
+            if (!checksGrant) {
+                return;
+            }
+            try {
+                admitOrRefuse(ref, access, metadata);
+            } catch (RuntimeException e) {
+                refusal.set(e);
+                throw e;
+            }
+        };
         cacheMissCounter.increment();
         long generationBefore = invalidations.get();
-        String resolved = resolveFromProvider(ref, fullMatch);
-        if (resolved == null) {
-            return fullMatch;
+        long publishesBefore = grantPublishes.get();
+        Timer.Sample sample = Timer.start(meterRegistry);
+        ISecretProvider.ResolvedSecret read;
+        try {
+            read = secretProvider.resolveWithMetadata(ref, check);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return absent(fullMatch);
+        } catch (RuntimeException e) {
+            if (e == refusal.get()) {
+                throw e;
+            }
+            return unreadable(ref, fullMatch, access, recordSeen.get(), e);
+        } catch (ISecretProvider.SecretProviderException e) {
+            return unreadable(ref, fullMatch, access, recordSeen.get(), e);
+        } finally {
+            sample.stop(resolveTimer);
         }
-        SecretMetadata after = revisionOf(ref, access);
-        if (after == null) {
-            return absent(fullMatch); // deleted while it was read
+        if (read == null || read.metadata() == null || read.plaintext() == null) {
+            return unreadable(ref, fullMatch, access, recordSeen.get(),
+                    new ISecretProvider.SecretProviderException("No value with metadata returned"));
         }
-        if (!Objects.equals(before.checksum(), after.checksum())) {
-            return null;
-        }
-        // The grant as read after the value: a grant narrowed meanwhile, the value
-        // unchanged, refuses here rather than at the next resolution.
-        admitOrRefuse(ref, access, after);
+        SecretMetadata metadata = read.metadata();
+        // The grant of the record read is this node's newest view of it, as a fresh
+        // metadata read's is.
+        publishGrant(ref, metadata, publishesBefore, generationBefore);
         Runnable hook = valueCheckedHook;
         if (hook != null) {
             hook.run();
         }
-        // Cached with its revision, so a hit releases it only on a grant of the same
-        // one (see resolveHit).
-        putUnlessInvalidated(cache, cacheKey(ref), new CachedValue(resolved, true, after.checksum()), generationBefore);
-        return resolved;
+        // Only successful resolutions are cached, and not a value read while an
+        // invalidation (a delete or rotation) ran: it may be the old one, and would
+        // otherwise live for the whole TTL. The check and the insertion are one atomic
+        // step on the entry, which the invalidation's eviction of the same key waits
+        // for; the invalidation bumps the counter BEFORE evicting, so either the check
+        // sees it or the eviction lands after the insertion. Cached with its record's
+        // revision, so a hit releases it only on a grant of the same one (see
+        // resolveHit) and is served outside grants only while that revision is current
+        // (see revisionStillCurrent).
+        putUnlessInvalidated(cache, cacheKey(ref), new CachedValue(read.plaintext(), true, metadata.checksum()), generationBefore);
+        return read.plaintext();
     }
 
     /**
-     * The stored row's metadata, read from the provider, its grant cached as
-     * {@link #grantOf} caches one; {@code null} when the secret does not exist.
-     *
-     * @throws SecretNotGrantedException
-     *             when the metadata could not be read: a grant that cannot be read
-     *             is not one that admits
+     * A record {@link #resolveRecord} could not read. Before its metadata was seen
+     * the grant could not be read either: refused under {@code enforce} for an
+     * access the grant governs (fail closed). Otherwise the reference is left in
+     * place, as a failed resolution always was.
      */
-    private SecretMetadata revisionOf(SecretReference ref, SecretAccess access) {
-        try {
-            return freshMetadata(ref);
-        } catch (ISecretProvider.SecretNotFoundException e) {
-            return null;
-        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+    private String unreadable(SecretReference ref, String fullMatch, SecretAccess access, boolean recordSeen, Exception cause) {
+        resolveErrorCounter.increment();
+        if (!recordSeen && grantEnforcement == VaultGrantGate.Mode.ENFORCE && access.checksGrant()) {
             LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
-                    sanitize(e.getMessage()));
+                    sanitize(cause.getMessage()));
             refuse(ref, access, null, "its grant could not be read");
-            return null; // not reached under enforce, the only mode that binds
         }
+        LOGGER.errorf("Failed to resolve vault reference: %s — %s", SecretReference.describe(fullMatch), sanitize(cause.getMessage()));
+        return fullMatch;
     }
 
     /** Refuses {@code access} unless {@code metadata}'s grant admits it. */
@@ -1323,7 +1309,7 @@ public class SecretResolver {
             }
         };
         long generationBefore = invalidations.get();
-        long sequence = grantReads.incrementAndGet();
+        long publishesBefore = grantPublishes.get();
         Timer.Sample sample = Timer.start(meterRegistry);
         ISecretProvider.ResolvedSecret read;
         try {
@@ -1349,7 +1335,7 @@ public class SecretResolver {
         SecretMetadata metadata = read.metadata();
         // The grant of the record read is this node's newest view of it, as a fresh
         // metadata read's is.
-        publishGrant(ref, metadata, sequence, generationBefore);
+        publishGrant(ref, metadata, publishesBefore, generationBefore);
         return new BoundValue(read.plaintext(), fingerprint(ref, metadata.checksum(), SecretMetadata.canonicalGrant(metadata.allowedAgents())));
     }
 
@@ -1455,42 +1441,45 @@ public class SecretResolver {
     private SecretMetadata freshMetadata(SecretReference ref)
             throws ISecretProvider.SecretNotFoundException, ISecretProvider.SecretProviderException {
         long generationBefore = invalidations.get();
-        long sequence = grantReads.incrementAndGet();
+        long publishesBefore = grantPublishes.get();
         SecretMetadata metadata = secretProvider.getMetadata(ref);
         if (metadata == null) {
             throw new ISecretProvider.SecretProviderException("No metadata returned for " + ref.toReferenceString());
         }
-        publishGrant(ref, metadata, sequence, generationBefore);
+        publishGrant(ref, metadata, publishesBefore, generationBefore);
         return metadata;
     }
 
     /**
-     * Caches the grant of {@code metadata}, read by the metadata read numbered
-     * {@code sequence}, unless that would put an older observation over a newer
-     * one.
+     * Caches the grant of {@code metadata}, read by a read that started when
+     * {@link #grantPublishes} stood at {@code publishesBefore}, unless that could
+     * put an older observation over a newer one.
      * <p>
      * A grant write that raced the read keeps it out of the cache, by the same
      * atomic rule as the value's: inserted and then removed, an old grant was
      * readable in between, by a resolution that then read the new value. That rule
      * sees only this node's invalidations. A rotation on another node is learnt
-     * here from a fresh read, and a read that started earlier and finishes later
-     * may carry the state before it: cached over the newer entry, it would undo the
-     * rotation this node had observed, and {@code revisionStillCurrent} would serve
-     * the old value again (#1179). So an entry cached by a read that started later
-     * is kept when this read saw the same state, and dropped when it saw another:
-     * the two reads overlapped the write, which of them is newer is not known, and
-     * the next lookup reads the row again.
+     * here from a fresh read, and two reads that overlap it can finish in either
+     * order and see either state, whichever of them started first: cached over the
+     * newer entry, the older state would undo the rotation this node had observed,
+     * and {@code revisionStillCurrent} would serve the old value again (#1179). So
+     * the order of two observations is taken only where it is known: an entry
+     * cached before this read started is older, and is replaced. One cached while
+     * this read ran came from an overlapping read; it is kept when this read saw
+     * the same state, and dropped when it saw another, whichever read started
+     * first: which of the two states is newer is not known, and the next lookup
+     * reads the row again.
      */
-    private void publishGrant(SecretReference ref, SecretMetadata metadata, long sequence, long generationBefore) {
-        CachedGrant observed = new CachedGrant(SecretMetadata.canonicalGrant(metadata.allowedAgents()), metadata.checksum(), sequence);
+    private void publishGrant(SecretReference ref, SecretMetadata metadata, long publishesBefore, long generationBefore) {
+        List<String> agents = SecretMetadata.canonicalGrant(metadata.allowedAgents());
         grantCache.asMap().compute(cacheKey(ref), (k, previous) -> {
             if (invalidations.get() != generationBefore) {
                 return previous;
             }
-            if (previous == null || previous.readSequence() < sequence) {
-                return observed;
+            if (previous == null || previous.publishedAt() <= publishesBefore) {
+                return new CachedGrant(agents, metadata.checksum(), grantPublishes.incrementAndGet());
             }
-            boolean sameState = Objects.equals(previous.revision(), observed.revision()) && previous.agents().equals(observed.agents());
+            boolean sameState = Objects.equals(previous.revision(), metadata.checksum()) && previous.agents().equals(agents);
             return sameState ? previous : null;
         });
     }
@@ -1540,28 +1529,6 @@ public class SecretResolver {
         public SecretChangingException(String message) {
             super(message);
         }
-    }
-
-    /**
-     * Resolve a single secret reference from the provider, with timing and error
-     * handling.
-     *
-     * @return the plaintext value, or null if resolution failed
-     */
-    private String resolveFromProvider(SecretReference ref, String fullMatch) {
-        return resolveTimer.record(() -> {
-            try {
-                return secretProvider.resolve(ref);
-            } catch (ISecretProvider.SecretNotFoundException e) {
-                LOGGER.warnf("Vault reference not found: %s — passing through unchanged", SecretReference.describe(fullMatch));
-                resolveErrorCounter.increment();
-                return null;
-            } catch (ISecretProvider.SecretProviderException e) {
-                LOGGER.errorf("Failed to resolve vault reference: %s — %s", fullMatch, e.getMessage());
-                resolveErrorCounter.increment();
-                return null;
-            }
-        });
     }
 
     /**

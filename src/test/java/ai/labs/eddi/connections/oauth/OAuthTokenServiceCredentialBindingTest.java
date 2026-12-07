@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.AccessTokenSupplier;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.CredentialReferenceResolver;
 import ai.labs.eddi.connections.grants.ConnectionGrant;
@@ -27,6 +28,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -334,6 +341,97 @@ class OAuthTokenServiceCredentialBindingTest {
         assertEquals("newer-access", service.accessToken(connection, PRINCIPAL));
         verify(tokenClient).refresh(any(), eq("client-secret-value"), eq("rotated-refresh"));
         assertEquals("binding-A", stored().boundFingerprint());
+    }
+
+    @Test
+    @DisplayName("a refresh's answer is stored, unbound and holding the claim, before the credential is read again; the bind then releases it")
+    void answerIsStoredBeforeTheCredentialIsReadAgain() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        long read = stored().getVersion();
+        var atTheReRead = new AtomicReference<ConnectionGrant>();
+        var calls = new AtomicInteger();
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenAnswer(i -> {
+            if (calls.incrementAndGet() == 2) {
+                atTheReRead.set(stored()); // the read after the provider's answer
+            }
+            return "binding-A";
+        });
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenReturn(token("new-access", "rotated-refresh"));
+
+        assertEquals("new-access", service.accessToken(connection, PRINCIPAL));
+
+        ConnectionGrant held = atTheReRead.get();
+        assertEquals("sealed#rotated-refresh", held.getEncryptedRefreshToken(),
+                "a claimant that stalls here must leave its successor the refresh token the provider rotated to");
+        assertNull(held.boundFingerprint(), "unbound until the credential is confirmed");
+        assertTrue(held.getRefreshInProgress() != null, "the claim is held, so waiters keep waiting rather than refresh again");
+        assertEquals(read + 1, held.getVersion());
+        ConnectionGrant after = stored();
+        assertEquals("binding-A", after.boundFingerprint());
+        assertNull(after.getRefreshInProgress(), "the bind releases the claim");
+        assertEquals(read + 2, after.getVersion());
+    }
+
+    @Test
+    @DisplayName("a claimant whose lease is taken over while it re-reads the credential keeps its tokens but leaves the successor's claim")
+    void lateClaimantLeavesTheSuccessorsClaim() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        var calls = new AtomicInteger();
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenAnswer(i -> {
+            if (calls.incrementAndGet() == 2) {
+                // The re-read stalls past the lease; another replica takes the claim over.
+                grantStore.takeOverClaim(TENANT, CONNECTION, PRINCIPAL, "successor", Duration.ofMinutes(1));
+            }
+            return "binding-A";
+        });
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenReturn(token("new-access", "rotated-refresh"));
+
+        assertEquals("new-access", service.accessToken(connection, PRINCIPAL));
+
+        ConnectionGrant after = stored();
+        assertEquals("sealed#rotated-refresh", after.getEncryptedRefreshToken(), "the successor reads the live refresh token");
+        assertEquals("successor", after.getRefreshInProgress(), "neither the bind nor the release clears the successor's claim");
+    }
+
+    @Test
+    @DisplayName("a request joining an acquisition started under another client credential acquires again, whatever the grant mode")
+    void joinedTokenOfAnotherCredentialIsNotTaken() throws Exception {
+        String otherSecret = "${vault:crm-client-secret-2}";
+        lenient().when(secretResolver.credentialBinding(eq(otherSecret), anyBoolean())).thenReturn("binding-2");
+        var first = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        var repointed = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        repointed.getOauth().setClientSecret(otherSecret);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var mints = new AtomicInteger();
+        when(tokenClient.clientCredentials(any(), anyString())).thenAnswer(i -> {
+            if (mints.incrementAndGet() == 1) {
+                entered.countDown();
+                release.await(5, TimeUnit.SECONDS);
+                return token("token-A", null);
+            }
+            return token("token-2", null);
+        });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<AccessTokenSupplier.BoundAccessToken> owner = executor.submit(() -> service.boundAccessToken(first, PRINCIPAL));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            // Joins the flight under way: same grant, another credential.
+            Future<AccessTokenSupplier.BoundAccessToken> joiner = executor.submit(() -> service.boundAccessToken(repointed, PRINCIPAL));
+            Thread.sleep(300);
+            release.countDown();
+
+            assertEquals("token-A", owner.get(5, TimeUnit.SECONDS).value());
+            AccessTokenSupplier.BoundAccessToken joined = joiner.get(5, TimeUnit.SECONDS);
+            assertEquals("token-2", joined.value(), "a token minted under the replaced credential is never handed to it");
+            assertEquals("binding-2", joined.credentialBinding());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+        verify(tokenClient, times(2)).clientCredentials(any(), anyString());
     }
 
     @Test

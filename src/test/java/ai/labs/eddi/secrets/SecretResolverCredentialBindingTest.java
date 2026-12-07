@@ -17,8 +17,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -245,6 +249,62 @@ class SecretResolverCredentialBindingTest {
         verify(provider, never()).resolve(KEY);
     }
 
+    // ── ordinary resolution reads the value with its own record, in every mode ──
+
+    @Test
+    @DisplayName("an ordinary resolution checks the grant of the record the value comes from, whatever the metadata reads say")
+    void ordinaryResolutionChecksTheGrantOfTheRecordRead() throws Exception {
+        // Every metadata read reports the restored state (both agents); the record the
+        // value would be decrypted from is the intervening one, granted to B only.
+        records.put(KEY, new SecretMetadata(KEY.tenantId(), KEY.keyName(), Instant.now(), null, null, "h1:checksum-B", null, List.of(AGENT_B)));
+        values.put(KEY, "B-secret");
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
+        verify(provider, never()).resolve(KEY);
+        verify(provider, never()).getMetadata(KEY);
+    }
+
+    @Test
+    @DisplayName("a value replaced and restored around the read is cached as the record it came from, never as the restored revision")
+    void replacedAndRestoredIsNotCachedAsTheRestoredRevision() throws Exception {
+        for (SecretAccess access : List.of(SecretAccess.agent(AGENT_A), SecretAccess.outsideAgentGrants("A2A session"))) {
+            resolver.invalidateAllLocal();
+            // A (h1:checksum-1) is what the metadata reads report on both sides; the
+            // record read is B.
+            SecretMetadata intervening = new SecretMetadata(KEY.tenantId(), KEY.keyName(), Instant.now(), null, null, "h1:checksum-B", null,
+                    List.of(AGENT_A, AGENT_B));
+            records.put(KEY, intervening);
+            values.put(KEY, "B-secret");
+            assertEquals("B-secret", resolver.resolveValue(REF, access), "the value of the record read");
+
+            // Restored to A on another node; this node has applied no invalidation, but a
+            // fresh read of the row learns A.
+            records.put(KEY, new SecretMetadata(KEY.tenantId(), KEY.keyName(), Instant.now(), null, null, "h1:checksum-1", null,
+                    List.of(AGENT_A, AGENT_B)));
+            values.put(KEY, "A-secret");
+            resolver.credentialBinding(REF, true);
+
+            assertEquals("A-secret", resolver.resolveValue(REF, access),
+                    "the cached B carries B's revision, so it is not released on the restored state's grant: " + access.describe());
+        }
+    }
+
+    @Test
+    @DisplayName("an ordinary resolution's record is read once: no metadata read on either side of the value")
+    void ordinaryResolutionReadsTheRecordOnce() throws Exception {
+        storedValue(KEY, "secret");
+
+        for (String mode : List.of("enforce", "warn", "off")) {
+            var other = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, mode);
+            other.init();
+            assertEquals("secret", other.resolveValue(REF, SecretAccess.agent(AGENT_A)), mode);
+            assertEquals("secret", other.resolveValue(REF, SecretAccess.outsideAgentGrants("test")), mode + ", from the cache");
+        }
+        verify(provider, times(3)).resolveWithMetadata(eq(KEY), any());
+        verify(provider, never()).getMetadata(KEY);
+        verify(provider, never()).resolve(KEY);
+    }
+
     @Test
     @DisplayName("the grant is checked as resolveValue checks it: an agent it leaves out gets nothing")
     void grantIsChecked() throws Exception {
@@ -293,7 +353,7 @@ class SecretResolverCredentialBindingTest {
         assertEquals("R1", resolver.resolveValue(REF, a2aSession));
         assertEquals("R1", resolver.resolveValue(REF, a2aSession));
 
-        verify(provider, times(1)).resolve(KEY);
+        verify(provider, times(1)).resolveWithMetadata(eq(KEY), any());
     }
 
     @Test
@@ -410,20 +470,78 @@ class SecretResolverCredentialBindingTest {
             }
             return records.get(KEY);
         });
-        Thread slow = new Thread(() -> resolver.credentialBinding(REF, true));
-        slow.start();
-        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> slow = executor.submit(() -> resolver.credentialBinding(REF, true));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
 
-        // Meanwhile R2 is stored on another node and this node reads it.
-        records.put(KEY, new SecretMetadata(KEY.tenantId(), KEY.keyName(), Instant.now(), null, null, "h1:checksum-2", null,
-                List.of(AGENT_A, AGENT_B)));
-        values.put(KEY, "R2");
-        resolver.credentialBinding(REF, true);
+            // Meanwhile R2 is stored on another node and this node reads it.
+            records.put(KEY, new SecretMetadata(KEY.tenantId(), KEY.keyName(), Instant.now(), null, null, "h1:checksum-2", null,
+                    List.of(AGENT_A, AGENT_B)));
+            values.put(KEY, "R2");
+            resolver.credentialBinding(REF, true);
 
-        release.countDown();
-        slow.join(5_000);
+            release.countDown();
+            // Finished, and without an exception, before the cache is looked at: a
+            // late publication not yet made would pass the assertion below.
+            slow.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
 
         assertEquals("R2", resolver.resolveValue(REF, a2aSession), "the late R1 read must not make the cached R1 value current again");
+    }
+
+    @Test
+    @DisplayName("an earlier-started read that saw the newer state is not undone by a later-started read that finishes with the older one")
+    void laterStartedOlderReadDoesNotUndoAnEarlierStartedNewerOne() throws Exception {
+        SecretAccess a2aSession = SecretAccess.outsideAgentGrants("A2A session");
+        storedValue(KEY, "R1");
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession)); // cached with revision checksum-1
+        SecretMetadata r1 = records.get(KEY);
+        SecretMetadata r2 = new SecretMetadata(KEY.tenantId(), KEY.keyName(), Instant.now(), null, null, "h1:checksum-2", null,
+                List.of(AGENT_A, AGENT_B));
+
+        // The earlier read starts, then the later one; the earlier sees R2 and
+        // publishes first, the later sees R1 (a replica that had not applied the write
+        // yet) and publishes last, with the higher start order.
+        var calls = new AtomicInteger();
+        var earlierEntered = new CountDownLatch(1);
+        var laterEntered = new CountDownLatch(1);
+        var earlierPublished = new CountDownLatch(1);
+        when(provider.getMetadata(KEY)).thenAnswer(inv -> {
+            int call = calls.incrementAndGet();
+            if (call == 1) {
+                earlierEntered.countDown();
+                laterEntered.await(5, TimeUnit.SECONDS);
+                return r2;
+            }
+            if (call == 2) {
+                laterEntered.countDown();
+                earlierPublished.await(5, TimeUnit.SECONDS);
+                return r1;
+            }
+            return records.get(KEY);
+        });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> earlier = executor.submit(() -> resolver.credentialBinding(REF, true));
+            assertTrue(earlierEntered.await(5, TimeUnit.SECONDS));
+            Future<String> later = executor.submit(() -> resolver.credentialBinding(REF, true));
+            earlier.get(5, TimeUnit.SECONDS);
+            earlierPublished.countDown();
+            later.get(5, TimeUnit.SECONDS);
+        } finally {
+            laterEntered.countDown();
+            earlierPublished.countDown();
+            executor.shutdownNow();
+        }
+        records.put(KEY, r2);
+        values.put(KEY, "R2");
+
+        assertEquals("R2", resolver.resolveValue(REF, a2aSession),
+                "the two overlapping reads disagree, so neither is kept: the next lookup reads the row again");
     }
 
     @Test
@@ -444,15 +562,23 @@ class SecretResolverCredentialBindingTest {
             }
             return r1;
         });
-        Thread slow = new Thread(() -> resolver.credentialBinding(REF, true));
-        slow.start();
-        assertTrue(entered.await(5, TimeUnit.SECONDS));
-        resolver.credentialBinding(REF, true);
-        release.countDown();
-        slow.join(5_000);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> slow = executor.submit(() -> resolver.credentialBinding(REF, true));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            resolver.credentialBinding(REF, true);
+            release.countDown();
+            slow.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
 
         assertEquals("R1", resolver.resolveValue(REF, a2aSession));
-        verify(provider, times(1)).resolve(KEY);
+        verify(provider, times(1)).resolveWithMetadata(eq(KEY), any());
+        // The two reads above, and none for the final resolution: the grant entry was
+        // kept, not dropped and read again.
+        verify(provider, times(2)).getMetadata(KEY);
     }
 
     @Test

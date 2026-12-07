@@ -12,9 +12,10 @@ import java.util.Optional;
  * Persistence for {@link ConnectionGrant}s, keyed
  * {@code (tenantId, connectionName, principal)}.
  * <p>
- * Three of these methods carry the concurrency design and are not ordinary
- * CRUD: {@link #claimRefresh}, {@link #completeRefresh} and
- * {@link #updateSealedTokens}. Read their comments before changing any of them.
+ * Four of these methods carry the concurrency design and are not ordinary CRUD:
+ * {@link #claimRefresh}, {@link #storeRefreshedHoldingClaim},
+ * {@link #completeRefresh} and {@link #updateSealedTokens}. Read their comments
+ * before changing any of them.
  */
 public interface IConnectionGrantStore {
 
@@ -55,29 +56,64 @@ public interface IConnectionGrantStore {
      *            {@code NULL < CURRENT_TIMESTAMP} is NULL rather than true.
      *            Implementations reject it instead of writing a grant whose refresh
      *            can never be claimed again
+     * @param claimantId
+     *            names this one claim, not only the replica taking it: the write
+     *            that completes it and the release are fenced by it, so a claim
+     *            taken again later, by the same replica as well, is another claim
      * @return true if this caller now owns the refresh
      */
     boolean claimRefresh(String tenantId, String connectionName, String principal, String claimantId, Duration lease);
 
     /**
-     * Writes a refreshed grant and clears the lease, guarded by the version the
-     * claimant read.
+     * Writes the tokens a token request just returned, at once, and keeps the
+     * claim: guarded by the version the claimant read, like
+     * {@link #completeRefresh}, and while the claim is still {@code claimantId}'s
+     * its lease is renewed to {@code lease} from now (the store's clock).
+     * <p>
+     * For the claimant between the provider's answer and its final write. A
+     * provider with rotating refresh tokens has retired the one stored by the time
+     * it answers, so anything that runs after the answer (re-reading the client
+     * credential's fingerprint, proving a mailbox's account) runs with the new
+     * refresh token already stored, and a claimant that stalls or dies there leaves
+     * its successor the live token rather than the retired one. Write the tokens
+     * unbound, and for a grant whose tokens may not be served yet already expired:
+     * a successor that finds them renews them. The claim stays, so the replicas
+     * waiting for it keep waiting rather than refresh again.
+     * <p>
+     * A claim that is no longer {@code claimantId}'s (its lease expired and another
+     * claimant took it) is left exactly as it is; the tokens are still written when
+     * the version holds, since they are the newest the provider issued.
+     *
+     * @return true if the write landed; the row's version is then
+     *         {@code expectedVersion + 1}
+     */
+    boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease);
+
+    /**
+     * Writes a refreshed grant, guarded by the version the claimant read, and
+     * releases the claim if it is still {@code claimantId}'s.
      * <p>
      * The claim is the gate; this is the final write guard. Both exist because they
      * fail differently: the claim stops a second token request from being made, and
      * the CAS stops a stale write from landing if a lease expired mid-flight and
      * somebody else finished first.
+     * <p>
+     * The release is fenced by the claim: a claimant whose lease expired and was
+     * claimed by a successor writes its tokens (when the version still holds) but
+     * leaves the successor's claim in place. Clearing it would let a third caller
+     * claim and refresh while the successor is still in flight.
      *
      * @param expectedVersion
-     *            the version observed when the claim was taken
+     *            the version observed when the claim was taken, or the one
+     *            {@link #storeRefreshedHoldingClaim} left
      * @return true if the write landed
      */
-    boolean completeRefresh(ConnectionGrant grant, long expectedVersion);
+    boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId);
 
     /**
      * Releases a lease without writing a new token — the claimant failed and the
      * next caller should be free to retry immediately rather than waiting out the
-     * lease.
+     * lease. Only {@code claimantId}'s own claim.
      */
     void releaseRefresh(String tenantId, String connectionName, String principal, String claimantId);
 

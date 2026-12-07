@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.SingleRecordReads;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -80,6 +81,7 @@ class ConnectionResolverGrantTest {
                     secrets.credentialBinding(connection.getOauth().clientCredentialReference(connection.getAuthType()), true));
         }).when(tokens).boundAccessToken(any(), any());
         provider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(provider);
         when(provider.isAvailable()).thenReturn(true);
         when(provider.getMetadata(new SecretReference("default", "rotated-secret")))
                 .thenReturn(new SecretMetadata("default", "rotated-secret", Instant.now(), null, null, "c", null, List.of(AGENT_B)));
@@ -521,6 +523,7 @@ class ConnectionResolverGrantTest {
      */
     private static String bindingOf(SecretMetadata state) throws Exception {
         ISecretProvider vault = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(vault);
         when(vault.isAvailable()).thenReturn(true);
         when(vault.getMetadata(new SecretReference(state.tenantId(), state.keyName()))).thenReturn(state);
         var elsewhere = new SecretResolver(vault, new SimpleMeterRegistry(), 5, 100, "enforce");

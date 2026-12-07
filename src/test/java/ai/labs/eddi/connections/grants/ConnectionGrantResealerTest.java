@@ -169,7 +169,7 @@ class ConnectionGrantResealerTest {
         raceDuringSweep(1, () -> {
             var refreshed = grant("jira", "alice", GEN_2, true);
             refreshed.setEncryptedRefreshToken(GEN_2 + ":refresh-rotated");
-            store.completeRefresh(refreshed, stored("jira", "alice").getVersion());
+            store.completeRefresh(refreshed, stored("jira", "alice").getVersion(), "another-replica");
         });
         store.upsert(grant("jira", "alice", GEN_1, true));
 

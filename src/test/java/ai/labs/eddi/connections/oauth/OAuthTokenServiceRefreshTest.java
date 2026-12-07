@@ -39,6 +39,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -288,6 +289,30 @@ class OAuthTokenServiceRefreshTest {
 
         assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, error.getReason());
         assertEquals(ConnectionGrant.Status.REFRESH_FAILED, grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("a rejection after another claimant refreshed the row is transient: the grant is not marked, and that claimant's tokens stay")
+    void rejectionAfterTheRowMovedIsNotTerminal() {
+        seedExpiredGrant();
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenAnswer(invocation -> {
+            // A claimant whose lease had expired completes while this one is at the
+            // provider, with the refresh token the provider rotated to; the one this
+            // claimant sent is the one that was replaced.
+            ConnectionGrant late = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+            late.setEncryptedRefreshToken("sealed:late-refresh");
+            late.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
+            assertTrue(grantStore.completeRefresh(late, late.getVersion(), "late-claimant"));
+            throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The provider rejected the grant");
+        });
+
+        var error = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, error.getReason(), "not 'reconnect required'");
+        ConnectionGrant after = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+        assertEquals(ConnectionGrant.Status.ACTIVE, after.getStatus());
+        assertEquals("sealed:late-refresh", after.getEncryptedRefreshToken());
+        assertNull(after.getRefreshInProgress(), "the rejected claimant still released its own claim");
     }
 
     @Test
@@ -742,7 +767,7 @@ class OAuthTokenServiceRefreshTest {
     void terminalVerdictSurvivesAStoreFailureWhileMarkingTheGrant() {
         grantStore = new InMemoryConnectionGrantStore() {
             @Override
-            public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
+            public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId) {
                 throw new IllegalStateException("Failed to write connection grant");
             }
         };

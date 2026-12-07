@@ -269,33 +269,70 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
-    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
+    public boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        return writeRefreshed(grant, expectedVersion, claimantId, lease);
+    }
+
+    @Override
+    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId) {
+        return writeRefreshed(grant, expectedVersion, claimantId, null);
+    }
+
+    /**
+     * The write behind {@link #storeRefreshedHoldingClaim} ({@code holdFor} set)
+     * and {@link #completeRefresh} ({@code null}): the tokens, guarded by the
+     * version, and the lease touched only while the claim is {@code claimantId}'s
+     * (renewed from the database's clock, or released). One statement, so the claim
+     * is judged on the row the write lands on: every expression of a {@code SET}
+     * reads the row as it was before the update.
+     */
+    private boolean writeRefreshed(ConnectionGrant grant, long expectedVersion, String claimantId, Duration holdFor) {
+        checkNotNull(claimantId, "claimantId");
         if (!storable(grant.getPrincipal())) {
             return false;
         }
         createSchema();
+        String lease = holdFor == null
+                ? """
+                        refresh_in_progress = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_in_progress END,
+                               refresh_lease_expires_at = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_lease_expires_at END"""
+                : """
+                        refresh_lease_expires_at = CASE WHEN refresh_in_progress = ?
+                                   THEN (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')
+                                   ELSE refresh_lease_expires_at END""";
         String sql = """
                 UPDATE connection_grants
                    SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, refresh_token_iv = ?,
                        dek_id = ?, expires_at = ?, scopes = ?::jsonb, status = ?, updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
-                       last_refresh_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), version = version + 1,
-                       refresh_in_progress = NULL, refresh_lease_expires_at = NULL, credential_binding = ?
+                       last_refresh_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), version = version + 1, credential_binding = ?,
+                       %s
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ?
-                """;
+                """.formatted(lease);
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, grant.getEncryptedAccessToken());
-            statement.setString(2, grant.getAccessTokenIv());
-            statement.setString(3, grant.getEncryptedRefreshToken());
-            statement.setString(4, grant.getRefreshTokenIv());
-            statement.setString(5, grant.getDekId());
-            setUtc(statement, 6, grant.getExpiresAt());
-            statement.setString(7, writeScopes(grant.getScopes()));
-            statement.setString(8, grant.statusName());
-            statement.setString(9, grant.getCredentialBinding());
-            statement.setString(10, grant.getTenantId());
-            statement.setString(11, grant.getConnectionName());
-            statement.setString(12, grant.getPrincipal());
-            statement.setLong(13, expectedVersion);
+            int i = 1;
+            statement.setString(i++, grant.getEncryptedAccessToken());
+            statement.setString(i++, grant.getAccessTokenIv());
+            statement.setString(i++, grant.getEncryptedRefreshToken());
+            statement.setString(i++, grant.getRefreshTokenIv());
+            statement.setString(i++, grant.getDekId());
+            setUtc(statement, i++, grant.getExpiresAt());
+            statement.setString(i++, writeScopes(grant.getScopes()));
+            statement.setString(i++, grant.statusName());
+            statement.setString(i++, grant.getCredentialBinding());
+            statement.setString(i++, claimantId);
+            if (holdFor == null) {
+                statement.setString(i++, claimantId);
+            } else {
+                statement.setLong(i++, holdFor.toMillis());
+            }
+            statement.setString(i++, grant.getTenantId());
+            statement.setString(i++, grant.getConnectionName());
+            statement.setString(i++, grant.getPrincipal());
+            statement.setLong(i, expectedVersion);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to complete a refresh", e);

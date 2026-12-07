@@ -339,7 +339,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertThrows(IllegalArgumentException.class, () -> store.upsert(grant));
         assertTrue(store.find(TENANT, CONNECTION, lossy).isEmpty());
         assertFalse(store.claimRefresh(TENANT, CONNECTION, lossy, CLAIMANT, LEASE));
-        assertFalse(store.completeRefresh(grant, 1L));
+        assertFalse(store.completeRefresh(grant, 1L, CLAIMANT));
         assertDoesNotThrow(() -> store.releaseRefresh(TENANT, CONNECTION, lossy, CLAIMANT));
         assertFalse(store.delete(TENANT, CONNECTION, lossy));
         assertFalse(store.deleteIfSealedWith(TENANT, CONNECTION, lossy, "iv-access"));
@@ -640,7 +640,7 @@ class PostgresConnectionGrantStoreUnitTest {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         store.upsert(grant());
-        store.completeRefresh(grant(), 7L);
+        store.completeRefresh(grant(), 7L, CLAIMANT);
         store.claimRefresh(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, LEASE);
 
         verify(preparedStatement, never()).setTimestamp(anyInt(), any());
@@ -670,7 +670,7 @@ class PostgresConnectionGrantStoreUnitTest {
         var grant = grant();
         grant.setStatus(null);
 
-        assertTrue(store.completeRefresh(grant, 7L));
+        assertTrue(store.completeRefresh(grant, 7L, CLAIMANT));
 
         verify(preparedStatement).setString(8, "ACTIVE");
     }
@@ -680,7 +680,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void completeRefreshReturnsTrueWhenTheGuardHeld() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(store.completeRefresh(grant(), 7L));
+        assertTrue(store.completeRefresh(grant(), 7L, CLAIMANT));
 
         verify(preparedStatement).setString(1, "cipher-access");
         verify(preparedStatement).setString(2, "iv-access");
@@ -691,14 +691,47 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(7, "[\"read\",\"write\"]");
         verify(preparedStatement).setString(8, "ACTIVE");
         verify(preparedStatement).setString(9, BINDING);
-        verify(preparedStatement).setString(10, TENANT);
-        verify(preparedStatement).setString(11, CONNECTION);
-        verify(preparedStatement).setString(12, PRINCIPAL);
-        verify(preparedStatement).setLong(13, 7L);
+        verify(preparedStatement).setString(10, CLAIMANT);
+        verify(preparedStatement).setString(11, CLAIMANT);
+        verify(preparedStatement).setString(12, TENANT);
+        verify(preparedStatement).setString(13, CONNECTION);
+        verify(preparedStatement).setString(14, PRINCIPAL);
+        verify(preparedStatement).setLong(15, 7L);
 
         String sql = capturedSql();
-        assertTrue(sql.contains("refresh_in_progress = NULL"), "finishing a refresh without releasing the lease strands it until the lease expires");
+        assertTrue(sql.contains("refresh_in_progress = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_in_progress END"),
+                "finishing a refresh releases its own lease, and only its own: a successor's claim stays");
+        assertTrue(sql.contains("refresh_lease_expires_at = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_lease_expires_at END"));
         assertTrue(sql.contains("version = version + 1"), "a refresh that leaves the version alone lets a stale writer win afterwards");
+        assertTrue(sql.contains("AND version = ?"));
+    }
+
+    @Test
+    @DisplayName("storeRefreshedHoldingClaim keeps the claim and renews only its own lease, from the database clock")
+    void storeRefreshedHoldingClaimRenewsOnlyItsOwnLease() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.storeRefreshedHoldingClaim(grant(), 7L, CLAIMANT, LEASE));
+
+        verify(preparedStatement).setString(10, CLAIMANT);
+        verify(preparedStatement).setLong(11, LEASE.toMillis());
+        verify(preparedStatement).setLong(15, 7L);
+        String sql = capturedSql();
+        assertFalse(sql.contains("refresh_in_progress = CASE"), "the claim is held, not released");
+        assertTrue(sql.contains("refresh_lease_expires_at = CASE WHEN refresh_in_progress = ?"), sql);
+        assertTrue(sql.contains("ELSE refresh_lease_expires_at END"), "another claimant's lease is left as it is");
+        assertTrue(sql.contains("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')"), sql);
+    }
+
+    @Test
+    @DisplayName("storeRefreshedHoldingClaim refuses an unusable lease and a missing claim before touching the row")
+    void storeRefreshedHoldingClaimValidatesFirst() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(grant(), 7L, CLAIMANT, null));
+        assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(grant(), 7L, CLAIMANT, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(grant(), 7L, null, LEASE));
+        assertThrows(IllegalArgumentException.class, () -> store.completeRefresh(grant(), 7L, null));
+
+        verify(preparedStatement, never()).executeUpdate();
     }
 
     @Test
@@ -706,7 +739,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void completeRefreshReturnsFalseWhenTheGuardWasLost() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(0);
 
-        assertFalse(store.completeRefresh(grant(), 7L),
+        assertFalse(store.completeRefresh(grant(), 7L, CLAIMANT),
                 "a lost guard means somebody else already finished; claiming otherwise would report a token that never landed");
     }
 
@@ -716,7 +749,7 @@ class PostgresConnectionGrantStoreUnitTest {
         var boom = new SQLException("could not serialize access");
         when(preparedStatement.executeUpdate()).thenThrow(boom);
 
-        assertWraps("Failed to complete a refresh", boom, () -> store.completeRefresh(grant(), 7L));
+        assertWraps("Failed to complete a refresh", boom, () -> store.completeRefresh(grant(), 7L, CLAIMANT));
     }
 
     @Test
