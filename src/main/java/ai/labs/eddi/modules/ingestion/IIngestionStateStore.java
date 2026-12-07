@@ -384,6 +384,53 @@ public interface IIngestionStateStore {
     int reapStaleRuns(String sourceId, Instant startedBefore);
 
     /**
+     * Records a removed source whose content could not be taken out of its
+     * knowledge base, so a later update, run or restart can try again (#1179).
+     *
+     * <p>
+     * Kept apart from the source's own state on purpose: {@link #purgeSource}
+     * forgets that state on paths that remove no vectors, and a record cleared
+     * there would be cleared without the content having gone. Only
+     * {@link #clearPendingCleanup} removes it. Recording the same
+     * {@link PendingCleanup#cleanupKey()} again replaces the earlier record.
+     */
+    void recordPendingCleanup(PendingCleanup cleanup);
+
+    /** The cleanups still owed for one knowledge base, oldest first. */
+    List<PendingCleanup> pendingCleanups(String ragConfigId);
+
+    /**
+     * Cleanups still owed for any knowledge base, oldest first, at most
+     * {@code limit} — for the sweep that retries those whose knowledge base was
+     * deleted and so sees no later update or run.
+     */
+    List<PendingCleanup> listPendingCleanups(int limit);
+
+    /** Forgets a cleanup once its content is gone. A missing key is a no-op. */
+    void clearPendingCleanup(String cleanupKey);
+
+    /**
+     * A source's content that is still owed a removal.
+     *
+     * @param cleanupKey
+     *            the record's identity, composed by the caller from the source and
+     *            where its vectors are, so two locations of one source are two
+     *            records
+     * @param ragConfigId
+     *            the knowledge base the source belonged to
+     * @param knowledgeBase
+     *            the knowledge base configuration that says where the vectors are,
+     *            serialized by the caller — opaque to the store
+     * @param source
+     *            the removed source, serialized by the caller — opaque to the store
+     * @param recordedAt
+     *            when the removal was last refused
+     */
+    record PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source,
+            Instant recordedAt) {
+    }
+
+    /**
      * What a previous run knows about a document.
      *
      * @param contentHash

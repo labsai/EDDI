@@ -12,8 +12,8 @@ import org.junit.jupiter.api.DisplayName;
  * double.
  *
  * <p>
- * Runs the same 23 cases as the MongoDB and PostgreSQL backends, so the double
- * the pipeline tests rely on cannot quietly behave differently from production.
+ * Runs the same cases as the MongoDB and PostgreSQL backends, so the double the
+ * pipeline tests rely on cannot quietly behave differently from production.
  */
 @DisplayName("InMemoryIngestionStateStore (test double)")
 class InMemoryIngestionStateStoreTest implements IngestionStateStoreContract {

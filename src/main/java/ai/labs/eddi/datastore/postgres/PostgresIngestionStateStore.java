@@ -95,6 +95,24 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             )
             """;
 
+    /**
+     * Removals of a removed source's content that were refused and are owed a retry
+     * — see {@link IIngestionStateStore#recordPendingCleanup}. Its own table: rows
+     * of {@code rag_ingestion_sources} go with {@link #purgeSource}.
+     */
+    private static final String CREATE_PENDING_CLEANUPS_TABLE = """
+            CREATE TABLE IF NOT EXISTS rag_ingestion_pending_cleanups (
+                cleanup_key TEXT PRIMARY KEY,
+                rag_config_id TEXT NOT NULL,
+                knowledge_base TEXT,
+                source TEXT,
+                recorded_at TIMESTAMP
+            )
+            """;
+
+    private static final String CREATE_PENDING_CLEANUPS_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_pending_cleanups_kb "
+            + "ON rag_ingestion_pending_cleanups (rag_config_id, recorded_at)";
+
     private static final String CREATE_RUNS_SOURCE_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_runs_source ON rag_ingestion_runs (source_id, started_at DESC)";
 
     /** One in-flight run per source — see the class comment. */
@@ -145,6 +163,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 statement.execute(CREATE_DOCUMENTS_TABLE);
                 statement.execute(CREATE_RUNS_TABLE);
                 statement.execute(CREATE_SOURCES_TABLE);
+                statement.execute(CREATE_PENDING_CLEANUPS_TABLE);
+                statement.execute(CREATE_PENDING_CLEANUPS_INDEX);
                 for (String alter : ADD_FENCING_COLUMNS) {
                     statement.execute(alter);
                 }
@@ -411,6 +431,74 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a source's store fingerprint", e);
+        }
+    }
+
+    @Override
+    public void recordPendingCleanup(PendingCleanup cleanup) {
+        String sql = """
+                INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, knowledge_base, source, recorded_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (cleanup_key) DO UPDATE SET
+                    rag_config_id = EXCLUDED.rag_config_id,
+                    knowledge_base = EXCLUDED.knowledge_base,
+                    source = EXCLUDED.source,
+                    recorded_at = EXCLUDED.recorded_at
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, cleanup.cleanupKey());
+            statement.setString(2, cleanup.ragConfigId());
+            statement.setString(3, cleanup.knowledgeBase());
+            statement.setString(4, cleanup.source());
+            statement.setTimestamp(5, Timestamp.from(cleanup.recordedAt()));
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a pending cleanup", e);
+        }
+    }
+
+    @Override
+    public List<PendingCleanup> pendingCleanups(String ragConfigId) {
+        String sql = "SELECT * FROM rag_ingestion_pending_cleanups WHERE rag_config_id = ? ORDER BY recorded_at, cleanup_key";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, ragConfigId);
+            return readPendingCleanups(statement);
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to list a knowledge base's pending cleanups", e);
+        }
+    }
+
+    @Override
+    public List<PendingCleanup> listPendingCleanups(int limit) {
+        String sql = "SELECT * FROM rag_ingestion_pending_cleanups ORDER BY recorded_at, cleanup_key LIMIT ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setInt(1, Math.max(1, limit));
+            return readPendingCleanups(statement);
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to list pending cleanups", e);
+        }
+    }
+
+    private static List<PendingCleanup> readPendingCleanups(PreparedStatement statement) throws SQLException {
+        List<PendingCleanup> found = new ArrayList<>();
+        try (ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                found.add(new PendingCleanup(resultSet.getString("cleanup_key"), resultSet.getString("rag_config_id"),
+                        resultSet.getString("knowledge_base"), resultSet.getString("source"),
+                        toInstant(resultSet.getTimestamp("recorded_at"))));
+            }
+        }
+        return found;
+    }
+
+    @Override
+    public void clearPendingCleanup(String cleanupKey) {
+        String sql = "DELETE FROM rag_ingestion_pending_cleanups WHERE cleanup_key = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, cleanupKey);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to clear a pending cleanup", e);
         }
     }
 
