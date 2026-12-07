@@ -149,7 +149,8 @@ public class HealthRollupService {
     /**
      * How long past its deadline the pass still waits for the outcome evaluation:
      * the evaluator stops at its deadline only once the store call it is in
-     * returns.
+     * returns. Shortened, down to none, where it would cut into the drain's reserve
+     * ({@link #outcomeWaitUntil}).
      */
     static final Duration OUTCOME_WAIT_SLACK = Duration.ofSeconds(5);
 

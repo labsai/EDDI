@@ -467,10 +467,11 @@ class HealthRollupServiceTest {
         // real time, and the drain reads the time it left.
         Clock clock = Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW));
         HealthRollupService shortPass = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry), clock);
-        // Bound: 4 s less a quarter = 3 s after the start; the evaluation's deadline is
-        // half of that. Before the fix the wait ran to the bound and the drain never
-        // started.
-        shortPass.fireTimeout(Duration.ofSeconds(4));
+        // Bound: 8 s less a quarter = 6 s after the start; the evaluation's deadline is
+        // half of that, and the wait ends there, leaving the drain 3 s. Before the fix
+        // the wait ran to the bound (deadline + 5 s slack is past it) and the drain
+        // never started.
+        shortPass.fireTimeout(Duration.ofSeconds(8));
         CountDownLatch release = new CountDownLatch(1);
         HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
         when(evaluator.run(any())).thenAnswer(inv -> {
@@ -489,7 +490,7 @@ class HealthRollupServiceTest {
         try {
             Instant started = clock.instant();
             HealthRollupService.Result result = shortPass.run();
-            Instant bound = HealthRollupService.passBound(started, Duration.ofSeconds(4));
+            Instant bound = HealthRollupService.passBound(started, Duration.ofSeconds(8));
             assertEquals(1, result.days(), "the drain rolled the dirty day");
             assertEquals(0, result.sessions(), "the blocked evaluation was not waited for");
             assertEquals(1, clearedAt.size());
