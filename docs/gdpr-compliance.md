@@ -356,7 +356,7 @@ each of their conversations, and every node drains its asynchronous writers — 
     because it describes the configuration, not the person. The rows `system` and `anonymous` wrote
     name no person and are never touched. A configuration write that was already under way when the
     erasure ran checks the erased-subject record after it stores its row and pseudonymizes that row
-    itself. The check is measured from when the write was admitted (its request, or its MCP tool
+    itself. The check is measured from when the write was admitted (its request, or its MCP or dynamic-agent tool
     call, carried into the cascade and across EDDI's internal calls), not from the row's own time,
     so a write admitted before the erasure is scrubbed even when its row lands after the erasure
     finished; a write admitted after the time the erasure records just before its participants run
