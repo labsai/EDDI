@@ -774,8 +774,26 @@ public class ConnectionResolver {
             countLookupFailure(e);
             throw e;
         }
+        // The fingerprint and the grant check each expand the document's ${vars:…}: a
+        // variable repointed in between would key the session on a secret the check
+        // never read. Read on both sides of the check, and refused when they differ.
+        String binding = fingerprintOf(connection);
         requireCredentialsGranted(connection, access);
-        return fingerprintOf(connection);
+        requireUnchanged(binding, connection, reference);
+        return binding;
+    }
+
+    /**
+     * Refuses a connection whose fingerprint is no longer {@code expected}: a
+     * {@code ${vars:…}} it names was repointed while it was being checked or
+     * resolved. An A→B→A flip between the two reads is not caught.
+     */
+    private void requireUnchanged(String expected, ConnectionConfiguration connection, String reference) {
+        if (!expected.equals(fingerprintOf(connection))) {
+            throw new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "The connection " + reference
+                    + " was rebound after its grant was checked for this session, so its new credential is not sent. The next "
+                    + "discovery checks the new binding.");
+        }
     }
 
     /**
@@ -802,15 +820,19 @@ public class ConnectionResolver {
             countLookupFailure(e);
             throw e;
         }
-        if (expectedBinding != null && !expectedBinding.equals(fingerprintOf(connection))) {
-            throw new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "The connection " + reference
-                    + " was rebound after its grant was checked for this session, so its new credential is not sent. The next "
-                    + "discovery checks the new binding.");
+        if (expectedBinding != null) {
+            requireUnchanged(expectedBinding, connection, reference);
         }
         if (connection != null && isWithheldFromDiscovery(connection.getBinding())) {
             return Optional.empty();
         }
-        return Optional.of(resolveLoaded(connection, targetUrl, null, access));
+        ResolvedCredential credential = resolveLoaded(connection, targetUrl, null, access);
+        if (expectedBinding != null) {
+            // resolveLoaded expanded the document's variables once more; a credential
+            // resolved from a variable repointed since the comparison is not returned.
+            requireUnchanged(expectedBinding, connection, reference);
+        }
+        return Optional.of(credential);
     }
 
     /**

@@ -688,6 +688,23 @@ class McpConnectionCredentialTest {
         }
 
         @Test
+        @DisplayName("a variable repointed while the grant is checked is refused, not keyed on a secret the check never read")
+        void variableRepointedDuringTheCheckIsRefused() {
+            var connection = serviceConnection();
+            connection.getStaticAuth().setValueTemplate("Bearer ${vars:crm-token}");
+            register(connection);
+            // The first expansion (the fingerprint) sees one secret, the grant check and
+            // everything after it another.
+            when(globalVariableResolver.resolveValue("Bearer ${vars:crm-token}")).thenReturn("Bearer ${vault:mcp-token}",
+                    "Bearer ${vault:other-token}");
+
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> manager().grantBound(config("${connection:crm}"), SecretAccess.agent(GRANTED)));
+
+            assertEquals(ConnectionException.Reason.SECRET_CHANGING, ((ConnectionException) e.getCause()).getReason());
+        }
+
+        @Test
         @DisplayName("a handshake refused for a rebinding is a credential failure: nothing cached, breaker untouched, listed again next time")
         void refusedHandshakeCachesNothing() {
             register(serviceConnection());
