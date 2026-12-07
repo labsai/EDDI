@@ -4160,14 +4160,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // The agent settings the upgrade would refuse are refused before the
                 // connections land: a connection created here and removed again is a
                 // best-effort rollback, and nothing at all is better.
-                upgradeExecutor.checkAdoptedSettings(source, targetAgentId, selectedSet);
+                // What the check decided is held through to the write: should the target
+                // agent change before the upgrade writes, it refuses with 409 instead of
+                // writing on a decision this check never saw, and the connections are
+                // rolled back below.
+                var adoptionCheck = upgradeExecutor.checkAdoptedSettings(source, targetAgentId, selectedSet);
 
                 var transaction = new ImportTransaction();
                 int connectionsNotImported;
                 UpgradeResult result;
                 try {
                     connectionsNotImported = importConnections(targetDir.toPath(), transaction);
-                    result = upgradeExecutor.executeUpgrade(source, targetAgentId, selectedSet, workflowOrder, compatible);
+                    result = upgradeExecutor.executeUpgrade(source, targetAgentId, selectedSet, workflowOrder, compatible,
+                            adoptionCheck);
                 } catch (RuntimeException e) {
                     rollbackCreatedResources(transaction);
                     throw e;

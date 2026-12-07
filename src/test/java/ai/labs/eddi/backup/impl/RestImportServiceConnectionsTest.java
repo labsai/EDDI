@@ -27,6 +27,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import org.junit.jupiter.api.BeforeEach;
@@ -312,7 +313,7 @@ class RestImportServiceConnectionsTest {
         when(connectionStore.idOfName("default", "jira")).thenReturn(null);
         when(restConnectionStore.createConnection(any()))
                 .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
-        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean())).thenReturn(upgraded());
+        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any())).thenReturn(upgraded());
 
         Response response;
         try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
@@ -323,7 +324,7 @@ class RestImportServiceConnectionsTest {
         assertNull(response.getHeaderString("X-Connections-Skipped"));
         var order = inOrder(restConnectionStore, upgradeExecutor);
         order.verify(restConnectionStore).createConnection(any());
-        order.verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean());
+        order.verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any());
         verify(connectionStore, never()).deleteAllPermanently(any());
     }
 
@@ -331,7 +332,7 @@ class RestImportServiceConnectionsTest {
     @DisplayName("strategy=upgrade never overwrites an existing connection, and counts the skip")
     void upgradeSkipsAnExistingConnection() throws Exception {
         when(connectionStore.idOfName("default", "jira")).thenReturn("1111222233334444aaaabbbb");
-        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean())).thenReturn(upgraded());
+        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any())).thenReturn(upgraded());
 
         Response response;
         try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
@@ -340,7 +341,7 @@ class RestImportServiceConnectionsTest {
 
         assertEquals("1", response.getHeaderString("X-Connections-Skipped"));
         verify(restConnectionStore, never()).createConnection(any());
-        verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean());
+        verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -349,7 +350,7 @@ class RestImportServiceConnectionsTest {
         when(connectionStore.idOfName("default", "jira")).thenReturn(null);
         when(restConnectionStore.createConnection(any()))
                 .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
-        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean()))
+        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any()))
                 .thenThrow(new RuntimeException("Upgrade failed: store down"));
 
         try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
@@ -374,7 +375,31 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(restConnectionStore, never()).createConnection(any());
-        verify(upgradeExecutor, never()).executeUpgrade(any(), any(), any(), any(), anyBoolean());
+        verify(upgradeExecutor, never()).executeUpgrade(any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("strategy=upgrade holds the check's decision through to the write: a target changed in between is a 409, and the connection is removed again")
+    void upgradeOfATargetChangedAfterTheCheckIsAConflict() throws Exception {
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        when(restConnectionStore.createConnection(any()))
+                .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
+        var checked = new UpgradeExecutor.AdoptionCheck(5, true);
+        when(upgradeExecutor.checkAdoptedSettings(any(), eq(TARGET_AGENT_ID), any())).thenReturn(checked);
+        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), eq(checked)))
+                .thenThrow(new WebApplicationException("The target agent changed after the import was checked",
+                        Response.status(Response.Status.CONFLICT).build()));
+
+        WebApplicationException thrown;
+        try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
+            thrown = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
+        }
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), eq(checked));
+        verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID);
     }
 
     private static UpgradeResult upgraded() {

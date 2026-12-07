@@ -72,6 +72,7 @@ import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
@@ -216,34 +217,25 @@ public class UpgradeExecutor {
     }
 
     /**
-     * Execute an upgrade, declaring whether the agent version it writes is
-     * compatible with the one it replaces.
-     * <p>
-     * {@code compatible=false} is the default for every caller: a promoted
-     * configuration comes from elsewhere and nobody has judged it against the
-     * conversations running here, so it is a breaking version and those
-     * conversations stay on the version they started on. The operator who has
-     * judged it passes {@code true}, exactly as for a normal save, and
-     * conversations on the previous version switch to the new one on their next
-     * turn. Nothing is written when the source changes nothing, so the flag then
-     * has no effect.
-     *
-     * @param compatible
-     *            whether the new agent version continues the previous one's
-     *            compatibility generation
-     */
-    /**
      * Refuses, before the caller writes anything of its own, agent settings that
      * {@link #executeUpgrade} would refuse: the same preview, the same selection,
      * the same checks. A ZIP upgrade imports the archive's connections before it
      * calls the upgrade, and a refusal there could only roll them back on a best
      * effort basis; checked here first, nothing is written. Settings the upgrade
      * would not adopt (no change, or an unselected conflict) are not checked.
+     * <p>
+     * The answer is what this check decided, to be handed to
+     * {@link #executeUpgrade(IResourceSource, String, Set, List, boolean, AdoptionCheck)}:
+     * the upgrade builds its own preview, and refuses to write when that preview no
+     * longer agrees with this one.
      *
+     * @return the target agent version this check saw and whether it would adopt
+     *         the source's settings
      * @throws jakarta.ws.rs.BadRequestException
      *             naming the offending field
      */
-    public void checkAdoptedSettings(IResourceSource source, String targetAgentId, Set<String> selectedSourceIds) throws IOException {
+    public AdoptionCheck checkAdoptedSettings(IResourceSource source, String targetAgentId, Set<String> selectedSourceIds)
+            throws IOException {
         if (resourceAccessGuard != null) {
             resourceAccessGuard.requireAccess(targetAgentId, AccessLevel.EDIT, "agent");
         }
@@ -252,6 +244,68 @@ public class UpgradeExecutor {
         if (agentSettings != null) {
             validateAdoptedSettings(agentSettings);
         }
+        return new AdoptionCheck(targetVersionSeen(preview, targetAgentId), agentSettings != null);
+    }
+
+    /**
+     * What {@link #checkAdoptedSettings} decided, held through to the write.
+     * <p>
+     * The check and the upgrade each build their own preview of the target, and a
+     * ZIP upgrade imports the archive's connections in between. Without this, a
+     * change to the target agent in that gap — another sync, an edit, a
+     * reconciliation — changed which settings the upgrade adopted, and the write
+     * went ahead on a decision nobody had checked. The upgrade compares its own
+     * preview against this one before its first write and refuses with 409 when
+     * they disagree.
+     * <p>
+     * It deliberately carries no settings: the preview's content has the target's
+     * credentials restored into it.
+     *
+     * @param targetAgentVersion
+     *            the target agent version the check's preview compared against;
+     *            {@code null} when it could not be established
+     * @param adoptsSettings
+     *            whether the upgrade would write the source agent's settings
+     */
+    public record AdoptionCheck(Integer targetAgentVersion, boolean adoptsSettings) {
+    }
+
+    /**
+     * The target agent version a preview compared against: its agent row's, or the
+     * store's current one when the preview has no agent row. One derivation for the
+     * check and the upgrade, so the two agree whenever the target did not change.
+     */
+    private Integer targetVersionSeen(ImportPreview preview, String targetAgentId) {
+        ResourceDiff agentDiff = agentRow(preview);
+        if (agentDiff != null && agentDiff.targetVersion() != null) {
+            return agentDiff.targetVersion();
+        }
+        return resolveLatestVersion(targetAgentId);
+    }
+
+    /**
+     * Refuses (409) an upgrade whose own preview disagrees with the one
+     * {@code precondition} was decided on. Called before the first write; a
+     * {@code null} precondition (no check was made) passes.
+     */
+    private void requireUnchangedSinceCheck(AdoptionCheck precondition, ImportPreview preview, String targetAgentId,
+                                            String agentSettings) {
+        if (precondition == null) {
+            return;
+        }
+        Integer now = targetVersionSeen(preview, targetAgentId);
+        boolean adoptsNow = agentSettings != null;
+        if (Objects.equals(precondition.targetAgentVersion(), now) && precondition.adoptsSettings() == adoptsNow) {
+            return;
+        }
+        String message = "The target agent " + targetAgentId + " changed after the import was checked (version "
+                + precondition.targetAgentVersion() + ", now " + now + ")"
+                + (precondition.adoptsSettings() != adoptsNow
+                        ? ", and the upgrade would " + (adoptsNow ? "now" : "no longer") + " adopt the source agent's settings"
+                        : "")
+                + ". The upgrade wrote nothing; review the target agent and retry.";
+        throw new WebApplicationException(message, Response.status(Response.Status.CONFLICT)
+                .entity(Map.of("error", message)).type(MediaType.APPLICATION_JSON).build());
     }
 
     /** The preview's agent row; {@code null} when it has none. */
@@ -273,16 +327,53 @@ public class UpgradeExecutor {
         return agentAction == DiffAction.UPDATE ? agentDiff.sourceContent() : null;
     }
 
+    /**
+     * Execute an upgrade, declaring whether the agent version it writes is
+     * compatible with the one it replaces.
+     * <p>
+     * {@code compatible=false} is the default for every caller: a promoted
+     * configuration comes from elsewhere and nobody has judged it against the
+     * conversations running here, so it is a breaking version and those
+     * conversations stay on the version they started on. The operator who has
+     * judged it passes {@code true}, exactly as for a normal save, and
+     * conversations on the previous version switch to the new one on their next
+     * turn. Nothing is written when the source changes nothing, so the flag then
+     * has no effect.
+     *
+     * @param compatible
+     *            whether the new agent version continues the previous one's
+     *            compatibility generation
+     */
     public UpgradeResult executeUpgrade(IResourceSource source,
                                         String targetAgentId,
                                         Set<String> selectedSourceIds,
                                         List<String> workflowOrder,
                                         boolean compatible) {
+        return executeUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible, null);
+    }
+
+    /**
+     * Execute an upgrade that {@link #checkAdoptedSettings} checked first.
+     * <p>
+     * Before anything is written, the upgrade's own preview is compared with the
+     * check's: when the target agent is at another version, or the upgrade would
+     * now decide otherwise about adopting the source agent's settings, it refuses
+     * with a 409 {@code WebApplicationException} and writes nothing.
+     *
+     * @param precondition
+     *            what the check decided; {@code null} skips the comparison
+     */
+    public UpgradeResult executeUpgrade(IResourceSource source,
+                                        String targetAgentId,
+                                        Set<String> selectedSourceIds,
+                                        List<String> workflowOrder,
+                                        boolean compatible,
+                                        AdoptionCheck precondition) {
         // Configs from another instance or an older release keep importing: every
         // write of this run, its compensations included, is the write of an existing
         // configuration, so the stores' save-time checks only log. What they find is
         // collected before each write (Outcome.addFindings) into the result's warnings.
-        return LenientConfigWrite.call(() -> runUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible));
+        return LenientConfigWrite.call(() -> runUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible, precondition));
     }
 
     /**
@@ -303,7 +394,8 @@ public class UpgradeExecutor {
                                      String targetAgentId,
                                      Set<String> selectedSourceIds,
                                      List<String> workflowOrder,
-                                     boolean compatible) {
+                                     boolean compatible,
+                                     AdoptionCheck precondition) {
         var outcome = new Outcome();
         metrics.upgradeAttempted();
         try {
@@ -339,6 +431,11 @@ public class UpgradeExecutor {
             // A CONFLICT — settings changed here since the last sync — is taken only
             // when named; the workflow changes below are written either way.
             String agentSettings = adoptedSettings(preview, selectedSourceIds, outcome);
+
+            // The caller checked this upgrade on a preview of its own (a ZIP upgrade,
+            // before it imports the archive's connections). Written on a decision that
+            // check never saw, a change to the target in between would go unnoticed.
+            requireUnchangedSinceCheck(precondition, preview, targetAgentId, agentSettings);
 
             // Refused before the first write. The agent store checks these settings
             // only at the agent update, the LAST write: an invalid healthConfig or
