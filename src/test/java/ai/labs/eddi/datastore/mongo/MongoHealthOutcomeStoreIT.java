@@ -30,7 +30,7 @@ class MongoHealthOutcomeStoreIT extends MongoTestBase implements HealthOutcomeSt
 
     @BeforeEach
     void setUp() {
-        dropCollections(COLLECTION, "healthrollupstate");
+        dropCollections(COLLECTION, "healthrollupstate", "healthpendingmarks");
         store = new MongoHealthOutcomeStore(getDatabase());
     }
 

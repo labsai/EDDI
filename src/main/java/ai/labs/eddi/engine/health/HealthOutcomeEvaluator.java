@@ -64,7 +64,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * session whose evaluation fails is made due again later
  * ({@link #DUE_RETRY_MIN} up to {@link #DUE_RETRY_MAX}, growing with the time
  * since it was last judged), so failing sessions cannot fill every pass's page.
- * Rating marks that could not be stored on arrival are stored first;</li>
+ * Rating marks that could not be stored on arrival are stored first, then those
+ * a shutdown kept for this pass ({@link #replayPendingMarks});</li>
  * <li><b>the incremental feed</b> — conversations with turn rows captured up to
  * one minute ago, paged by each conversation's newest capture (then its id),
  * oldest first. Where it stands is a persisted {@link HealthFeedCursor} of two
@@ -183,6 +184,13 @@ public class HealthOutcomeEvaluator {
      * then for the marks it could not run to be stored.
      */
     static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
+    /**
+     * The most rating marks a shutdown keeps in the store for the next pass — the
+     * size of {@link #deferredRatings}, so it is never what drops one.
+     */
+    static final int MAX_PENDING_MARKS = MAX_DEFERRED_RATINGS;
+    /** The most kept rating marks one pass replays; the rest wait for the next. */
+    static final int PENDING_MARK_PAGE = 1_000;
 
     /**
      * Where rating events are handed off: the rating request must never wait for
@@ -304,9 +312,12 @@ public class HealthOutcomeEvaluator {
      * has no due time to be judged again by. The queue gets {@link #SHUTDOWN_GRACE}
      * to run out; what it could not run (and the mark interrupted, if any) is
      * deferred, and every deferred mark is then stored — for at most another
-     * {@link #SHUTDOWN_GRACE}, stopping at the first store failure. A mark that
-     * still could not be stored is lost with the process: the session keeps its
-     * outcome until it is judged again.
+     * {@link #SHUTDOWN_GRACE}, stopping at the first store failure. What is still
+     * deferred then is kept in the store in one bulk write
+     * ({@link IHealthOutcomeStore#savePendingMarks}, at most
+     * {@link #MAX_PENDING_MARKS}), and the next outcome pass on any node replays
+     * it. Only a mark that this write too could not store is lost with the process
+     * (a WARN): the session keeps its outcome until it is judged again.
      */
     @PreDestroy
     void stop() {
@@ -332,9 +343,91 @@ public class HealthOutcomeEvaluator {
             }
         }
         drainDeferredRatings(clock.instant().plus(shutdownGrace));
+        keepDeferredRatings();
         if (!deferredRatings.isEmpty()) {
             LOGGER.warnf("Agent Health stopped with %d rating mark(s) it could not store; those sessions keep their outcome until they are "
                     + "judged again", deferredRatings.size());
+        }
+    }
+
+    /**
+     * Keeps the deferred rating marks in the store for the next pass, in one bulk
+     * write, and removes those it kept from {@link #deferredRatings} (each only
+     * while it holds the generation read here). At most {@link #MAX_PENDING_MARKS};
+     * more are left deferred, and lost with the process. A store failure leaves
+     * them all deferred. Never throws.
+     */
+    void keepDeferredRatings() {
+        if (deferredRatings.isEmpty()) {
+            return;
+        }
+        Instant now = clock.instant();
+        Map<String, Long> kept = new LinkedHashMap<>();
+        for (Map.Entry<String, Long> deferred : deferredRatings.entrySet()) {
+            if (kept.size() >= MAX_PENDING_MARKS) {
+                break;
+            }
+            kept.put(deferred.getKey(), deferred.getValue());
+        }
+        Map<String, Instant> marks = new LinkedHashMap<>();
+        kept.keySet().forEach(conversationId -> marks.put(conversationId, now));
+        try {
+            outcomeStore.savePendingMarks(marks);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", marks.size(), sanitize(e.getMessage()));
+            return;
+        }
+        kept.forEach(deferredRatings::remove);
+        LOGGER.infof("Agent Health kept %d rating mark(s) it could not store before stopping; the next outcome pass replays them", marks.size());
+    }
+
+    /**
+     * Replays the rating marks a shutdown kept ({@link #keepDeferredRatings}), on
+     * whichever node runs the pass: each marks every session of its conversation
+     * for another look, as a deferred mark does, at the time of the replay — after
+     * the rating was stored, so an evaluation that started before it cannot clear
+     * it. At most {@link #PENDING_MARK_PAGE} per pass, oldest first; the rest wait
+     * for the next pass. The replayed ones are removed — only while their kept time
+     * is unchanged, so one kept again meanwhile is replayed again. A mark whose
+     * conversation is gone matches no session and is just removed. At the first
+     * store failure the replay stops; what it did not remove is replayed again (a
+     * mark is idempotent). Never throws.
+     */
+    void replayPendingMarks(Instant deadline) {
+        Map<String, Instant> pending;
+        try {
+            pending = outcomeStore.pendingMarks(PENDING_MARK_PAGE + 1);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the kept Agent Health rating marks; the next pass retries: %s", sanitize(e.getMessage()));
+            return;
+        }
+        if (pending.isEmpty()) {
+            return;
+        }
+        boolean more = pending.size() > PENDING_MARK_PAGE;
+        Map<String, Instant> replayed = new LinkedHashMap<>();
+        for (Map.Entry<String, Instant> mark : pending.entrySet()) {
+            if (replayed.size() >= PENDING_MARK_PAGE || deadline != null && !clock.instant().isBefore(deadline)) {
+                more = true;
+                break;
+            }
+            try {
+                outcomeStore.markDue(mark.getKey(), null, clock.instant());
+            } catch (RuntimeException e) {
+                more = true;
+                LOGGER.debugf("Could not replay the kept Agent Health rating marks; the next pass retries: %s", sanitize(e.getMessage()));
+                break;
+            }
+            replayed.put(mark.getKey(), mark.getValue());
+        }
+        try {
+            outcomeStore.deletePendingMarks(replayed);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not remove the replayed Agent Health rating marks; they are replayed again: %s", sanitize(e.getMessage()));
+        }
+        if (!replayed.isEmpty()) {
+            LOGGER.infof("Agent Health replayed %d rating mark(s) kept by a shutdown%s", replayed.size(),
+                    more ? "; more are left for the next pass" : "");
         }
     }
 
@@ -357,6 +450,7 @@ public class HealthOutcomeEvaluator {
         // re-checked even while a backfill fills the feed.
         Instant dueDeadline = start.plus(Duration.between(start, deadline).dividedBy(2));
         drainDeferredRatings(dueDeadline);
+        replayPendingMarks(dueDeadline);
         try {
             due(dueDeadline, done);
         } catch (RuntimeException e) {

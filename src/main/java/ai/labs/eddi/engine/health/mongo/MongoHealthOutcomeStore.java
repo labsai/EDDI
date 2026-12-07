@@ -19,6 +19,8 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Aggregates;
+import com.mongodb.client.model.BulkWriteOptions;
+import com.mongodb.client.model.DeleteOneModel;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.ReplaceOptions;
@@ -61,7 +63,9 @@ import static com.mongodb.client.model.Filters.ne;
  * {@code day} is an ISO {@code yyyy-MM-dd} string, as in {@code healthturns}.
  * The incremental feed's cursor (its watermark and the overlap replay's
  * position) lives in {@code healthrollupstate} (the rollup's own state
- * collection) as the one document {@value #WATERMARK_ID}.
+ * collection) as the one document {@value #WATERMARK_ID}. Rating marks a
+ * shutdown could not store wait in {@code healthpendingmarks}, one document per
+ * conversation ({@code _id} the conversation id, {@code at} its time).
  */
 @ApplicationScoped
 @DefaultBean
@@ -70,6 +74,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     static final String COLLECTION = "healthoutcomes";
     static final String STATE_COLLECTION = "healthrollupstate";
     static final String WATERMARK_ID = "outcomes";
+    static final String PENDING_COLLECTION = "healthpendingmarks";
 
     static final String FIELD_CONVERSATION = "conversationId";
     static final String FIELD_SESSION = "sessionNo";
@@ -103,10 +108,13 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     private final MongoCollection<Document> outcomes;
     private final MongoCollection<Document> state;
+    private final MongoCollection<Document> pending;
 
     @Inject
     public MongoHealthOutcomeStore(MongoDatabase database) {
-        this(database.getCollection(COLLECTION), database.getCollection(STATE_COLLECTION));
+        this(database.getCollection(COLLECTION), database.getCollection(STATE_COLLECTION), database.getCollection(PENDING_COLLECTION));
+        // The replay reads pending rating marks oldest first.
+        pending.createIndex(Indexes.ascending(FIELD_AT), new IndexOptions().name("idx_health_pending_marks_at").background(true));
         // Reports and drill-down read an agent's days; erasure finds rows by user;
         // evaluation reads a conversation's rows and the due ones; retention deletes
         // by day; the orphan sweep reads recently evaluated rows.
@@ -120,9 +128,10 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     /** For tests: collections without index creation. */
-    MongoHealthOutcomeStore(MongoCollection<Document> outcomes, MongoCollection<Document> state) {
+    MongoHealthOutcomeStore(MongoCollection<Document> outcomes, MongoCollection<Document> state, MongoCollection<Document> pending) {
         this.outcomes = outcomes;
         this.state = state;
+        this.pending = pending;
     }
 
     static String id(String conversationId, int sessionNo) {
@@ -382,9 +391,58 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     @Override
     public long deleteByConversationId(String conversationId) {
         try {
-            return outcomes.deleteMany(eq(FIELD_CONVERSATION, conversationId)).getDeletedCount();
+            long deleted = outcomes.deleteMany(eq(FIELD_CONVERSATION, conversationId)).getDeletedCount();
+            pending.deleteOne(eq("_id", conversationId));
+            return deleted;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not delete a conversation's health outcomes", e);
+        }
+    }
+
+    @Override
+    public void savePendingMarks(Map<String, Instant> marks) {
+        if (marks == null || marks.isEmpty()) {
+            return;
+        }
+        List<WriteModel<Document>> writes = new ArrayList<>(marks.size());
+        // $max keeps the later time of an entry another node kept for the same
+        // conversation.
+        marks.forEach((conversationId, at) -> writes.add(new UpdateOneModel<>(eq("_id", conversationId), Updates.max(FIELD_AT, Date.from(at)),
+                new UpdateOptions().upsert(true))));
+        try {
+            pending.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not keep the pending health rating marks", e);
+        }
+    }
+
+    @Override
+    public Map<String, Instant> pendingMarks(int limit) {
+        try {
+            Map<String, Instant> found = new LinkedHashMap<>();
+            for (Document d : pending.find().sort(Sorts.ascending(FIELD_AT, "_id")).limit(Math.max(1, limit))) {
+                Date at = d.getDate(FIELD_AT);
+                if (d.get("_id") != null && at != null) {
+                    found.put(d.get("_id").toString(), at.toInstant());
+                }
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the pending health rating marks", e);
+        }
+    }
+
+    @Override
+    public void deletePendingMarks(Map<String, Instant> marks) {
+        if (marks == null || marks.isEmpty()) {
+            return;
+        }
+        List<WriteModel<Document>> writes = new ArrayList<>(marks.size());
+        marks.forEach((conversationId, at) -> writes.add(new DeleteOneModel<>(and(eq("_id", conversationId), lte(FIELD_AT, Date.from(at))))));
+        try {
+            pending.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not remove replayed health rating marks", e);
         }
     }
 

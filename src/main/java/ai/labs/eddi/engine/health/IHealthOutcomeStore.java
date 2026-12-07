@@ -128,8 +128,34 @@ public interface IHealthOutcomeStore {
     /** Deletes a user's sessions (GDPR erasure). */
     long deleteByUserId(String userId);
 
-    /** Deletes a conversation's sessions (the conversation was deleted). */
+    /**
+     * Deletes a conversation's sessions (the conversation was deleted), and its
+     * pending rating mark ({@link #savePendingMarks}), if any.
+     */
     long deleteByConversationId(String conversationId);
+
+    /**
+     * Keeps rating marks a graceful shutdown could not store on the sessions
+     * ({@link #markDue}) for the next outcome pass, which replays them: one entry
+     * per conversation — its id and a time, nothing else — written in one bulk
+     * write. An entry already stored for a conversation keeps the later of the two
+     * times. MongoDB {@code healthpendingmarks}, PostgreSQL
+     * {@code health_pending_marks}.
+     */
+    void savePendingMarks(Map<String, Instant> marks);
+
+    /**
+     * The pending rating marks, oldest first, at most {@code limit}: conversation
+     * id to the time it was kept at.
+     */
+    Map<String, Instant> pendingMarks(int limit);
+
+    /**
+     * Removes the given pending rating marks once replayed — each only while its
+     * stored time is not after the given one, so a mark kept again meanwhile (by
+     * another node's shutdown) stays for the next pass.
+     */
+    void deletePendingMarks(Map<String, Instant> marks);
 
     /**
      * How many sessions of a user are stored — the verification of an erasure (0,

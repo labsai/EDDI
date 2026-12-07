@@ -330,4 +330,36 @@ public interface HealthOutcomeStoreContract {
         store().setFeedCursor(replayDone);
         assertEquals(replayDone, store().feedCursor().orElseThrow());
     }
+
+    @Test
+    @DisplayName("pending rating marks: one per conversation keeping the later time, read oldest first up to the limit, removed only while "
+            + "not kept again later, and removed with their conversation")
+    default void pendingMarks() {
+        assertTrue(store().pendingMarks(10).isEmpty());
+        store().savePendingMarks(Map.of());
+
+        String longId = "c".repeat(200);
+        store().savePendingMarks(Map.of("b", T0.plusSeconds(20), "a", T0.plusSeconds(10), longId, T0.plusSeconds(30)));
+        // Another node keeps an older and a newer mark for the same conversations.
+        store().savePendingMarks(Map.of("a", T0, "b", T0.plusSeconds(40)));
+
+        Map<String, Instant> all = store().pendingMarks(10);
+        assertEquals(List.of("a", longId, "b"), List.copyOf(all.keySet()), "oldest first");
+        assertEquals(T0.plusSeconds(10), all.get("a"), "the later time is kept");
+        assertEquals(T0.plusSeconds(40), all.get("b"));
+        assertEquals(List.of("a"), List.copyOf(store().pendingMarks(1).keySet()));
+
+        // Replayed at the times read, but "b" was kept again later meanwhile.
+        store().savePendingMarks(Map.of("b", T0.plusSeconds(50)));
+        store().deletePendingMarks(Map.of("a", T0.plusSeconds(10), "b", T0.plusSeconds(40)));
+        assertEquals(Map.of(longId, T0.plusSeconds(30), "b", T0.plusSeconds(50)), store().pendingMarks(10));
+        store().deletePendingMarks(Map.of());
+
+        // A permanent conversation delete removes its pending mark, with or without
+        // sessions.
+        store().upsert(List.of(closed("b", 0, T0, "FAILED", "structural")));
+        assertEquals(1, store().deleteByConversationId("b"));
+        assertEquals(0, store().deleteByConversationId(longId));
+        assertTrue(store().pendingMarks(10).isEmpty());
+    }
 }
