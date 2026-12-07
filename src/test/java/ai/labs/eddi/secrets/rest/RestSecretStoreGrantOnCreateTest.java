@@ -15,10 +15,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,6 +53,7 @@ class RestSecretStoreGrantOnCreateTest {
         grantImpactAnalyzer = mock(VaultGrantImpactAnalyzer.class);
         when(secretProvider.isAvailable()).thenReturn(true);
         when(grantImpactAnalyzer.agentsLosingAccess(any(), any())).thenReturn(new VaultGrantImpactAnalyzer.GrantImpact(List.of(), true));
+        when(grantImpactAnalyzer.checkCreate(any(), any(), any(), any())).thenReturn(new VaultGrantImpactAnalyzer.CreateCheck(false, null));
     }
 
     private RestSecretStore rest(VaultGrantGate.Mode mode) {
@@ -91,19 +94,58 @@ class RestSecretStoreGrantOnCreateTest {
         }
 
         @Test
-        @DisplayName("a create whose grant leaves out a deployed agent already referencing the secret is a 409, and writes nothing")
+        @DisplayName("a create the analyzer refuses is a 409 naming the agents, and writes nothing")
         void createLeavingOutAReferencingAgentRefused() throws Exception {
             noSuchSecret();
             List<String> grant = List.of("agentOne");
-            when(grantImpactAnalyzer.refusalToCreate(new SecretReference("default", "k"), grant, VaultGrantGate.Mode.ENFORCE))
-                    .thenReturn("Deployed agent(s) agentTwo already reference ${eddivault:default/k}");
+            when(grantImpactAnalyzer.checkCreate(eq(new SecretReference("default", "k")), eq(grant), eq(VaultGrantGate.Mode.ENFORCE), any()))
+                    .thenReturn(new VaultGrantImpactAnalyzer.CreateCheck(true, "Deployed agent(s) agentTwo already reference it"));
 
             Response resp = rest(VaultGrantGate.Mode.ENFORCE).storeSecret("default", "k",
                     new IRestSecretStore.SecretRequest("v", null, grant, List.of("api.example.com")));
 
+            // Not every node is known to check grants at resolution, so the create is
+            // the one check that holds everywhere (review of #1618).
             assertEquals(409, resp.getStatus());
             assertTrue(String.valueOf(entityOf(resp).get("error")).contains("agentTwo"));
             verify(secretProvider, never()).store(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        @DisplayName("the administrator's endpoint lets the analyzer name every agent")
+        void administratorSeesEveryAgent() throws Exception {
+            noSuchSecret();
+            List<String> grant = List.of("agentOne");
+            ArgumentCaptor<Predicate<String>> visibility = ArgumentCaptor.forClass(Predicate.class);
+
+            rest(VaultGrantGate.Mode.ENFORCE).storeSecret("default", "k",
+                    new IRestSecretStore.SecretRequest("v", null, grant, List.of("api.example.com")));
+
+            verify(grantImpactAnalyzer).checkCreate(eq(new SecretReference("default", "k")), eq(grant), eq(VaultGrantGate.Mode.ENFORCE),
+                    visibility.capture());
+            assertTrue(visibility.getValue().test("agentTwo"));
+        }
+
+        @Test
+        @DisplayName("a create the analyzer only warns about succeeds with the warning naming the agents")
+        void createLeavingOutAReferencingAgentWarns() throws Exception {
+            noSuchSecret();
+            List<String> grant = List.of("agentOne");
+            when(grantImpactAnalyzer.checkCreate(eq(new SecretReference("default", "k")), eq(grant), eq(VaultGrantGate.Mode.ENFORCE), any()))
+                    .thenReturn(new VaultGrantImpactAnalyzer.CreateCheck(false, "Deployed agent(s) agentTwo already reference it"));
+
+            Response resp = rest(VaultGrantGate.Mode.ENFORCE).storeSecret("default", "k",
+                    new IRestSecretStore.SecretRequest("v", null, grant, List.of("api.example.com")));
+
+            // Every node enforces grants at resolution
+            // (eddi.vault.all-nodes-enforce-grants),
+            // so the resolver refuses agentTwo and the create may go ahead.
+            assertEquals(201, resp.getStatus());
+            assertTrue(String.valueOf(entityOf(resp).get("warning")).contains("agentTwo"));
+            // The warning is safe to return only because the write keeps both lists it
+            // was computed from.
+            verify(secretProvider).store(new SecretReference("default", "k"), "v", null, grant, List.of("api.example.com"));
         }
 
         @Test
@@ -115,7 +157,7 @@ class RestSecretStoreGrantOnCreateTest {
                     new IRestSecretStore.SecretRequest("v", null, List.of("agentOne")));
 
             assertEquals(200, resp.getStatus());
-            verify(grantImpactAnalyzer, never()).refusalToCreate(any(), any(), any());
+            verify(grantImpactAnalyzer, never()).checkCreate(any(), any(), any(), any());
         }
 
         @Test
@@ -323,6 +365,9 @@ class RestSecretStoreGrantOnCreateTest {
                     new IRestSecretStore.GrantRequest(List.of("agentOne"), null));
             assertEquals(200, resp.getStatus());
             verify(secretProvider, never()).updateAllowedHosts(any(), any());
+            // The grant evicted once (#1179), and nothing else: no host list was written,
+            // so the clients built from the secret stay.
+            verify(secretResolver).invalidateGrant(any());
             verify(secretResolver, never()).invalidateCache(any());
             assertEquals(List.of("api.openai.com"), entityOf(resp).get("allowedHosts"));
 

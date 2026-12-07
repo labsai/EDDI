@@ -53,9 +53,11 @@ public interface IRestSecretStore {
                        + "allowedAgents — the agent ids that may use it, or [\"*\"] to grant every agent explicitly; a create without one is a "
                        + "400. The same create must carry allowedHosts — the exact host or host:port entries the secret may be sent to, "
                        + "enforced when a ${vault:…} reference is resolved for an outbound request — or [\"*\"] to allow any host "
-                       + "explicitly. A rotation may omit either list and keeps the stored one. A create whose allowedAgents leaves out an "
-                       + "agent already deployed with a reference to the secret is a 409 naming those agents: add them, or undeploy them "
-                       + "first.")
+                       + "explicitly. A rotation may omit either list and keeps the stored one. A create under enforce whose allowedAgents "
+                       + "leaves out an agent already deployed with a reference to the secret (or whose check could not read every "
+                       + "deployed agent) is a 409 naming those agents: add them, or undeploy them first. Only with "
+                       + "eddi.vault.all-nodes-enforce-grants=true, and every cluster member advertising enforce, is such a create stored "
+                       + "instead, its response carrying a 'warning' that names them.")
     Response storeSecret(@PathParam("tenantId") String tenantId, @PathParam("keyName") String keyName, SecretRequest body);
 
     /**

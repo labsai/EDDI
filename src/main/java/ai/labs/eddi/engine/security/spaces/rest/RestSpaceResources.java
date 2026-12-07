@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces.rest;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
@@ -60,7 +61,7 @@ public class RestSpaceResources implements IRestSpaceResources {
 
     /**
      * Checks a new secret's grant against the agents already deployed with a
-     * reference to it (see {@link VaultGrantImpactAnalyzer#refusalToCreate}). Field
+     * reference to it (see {@link VaultGrantImpactAnalyzer#checkCreate}). Field
      * injected, as the REST layer's other optional collaborators are; null only in
      * tests that construct this class directly.
      */
@@ -103,6 +104,9 @@ public class RestSpaceResources implements IRestSpaceResources {
         }
     }
 
+    /** The header the other config endpoints carry their warnings in. */
+    static final String WARNINGS_HEADER = "X-Eddi-Warnings";
+
     @Override
     public Response storeSecret(String space, String keyName, SecretWrite body) {
         String tenant = tenantOf(space);
@@ -121,6 +125,7 @@ public class RestSpaceResources implements IRestSpaceResources {
             throw new BadRequestException(e.getMessage());
         }
         try {
+            String createWarning = null;
             boolean exists = exists(reference);
             if (!exists) {
                 try {
@@ -133,11 +138,17 @@ public class RestSpaceResources implements IRestSpaceResources {
                     // warn / off: the convenience those modes opted into, said here.
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
-                // Agents deployed while this secret was absent were never checked against
-                // its grant; this is that check.
-                String refusal = grantImpactAnalyzer != null ? grantImpactAnalyzer.refusalToCreate(reference, allowedAgents, grantEnforcement) : null;
-                if (refusal != null) {
-                    throw new ClientErrorException(refusal, Response.Status.CONFLICT);
+                // As on RestSecretStore: refused (409) under enforce unless every node is
+                // known to enforce grants at resolution, otherwise stored with a warning.
+                // The caller is a member of this space, not necessarily of the spaces the
+                // deployed agents belong to, so the text names only the agents they may view.
+                if (grantImpactAnalyzer != null) {
+                    var check = grantImpactAnalyzer.checkCreate(reference, allowedAgents, grantEnforcement,
+                            agentId -> accessGuard.hasAccess(agentId, AccessLevel.VIEW));
+                    if (check.refused()) {
+                        throw new ClientErrorException(check.message(), Response.Status.CONFLICT);
+                    }
+                    createWarning = check.message();
                 }
             }
             secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
@@ -145,7 +156,13 @@ public class RestSpaceResources implements IRestSpaceResources {
             // downstream — the same reason RestSecretStore always invalidates.
             secretResolver.invalidateCache(reference);
             LOGGER.infof("Space secret stored: %s/%s by '%s'", sanitize(tenant), sanitize(keyName), sanitize(accessGuard.currentPrincipal()));
-            return Response.ok(toSecret(secretProvider.getMetadata(reference))).build();
+            var ok = Response.ok(toSecret(secretProvider.getMetadata(reference)));
+            if (createWarning != null) {
+                // One header line: the message is built from ids and references, never a
+                // value, and carries no line breaks.
+                ok.header(WARNINGS_HEADER, createWarning.replaceAll("[\\r\\n]+", " "));
+            }
+            return ok.build();
         } catch (ISecretProvider.SecretNotFoundException e) {
             // Stored a moment ago and gone already: a concurrent delete won. Say what
             // happened rather than claiming success.

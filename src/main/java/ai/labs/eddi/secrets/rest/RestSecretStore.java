@@ -176,6 +176,7 @@ public class RestSecretStore implements IRestSecretStore {
 
         try {
             var ref = new SecretReference(tenantId, keyName);
+            String createWarning = null;
 
             // Check if exists (for correct HTTP status)
             boolean exists;
@@ -199,11 +200,14 @@ public class RestSecretStore implements IRestSecretStore {
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
                 // Agents deployed while this secret was absent were never checked against
-                // its grant; this is that check.
-                String refusal = grantImpactAnalyzer.refusalToCreate(ref, allowedAgents, grantEnforcement);
-                if (refusal != null) {
-                    return Response.status(Response.Status.CONFLICT).entity(Map.of("error", refusal)).build();
+                // its grant. Under enforce the create is refused (409) unless every node is
+                // known to enforce grants at resolution; then it is stored with a warning.
+                // This endpoint is for administrators, who may see every agent.
+                var check = grantImpactAnalyzer.checkCreate(ref, allowedAgents, grantEnforcement, agentId -> true);
+                if (check.refused()) {
+                    return Response.status(Response.Status.CONFLICT).entity(Map.of("error", check.message())).build();
                 }
+                createWarning = check.message();
             }
 
             secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
@@ -214,7 +218,13 @@ public class RestSecretStore implements IRestSecretStore {
             // resolution).
             secretResolver.invalidateCache(ref);
 
-            var responseRef = Map.of("reference", ref.toReferenceString(), "tenantId", tenantId, "keyName", keyName);
+            var responseRef = new LinkedHashMap<String, Object>();
+            responseRef.put("reference", ref.toReferenceString());
+            responseRef.put("tenantId", tenantId);
+            responseRef.put("keyName", keyName);
+            if (createWarning != null) {
+                responseRef.put("warning", createWarning);
+            }
 
             if (exists) {
                 return Response.ok(responseRef).build();
@@ -461,12 +471,13 @@ public class RestSecretStore implements IRestSecretStore {
         response.put("agentsLosingAccess", losingAccess);
         // Said in the payload, not only in the docs: the list covers every recorded
         // deployment in the shared database plus this node's runtime registry. An
-        // autoDeploy=false deployment made on another node is unrecorded, and is seen
-        // here once that node's announcement has deployed it on this one too.
+        // autoDeploy=false deployment made on another node is unrecorded, and one that
+        // comes up on another node after the scan is not in it either. Advisory only:
+        // the grant itself is enforced whenever a secret is resolved, for every agent,
+        // whether this list names it or not.
         response.put("agentsLosingAccessScope", "cluster");
-        // False when an environment could not be listed. A caller must be able to
-        // tell "nothing breaks" from "could not tell", or it will read the empty
-        // list as the former and narrow the grant on that basis.
+        // False when a source could not be read. True means every source was read, not
+        // that every deployment in the cluster was seen (see above).
         response.put("agentsLosingAccessComplete", impact.complete());
         // One key, both reasons: an incomplete scan and a named casualty can be true
         // at once, and a second put() would have silently dropped whichever came
@@ -474,9 +485,13 @@ public class RestSecretStore implements IRestSecretStore {
         var warnings = new ArrayList<String>();
         if (!losingAccess.isEmpty()) {
             warnings.add(losingAccess.size() + " deployed agent(s) reference this secret and are not on the new grant list. "
-                    + "They keep running — the grant is checked when an agent is deployed, not when a secret is resolved — but under "
-                    + "eddi.vault.grant-enforcement=enforce their next deployment will be REFUSED. Add them to allowedAgents, or "
-                    + "remove the reference from their configuration first.");
+                    + (dryRun
+                            ? "If this change is applied, under eddi.vault.grant-enforcement=enforce they would be refused the secret — "
+                                    + "the grant is checked whenever a secret is resolved — and their next deployment would be refused too. "
+                            : "Under eddi.vault.grant-enforcement=enforce they are refused the secret on this node now, and on the others "
+                                    + "as the change reaches them — the grant is checked "
+                                    + "whenever a secret is resolved — and their next deployment is refused too. ")
+                    + "Add them to allowedAgents, or remove the reference from their configuration first.");
         }
         if (!impact.complete()) {
             warnings.add("The deployed agents could not be listed in full, so this list may be short. Treat it as unknown "
