@@ -4161,9 +4161,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // connections land: a connection created here and removed again is a
                 // best-effort rollback, and nothing at all is better.
                 // What the check decided is held through to the write: should the target
-                // agent change before the upgrade writes, it refuses with 409 instead of
-                // writing on a decision this check never saw, and the connections are
-                // rolled back below.
+                // agent change before the upgrade's pre-write checks (its preview, then a
+                // re-read of the store right before the first write), it refuses with
+                // 409 instead of writing on a decision this check never saw, and the
+                // connections are rolled back below. A change after that re-read is
+                // caught only at the agent write: a 207 that keeps the connections.
                 var adoptionCheck = upgradeExecutor.checkAdoptedSettings(source, targetAgentId, selectedSet);
 
                 var transaction = new ImportTransaction();

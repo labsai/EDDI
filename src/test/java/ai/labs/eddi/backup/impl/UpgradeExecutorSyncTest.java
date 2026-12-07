@@ -651,6 +651,44 @@ class UpgradeExecutorSyncTest {
     }
 
     @Test
+    @DisplayName("an upgrade refuses with 409 and writes nothing when the store moved on after the upgrade's own preview")
+    void checkedUpgradeOfATargetSavedAfterItsPreviewIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        assertEquals(new UpgradeExecutor.AdoptionCheck(5, true), checked);
+        // Both previews compared against v5, so the preview comparison passes; a save
+        // landed after the upgrade's preview was built, and only the store knows.
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(resourceId(AGENT, 6));
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("version 5, now 6"), thrown.getMessage());
+        assertTrue(thrown.getMessage().contains("wrote nothing"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 and writes nothing when the target's current version cannot be established before the first write")
+    void checkedUpgradeOfATargetWhoseVersionIsUnknownIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        // Neither the store nor the descriptor names a version any more: the agent
+        // write would fail on it after everything else had landed.
+        when(agentStore.getCurrentResourceId(AGENT)).thenReturn(null);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("could not be established"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
     @DisplayName("an upgrade without a precondition does not compare, as before")
     void uncheckedUpgradeIsNotCompared() throws Exception {
         givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);

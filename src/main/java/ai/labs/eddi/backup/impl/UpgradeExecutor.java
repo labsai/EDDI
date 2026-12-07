@@ -254,9 +254,12 @@ public class UpgradeExecutor {
      * ZIP upgrade imports the archive's connections in between. Without this, a
      * change to the target agent in that gap — another sync, an edit, a
      * reconciliation — changed which settings the upgrade adopted, and the write
-     * went ahead on a decision nobody had checked. The upgrade compares its own
-     * preview against this one before its first write and refuses with 409 when
-     * they disagree.
+     * went ahead on a decision nobody had checked. Before its first write the
+     * upgrade compares its own preview against this one, then re-reads the target's
+     * current version from the store, and refuses with 409 when either disagrees. A
+     * change landing after that re-read is caught only at the agent write, the last
+     * one — see
+     * {@link #executeUpgrade(IResourceSource, String, Set, List, boolean, AdoptionCheck)}.
      * <p>
      * It deliberately carries no settings: the preview's content has the target's
      * credentials restored into it.
@@ -286,7 +289,9 @@ public class UpgradeExecutor {
     /**
      * Refuses (409) an upgrade whose own preview disagrees with the one
      * {@code precondition} was decided on. Called before the first write; a
-     * {@code null} precondition (no check was made) passes.
+     * {@code null} precondition (no check was made) passes. It compares the version
+     * the preview recorded, not the store's current one: that is
+     * {@link #requireTargetStillAtCheckedVersion}.
      */
     private void requireUnchangedSinceCheck(AdoptionCheck precondition, ImportPreview preview, String targetAgentId,
                                             String agentSettings) {
@@ -298,13 +303,51 @@ public class UpgradeExecutor {
         if (Objects.equals(precondition.targetAgentVersion(), now) && precondition.adoptsSettings() == adoptsNow) {
             return;
         }
-        String message = "The target agent " + targetAgentId + " changed after the import was checked (version "
-                + precondition.targetAgentVersion() + ", now " + now + ")"
-                + (precondition.adoptsSettings() != adoptsNow
+        throw targetChangedSinceCheck(targetAgentId, precondition.targetAgentVersion(), "now " + now,
+                precondition.adoptsSettings() != adoptsNow
                         ? ", and the upgrade would " + (adoptsNow ? "now" : "no longer") + " adopt the source agent's settings"
-                        : "")
+                        : "");
+    }
+
+    /**
+     * Refuses (409) an upgrade whose target agent the store no longer holds at the
+     * version {@code precondition} was checked against. Called immediately before
+     * the first resource write, after {@link #requireUnchangedSinceCheck}.
+     * <p>
+     * That comparison reads the version recorded in the upgrade's own preview, so a
+     * save that landed after the preview was built passed it, and was noticed only
+     * at the agent write: after snippets, extensions and workflows had been
+     * written, as a 207 that kept the ZIP import's connections. This re-reads the
+     * store, the authority. Nothing holds the agent for the length of the run, so a
+     * save landing between this read and the first write is still caught only at
+     * the agent write ({@link #updateAgentConfig}).
+     * <p>
+     * A {@code null} precondition, or one without a version, passes. A version the
+     * store cannot name now is refused too: the agent write would fail on it after
+     * the other writes had landed.
+     */
+    private void requireTargetStillAtCheckedVersion(AdoptionCheck precondition, String targetAgentId) {
+        if (precondition == null || precondition.targetAgentVersion() == null) {
+            return;
+        }
+        Integer current = resolveLatestVersion(targetAgentId);
+        if (precondition.targetAgentVersion().equals(current)) {
+            return;
+        }
+        throw targetChangedSinceCheck(targetAgentId, precondition.targetAgentVersion(),
+                current != null ? "now " + current : "its current version could not be established", "");
+    }
+
+    /**
+     * The 409 both pre-write checks refuse with; the body is {@code {"error":
+     * "…"}}, like every other refusal of the import API.
+     */
+    private static WebApplicationException targetChangedSinceCheck(String targetAgentId, Integer checkedVersion, String now,
+                                                                   String adoptionChange) {
+        String message = "The target agent " + targetAgentId + " changed after the import was checked (version "
+                + checkedVersion + ", " + now + ")" + adoptionChange
                 + ". The upgrade wrote nothing; review the target agent and retry.";
-        throw new WebApplicationException(message, Response.status(Response.Status.CONFLICT)
+        return new WebApplicationException(message, Response.status(Response.Status.CONFLICT)
                 .entity(Map.of("error", message)).type(MediaType.APPLICATION_JSON).build());
     }
 
@@ -356,9 +399,16 @@ public class UpgradeExecutor {
      * Execute an upgrade that {@link #checkAdoptedSettings} checked first.
      * <p>
      * Before anything is written, the upgrade's own preview is compared with the
-     * check's: when the target agent is at another version, or the upgrade would
-     * now decide otherwise about adopting the source agent's settings, it refuses
-     * with a 409 {@code WebApplicationException} and writes nothing.
+     * check's, and then the target agent's current version is re-read from the
+     * store: when the target is at another version, or the upgrade would now decide
+     * otherwise about adopting the source agent's settings, it refuses with a 409
+     * {@code WebApplicationException} and writes nothing.
+     * <p>
+     * Nothing holds the target for the length of the run, so a change landing after
+     * that re-read is caught only at the agent write, which comes last. The run
+     * then records an agent failure instead of a 409: snippets it created stay, and
+     * the workflow and extension versions it wrote stay in their stores but are not
+     * referenced by the agent. A retry starts from that partly changed target.
      *
      * @param precondition
      *            what the check decided; {@code null} skips the comparison
@@ -444,6 +494,11 @@ public class UpgradeExecutor {
             if (agentSettings != null) {
                 validateAdoptedSettings(agentSettings);
             }
+
+            // The comparison above reads the version the preview recorded, so a save
+            // after the preview was built slipped through it. Re-read from the store
+            // immediately before the first write; nothing may come in between.
+            requireTargetStillAtCheckedVersion(precondition, targetAgentId);
 
             // 2. Process snippets first (they must exist before other resources reference
             // them)
