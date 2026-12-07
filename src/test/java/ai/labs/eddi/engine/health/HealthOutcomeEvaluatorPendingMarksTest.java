@@ -34,6 +34,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -286,6 +287,68 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         order.verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
         assertEquals(7.0, overflow(HealthMetrics.RESULT_TRIMMED));
         assertEquals(Map.of("c0", NOW), kept());
+    }
+
+    @Test
+    @DisplayName("the shutdown waits for the trim too, within the same grace as the keep")
+    void shutdownWaitsForTheTrim() {
+        evaluator.shutdownGrace(Duration.ofSeconds(5));
+        deferWhileTheStoreIsDown(1);
+        AtomicBoolean trimmed = new AtomicBoolean();
+        when(outcomes.trimPendingMarks(anyInt())).thenAnswer(inv -> {
+            Thread.sleep(200);
+            trimmed.set(true);
+            return 0L;
+        });
+
+        evaluator.keepDeferredRatings();
+
+        assertTrue(trimmed.get(), "returned only once the trim finished");
+    }
+
+    @Test
+    @DisplayName("a trim that hangs is given up within the keep's grace: one deadline for the write and the trim")
+    void hangingTrimIsBounded() throws Exception {
+        deferWhileTheStoreIsDown(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(outcomes.trimPendingMarks(anyInt())).thenAnswer(inv -> release.await(10, TimeUnit.SECONDS) ? 0L : 0L);
+        try {
+            long start = System.nanoTime();
+            evaluator.keepDeferredRatings();
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(3)) < 0, "bounded by the grace");
+        } finally {
+            release.countDown();
+        }
+        assertEquals(Map.of("c0", NOW), kept());
+    }
+
+    @Test
+    @DisplayName("a pass that finds more than a page of kept marks trims them after its own removals, so the bound does not wait for the "
+            + "next shutdown")
+    void replayTrimsAFullTable() {
+        List<PendingMark> pending = new ArrayList<>();
+        for (int i = 0; i <= HealthOutcomeEvaluator.PENDING_MARK_PAGE; i++) {
+            pending.add(mark("c" + i, NOW.minusSeconds(10_000 - i)));
+        }
+        when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
+        when(outcomes.trimPendingMarks(anyInt())).thenReturn(3L);
+
+        evaluator.replayPendingMarks(null);
+
+        InOrder order = inOrder(outcomes);
+        order.verify(outcomes).deletePendingMarks(anyCollection());
+        order.verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
+        assertEquals(3.0, overflow(HealthMetrics.RESULT_TRIMMED));
+    }
+
+    @Test
+    @DisplayName("a pass that finds at most a page of kept marks does not trim: the bound cannot be exceeded")
+    void replayDoesNotTrimASmallTable() {
+        when(outcomes.pendingMarks(anyInt())).thenReturn(List.of(mark("a", NOW.minusSeconds(60))));
+
+        evaluator.replayPendingMarks(null);
+
+        verify(outcomes, never()).trimPendingMarks(anyInt());
     }
 
     @Test

@@ -472,7 +472,9 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    (`healthpendingmarks` / `health_pending_marks`, one entry per conversation —
    its id, a time (the later one when another node kept one too) and a random
    revision every keep sets anew — at most
-   10,000 per shutdown and 50,000 in all, the oldest removed beyond that). The
+   10,000 per shutdown and 50,000 in all, the oldest removed beyond that — by
+   the shutdown, within the same 5 seconds as the write, and again by any pass
+   that finds more than a page of them, after its replay). The
    write keeps no mark of a conversation that was erased or permanently deleted
    (its tombstones are read for the whole batch first; when they cannot be read
    nothing is kept), and an erasure or delete that starts meanwhile waits for
@@ -980,7 +982,8 @@ mark or the node runs its next outcome pass; it leaves the deferred set only
 once that mark is stored. Only past 10,000 deferred conversations is a mark
 lost (`dropped`, with a WARN at most once a minute) — or at a shutdown that
 could not keep it for the next pass (`dropped` too, with a WARN). The marks
-shutdowns keep are bounded at 50,000 in all: after each keep, the oldest beyond
+shutdowns keep are bounded at 50,000 in all: after each keep, and after a pass
+that found more than a page of them to replay, the oldest beyond
 that are removed (`trimmed`, with a WARN), so repeated shutdowns with no pass
 in between cannot grow the table without bound. All should stay at zero.
 

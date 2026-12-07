@@ -419,8 +419,10 @@ public class HealthOutcomeEvaluator {
      * conversation — those leave the deferred set: their conversation is gone. A
      * tombstone read that fails keeps nothing (fail closed, as
      * {@link ErasureGuard#beforeWrite}). Once the marks are stored, the stored ones
-     * are trimmed to {@link #MAX_PENDING_MARKS_TOTAL}; a trim that fails or is late
-     * does not undo the keep.
+     * are trimmed to {@link #MAX_PENDING_MARKS_TOTAL}, within the same grace as the
+     * write (one deadline for both); a trim that fails or is late does not undo the
+     * keep, and the next pass that finds more than a page of kept marks trims them
+     * again ({@link #replayPendingMarks}).
      */
     void keepDeferredRatings() {
         if (deferredRatings.isEmpty()) {
@@ -436,17 +438,20 @@ public class HealthOutcomeEvaluator {
         }
         // Bounded like the drain: a store that hangs must not hold the shutdown up for
         // the driver's own timeout. A write that finishes after the wait still keeps
-        // its marks, and takes them off the deferred set.
+        // its marks, and takes them off the deferred set. The write and the trim after
+        // it share one deadline.
+        long deadline = System.nanoTime() + shutdownGrace.toNanos();
         CompletableFuture<Integer> saved = new CompletableFuture<>();
+        CompletableFuture<Long> trimmed = new CompletableFuture<>();
         try {
-            barrier.execute(runnable -> daemon("health-keep-rating-marks", runnable), () -> keepTracked(kept, now, saved));
+            barrier.execute(runnable -> daemon("health-keep-rating-marks", runnable), () -> keepTracked(kept, now, saved, trimmed));
         } catch (RuntimeException e) {
             LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", kept.size(), sanitize(e.getMessage()));
             return;
         }
         int written;
         try {
-            written = saved.get(shutdownGrace.toMillis(), TimeUnit.MILLISECONDS);
+            written = saved.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", kept.size(), sanitize(cause.getMessage()));
@@ -462,15 +467,26 @@ public class HealthOutcomeEvaluator {
         if (written > 0) {
             LOGGER.infof("Agent Health kept %d rating mark(s) it could not store before stopping; the next outcome pass replays them", written);
         }
+        try {
+            trimmed.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            LOGGER.warnf("Agent Health could not trim the kept rating marks within %s; the next pass that finds more than %d trims them",
+                    shutdownGrace, PENDING_MARK_PAGE);
+        } catch (ExecutionException e) {
+            // Not thrown: the trim logs its own failure.
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
      * The body of {@link #keepDeferredRatings}, a task of the drain barrier: the
      * tombstone check, the write, then the trim. Completes {@code saved} with the
      * number of marks written — before the trim — or exceptionally when it kept
-     * nothing.
+     * nothing; completes {@code trimmed} with the number trimmed once the trim
+     * returned (0 when it failed, or did not run because nothing was kept).
      */
-    private void keepTracked(Map<String, Long> kept, Instant now, CompletableFuture<Integer> saved) {
+    private void keepTracked(Map<String, Long> kept, Instant now, CompletableFuture<Integer> saved, CompletableFuture<Long> trimmed) {
         try {
             Set<String> erased;
             try {
@@ -496,16 +512,24 @@ public class HealthOutcomeEvaluator {
             saved.complete(marks.size());
         } catch (RuntimeException e) {
             saved.completeExceptionally(e);
+            trimmed.complete(0L);
             return;
         }
-        trimPendingMarks();
+        long removed = 0;
+        try {
+            removed = trimPendingMarks();
+        } finally {
+            trimmed.complete(removed);
+        }
     }
 
     /**
      * Trims the stored rating marks to {@link #MAX_PENDING_MARKS_TOTAL}, counting
      * and logging what it removed. Never throws.
+     *
+     * @return how many were removed (0 when the trim failed)
      */
-    private void trimPendingMarks() {
+    private long trimPendingMarks() {
         try {
             long trimmed = outcomeStore.trimPendingMarks(MAX_PENDING_MARKS_TOTAL);
             if (trimmed > 0) {
@@ -513,9 +537,11 @@ public class HealthOutcomeEvaluator {
                 LOGGER.warnf("Agent Health removed the %d oldest rating mark(s) kept by earlier shutdowns: at most %d are kept; those sessions "
                         + "keep their outcome until they are judged again", trimmed, MAX_PENDING_MARKS_TOTAL);
             }
+            return trimmed;
         } catch (RuntimeException e) {
-            LOGGER.warnf("Agent Health could not trim the rating marks kept for the next pass; the next shutdown tries again: %s",
-                    sanitize(e.getMessage()));
+            LOGGER.warnf("Agent Health could not trim the rating marks kept for the next pass; the next pass that finds more than %d, or the "
+                    + "next shutdown, tries again: %s", PENDING_MARK_PAGE, sanitize(e.getMessage()));
+            return 0;
         }
     }
 
@@ -534,7 +560,11 @@ public class HealthOutcomeEvaluator {
      * whole page at once) is removed without a mark; when the tombstones cannot be
      * read the replay waits for the next pass. At the first store failure the
      * replay stops; what it did not remove is replayed again (a mark is
-     * idempotent). Never throws.
+     * idempotent). When it found more than a page, it then trims the kept marks to
+     * {@link #MAX_PENDING_MARKS_TOTAL} — after its own removals, so the oldest it
+     * just replayed are not what the trim takes — so the bound holds even when the
+     * shutdown's trim failed or was late; below a page the bound cannot be exceeded
+     * and no trim runs. Never throws.
      */
     void replayPendingMarks(Instant deadline) {
         List<PendingMark> pending;
@@ -586,6 +616,9 @@ public class HealthOutcomeEvaluator {
         if (!replayed.isEmpty()) {
             LOGGER.infof("Agent Health replayed %d rating mark(s) kept by a shutdown%s", replayed.size(),
                     more ? "; more are left for the next pass" : "");
+        }
+        if (pending.size() > PENDING_MARK_PAGE) {
+            trimPendingMarks();
         }
     }
 
