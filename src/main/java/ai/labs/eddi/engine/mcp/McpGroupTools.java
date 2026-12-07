@@ -28,8 +28,11 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.api.IRestGroupConversation.AttachmentRef;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
+import ai.labs.eddi.engine.internal.groups.GroupAttachmentLimits;
 import ai.labs.eddi.engine.internal.groups.GroupQuestionLimits;
+import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -62,9 +65,15 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.*;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
 public class McpGroupTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpGroupTools.class);
+
+    /** What a cut group conversation tells the caller about getting the rest. */
+    private static final String GROUP_RESULT_HINT = "The group conversation is too large for one result, so only the newest transcript entries are returned (totalTranscript says how many "
+            + "there are). The full transcript stays stored: "
+            + "read it through the REST API (GET /groups/{groupId}/conversations/{groupConversationId}) or inspect single members' conversations with read_conversation_log.";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final IRestAgentGroupStore groupStore;
@@ -83,6 +92,20 @@ public class McpGroupTools {
     private final GroupTemplateService templateService;
     private final ResourceAccessGuard resourceAccessGuard;
     private final boolean authEnabled;
+
+    /*
+     * The limits RestGroupConversation re-checks a discussion's inline attachments
+     * against (GroupAttachmentLimits). Field-injected like there; the initialisers
+     * are the shipped defaults, for unit tests that construct this bean directly.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-size-bytes", defaultValue = "20971520")
+    long maxAttachmentBytes = 20_971_520L;
+
+    @ConfigProperty(name = "eddi.attachments.max-per-conversation", defaultValue = "50")
+    int maxAttachmentsPerConversation = 50;
+
+    @ConfigProperty(name = "eddi.attachments.max-total-bytes-per-conversation", defaultValue = "104857600")
+    long maxAttachmentBytesPerConversation = 104_857_600L;
 
     @Inject
     public McpGroupTools(IRestAgentGroupStore groupStore, IGroupConversationService groupConversationService, IJsonSerialization jsonSerialization,
@@ -187,7 +210,7 @@ public class McpGroupTools {
         // quotes only the caller's own input.
         if (e instanceof JsonProcessingException || isCallerFacing(e)) {
             LOGGER.debugf("%s rejected: %s", tool, LogSanitizer.sanitize(describe(e)));
-            return errorJson(message, e);
+            return errorJson(message + ": " + safeMessage(e, "the request was refused"));
         }
         return internalFailure(LOGGER, tool, message, e);
     }
@@ -278,7 +301,7 @@ public class McpGroupTools {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("list_groups"));
         try {
             int idx = parseIntOrDefault(index, 0);
-            int lim = parseIntOrDefault(limit, 20);
+            int lim = clampLimit(parseIntOrDefault(limit, 20), 20, 100);
             String flt = filter != null ? filter : "";
             List<DocumentDescriptor> descriptors = groupStore.readGroupDescriptors(flt, idx, lim);
             return jsonSerialization.serialize(descriptors);
@@ -305,6 +328,7 @@ public class McpGroupTools {
 
     @Tool(description = "Create a new agent group for multi-agent discussions. " + "Call describe_discussion_styles first to choose a style. "
             + "Members can be agents (default) or nested groups (memberTypes=GROUP).")
+    @McpAudited
     public String create_group(@ToolArg(description = "Group name (required)") String name,
                                @ToolArg(description = "Group description (optional)", required = false) String description,
                                @ToolArg(description = "Comma-separated member IDs (required) — agent IDs, or group IDs for members typed GROUP in memberTypes") String memberAgentIds,
@@ -412,6 +436,7 @@ public class McpGroupTools {
     }
 
     @Tool(description = "Update an existing agent group. Pass the full " + "configuration as JSON.")
+    @McpAudited(target = 0)
     public String update_group(@ToolArg(description = "Group ID") String groupId,
                                @ToolArg(description = "Version number to update (default: latest; 0 also means latest)",
                                         required = false) String version,
@@ -431,6 +456,7 @@ public class McpGroupTools {
     }
 
     @Tool(description = "Delete an agent group configuration")
+    @McpAudited(target = 0)
     public String delete_group(@ToolArg(description = "Group ID") String groupId,
                                @ToolArg(description = "Version number to delete (default: latest; 0 also means latest)",
                                         required = false) String version) {
@@ -450,17 +476,33 @@ public class McpGroupTools {
             + "All configured member agents participate using the group's discussion style. "
             + "Returns the full GroupConversation including transcript, task list (for TASK_FORCE), "
             + "dynamic agent tracking, and synthesized answer. "
+            + "Check 'outcome': ANSWERED, NO_ANSWER (COMPLETED without an answer — see 'outcomeReason') or FAILED "
+            + "(no member answered); a transcript entry whose 'outcome' is not ANSWERED is a member that did not answer. "
             + "WARNING: TASK_FORCE discussions with many agents/tasks can take several minutes. "
             + "For long-running discussions, use start_group_discussion instead (returns immediately, "
             + "poll with read_group_conversation).")
     public String discuss_with_group(@ToolArg(description = "Group configuration ID (from create_group " + "or list_groups)") String groupId,
                                      @ToolArg(description = "The question or topic for the group to " + "discuss") String question,
                                      @ToolArg(description = "User ID (optional). With authorization enabled this defaults to the calling user and may not name another user.",
-                                              required = false) String userId) {
+                                              required = false) String userId,
+                                     @ToolArg(description = McpAttachmentArguments.GROUP_DESCRIPTION,
+                                              required = false) String attachments) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("discuss_with_group"));
         // The ceilings REST holds a question to: no validator sees an in-process MCP
         // call, and the question is fanned out to every member in every phase.
         String rejection = GroupQuestionLimits.rejectionReason(question, userId);
+        if (rejection != null) {
+            return errorJson(rejection, "BAD_REQUEST", null);
+        }
+        // A storageRef is refused here, before anything else: the binder admits one
+        // only from a trusted source conversation, which an MCP call never has.
+        var files = McpAttachmentArguments.parse(attachments, false, maxAttachmentBytes);
+        if (files.isRefused()) {
+            return errorJson(files.error(), "BAD_REQUEST", null);
+        }
+        List<AttachmentRef> refs = McpAttachmentArguments.toRefs(files.entries());
+        rejection = GroupAttachmentLimits.rejectionReason(refs, maxAttachmentBytes, maxAttachmentsPerConversation,
+                maxAttachmentBytesPerConversation);
         if (rejection != null) {
             return errorJson(rejection, "BAD_REQUEST", null);
         }
@@ -473,10 +515,19 @@ public class McpGroupTools {
         }
         try {
             String user = resolveOwner(userId);
-            GroupConversation gc = groupConversationService.discuss(groupId, question, user, 0);
-            return jsonSerialization.serialize(gc);
+            // The overload only when there are files, as REST does: the plain call stays
+            // exactly what it was.
+            List<Attachment> shared = GroupAttachmentLimits.toAttachments(refs);
+            GroupConversation gc = shared == null
+                    ? groupConversationService.discuss(groupId, question, user, 0)
+                    : groupConversationService.discuss(groupId, question, user, 0, null, shared);
+            return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return errorJson("Access denied: you cannot start a conversation as another user");
+        } catch (IGroupConversationService.GroupAttachmentRejectedException e) {
+            // The texts REST answers with: the scope, never the store's message.
+            LOGGER.infof("discuss_with_group rejected (attachment %s quota) for group %s", e.getScope(), LogSanitizer.sanitize(groupId));
+            return errorJson(GroupAttachmentLimits.quotaRejection(e.getScope()), "BAD_REQUEST", null);
         } catch (Exception e) {
             return failure("discuss_with_group", "Failed to run group discussion", e);
         }
@@ -487,7 +538,8 @@ public class McpGroupTools {
             + "dynamic agent tracking (createdAgentIds, retainedAgentIds), synthesized answer, "
             + "the structured decision record in the 'decision' field "
             + "(verdict/vote/agreement/award, if one was reached), "
-            + "and conversation state. Use this to poll for completion after start_group_discussion, "
+            + "and conversation state with its 'outcome' and 'outcomeReason' (COMPLETED with outcome NO_ANSWER "
+            + "ended without an answer). Use this to poll for completion after start_group_discussion, "
             + "or to inspect task-level results after a TASK_FORCE discussion.")
     public String read_group_conversation(
                                           @ToolArg(description = "Group conversation ID (from "
@@ -500,7 +552,7 @@ public class McpGroupTools {
             // The same serve-time pass the REST group views run: the stored context was
             // rendered by whatever build wrote it, and the redaction rules are per build.
             gc.setHitlApprovalContext(ApprovalContextViews.reRedacted(gc.getHitlApprovalContext()));
-            return jsonSerialization.serialize(gc);
+            return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("read_group_conversation", groupConversationId);
         } catch (Exception e) {
@@ -516,7 +568,7 @@ public class McpGroupTools {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("list_group_conversations"));
         try {
             int idx = parseIntOrDefault(index, 0);
-            int lim = parseIntOrDefault(limit, 20);
+            int lim = clampLimit(parseIntOrDefault(limit, 20), 20, 100);
             // Owner-filter (mirrors RestGroupConversation.listGroupConversations): these
             // are FULL conversation documents (transcript, synthesized answer). Without
             // this the per-conversation ownership gate is pointless — a non-owner could
@@ -582,6 +634,7 @@ public class McpGroupTools {
     @Tool(description = "Delete a group conversation. Its shared artifacts and any ephemeral agents "
             + "created for it are deleted; the members' own conversations are ENDED, not deleted, and "
             + "remain readable afterwards.")
+    @McpAudited(target = 0)
     public String delete_group_conversation(
                                             @ToolArg(description = "Group conversation ID to delete") String groupConversationId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_group_conversation"));
@@ -679,6 +732,7 @@ public class McpGroupTools {
             + "conversations and cleans up dynamically-created agents. No further "
             + "follow-ups or continuations are possible after closing. "
             + "Returns the closed GroupConversation.")
+    @McpAudited(target = 0)
     public String close_group_conversation(
                                            @ToolArg(description = "Group conversation ID") String groupConversationId) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("close_group_conversation"));
@@ -701,6 +755,7 @@ public class McpGroupTools {
     @Tool(description = "Add a task to a standing team's backlog (I13). The backlog persists across "
             + "discussions; scheduled cadences pull executable tasks from it into task-force runs. "
             + "Higher priority runs earlier. Returns the created task.")
+    @McpAudited(target = 0)
     public String add_team_task(@ToolArg(description = "Group configuration ID") String groupId,
                                 @ToolArg(description = "Task subject (short, unique within the backlog)") String subject,
                                 @ToolArg(description = "Task description (optional)", required = false) String description,
@@ -721,7 +776,7 @@ public class McpGroupTools {
             try {
                 bet = SharedTaskList.Bet.of(hypothesis, metric, target, reviewDate);
             } catch (IllegalArgumentException e) {
-                return errorJson(e.getMessage());
+                return errorJson(safeMessage(e, "Invalid bet"));
             }
             if (subject.trim().length() > SharedTaskList.MAX_AGENT_TASK_SUBJECT_LENGTH) {
                 return errorJson("subject exceeds " + SharedTaskList.MAX_AGENT_TASK_SUBJECT_LENGTH + " characters");
@@ -808,6 +863,7 @@ public class McpGroupTools {
     @Tool(description = "Create a group from a packaged template (I10) by assigning agents to its named roles. "
             + "roleAssignments is a JSON object mapping role -> agent id (for HUMAN roles: the principal id). "
             + "Saves through the normal store path, so every save-time validation applies.")
+    @McpAudited(target = 0)
     public String create_group_from_template(@ToolArg(description = "Template id, e.g. 'research-pod'") String templateId,
                                              @ToolArg(description = "Name for the new group (optional; defaults to the template's name)",
                                                       required = false) String name,

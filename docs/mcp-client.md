@@ -1,6 +1,6 @@
 # MCP Client — connecting EDDI to external MCP servers
 
-> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 128 tools) *and* an
+> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 129 tools) *and* an
 > MCP **client**. This page is about the client half: pointing one of your agents
 > at somebody else's MCP server so its tools become the agent's tools.
 
@@ -217,24 +217,42 @@ outruns scrubbing.
 
 Rotating a vault secret evicts cached MCP clients immediately, so the next call presents the new value.
 
+Clients run no background health-check ping. The `discover-tools` probe builds its
+client for the one listing and closes it — its client never enters the client
+cache, and it neither reads nor writes the tool cache, so it reports what the server
+answers now. A listing that fails (refused, stopped at a bound, circuit open) answers
+`502`, not `200` with no tools. (The size and idle bound of the client
+cache itself comes with a separate change, PR #1401.)
+
 ### Network safety
 
 `mcpServerUrl` is an outbound URL chosen by the agent's author. SSRF validation of the
 resolved target is **opt-in**: `eddi.security.ssrf-protection.enabled` defaults to `false`,
 so unless you enable it an `mcpcalls` author can point an agent at internal hosts. The
-cloud instance-metadata endpoints are refused either way. See
+cloud instance-metadata endpoints are refused either way. With it on, an in-cluster
+server stays reachable when its `host` or `host:port` is on
+`eddi.security.ssrf-protection.allowed-hosts`, the list httpCalls honour. See
 [security.md](security.md) and `eddi.security.ssrf-protection.*` in
 [configuration-reference.md](configuration-reference.md).
 
 Related properties: `eddi.mcp.tool-cache.ttl-ms` (default `300000`) and the
 tool-description and schema size limits listed in the configuration reference.
 
+Connections to MCP servers are cached and reused across turns — one client per
+distinct server URL, credential and timeout. The cache is bounded:
+`eddi.mcp.client-cache.max-size` (default `256`) clients at most, each closed after
+`eddi.mcp.client-cache.expire-after-access-ms` (default `1800000`, 30 minutes)
+without use. An evicted client's connection is closed in the background and the
+next call to that server reconnects, so eviction costs one handshake, not a failed
+turn. A client that is still serving a tool call when it is evicted is closed once
+that call returns.
+
 ---
 
 ## What is governed
 
 Everything an MCP server sends you is third-party text that lands in your model's
-context. Three layers apply, none of which you configure to get:
+context. Four layers apply, none of which you configure to get:
 
 1. **Tool descriptions** are directive-redacted and length-capped
    (`eddi.mcp.tool-description.max-chars`, default 1024) before they become part of
@@ -246,13 +264,30 @@ context. Three layers apply, none of which you configure to get:
    and the serialised schema is bounded per tool (`eddi.mcp.tool-schema.max-bytes`,
    default 32 KB — descriptions are stripped first, a schema still over the cap
    drops its tool) and per server (`eddi.mcp.tool-schema.max-bytes-per-server`,
-   default 512 KB). Each redaction, truncation or drop is counted in
+   default 512 KB, charged with each tool's name and description as well as its
+   schema, so a server of thousands of parameterless tools is not free). A server
+   contributes at most `eddi.mcp.tools.max-per-server` tools to an agent (default 128,
+   counted after the agent's `toolsWhitelist`/`toolsBlacklist`), and a
+   tool whose name is not 1–64 characters of `[A-Za-z0-9_.-]` is dropped. Each
+   redaction, truncation or drop is counted in
    `eddi_mcp_tool_schema_governed_total` (tag `outcome`) and named in a WARN.
 2. **Resource content and listings** (`exposeResources`) get the same treatment,
    plus an aggregate cap.
-3. **Tool results** are wrapped in a provenance delimiter naming the tool and its
+3. **Discovery itself is bounded.** A paginated `tools/list`, `resources/list` or
+   `resources/templates/list` stops after `eddi.mcp.list.max-pages` pages (default
+   20), `eddi.mcp.list.max-items` entries (2,000) or `eddi.mcp.list.deadline-ms`
+   (30 s), whichever comes first — a server that answers every page with a new
+   cursor would otherwise hold the thread and fill the heap before any of the
+   governance above ran. The discovery is then reported as a connection failure and
+   the server's client is dropped.
+4. **Tool results** are wrapped in a provenance delimiter naming the tool and its
    source and stating that the content is data, not instructions; directive-shaped
-   content in a result is redacted by default. Configure per LLM task:
+   content in a result is redacted by default. A result is also capped at
+   `toolResponseLimits` — 50,000 characters, `headTail`, when the task sets none.
+   A **rule-triggered** call's (`mcpCalls`) result has its directive-shaped content
+   redacted before it is stored in memory (`eddi.mcpcalls.result-screening.enabled`,
+   default on) but is not wrapped, because the stored value is data a designer
+   templates and an envelope would change its shape. Configure per LLM task:
 
 ```json
 "toolResultGuardrails": {
@@ -351,6 +386,8 @@ make every approval of a credentialed call fail its own re-check.
 | Tools vanish after a while | Circuit breaker: 3 failures in 60s opens it for a cooldown. Check the server. |
 | `Failed to connect to MCP server (…)` with no detail | Deliberate. The exception *message* routinely contains the resolved URL, and a URL with a templated credential in it is the credential. The full throwable is in the server log. |
 | Two servers, one tool missing | Name collision. First writer wins, loudly; use `toolsBlacklist` on the loser to make the choice explicit. |
+| A large server shows only its first 128 tools | `eddi.mcp.tools.max-per-server`, counted after the whitelist. Name the tools the agent needs in `toolsWhitelist`, or raise the cap. |
+| `MCP tools/list stopped: the server's listing ran more than 20 pages` | The server kept returning a pagination cursor. Fix the server, or raise `eddi.mcp.list.max-pages` if it really has that many pages. |
 | A rotated key still fails | Confirm the config uses `${vault:…}` and not a literal — a literal is not invalidated because nothing knows it changed. |
 
 ---

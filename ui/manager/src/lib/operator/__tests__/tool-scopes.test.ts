@@ -252,7 +252,18 @@ describe("tool-scopes", () => {
         // Agent Health profile (H4): a re-banding, undone by putting back the
         // profile read before. Never its DELETE, never a report-link write.
         "PUT /agents/{agentId}/health/profile",
+        // The one channelstore write: an email integration's sender lists, with
+        // expectedVersion, confirmOpen and an audit entry (email plan v3 §5.4).
+        "POST /channelstore/channels/{id}/email-senders",
       ]);
+    });
+
+    it("writes an email integration's sender lists, and nothing else of any channel integration", () => {
+      const channelWrites = WRITE_ENDPOINTS.filter((e) => e.includes("/channelstore/"));
+      expect(channelWrites).toEqual(["POST /channelstore/channels/{id}/email-senders"]);
+      expect(READ_ENDPOINTS).toContain("GET /channelstore/channels/{id}/email-senders");
+      // The whole document, read by an admin, holds any plaintext credential as stored.
+      expect(READ_ENDPOINTS).not.toContain("GET /channelstore/channels/{id}");
     });
 
     it("never creates or revokes an owner report link, and never deletes a health profile", () => {

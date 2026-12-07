@@ -30,6 +30,7 @@
 - [HTTP Calls / API Calls](httpcalls.md)
 - [LLM Integration](langchain.md)
   - [LLM Parameters Reference](llm-parameters.md)
+  - [Input and Output Guardrails](guardrails.md)
   - [Tool-Call Guardrails](tool-call-guardrails.md)
 - [RAG (Retrieval-Augmented Generation)](rag.md)
 - [Model Cascade](model-cascade.md)
@@ -87,6 +88,7 @@
 
 - [Security](security.md)
 - [Cryptography & Post-Quantum Readiness](cryptography.md)
+  - [Agent Signing Keys](agent-signing.md)
 - [Workspaces (per-user isolation & sharing)](workspaces.md)
 - [Multi-Org Security — Threat Model (draft)](multi-org-security.md)
 - [End-User Catalog](catalog.md)

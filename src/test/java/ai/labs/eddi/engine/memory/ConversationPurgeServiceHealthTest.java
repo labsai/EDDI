@@ -91,7 +91,6 @@ class ConversationPurgeServiceHealthTest {
         order.verify(memoryStore).deleteConversationMemorySnapshot("conv");
         // Once, by the guard: no second, unguarded delete after the snapshot.
         verify(healthStore, times(1)).deleteConversationReturningDays("conv");
-        verify(healthStore, never()).deleteConversationIfDaysKnown(any());
         // Unknown days: the agent read while the conversation still existed is
         // re-rolled.
         verify(dirty).markDeletedRows("conv", List.of("agent"), deleted);
@@ -131,15 +130,28 @@ class ConversationPurgeServiceHealthTest {
     }
 
     @Test
-    @DisplayName("unguarded (agent test): neither agent nor days known, the rows are kept for the orphan sweep and nothing is marked")
-    void bothUnknownKeepsRows() throws Exception {
+    @DisplayName("unguarded (agent test): neither agent nor days known, the rows are still deleted (markDeletedRows warns)")
+    void bothUnknownStillDeletes() throws Exception {
         IHealthTurnStore healthStore = mock(IHealthTurnStore.class);
-        when(healthStore.deleteConversationIfDaysKnown("conv")).thenReturn(null);
+        HealthDeletedRows unknownDays = new HealthDeletedRows(2L, null);
+        when(healthStore.deleteConversationReturningDays("conv")).thenReturn(unknownDays);
         ConversationPurgeService service = service(mock(IConversationMemoryStore.class), healthStore);
 
         assertDoesNotThrow(() -> service.deleteHealthTurns("conv"));
 
-        verify(healthStore, never()).deleteConversationReturningDays(any());
+        verify(healthStore).deleteConversationReturningDays("conv");
+        verify(dirty).markDeletedRows("conv", List.of(), unknownDays);
+    }
+
+    @Test
+    @DisplayName("unguarded (agent test): a delete that removed nothing marks nothing")
+    void nothingDeletedMarksNothing() throws Exception {
+        IHealthTurnStore healthStore = mock(IHealthTurnStore.class);
+        when(healthStore.deleteConversationReturningDays("conv")).thenReturn(new HealthDeletedRows(0L, null));
+        ConversationPurgeService service = service(mock(IConversationMemoryStore.class), healthStore);
+
+        service.deleteHealthTurns("conv", "agent");
+
         verify(dirty, never()).markDeletedRows(any(), any(), any());
     }
 
@@ -155,7 +167,6 @@ class ConversationPurgeServiceHealthTest {
         service.deleteHealthTurns("conv", "agent");
         verify(dirty).markDeletedRows("conv", List.of("agent"), known);
 
-        when(healthStore.deleteConversationIfDaysKnown("conv")).thenReturn(known);
         service.deleteHealthTurns("conv");
         verify(dirty).markDeletedRows("conv", List.of(), known);
     }
@@ -165,7 +176,6 @@ class ConversationPurgeServiceHealthTest {
     void bestEffort() throws Exception {
         IHealthTurnStore healthStore = mock(IHealthTurnStore.class);
         when(healthStore.deleteConversationReturningDays("conv")).thenThrow(new HealthStoreException("down", null));
-        when(healthStore.deleteConversationIfDaysKnown("conv")).thenThrow(new HealthStoreException("down", null));
         ConversationPurgeService service = service(mock(IConversationMemoryStore.class), healthStore);
         assertDoesNotThrow(() -> service.deleteHealthTurns("conv", "agent"));
         assertDoesNotThrow(() -> service.deleteHealthTurns("conv"));

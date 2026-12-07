@@ -166,3 +166,11 @@ business owner without Manager access can read a **branded, read-only report** t
 - Manager UI for profiles, links and the report page (REST/MCP only for now); the `HEALTH` source in the alert-rule editor.
 - Review item M3 is implemented as a read-time creator-rights re-check plus revoke-on-delete; a revoke on space move is not separate.
 - No dedicated MCP tool for revoking all links of an agent (REST only).
+
+### Merge of `feat/agent-health-h3` (2026-12-07)
+
+- `StoreParameterChecks.EDDI_TABLES` now lists `health_alert_state`, `health_profiles` and `health_report_links`.
+- The Platform Operator's `BODY_HEALTH` keeps h3's short form (cost budget) and adds the status, reasons, profile, presets and
+  report-link lines in the same style; the profile write section is unchanged. Operator revision 96 (h3 is at 95).
+- `docs/agent-health.md` "Diagnosing a worse agent" no longer says a null `status` is expected: H4 computes it.
+- MCP tool count 129 (h3 added one, H4 three).

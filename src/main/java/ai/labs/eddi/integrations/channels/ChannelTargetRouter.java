@@ -19,7 +19,7 @@ import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.engine.model.Deployment;
-import ai.labs.eddi.integrations.channels.types.SlackChannelType;
+import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -79,9 +79,11 @@ public class ChannelTargetRouter {
     static final Set<String> CREDENTIAL_KEYS = Set.of(KEY_BOT_TOKEN, KEY_SIGNING_SECRET);
 
     /**
-     * Where a Slack bot token is sent - checked against the secret's allowedHosts.
+     * Where a Slack bot token is sent — checked against the secret's allowedHosts.
+     * The same bean the Slack client sends through, so the destination that is
+     * judged is the destination that is called ({@code eddi.slack.api-base-url}).
      */
-    private static final String SLACK_API_DESTINATION = SlackChannelType.API_BASE;
+    private final SlackConfig slackConfig;
 
     private final IChannelIntegrationStore channelStore;
     private final IDocumentDescriptorStore descriptorStore;
@@ -110,6 +112,16 @@ public class ChannelTargetRouter {
      * not mistake it for two integrations.
      */
     private volatile TypeIndex integrationsByType = new TypeIndex(Map.of(), Map.of());
+
+    /**
+     * Each indexed integration (the router's own copy, by identity) → the resource
+     * id of the channel integration it was loaded from. Lets an access check name
+     * the descriptor behind an integration that was resolved by name. Swapped just
+     * before {@link #integrationMap}, so a copy from a newer snapshot is never
+     * reported without its id; a copy from an older snapshot may be, and then
+     * {@link #resourceIdOf} answers empty, which callers treat as "not allowed".
+     */
+    private volatile Map<ChannelIntegrationConfiguration, String> resourceIds = Map.of();
 
     /**
      * The per-type view of one {@link #integrationMap} snapshot. Derived from the
@@ -190,7 +202,8 @@ public class ChannelTargetRouter {
             SecretResolver secretResolver,
             VaultHostAllowlist vaultHostAllowlist,
             ICacheFactory cacheFactory,
-            ChannelTypeRegistry channelTypes) {
+            ChannelTypeRegistry channelTypes,
+            SlackConfig slackConfig) {
         this.channelTypes = channelTypes != null ? channelTypes : ChannelTypeRegistry.builtIns();
         this.channelStore = channelStore;
         this.descriptorStore = descriptorStore;
@@ -199,9 +212,45 @@ public class ChannelTargetRouter {
         this.secretResolver = secretResolver;
         this.vaultHostAllowlist = vaultHostAllowlist;
         this.threadTargetLock = cacheFactory.getCache("channel-thread-locks", Duration.ofHours(24));
+        this.slackConfig = slackConfig;
     }
 
-    /** With the built-in channel types only — for tests. */
+    /**
+     * With the given channel types, against the default Slack API base URL — for
+     * tests.
+     */
+    public ChannelTargetRouter(IChannelIntegrationStore channelStore,
+            IDocumentDescriptorStore descriptorStore,
+            IDeploymentStatusReader agentAdmin,
+            IAgentStore agentStore,
+            SecretResolver secretResolver,
+            VaultHostAllowlist vaultHostAllowlist,
+            ICacheFactory cacheFactory,
+            ChannelTypeRegistry channelTypes) {
+        this(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, vaultHostAllowlist, cacheFactory, channelTypes,
+                defaultSlackConfig());
+    }
+
+    /**
+     * With the built-in channel types, against the given Slack API base URL — for
+     * tests.
+     */
+    public ChannelTargetRouter(IChannelIntegrationStore channelStore,
+            IDocumentDescriptorStore descriptorStore,
+            IDeploymentStatusReader agentAdmin,
+            IAgentStore agentStore,
+            SecretResolver secretResolver,
+            VaultHostAllowlist vaultHostAllowlist,
+            ICacheFactory cacheFactory,
+            SlackConfig slackConfig) {
+        this(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, vaultHostAllowlist, cacheFactory, ChannelTypeRegistry.builtIns(),
+                slackConfig);
+    }
+
+    /**
+     * With the built-in channel types only, against the default Slack API base URL
+     * — for tests that do not set one.
+     */
     public ChannelTargetRouter(IChannelIntegrationStore channelStore,
             IDocumentDescriptorStore descriptorStore,
             IDeploymentStatusReader agentAdmin,
@@ -209,8 +258,13 @@ public class ChannelTargetRouter {
             SecretResolver secretResolver,
             VaultHostAllowlist vaultHostAllowlist,
             ICacheFactory cacheFactory) {
-        this(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, vaultHostAllowlist, cacheFactory,
-                ChannelTypeRegistry.builtIns());
+        this(channelStore, descriptorStore, agentAdmin, agentStore, secretResolver, vaultHostAllowlist, cacheFactory, ChannelTypeRegistry.builtIns(),
+                defaultSlackConfig());
+    }
+
+    private static SlackConfig defaultSlackConfig() {
+        return new SlackConfig(SlackConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS, SlackConfig.DEFAULT_GROUP_COMPLETION_TIMEOUT_SECONDS,
+                SlackConfig.DEFAULT_API_MAX_RETRIES, SlackConfig.DEFAULT_API_RETRY_BASE_MS);
     }
 
     /** Without the destination check — for tests that do not exercise it. */
@@ -913,6 +967,37 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * The resource id of an integration this router handed out, for an access check
+     * on its descriptor; empty for an object it did not hand out, or one from a
+     * snapshot that has since been replaced.
+     */
+    public Optional<String> resourceIdOf(ChannelIntegrationConfiguration integration) {
+        return integration == null ? Optional.empty() : Optional.ofNullable(resourceIds.get(integration));
+    }
+
+    /**
+     * The resource ids of every indexed integration of {@code channelType} named
+     * {@code name} (case-sensitive, as {@link #getIntegrationByName} matches) — all
+     * of them, not only an unambiguous one, so a save-time access check covers each
+     * integration the name could resolve to.
+     */
+    public List<String> resourceIdsByName(String channelType, String name) {
+        refreshIfNeeded();
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        Map<ChannelIntegrationConfiguration, String> ids = resourceIds;
+        List<String> found = new ArrayList<>();
+        for (var cfg : integrationsOf(channelType)) {
+            String id = ids.get(cfg);
+            if (name.equals(cfg.getName()) && id != null && !found.contains(id)) {
+                found.add(id);
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    /**
      * The observe-mode targets configured for this channel, in configuration order.
      *
      * Deliberately separate from {@link #resolveTarget}, which answers "who was
@@ -950,6 +1035,22 @@ public class ChannelTargetRouter {
     }
 
     /**
+     * The target a legacy {@code ChannelConnector} routes this channel to — the one
+     * {@link #resolveTarget} falls back to — or {@code null} when a new-style
+     * integration covers the channel (it wins), the type is not Slack, or no legacy
+     * connector binds the channel.
+     */
+    public ChannelTarget legacyTargetFor(String channelType, String platformChannelId) {
+        refreshIfNeeded();
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        if (!CHANNEL_TYPE_SLACK.equals(normalizedType) || byChannel(normalizedType + ":" + platformChannelId) != null) {
+            return null;
+        }
+        LegacyTarget legacy = legacyMap.get(platformChannelId);
+        return legacy != null ? legacy.toChannelTarget() : null;
+    }
+
+    /**
      * Get the bot token for a channel, checking new-style integrations first, then
      * legacy. Returns {@code null} if no token is configured for this channel.
      */
@@ -972,6 +1073,208 @@ public class ChannelTargetRouter {
             }
         }
         return null;
+    }
+
+    /**
+     * The bot token of the app that signed an event in a channel no integration
+     * owns — a DM, whose D-prefixed id is never configured, so {@link #getBotToken}
+     * finds nothing for it.
+     * <p>
+     * The webhook establishes who signed: an integration (by name) or a legacy
+     * connector (by secret). Only that app's token is returned, so a DM to one app
+     * is never answered with another app's credentials.
+     * <p>
+     * A legacy signing secret can stand for more than one connector — a Slack app
+     * distributed to several workspaces has one signing secret and a bot token per
+     * workspace. A legacy connector declares no workspace, and the event's own
+     * {@code team} is the sender's claim, so the connectors cannot be told apart:
+     * the token is returned only when every connector holding the secret has the
+     * same one.
+     *
+     * @return the signing app's bot token, or {@code null} when it cannot be
+     *         determined, is ambiguous, or the app has none
+     */
+    public String getBotTokenForSigner(String channelType, String signingIntegrationName, String verifiedSigningSecret) {
+        refreshIfNeeded();
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        if (signingIntegrationName != null) {
+            return getIntegrationByName(normalizedType, signingIntegrationName)
+                    .map(cfg -> cfg.getPlatformConfig() != null ? cfg.getPlatformConfig().get(KEY_BOT_TOKEN) : null)
+                    .filter(token -> token != null && !token.isBlank())
+                    .orElse(null);
+        }
+        if (CHANNEL_TYPE_SLACK.equals(normalizedType) && verifiedSigningSecret != null && !verifiedSigningSecret.isBlank()) {
+            Set<String> tokens = new HashSet<>();
+            for (LegacyTarget legacy : legacyMap.values()) {
+                if (secretsEqual(legacy.signingSecret(), verifiedSigningSecret)) {
+                    // A connector without a usable token is a candidate too: it may be the
+                    // one that signed, and the other connector's token would be the wrong
+                    // app's.
+                    tokens.add(legacy.botToken() != null ? legacy.botToken() : "");
+                }
+            }
+            return tokens.size() == 1 && !tokens.iterator().next().isBlank() ? tokens.iterator().next() : null;
+        }
+        return null;
+    }
+
+    /** {@link #signerKeyOf} prefix for a new-style integration, by name. */
+    static final String SIGNER_INTEGRATION_PREFIX = "integration:";
+
+    /** {@link #signerKeyOf} prefix for a legacy connector, by channel id. */
+    static final String SIGNER_LEGACY_PREFIX = "legacy:";
+
+    /**
+     * A stable reference to the app whose credentials {@code route} carries, to be
+     * stored with what that route started (a thread's conversation mapping) and
+     * read back with {@link #getBotTokenForSignerKey} when the answer is posted
+     * later from somewhere without an event (a resumed approval in a DM).
+     * {@code integration:<name>} for a new-style integration;
+     * {@code legacy:<channelId>} for a legacy connector — the lowest-keyed
+     * connector holding the route's very token and secret, so the token read back
+     * is the one the route used.
+     *
+     * @return the reference, or {@code null} when the route carries no app
+     */
+    public String signerKeyOf(ResolvedTarget route) {
+        if (route == null) {
+            return null;
+        }
+        if (route.integration() != null) {
+            String name = route.integration().getName();
+            return name != null && !name.isBlank() ? SIGNER_INTEGRATION_PREFIX + name : null;
+        }
+        if (route.legacyBotToken() == null || route.legacySigningSecret() == null) {
+            return null;
+        }
+        refreshIfNeeded();
+        return legacyMap.entrySet().stream()
+                .filter(entry -> route.legacyBotToken().equals(entry.getValue().botToken())
+                        && secretsEqual(entry.getValue().signingSecret(), route.legacySigningSecret()))
+                .map(Map.Entry::getKey)
+                .sorted()
+                .findFirst()
+                .map(channelId -> SIGNER_LEGACY_PREFIX + channelId)
+                .orElse(null);
+    }
+
+    /**
+     * The bot token of the app {@code signerKey} ({@link #signerKeyOf}) names —
+     * exactly that app, never another serving the same agent.
+     *
+     * @return its token, or {@code null} when the app is gone, renamed, or has no
+     *         usable token
+     */
+    public String getBotTokenForSignerKey(String channelType, String signerKey) {
+        if (signerKey == null || signerKey.isBlank()) {
+            return null;
+        }
+        refreshIfNeeded();
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        String token = null;
+        if (signerKey.startsWith(SIGNER_INTEGRATION_PREFIX)) {
+            token = getIntegrationByName(normalizedType, signerKey.substring(SIGNER_INTEGRATION_PREFIX.length()))
+                    .map(cfg -> cfg.getPlatformConfig() != null ? cfg.getPlatformConfig().get(KEY_BOT_TOKEN) : null)
+                    .orElse(null);
+        } else if (signerKey.startsWith(SIGNER_LEGACY_PREFIX) && CHANNEL_TYPE_SLACK.equals(normalizedType)) {
+            LegacyTarget legacy = legacyMap.get(signerKey.substring(SIGNER_LEGACY_PREFIX.length()));
+            token = legacy != null ? legacy.botToken() : null;
+        }
+        return token != null && !token.isBlank() ? token : null;
+    }
+
+    /**
+     * The bot token to answer a conversation of {@code targetId} (an agent or a
+     * group) with, when the channel it ran in is owned by no integration — a DM,
+     * seen from a place that has no event to read the signer from (a resumed
+     * approval) and whose record names no signer ({@link #signerKeyOf}) because an
+     * earlier release wrote it. Slack's {@code team_id} narrows the candidates: an
+     * integration that declares another workspace is skipped.
+     * <p>
+     * Answers only when exactly one app serves the target: the candidates are the
+     * integrations and legacy connectors that serve it, those without a usable
+     * token included — such an app may be the one the user wrote to, and the other
+     * app's token would then be the wrong one. Two integrations holding the same
+     * token are one app. A legacy connector declares no workspace, so it is never
+     * narrowed away. Guessing would post one app's answer with another app's
+     * credentials, so ambiguity yields nothing.
+     *
+     * @return the one serving app's bot token, or {@code null}
+     */
+    public String getBotTokenForTarget(String channelType, String targetId, String teamId) {
+        refreshIfNeeded();
+        if (targetId == null || targetId.isBlank()) {
+            return null;
+        }
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        String prefix = normalizedType + ":";
+        Set<String> tokens = new TreeSet<>();
+        Set<String> tokenless = new HashSet<>();
+        for (var entry : integrationMap.entrySet()) {
+            if (!entry.getKey().startsWith(prefix)) {
+                continue;
+            }
+            var cfg = entry.getValue();
+            if (cfg.getTargets() == null || cfg.getTargets().stream().noneMatch(target -> targetId.equals(target.getTargetId()))) {
+                continue;
+            }
+            Map<String, String> platform = cfg.getPlatformConfig() != null ? cfg.getPlatformConfig() : Map.of();
+            String declaredTeam = platform.get("teamId");
+            if (teamId != null && declaredTeam != null && !declaredTeam.isBlank() && !declaredTeam.equals(teamId)) {
+                continue;
+            }
+            String token = platform.get(KEY_BOT_TOKEN);
+            if (token != null && !token.isBlank()) {
+                tokens.add(token);
+            } else {
+                // One integration is registered once per channel it covers: count it once.
+                tokenless.add(SIGNER_INTEGRATION_PREFIX + cfg.getName());
+            }
+        }
+        if (CHANNEL_TYPE_SLACK.equals(normalizedType)) {
+            for (var legacy : legacyMap.entrySet()) {
+                LegacyTarget connector = legacy.getValue();
+                // The connector serves the target it routes to (toChannelTarget): its
+                // group when it has one, else its agent — never both, or a connector for
+                // group G would make every DM of agent A ambiguous.
+                if (!targetId.equals(connector.toChannelTarget().getTargetId())) {
+                    continue;
+                }
+                if (connector.botToken() != null && !connector.botToken().isBlank()) {
+                    tokens.add(connector.botToken());
+                } else {
+                    tokenless.add(SIGNER_LEGACY_PREFIX + legacy.getKey());
+                }
+            }
+        }
+        return tokens.size() == 1 && tokenless.isEmpty() ? tokens.iterator().next() : null;
+    }
+
+    /**
+     * Whether the integration serving this channel (the one whose bot token
+     * {@link #getBotToken} returns) has an agent target pointing at {@code agentId}
+     * — that is, whether the channel already belongs to that agent. False for a
+     * channel nobody serves.
+     */
+    public boolean channelTargetsAgent(String channelType, String platformChannelId, String agentId) {
+        if (agentId == null || platformChannelId == null) {
+            return false;
+        }
+        refreshIfNeeded();
+        String normalizedType = channelType != null ? channelType.toLowerCase(Locale.ROOT) : "";
+        ChannelIntegrationConfiguration integration = byChannel(normalizedType + ":" + platformChannelId);
+        if (integration != null) {
+            String token = integration.getPlatformConfig() == null ? null : integration.getPlatformConfig().get("botToken");
+            if (token != null && !token.isBlank()) {
+                return integration.getTargets() != null && integration.getTargets().stream()
+                        .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && agentId.equals(t.getTargetId()));
+            }
+        }
+        if (CHANNEL_TYPE_SLACK.equals(normalizedType)) {
+            LegacyTarget legacy = legacyMap.get(platformChannelId);
+            return legacy != null && legacy.botToken() != null && agentId.equals(legacy.agentId());
+        }
+        return false;
     }
 
     /**
@@ -1146,6 +1449,7 @@ public class ChannelTargetRouter {
 
     private void refreshInternal() {
         var newIntegrationMap = new HashMap<String, ChannelIntegrationConfiguration>();
+        var newResourceIds = new IdentityHashMap<ChannelIntegrationConfiguration, String>();
         var newSigningSecretsByType = new HashMap<String, Set<String>>();
         var coveredChannelKeys = new HashSet<String>();
 
@@ -1199,6 +1503,7 @@ public class ChannelTargetRouter {
                                 }
                                 String key = typePrefix + routingKey;
                                 newIntegrationMap.put(key, copy);
+                                newResourceIds.put(copy, resId.getId());
                                 coveredChannelKeys.add(key); // type:key — scoped to prevent cross-type suppression
                             }
 
@@ -1279,6 +1584,7 @@ public class ChannelTargetRouter {
         // briefly observe a mixed snapshot (e.g., new integrationMap with old
         // signingSecretsByType). This is acceptable: the data converges within
         // nanoseconds, and stale reads only affect a single request at worst.
+        resourceIds = Collections.unmodifiableMap(newResourceIds);
         integrationMap = Map.copyOf(newIntegrationMap);
         legacyMap = Map.copyOf(newLegacyMap);
         // Freeze each per-type set, then freeze the outer map
@@ -1335,6 +1641,9 @@ public class ChannelTargetRouter {
         copy.setChannelType(src.getChannelType());
         copy.setDefaultTargetName(src.getDefaultTargetName());
         copy.setPlatformConfig(new HashMap<>(src.getPlatformConfig()));
+        if (src.getEmailControl() != null) {
+            copy.setEmailControl(src.getEmailControl().copy());
+        }
         if (src.getTargets() != null) {
             copy.setTargets(new ArrayList<>(src.getTargets()));
         }
@@ -1425,9 +1734,12 @@ public class ChannelTargetRouter {
     }
 
     /**
-     * Whether the secret behind a Slack bot token reference may be sent to Slack's
-     * API under its {@code allowedHosts}. A plaintext token is not the vault's
-     * business and passes.
+     * Whether the secret behind a Slack bot token reference may be sent to the
+     * Slack Web API under its {@code allowedHosts}. The destination is
+     * {@link SlackConfig#getApiBaseUrl()} — the base URL the Slack client really
+     * sends to — not a fixed slack.com, so a secret allowed only at slack.com is
+     * withheld when {@code eddi.slack.api-base-url} points elsewhere. A plaintext
+     * token is not the vault's business and passes.
      */
     private boolean botTokenMayGoToSlack(String integrationKey, String raw) {
         if (raw == null || !SecretReference.isVaultReference(raw)) {
@@ -1437,10 +1749,12 @@ public class ChannelTargetRouter {
             // Every reference in the value, not just the first: the resolver expands all
             // of them, so a token written as "${vault:a}${vault:b}" sends both secrets.
             List<String> references = List.copyOf(VaultHostAllowlist.referencesIn(List.of(raw)));
-            vaultHostAllowlist.requireAllowed(references, SLACK_API_DESTINATION, "Slack integration " + integrationKey + " bot token");
+            vaultHostAllowlist.requireAllowed(references, slackConfig.getApiBaseUrl(),
+                    "Slack integration " + integrationKey + " bot token");
             return true;
         } catch (VaultHostAllowlist.HostNotAllowedException e) {
-            warnUnusable(integrationKey, KEY_BOT_TOKEN, "may not be sent to slack.com (" + e.getMessage() + ")", true);
+            warnUnusable(integrationKey, KEY_BOT_TOKEN,
+                    "may not be sent to the Slack Web API host (eddi.slack.api-base-url) (" + e.getMessage() + ")", true);
             return false;
         }
     }

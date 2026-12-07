@@ -66,11 +66,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@link #markRange}) or the row ages out at
  * {@code eddi.health.daily-retention}. When a delete cannot tell which days its
  * rows were on, every retained day of the conversation's agent is marked
- * instead ({@link #markDeletedRows}). An agent-test purge that knows neither
- * the days nor the agent does not delete, and leaves the rows to the orphan
- * sweep, which knows the agent; a delete under the erasure guarantee deletes
- * them all the same, and their counts stay (a WARN). Days older than the
- * turn-row retention cannot be recomputed at all.
+ * instead ({@link #markDeletedRows}). A delete that knows neither the days nor
+ * the agent deletes the rows all the same, and their counts stay (a WARN). Days
+ * older than the turn-row retention cannot be recomputed at all.
  */
 @ApplicationScoped
 public class HealthDirtyDays {
