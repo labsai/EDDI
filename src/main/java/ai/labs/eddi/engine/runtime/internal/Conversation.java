@@ -539,25 +539,36 @@ public class Conversation implements IConversation {
      */
     private static final List<String> RERUN_RESTART_TASK_TYPES = List.of("langchain", "output", "quickReplies");
 
+    /**
+     * Step data a rerun drops before re-executing that is not a rendered result:
+     * the model's own claim of how the conversation went
+     * ({@code report_conversation_outcome}). The rerun replaces the run that made
+     * it, so the claim must come from the new run or not at all — else Agent Health
+     * would record the old run's claim on the replacement turn.
+     */
+    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME);
+
     @Override
     public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
-        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_RESTART_TASK_TYPES);
+        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
     }
 
     @Override
     public void say(final String message, final Map<String, Context> contexts) throws LifecycleException, ConversationNotReadyException {
-        runStep(message, contexts, true, new LinkedList<>(), new LinkedList<>());
+        runStep(message, contexts, true, new LinkedList<>(), List.of(), new LinkedList<>());
     }
 
     /**
      * @param clearedResultTypes
      *            task-type results to drop from the current step before executing
+     * @param clearedStepKeys
+     *            further step data to drop from the current step before executing
      * @param restartTaskTypes
      *            the pipeline restarts at the first task matching one of these;
      *            empty means "run every task"
      */
     private void runStep(String message, Map<String, Context> contexts, boolean startNewStep,
-                         List<String> clearedResultTypes, List<String> restartTaskTypes)
+                         List<String> clearedResultTypes, List<String> clearedStepKeys, List<String> restartTaskTypes)
             throws ConversationNotReadyException, LifecycleException {
 
         // Auto-recover from transient interrupted state
@@ -577,6 +588,7 @@ public class Conversation implements IConversation {
                 // The turn's starting point for undo — see recordPropertyChanges.
                 propertiesAtTurnStart = conversationMemory instanceof ConversationMemory cm ? cm.serializedProperties() : null;
             }
+            clearedStepKeys.forEach(conversationMemory.getCurrentStep()::removeData);
             var lifecycleData = prepareLifecycleData(message, contexts, clearedResultTypes);
             executeConversationStep(lifecycleData, restartTaskTypes);
 
