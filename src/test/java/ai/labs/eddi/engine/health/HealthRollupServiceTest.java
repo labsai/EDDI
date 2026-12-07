@@ -26,6 +26,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -336,6 +339,127 @@ class HealthRollupServiceTest {
         assertEquals(NOW.plus(HealthRollupService.TIME_BUDGET), HealthRollupService.drainDeadline(NOW, NOW.plusSeconds(10)));
         // Started late: its reserved slice from then.
         assertEquals(NOW.plusSeconds(100).plus(reserved), HealthRollupService.drainDeadline(NOW, NOW.plusSeconds(100)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Instance<HealthOutcomeEvaluator> evaluatorInstance(HealthOutcomeEvaluator evaluator) {
+        Instance<HealthOutcomeEvaluator> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(evaluator);
+        return instance;
+    }
+
+    @Test
+    @DisplayName("an outcome evaluation blocked past its deadline is not waited for: the drain runs with its budget, and no second "
+            + "evaluation starts while it is still running")
+    void blockedEvaluationIsNotWaitedFor() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        AtomicInteger calls = new AtomicInteger();
+        when(evaluator.run(any())).thenAnswer(inv -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                // A store call that blocks far beyond the budget.
+                release.await(10, TimeUnit.SECONDS);
+            }
+            return new HealthOutcomeEvaluator.Result(1, 1, 0);
+        });
+        service.outcomeEvaluator = evaluatorInstance(evaluator);
+        service.outcomeBudget = Duration.ofMillis(200);
+        service.outcomeWaitSlack = Duration.ofMillis(100);
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of(entry), List.of());
+        when(dirty.clear(entry)).thenReturn(true);
+        try {
+            long begun = System.nanoTime();
+            HealthRollupService.Result first = service.run();
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "the evaluation ran");
+            assertTrue(Duration.ofNanos(System.nanoTime() - begun).compareTo(Duration.ofSeconds(5)) < 0, "the pass did not wait for it");
+            assertEquals(1, first.days(), "the drain still rolled the dirty day");
+            assertEquals(0, first.sessions());
+            verify(evaluator).run(NOW.plusMillis(200));
+
+            HealthRollupService.Result second = service.run();
+            assertEquals(1, second.days(), "the next pass drains too");
+            verify(evaluator, times(1)).run(any());
+
+            release.countDown();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (calls.get() < 2 && System.nanoTime() < until) {
+                service.run();
+            }
+            assertEquals(2, calls.get(), "once it has returned, the next pass evaluates again");
+        } finally {
+            release.countDown();
+            service.stop();
+        }
+    }
+
+    @Test
+    @DisplayName("a failing outcome evaluation counts no sessions and the drain still runs")
+    void failingEvaluation() {
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        when(evaluator.run(any())).thenThrow(new IllegalStateException("boom"));
+        service.outcomeEvaluator = evaluatorInstance(evaluator);
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(dirty.clear(entry)).thenReturn(true);
+        try {
+            HealthRollupService.Result result = service.run();
+            assertEquals(0, result.sessions());
+            assertEquals(1, result.days());
+        } finally {
+            service.stop();
+        }
+    }
+
+    @Test
+    @DisplayName("the pass never runs past eddi.schedule.fire-timeout less its margin; a short timeout halves the evaluation's share")
+    void passStaysWithinTheFireTimeout() {
+        Instant bound = HealthRollupService.passBound(NOW, Duration.ofMinutes(5));
+        assertEquals(NOW.plus(Duration.ofMinutes(5)).minus(HealthRollupService.FIRE_TIMEOUT_MARGIN), bound);
+        // The default: the evaluation keeps its 45 s, the drain its reserved 45 s.
+        assertEquals(NOW.plus(HealthRollupService.OUTCOME_BUDGET),
+                HealthRollupService.outcomeDeadline(NOW, bound, HealthRollupService.OUTCOME_BUDGET));
+        assertEquals(NOW.plusSeconds(55).plus(HealthRollupService.DRAIN_MIN_BUDGET), HealthRollupService.drainDeadline(NOW,
+                NOW.plusSeconds(55), HealthRollupService.OUTCOME_BUDGET, HealthRollupService.DRAIN_MIN_BUDGET, bound));
+        // A drain that starts late is cut at the bound, never past it.
+        assertEquals(bound, HealthRollupService.drainDeadline(NOW, NOW.plusSeconds(260), HealthRollupService.OUTCOME_BUDGET,
+                HealthRollupService.DRAIN_MIN_BUDGET, bound));
+        for (int seconds : new int[]{1, 20, 60, 100, 300, 600}) {
+            Duration timeout = Duration.ofSeconds(seconds);
+            Instant passBound = HealthRollupService.passBound(NOW, timeout);
+            assertTrue(passBound.isAfter(NOW) && passBound.isBefore(NOW.plus(timeout)), "bound for " + timeout);
+            Instant outcome = HealthRollupService.outcomeDeadline(NOW, passBound, HealthRollupService.OUTCOME_BUDGET);
+            assertTrue(!outcome.isAfter(NOW.plus(Duration.between(NOW, passBound).dividedBy(2))), "the drain keeps half for " + timeout);
+            assertTrue(!HealthRollupService.drainDeadline(NOW, outcome, HealthRollupService.OUTCOME_BUDGET, HealthRollupService.DRAIN_MIN_BUDGET,
+                    passBound).isAfter(passBound));
+        }
+        // A one-minute timeout: the bound is 45 s, the evaluation gets 22.5 s of it.
+        assertEquals(NOW.plusSeconds(45), HealthRollupService.passBound(NOW, Duration.ofMinutes(1)));
+        assertEquals(NOW.plusMillis(22_500),
+                HealthRollupService.outcomeDeadline(NOW, NOW.plusSeconds(45), HealthRollupService.OUTCOME_BUDGET));
+    }
+
+    @Test
+    @DisplayName("run() hands the evaluation the fire timeout's share, and a nonsense fire timeout falls back to the default")
+    void runUsesTheFireTimeout() {
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        when(evaluator.run(any())).thenReturn(new HealthOutcomeEvaluator.Result(0, 0, 0));
+        service.outcomeEvaluator = evaluatorInstance(evaluator);
+        when(dirty.oldest(anyInt())).thenReturn(List.of());
+        try {
+            service.fireTimeout(Duration.ofMinutes(1));
+            service.run();
+            verify(evaluator).run(NOW.plusMillis(22_500));
+
+            service.fireTimeout(Duration.ZERO);
+            service.run();
+            verify(evaluator).run(NOW.plus(HealthRollupService.OUTCOME_BUDGET));
+        } finally {
+            service.stop();
+        }
     }
 
     @Test
