@@ -465,7 +465,7 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    graceful shutdown the worker gets up to 5 seconds to empty its queue; the
    marks it could not run are deferred, and every deferred mark is then stored
    (up to 5 seconds more) before the node stops. What is still deferred then is
-   **kept** in one bulk write (`healthpendingmarks` / `health_pending_marks`,
+   **kept** in one bulk write, given up to 5 seconds more (`healthpendingmarks` / `health_pending_marks`,
    one entry per conversation — its id and a time, the later time when another
    node kept one too — at most 10,000), and the next pass on whichever node
    runs it **replays** them right after its own deferred marks: up to 1,000 per

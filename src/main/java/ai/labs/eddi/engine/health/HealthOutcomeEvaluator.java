@@ -318,9 +318,10 @@ public class HealthOutcomeEvaluator {
      * {@link #SHUTDOWN_GRACE}, stopping at the first store failure. What is still
      * deferred then is kept in the store in one bulk write
      * ({@link IHealthOutcomeStore#savePendingMarks}, at most
-     * {@link #MAX_PENDING_MARKS}), and the next outcome pass on any node replays
-     * it. Only a mark that this write too could not store is lost with the process
-     * (a WARN): the session keeps its outcome until it is judged again.
+     * {@link #MAX_PENDING_MARKS}, waited for at most another
+     * {@link #SHUTDOWN_GRACE}), and the next outcome pass on any node replays it.
+     * Only a mark that this write too could not store is lost with the process (a
+     * WARN): the session keeps its outcome until it is judged again.
      */
     @PreDestroy
     void stop() {
