@@ -131,7 +131,11 @@ public final class OrgContext {
             "ai.labs.eddi.configs.branding.mongo.BrandingStore",
             "ai.labs.eddi.datastore.postgres.PostgresBrandingStore",
             "ai.labs.eddi.configs.variables.mongo.GlobalVariableStore",
-            "ai.labs.eddi.datastore.postgres.PostgresGlobalVariableStore");
+            "ai.labs.eddi.datastore.postgres.PostgresGlobalVariableStore",
+            "ai.labs.eddi.engine.ratings.mongo.ConversationRatingStore",
+            "ai.labs.eddi.datastore.postgres.PostgresConversationRatingStore",
+            "ai.labs.eddi.engine.groups.budget.MongoTeamBudgetStore",
+            "ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore");
 
     /**
      * Read from the configuration when the class loads, not only when

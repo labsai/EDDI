@@ -54,26 +54,27 @@ class OrgStoreAccessGuardTest {
             "PostgresHitlToolJournalStore", "MongoConnectionGrantStore", "PostgresConnectionGrantStore", "MongoConnectionNameClaimStore",
             "PostgresConnectionNameClaimStore", "MongoConnectionSettingsStore", "PostgresConnectionSettingsStore",
             "MongoWorkspaceSettingsStore", "PostgresWorkspaceSettingsStore", "BrandingStore", "PostgresBrandingStore", "GlobalVariableStore",
-            "PostgresGlobalVariableStore");
+            "PostgresGlobalVariableStore", "ConversationRatingStore", "PostgresConversationRatingStore", "MongoTeamBudgetStore",
+            "PostgresTeamBudgetStore");
 
-    private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "ConversationRatingStore",
-            "DatabaseLogs", "EmbeddingStoreFactory", "GridFsAttachmentStore", "MigrationLogStore",
+    private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "DatabaseLogs",
+            "EmbeddingStoreFactory", "GridFsAttachmentStore", "MigrationLogStore",
             "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore", "MongoAutonomyStateStore", "MongoDeploymentStorage",
             "MongoEmailMailboxStateStore",
             "MongoEmailMessageLedger", "MongoEmailSuppressionStore", "MongoIngestedFileStore", "MongoIngestionStateStore", "MongoLessonHistoryStore",
             "MongoModelPriceCatalogStore", "MongoOAuthStateStore", "MongoOutcomeEventStore", "MongoScheduleStore", "MongoSecretPersistence",
-            "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore", "MongoTeamBudgetStore",
-            "MongoTenantQuotaStore", "MongoToolQuotaStore", "MongoUserDirectoryStore", "MongoUserMemoryStore", "MongoWorkspaceNotificationStore",
+            "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore", "MongoTenantQuotaStore",
+            "MongoToolQuotaStore", "MongoUserDirectoryStore", "MongoUserMemoryStore", "MongoWorkspaceNotificationStore",
             "PgVectorConnectionPools", "PgVectorPoolHandle", "PostgresAlertEventStore", "PostgresAlertRuleStore",
             "PostgresApprovalDecisionStore", "PostgresAttachmentStore", "PostgresAuditSampleStore", "PostgresAuditStore",
-            "PostgresAutonomyStateStore", "PostgresConversationRatingStore", "PostgresDatabaseLogs",
+            "PostgresAutonomyStateStore", "PostgresDatabaseLogs",
             "PostgresDeploymentStorage",
             "PostgresEmailMailboxStateStore", "PostgresEmailMessageLedger", "PostgresEmailSuppressionStore", "PostgresFieldIndexSwaps",
             "PostgresHealthCheck", "PostgresIngestedFileStore", "PostgresIngestionStateStore",
             "PostgresLessonHistoryStore", "PostgresMigrationLogStore", "PostgresModelPriceCatalogStore", "PostgresOAuthStateStore",
             "PostgresOutcomeEventStore", "PostgresResourceStorageFactory", "PostgresScheduleStore", "PostgresSecretPersistence",
             "PostgresSlackApprovalRecordStore", "PostgresSpendControlChangeStore", "PostgresStartupSchemaLock", "PostgresSubstringSearchIndexes",
-            "PostgresSystemSettingStore", "PostgresTeamBudgetStore", "PostgresTenantQuotaStore", "PostgresToolQuotaStore",
+            "PostgresSystemSettingStore", "PostgresTenantQuotaStore", "PostgresToolQuotaStore",
             "PostgresUserDirectoryStore", "PostgresUserMemoryStore", "PostgresWorkspaceNotificationStore", "PropertiesMigrationService",
             "UserMemoryIdentityIndexes", "V6QuteMigration", "V6RenameMigration");
 
@@ -178,7 +179,10 @@ class OrgStoreAccessGuardTest {
                 violations.add(name + ":" + line(text, filtered.start()) + " " + filtered.group(1) + " without scoped(...)");
             }
             boolean replace = filtered.group(1).equals("replaceOne") || filtered.group(1).equals("findOneAndReplace");
-            boolean upsert = args.size() > 2 && args.get(2).contains("upsert(true)");
+            // Options passed as a variable, or an upsert flag computed at run time, may
+            // upsert: only an inline upsert(false), or options without upsert(...), may
+            // not.
+            boolean upsert = args.size() > 2 && mayUpsert(args.get(2));
             if ((replace && args.size() > 1 && !isStamped(args.get(1)) || upsert && !isStamped(args.get(1)))
                     && !marked(text, filtered.start(), STAMPED_MARK)) {
                 violations.add(name + ":" + line(text, filtered.start()) + " " + filtered.group(1) + (upsert ? " upsert" : "")
@@ -213,10 +217,18 @@ class OrgStoreAccessGuardTest {
         // collides with, another org's included, unless its DO UPDATE carries the
         // conflict guard. The SQL often sits in a constant away from the method that
         // runs it, so this counts per file: one guard per unmarked DO UPDATE.
+        // A DO UPDATE that a comment only mentions runs nothing, so it needs no guard.
+        List<int[]> comments = new ArrayList<>();
+        Matcher comment = COMMENT.matcher(text);
+        while (comment.find()) {
+            comments.add(new int[]{comment.start(), comment.end()});
+        }
         Matcher doUpdate = Pattern.compile("DO UPDATE").matcher(text);
         int unmarked = 0;
         while (doUpdate.find()) {
-            if (!marked(text, doUpdate.start(), SCOPED_MARK)) {
+            int at = doUpdate.start();
+            boolean inComment = comments.stream().anyMatch(c -> c[0] <= at && at < c[1]);
+            if (!inComment && !marked(text, at, SCOPED_MARK)) {
                 unmarked++;
             }
         }
@@ -254,6 +266,14 @@ class OrgStoreAccessGuardTest {
                 violations.add(name + ":" + line(text, starts.get(i)) + " appends the org predicate but never binds it");
             }
         }
+    }
+
+    private static boolean mayUpsert(String options) {
+        String trimmed = options.trim();
+        if (trimmed.matches("[A-Za-z_$][\\w$]*")) {
+            return true;
+        }
+        return trimmed.contains("upsert(") && !trimmed.contains("upsert(false)");
     }
 
     private static int count(String text, String needle) {

@@ -99,9 +99,11 @@ for such a comment fails the rule. The six stores join the routed floor, and the
       also tries it before any lease is held;
     - another org never retried `claim` with the owner's token. The test now does.
   - The two survivors remove the explicit `stampUpdate` from the grant upsert and the
-    claim upsert. Both are equivalent mutants: when an upsert inserts, MongoDB copies
-    the scoped filter's `orgId` equality into the new document. The stamp stays, so the
-    document is still stamped if the filter ever stops being a plain equality.
+    claim upsert. This entry first called them equivalent, which holds only after the
+    marker: an inserting upsert copies `orgId` from the scoped filter, but before the
+    marker the filter is unchanged and the stamp is the only thing that writes `orgId`.
+    Package 7f adds the single-mode test that kills both
+    (`MongoUpsertStampSingleModeTest`).
 
 **Next:** workspace settings, branding and global variables (7e), then ratings and team
 budgets (7f), then schedules, user memory and secrets one at a time.
