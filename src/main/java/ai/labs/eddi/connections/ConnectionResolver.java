@@ -1032,10 +1032,14 @@ public class ConnectionResolver {
         AuthType authType = connection.getAuthType();
         OAuthConfig oauth = connection.getOauth();
         String template = oauth.clientCredentialReference(authType);
-        String expanded = expansion.of(template);
-        if (template == null || template.equals(expanded)) {
-            return connection;
+        if (template == null || !template.contains("${vars:")) {
+            return connection; // nothing a later read could expand differently
         }
+        // A variable left unexpanded (missing) is refused here too: passed on, the
+        // token
+        // service would expand it again and might read a value the fingerprint never
+        // named.
+        String expanded = expansion.of(template);
         credentialReferenceResolver.requireVaultBackedExpansion(template, expanded, connection.getName(),
                 oauth.clientCredentialDescription(authType));
         OAuthConfig pinnedOAuth = copyOf(oauth);

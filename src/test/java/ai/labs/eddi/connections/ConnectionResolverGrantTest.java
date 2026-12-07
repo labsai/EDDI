@@ -407,6 +407,24 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("an OAuth discovery whose client secret variable does not resolve is refused, not expanded again by the token service")
+    void oauthDiscoveryRefusesAnUnresolvedVariable() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        GlobalVariableResolver missing = mock(GlobalVariableResolver.class);
+        when(missing.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, missing), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+
+        var e = assertThrows(ConnectionException.class,
+                () -> resolver.resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("MCP session")));
+
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, e.getReason());
+        verify(tokens, never()).accessToken(any(), any());
+    }
+
+    @Test
     @DisplayName("the copy a token is pinned to carries every field of the connection and of its OAuth block")
     void pinnedCopiesCarryEveryField() throws Exception {
         assertEveryFieldCopied(ConnectionConfiguration.class, ConnectionResolver::copyOf);
