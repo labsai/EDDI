@@ -202,8 +202,15 @@ public class HealthTurnRetention {
             int share = Math.max(1, max / 2);
             if (sessions != null) {
                 // An evaluation that read a conversation's rows before its delete can
-                // write its sessions after it.
-                sessions.forEachConversationEvaluatedSince(since, (int) Math.min(Integer.MAX_VALUE, max + 1L), evaluated::add);
+                // write its sessions after it. Read on its own: a failure here must not
+                // cost the turn rows their sweep.
+                try {
+                    sessions.forEachConversationEvaluatedSince(since, (int) Math.min(Integer.MAX_VALUE, max + 1L), evaluated::add);
+                } catch (RuntimeException e) {
+                    evaluated.clear();
+                    LOGGER.warnf("Could not read the conversations of recent Agent Health session outcomes; this sweep checks the turn "
+                            + "rows' conversations only, the next daily sweep retries: %s", sanitize(e.getMessage()));
+                }
                 unique.addAll(evaluated.subList(0, Math.min(evaluated.size(), share)));
             }
             int turnLimit = (int) Math.min(Integer.MAX_VALUE, max - unique.size() + 1L);

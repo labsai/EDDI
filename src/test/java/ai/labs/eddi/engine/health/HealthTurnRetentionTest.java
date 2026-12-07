@@ -317,6 +317,52 @@ class HealthTurnRetentionTest {
         }
     }
 
+    @Nested
+    @DisplayName("the orphan sweep with session outcomes")
+    class WithOutcomes {
+
+        @SuppressWarnings("unchecked")
+        private HealthTurnRetention retention(IHealthTurnStore store, IHealthOutcomeStore outcomes, IConversationMemoryStore conversations,
+                                              int max) {
+            HealthSettings settings = new HealthSettings(true, 10, Duration.ofDays(90), Duration.ofHours(48), max);
+            HealthTurnRetention retention = HealthTurnRetentionTest.this.retention(store, conversations, settings, CLOCK);
+            Instance<IHealthOutcomeStore> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(outcomes);
+            retention.outcomeStore = instance;
+            return retention;
+        }
+
+        /**
+         * A conversation store where none of the conversations exist; it records what
+         * it was asked.
+         */
+        @SuppressWarnings("unchecked")
+        private IConversationMemoryStore noneExist(List<String> checked) throws Exception {
+            IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+            when(conversations.loadListingSummaries(any())).thenAnswer(inv -> {
+                checked.addAll((Collection<String>) inv.getArgument(0));
+                return Map.of();
+            });
+            return conversations;
+        }
+
+        @Test
+        @DisplayName("a failing session-outcome read is logged; the turn rows' conversations are still checked and their orphans removed")
+        void outcomeReadFailureKeepsTurnSweep() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("gone"));
+            IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+            doThrow(new HealthStoreException("down", null)).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
+            List<String> checked = new ArrayList<>();
+
+            assertEquals(2L, retention(store, outcomes, noneExist(checked), 4).removeOrphans());
+
+            assertEquals(List.of("gone"), checked);
+            verify(store).deleteConversationReturningDays("gone");
+            verify(outcomes).deleteByConversationId("gone");
+        }
+    }
+
     /**
      * The one delete the erasure guard does not cover: an agent-test conversation
      * is purged without a tombstone or a drain (its user is synthetic), so a row
