@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.rag.KnowledgeBaseFailureRedactor;
 import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -218,6 +219,11 @@ public class KnowledgeBaseReembedService {
      *             could not be reset after it); the claims are released, the record
      *             keeps its "rebuilding" mark and the content hashes are forgotten,
      *             so re-embedding again is the recovery
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when the vault grant of the knowledge base's vector store refuses
+     *             knowledge-base work, before anything was removed; the record is
+     *             as it was (a refusal once vectors are gone is a
+     *             {@link ReembedIncompleteException})
      * @throws RuntimeException
      *             any other failure, before anything was removed; the record is as
      *             it was
@@ -315,6 +321,11 @@ public class KnowledgeBaseReembedService {
                 requireNoSharedChunks(ragConfigId, knowledgeBase,
                         storageGuard.sharersOf(ragConfigId, knowledgeBase, vectorSpaceGuard::locationOf));
             }
+            // The grant the removal needs, before the knowledge base is marked: a store
+            // credential withheld from knowledge-base work (#1179) refuses the re-embed
+            // here, with nothing marked, rather than in the removal, after every node
+            // has started refusing the knowledge base.
+            embeddingStoreFactory.requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
             // Durable and cluster-wide, before anything is touched: every node refuses
             // search and ingest from here, and a re-embed that dies below leaves the mark
             // behind — the knowledge base is refused until it is re-embedded again,
@@ -364,7 +375,7 @@ public class KnowledgeBaseReembedService {
             // Replaces the mark with the configured space.
             vectorSpaceGuard.reset(ragConfigId, knowledgeBase, emptied || sharers.isEmpty());
         } catch (RuntimeException e) {
-            boolean untouched = nothingRemoved(removing, e);
+            boolean untouched = nothingRemoved(removing, removal, e);
             if (marked && untouched) {
                 restoreRecord(ragConfigId, knowledgeBase, recordBefore, knowledgeBaseClaim);
             }
@@ -482,9 +493,20 @@ public class KnowledgeBaseReembedService {
      * a store that cannot delete by metadata, a table that is not EDDI's). A store
      * error in the middle of a delete is not such a case — some vectors may be
      * gone.
+     * <p>
+     * A vault grant refusal from the removal step counts as nothing removed only
+     * while that step has not returned: the factory checks the grant before it
+     * deletes, and reports a refusal after a delete as another failure. Once the
+     * step has returned the vectors are gone, and a refusal keeps the mark.
      */
-    private static boolean nothingRemoved(boolean removing, RuntimeException e) {
-        return !removing || e instanceof UnsupportedOperationException || e instanceof IllegalArgumentException;
+    private static boolean nothingRemoved(boolean removing, RemovalOutcome removal, RuntimeException e) {
+        if (!removing) {
+            return true;
+        }
+        if (e instanceof SecretResolver.SecretNotGrantedException) {
+            return removal == null;
+        }
+        return e instanceof UnsupportedOperationException || e instanceof IllegalArgumentException;
     }
 
     private void restoreRecord(String ragConfigId, RagConfiguration knowledgeBase, String recordBefore, String knowledgeBaseClaim) {
@@ -545,6 +567,10 @@ public class KnowledgeBaseReembedService {
      * One embedding call with the knowledge base's settings: the vector size, and a
      * proof that the credentials and the model work. A re-embed that cannot embed
      * must not delete anything.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a secret behind the model is refused, changing or missing:
+     *             propagated as it is, so the REST layer answers with its status
      */
     private Embedding probe(RagConfiguration knowledgeBase) {
         try {
@@ -556,6 +582,10 @@ public class KnowledgeBaseReembedService {
                 throw new IllegalStateException("the embedding model returned an empty vector");
             }
             return embedding;
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // A grant refusal (or a secret changing or missing) keeps its own status
+            // (403, 503, 400) rather than reading as a model that does not work (#1179).
+            throw e;
         } catch (RuntimeException e) {
             LOGGER.warnf("The embedding probe of a re-embed failed: %s", failureLog(knowledgeBase, e));
             throw new ReembedRefusedException(CODE_EMBEDDING_FAILED, "The embedding model could not be called with this knowledge "
@@ -640,7 +670,14 @@ public class KnowledgeBaseReembedService {
                 + "storeParameters." + location + " at a new one, then re-embed.", List.of());
     }
 
-    /** Whether one search with the probe vector is accepted; never throws. */
+    /**
+     * Whether one search with the probe vector is accepted.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when the store's vault grant refuses knowledge-base work: that
+     *             says nothing about the collection's size, so it is not answered
+     *             as a size the store refuses
+     */
     private boolean acceptsSize(String ragConfigId, RagConfiguration knowledgeBase, Embedding probe) {
         try {
             EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase,
@@ -648,6 +685,8 @@ public class KnowledgeBaseReembedService {
             store.search(EmbeddingSearchRequest.builder().queryEmbedding(probe).maxResults(1).minScore(0.0)
                     .filter(EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase)).build());
             return true;
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw e;
         } catch (RuntimeException e) {
             LOGGER.debugf("The vector store of knowledge base %s still refuses vectors of %d dimensions: %s",
                     LogSanitizer.sanitize(ragConfigId), probe.dimension(), failureLog(knowledgeBase, e));
@@ -659,7 +698,8 @@ public class KnowledgeBaseReembedService {
      * One search with the probe vector, filtered to this knowledge base's chunks:
      * Qdrant, Chroma, Elasticsearch and Atlas reject a query vector whose size is
      * not the collection's, so a collection that would refuse every new vector is
-     * found before the old ones are deleted.
+     * found before the old ones are deleted. A vault grant refusal propagates as it
+     * is, with its own reason: it is not a store that failed the probe.
      */
     private void requireStoreAcceptsSize(String ragConfigId, RagConfiguration knowledgeBase, Embedding probe, String location) {
         try {
@@ -667,6 +707,8 @@ public class KnowledgeBaseReembedService {
                     RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             store.search(EmbeddingSearchRequest.builder().queryEmbedding(probe).maxResults(1).minScore(0.0)
                     .filter(EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase)).build());
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw e;
         } catch (RuntimeException e) {
             LOGGER.warnf("The vector store of knowledge base %s did not accept a search with a vector of %d dimensions: %s",
                     LogSanitizer.sanitize(ragConfigId), probe.dimension(), failureLog(knowledgeBase, e));

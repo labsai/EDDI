@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.net.URI;
 import java.util.List;
@@ -59,7 +60,7 @@ class ConnectionResolverMailboxTest {
     @BeforeEach
     void setUp() {
         registry = mock(ConnectionRegistry.class);
-        accessTokenSupplier = mock(AccessTokenSupplier.class);
+        accessTokenSupplier = mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS);
         resolutionPrincipalContext = new ResolutionPrincipalContext();
         meterRegistry = new SimpleMeterRegistry();
         // A verified user is bound, so a refusal cannot be blamed on a missing

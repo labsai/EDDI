@@ -334,6 +334,31 @@ class ApiCallExecutorConfigReferenceTest {
         assertTrue(failure.getCause() instanceof ConfigReferenceRefusedException, String.valueOf(failure.getCause()));
     }
 
+    @Test
+    @DisplayName("resolve() refuses a vault secret whose grant leaves the agent out, before a human approves a call that cannot run")
+    void resolveRefusesAnUngrantedSecret() {
+        when(secretResolver.resolveValue(contains("${vault:api-key}"), any()))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("its grant (allowedAgents) does not include agent1"));
+
+        var failure = assertThrows(ConfigReferenceRefusedException.class,
+                () -> executor.resolve(call(Map.of("X-Opaque", "${vault:api-key}"), "{}"), memory, data("hi"), SERVER));
+
+        assertTrue(failure.getMessage().contains("allowedAgents"), failure.getMessage());
+    }
+
+    @Test
+    @DisplayName("resolve() keeps a secret that is being changed on the generic failure: transient, so no reason to refuse the call")
+    void resolveTreatsAChangingSecretAsTransient() {
+        when(secretResolver.resolveValue(contains("${vault:api-key}"), any()))
+                .thenThrow(new SecretResolver.SecretChangingException("${vault:api-key} is being changed. Retry shortly."));
+
+        var failure = assertThrows(LifecycleException.class,
+                () -> executor.resolve(call(Map.of("X-Opaque", "${vault:api-key}"), "{}"), memory, data("hi"), SERVER));
+
+        assertEquals(LifecycleException.class, failure.getClass());
+        assertInstanceOf(SecretResolver.SecretChangingException.class, failure.getCause());
+    }
+
     private static Map<String, Object> requestBodyData(String requestBody) {
         var data = data("hi");
         data.put("requestBody", requestBody);

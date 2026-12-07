@@ -384,6 +384,108 @@ public interface IIngestionStateStore {
     int reapStaleRuns(String sourceId, Instant startedBefore);
 
     /**
+     * Records a removed source whose content could not be taken out of its
+     * knowledge base, so a later update, run or restart can try again (#1179).
+     *
+     * <p>
+     * Kept apart from the source's own state on purpose: {@link #purgeSource}
+     * forgets that state on paths that remove no vectors, and a record cleared
+     * there would be cleared without the content having gone. Only
+     * {@link #clearPendingCleanup} removes it. Recording the same
+     * {@link PendingCleanup#cleanupKey()} again replaces the earlier record.
+     */
+    void recordPendingCleanup(PendingCleanup cleanup);
+
+    /** The cleanups still owed for one knowledge base, oldest first. */
+    List<PendingCleanup> pendingCleanups(String ragConfigId);
+
+    /**
+     * Cleanups still owed for any knowledge base, at most {@code limit} (none for a
+     * limit of zero or less) — for the sweep that retries those whose knowledge
+     * base was deleted and so sees no later update or run.
+     *
+     * <p>
+     * Least recently attempted first: never attempted before any attempted one,
+     * then by {@link PendingCleanup#lastAttemptAt()}, then by
+     * {@link PendingCleanup#recordedAt()} and the key. A retry that does not settle
+     * a record notes the attempt ({@link #updatePendingCleanup}), which moves it
+     * behind the others — so a bounded sweep cannot keep selecting the same refused
+     * records while later ones are never tried.
+     */
+    List<PendingCleanup> listPendingCleanups(int limit);
+
+    /**
+     * Rewrites an owed cleanup that is still recorded — its attempt, its progress,
+     * its pinned destination — and never records one again: a retry that ran while
+     * another one settled and cleared the record must not bring it back.
+     *
+     * @return whether the record was still there
+     */
+    boolean updatePendingCleanup(PendingCleanup cleanup);
+
+    /** Forgets a cleanup once its content is gone. A missing key is a no-op. */
+    void clearPendingCleanup(String cleanupKey);
+
+    /**
+     * A source's content that is still owed a removal.
+     *
+     * @param cleanupKey
+     *            the record's identity, composed by the caller from the source and
+     *            where its vectors are, so two locations of one source are two
+     *            records
+     * @param ragConfigId
+     *            the knowledge base the source belonged to
+     * @param knowledgeBase
+     *            what of the knowledge base configuration says where the vectors
+     *            are — only that, never its embedding settings or other sources —
+     *            serialized by the caller; opaque to the store
+     * @param source
+     *            the removed source's identity (id, name, kind), serialized by the
+     *            caller — opaque to the store
+     * @param recordedAt
+     *            when the removal was last refused
+     * @param destination
+     *            a digest of where the vectors were when the removal was owed, with
+     *            global variables expanded — what a retry must still address before
+     *            it may delete or acknowledge anything; {@code null} for a record
+     *            written before it was pinned
+     * @param attempts
+     *            how many retries have not settled it
+     * @param lastAttemptAt
+     *            when the last unsettled retry ran; {@code null} before the first
+     * @param vectorsRemoved
+     *            the vectors are gone and only the uploaded files (and the source's
+     *            state) are still owed — acknowledged apart, so a file-store
+     *            failure cannot clear the record with files left behind
+     */
+    record PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source,
+            Instant recordedAt, String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved) {
+
+        /** A record nothing has retried yet, with no pinned destination. */
+        public PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source, Instant recordedAt) {
+            this(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, null, 0, null, false);
+        }
+
+        /** This record after a retry at {@code at} that did not settle it. */
+        public PendingCleanup attempted(Instant at) {
+            return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts + 1, at,
+                    vectorsRemoved);
+        }
+
+        /** This record once its vectors are gone. */
+        public PendingCleanup withVectorsRemoved() {
+            return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts,
+                    lastAttemptAt, true);
+        }
+
+        /** This record with what it owes rewritten: its content and destination. */
+        public PendingCleanup rewritten(String knowledgeBase, String source, String destination) {
+            return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts,
+                    lastAttemptAt, vectorsRemoved);
+        }
+    }
+
+    /**
      * What a previous run knows about a document.
      *
      * @param contentHash

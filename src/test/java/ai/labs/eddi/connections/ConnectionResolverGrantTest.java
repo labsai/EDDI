@@ -23,12 +23,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
+import org.mockito.ArgumentCaptor;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,8 +44,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -62,8 +73,16 @@ class ConnectionResolverGrantTest {
     @BeforeEach
     void setUp() throws Exception {
         registry = mock(ConnectionRegistry.class);
-        tokens = mock(AccessTokenSupplier.class);
+        tokens = mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS);
         when(tokens.accessToken(any(), any())).thenReturn("cached-access-token");
+        // Handed out bound to the credential the connection names when the token is
+        // handed out, as OAuthTokenService does.
+        doAnswer(inv -> {
+            ConnectionConfiguration connection = inv.getArgument(0);
+            String token = tokens.accessToken(connection, inv.getArgument(1));
+            return new AccessTokenSupplier.BoundAccessToken(token,
+                    secrets.credentialBinding(connection.getOauth().clientCredentialReference(connection.getAuthType()), true));
+        }).when(tokens).boundAccessToken(any(), any());
         provider = mock(ISecretProvider.class);
         when(provider.isAvailable()).thenReturn(true);
         when(provider.getMetadata(new SecretReference("default", "rotated-secret")))
@@ -149,6 +168,25 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a STATIC connection is not checked on an OAuth block it retained from an earlier type, which mints nothing")
+    void staticIgnoresARetainedOAuthBlock() {
+        var connection = staticHeader();
+        var oauth = new OAuthConfig();
+        oauth.setTokenUrl("https://login.microsoftonline.com/tenant/oauth2/v2.0/token");
+        oauth.setClientId("client");
+        oauth.setClientSecret("${vault:rotated-secret}"); // granted to B only, and unused by STATIC
+        connection.setOauth(oauth);
+        register(connection);
+
+        assertEquals("Bearer plain-token", resolver.resolve("${connection:crm}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+        assertDoesNotThrow(() -> resolver.requireGranted("${connection:crm}", SecretAccess.agent(AGENT_A)));
+
+        connection.setAuthType(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        var e = assertThrows(ConnectionException.class, () -> resolver.resolve("${connection:crm}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason(), "an OAuth type mints with it, so its grant applies");
+    }
+
+    @Test
     @DisplayName("a credential variable repointed to another secret changes the binding fingerprint, so a cached card is not reused")
     void fingerprintFollowsTheVariable() {
         var connection = staticHeader();
@@ -170,6 +208,291 @@ class ConnectionResolverGrantTest {
         assertTrue(before.contains("${vault:token}"), before);
         assertTrue(after.contains("${vault:rotated-secret}"), after);
         assertTrue(!before.equals(after), "the same template, another secret: another key");
+    }
+
+    @Test
+    @DisplayName("a discovery credential comes with the fingerprint of the document it was resolved from, read once (#1179)")
+    void discoveryCredentialCarriesItsOwnDocumentsFingerprint() {
+        var boundToA = staticHeader();
+        var boundToB = staticHeader();
+        boundToB.getStaticAuth().setValueTemplate("Bearer ${vault:rotated-secret}");
+        // A second read would see the connection rebound to B.
+        when(registry.require(any(ConnectionReference.class))).thenReturn(boundToA, boundToB);
+        when(registry.find(any(ConnectionReference.class))).thenReturn(Optional.of(boundToB));
+
+        var discovered = resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.agent(AGENT_A));
+
+        assertEquals("Bearer plain-token", discovered.credential().orElseThrow().headerValue());
+        assertTrue(discovered.bindingFingerprint().contains("${vault:token}"), discovered.bindingFingerprint());
+        verify(registry, times(1)).require(any(ConnectionReference.class));
+        verify(registry, never()).find(any(ConnectionReference.class));
+    }
+
+    @Test
+    @DisplayName("a withheld discovery credential still reports the binding of the document it read")
+    void withheldDiscoveryCredentialReportsItsBinding() {
+        var connection = staticHeader();
+        connection.setBinding(Binding.PER_USER);
+        register(connection);
+
+        var discovered = resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.agent(AGENT_A));
+
+        assertTrue(discovered.credential().isEmpty());
+        assertEquals(resolver.bindingFingerprint("${connection:crm}"), discovered.bindingFingerprint());
+    }
+
+    @Test
+    @DisplayName("the grant check reports the binding of the document it checked, and refuses as requireGranted does")
+    void grantCheckReportsTheBindingItChecked() {
+        var boundToA = staticHeader();
+        var boundToB = staticHeader();
+        boundToB.getStaticAuth().setValueTemplate("Bearer ${vault:rotated-secret}");
+        when(registry.require(any(ConnectionReference.class))).thenReturn(boundToA, boundToB);
+
+        String checked = resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A));
+
+        assertTrue(checked.contains("${vault:token}"), checked);
+        var e = assertThrows(ConnectionException.class, () -> resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason(), "B's secret is granted to agent B only");
+    }
+
+    @Test
+    @DisplayName("a credential variable repointed while the discovery credential is resolved does not change what is sent: one expansion")
+    void variableRepointedDuringResolutionIsNotRead() throws Exception {
+        var connection = staticHeader();
+        connection.getStaticAuth().setValueTemplate("Bearer ${vars:crm-token}");
+        register(connection);
+        var pointsAt = new AtomicReference<>("${vault:token}");
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.replace("${vars:crm-token}", pointsAt.get());
+        });
+        // Repointed by the time the secret it named is read.
+        when(provider.resolve(new SecretReference("default", "token"))).thenAnswer(inv -> {
+            pointsAt.set("${vault:client-secret}");
+            return "plain-token";
+        });
+        var repointable = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+
+        var discovered = repointable.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.agent(AGENT_A));
+
+        assertEquals("Bearer plain-token", discovered.credential().orElseThrow().headerValue());
+        assertTrue(discovered.bindingFingerprint().contains("${vault:token}"), discovered.bindingFingerprint());
+    }
+
+    /**
+     * A {@code ${vars:crm-token}} that answers each expansion with the next value
+     * of {@code answers}, then the last one for good: a variable repointed and
+     * pointed back between two reads.
+     */
+    private ConnectionResolver flipping(String... answers) {
+        var reads = new AtomicInteger();
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            if (!value.contains("${vars:crm-token}")) {
+                return value;
+            }
+            String now = answers[Math.min(reads.getAndIncrement(), answers.length - 1)];
+            return value.replace("${vars:crm-token}", now);
+        });
+        var flipping = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        flipping.resolutionPrincipalContext = principals;
+        return flipping;
+    }
+
+    private ConnectionConfiguration staticOnVariable() {
+        var connection = staticHeader();
+        connection.getStaticAuth().setValueTemplate("Bearer ${vars:crm-token}");
+        register(connection);
+        return connection;
+    }
+
+    private static final String NOT_GRANTED_TO_A = "${vault:rotated-secret}";
+    private static final String GRANTED_TO_A = "${vault:token}";
+
+    @Test
+    @DisplayName("the binding a grant check returns is the one it checked, when the variable flips A→B→A around the check (#1179)")
+    void grantedBindingSurvivesNoFlip() {
+        staticOnVariable();
+        // A is not granted to agent A, B is. Expanded once per read, the fingerprint
+        // saw
+        // A, the check B (granted), the settle check A again: A's fingerprint was
+        // returned for a check that never read A.
+        var resolver = flipping(NOT_GRANTED_TO_A, GRANTED_TO_A, NOT_GRANTED_TO_A);
+
+        var e = assertThrows(ConnectionException.class, () -> resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A)));
+
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason(), "the check reads the expansion the fingerprint names");
+    }
+
+    @Test
+    @DisplayName("the granted binding is returned with the fingerprint of the expansion the check read")
+    void grantedBindingNamesWhatWasChecked() {
+        staticOnVariable();
+        var resolver = flipping(GRANTED_TO_A, NOT_GRANTED_TO_A, GRANTED_TO_A);
+
+        String binding = resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A));
+
+        assertTrue(binding.contains(GRANTED_TO_A), binding);
+    }
+
+    @Test
+    @DisplayName("a discovery sends the credential its fingerprint names, when the variable flips A→B→A while it resolves (#1179)")
+    void discoverySendsWhatItsFingerprintNames() throws Exception {
+        staticOnVariable();
+        when(provider.resolve(new SecretReference("default", "rotated-secret"))).thenReturn("plain-rotated-secret");
+        // Reads of the variable: fingerprint, grant check, resolution, settle check.
+        // Expanded per read, B was sent under A's fingerprint and the settle check
+        // passed on A.
+        var resolver = flipping(GRANTED_TO_A, GRANTED_TO_A, NOT_GRANTED_TO_A, GRANTED_TO_A);
+
+        var discovered = resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.outsideAgentGrants("A2A peer session"));
+
+        assertTrue(discovered.bindingFingerprint().contains(GRANTED_TO_A), discovered.bindingFingerprint());
+        assertEquals("Bearer plain-token", discovered.credential().orElseThrow().headerValue(), "what the fingerprint names is what is sent");
+    }
+
+    @Test
+    @DisplayName("a session's discovery sends the credential of the binding it compared, when the variable flips A→B→A while it resolves")
+    void sessionDiscoverySendsTheComparedBinding() throws Exception {
+        staticOnVariable();
+        when(provider.resolve(new SecretReference("default", "rotated-secret"))).thenReturn("plain-rotated-secret");
+        String checked = flipping(GRANTED_TO_A).requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A));
+        // Reads: the comparison, the grant check, the resolution, the second
+        // comparison.
+        var resolver = flipping(GRANTED_TO_A, GRANTED_TO_A, NOT_GRANTED_TO_A, GRANTED_TO_A);
+
+        var credential = resolver.resolveForDiscovery("${connection:crm}", GRAPH, SecretAccess.outsideAgentGrants("MCP session"), checked);
+
+        assertEquals("Bearer plain-token", credential.orElseThrow().headerValue(), "B is never sent under A's checked binding");
+    }
+
+    @Test
+    @DisplayName("a session's discovery refuses a binding other than the one checked, read through the expansion it then sends")
+    void sessionDiscoveryRefusesAnotherBinding() {
+        staticOnVariable();
+        String checked = flipping(GRANTED_TO_A).requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A));
+        var resolver = flipping(NOT_GRANTED_TO_A, GRANTED_TO_A);
+
+        var e = assertThrows(ConnectionException.class,
+                () -> resolver.resolveForDiscovery("${connection:crm}", GRAPH, SecretAccess.outsideAgentGrants("MCP session"), checked));
+
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, e.getReason());
+    }
+
+    @Test
+    @DisplayName("an OAuth discovery obtains its token for the client secret its fingerprint names, not for a later read of the variable")
+    void oauthDiscoveryIsPinnedToTheExpansion() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        var resolver = flipping("${vault:client-secret}", "${vault:rotated-secret}");
+        var minted = ArgumentCaptor.forClass(ConnectionConfiguration.class);
+
+        var discovered = resolver.resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("MCP session"));
+
+        verify(tokens).accessToken(minted.capture(), any());
+        assertEquals("${vault:client-secret}", minted.getValue().getOauth().getClientSecret());
+        assertTrue(discovered.bindingFingerprint().endsWith("|${vault:client-secret}"), discovered.bindingFingerprint());
+        assertEquals("${vars:crm-token}", connection.getOauth().getClientSecret(), "the registry's document is not changed");
+    }
+
+    @Test
+    @DisplayName("an OAuth discovery whose client secret variable names no single vault secret is refused before a token is asked for")
+    void oauthDiscoveryRefusesANonVaultExpansion() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        var resolver = flipping("not-a-reference");
+
+        var e = assertThrows(ConnectionException.class,
+                () -> resolver.resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("MCP session")));
+
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, e.getReason());
+        assertTrue(!e.getMessage().contains("not-a-reference"), e.getMessage());
+        verify(tokens, never()).accessToken(any(), any());
+    }
+
+    @Test
+    @DisplayName("an OAuth discovery whose client secret variable does not resolve is refused, not expanded again by the token service")
+    void oauthDiscoveryRefusesAnUnresolvedVariable() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        GlobalVariableResolver missing = mock(GlobalVariableResolver.class);
+        when(missing.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, missing), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+
+        var e = assertThrows(ConnectionException.class,
+                () -> resolver.resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("MCP session")));
+
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, e.getReason());
+        verify(tokens, never()).accessToken(any(), any());
+    }
+
+    @Test
+    @DisplayName("the copy a token is pinned to carries every field of the connection and of its OAuth block")
+    void pinnedCopiesCarryEveryField() throws Exception {
+        assertEveryFieldCopied(ConnectionConfiguration.class, ConnectionResolver::copyOf);
+        assertEveryFieldCopied(OAuthConfig.class, ConnectionResolver::copyOf);
+    }
+
+    private static <T> void assertEveryFieldCopied(Class<T> type, UnaryOperator<T> copier) throws Exception {
+        T source = type.getDeclaredConstructor().newInstance();
+        List<Field> fields = new ArrayList<>();
+        for (Field field : type.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers())) {
+                continue;
+            }
+            field.setAccessible(true);
+            field.set(source, sample(field));
+            fields.add(field);
+        }
+        T copy = copier.apply(source);
+        for (Field field : fields) {
+            assertEquals(field.get(source), field.get(copy), type.getSimpleName() + "." + field.getName() + " is not copied");
+        }
+    }
+
+    private static Object sample(Field field) {
+        Class<?> type = field.getType();
+        if (type == String.class) {
+            return "sample-" + field.getName();
+        }
+        if (type == boolean.class || type == Boolean.class) {
+            return !Boolean.TRUE.equals(defaultOf(field));
+        }
+        if (type == Integer.class || type == int.class) {
+            return 4242;
+        }
+        if (type == List.class) {
+            return List.of("sample-" + field.getName());
+        }
+        if (type == Map.class) {
+            return Map.of("k", "sample-" + field.getName());
+        }
+        if (type.isEnum()) {
+            Object[] constants = type.getEnumConstants();
+            return constants[constants.length - 1];
+        }
+        try {
+            return type.getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("no sample for " + field, e);
+        }
+    }
+
+    private static Object defaultOf(Field field) {
+        try {
+            return field.get(field.getDeclaringClass().getDeclaredConstructor().newInstance());
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     @Test
@@ -260,6 +583,28 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("with grants off, a client secret that names no vault secret does not stop the cached token: nothing is checked")
+    void grantsOffDoNotCheckTheCredentialsShape() throws Exception {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:exo-secret}");
+        register(connection);
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.equals("${vars:exo-secret}") ? "not-a-reference" : value;
+        });
+        var off = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "off");
+        off.init();
+        var unchecked = new ConnectionResolver(registry, new CredentialReferenceResolver(off, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        unchecked.resolutionPrincipalContext = principals;
+
+        assertEquals("Bearer cached-access-token", unchecked.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)).headerValue());
+        assertEquals("cached-access-token", unchecked.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+        assertDoesNotThrow(() -> unchecked.requireGranted("${connection:exo}", SecretAccess.agent(AGENT_B)));
+    }
+
+    @Test
     @DisplayName("a token minted after the credential variable was repointed is not released to an agent the new secret leaves out")
     void credentialRepointedDuringTheMintIsCheckedAgain() {
         var connection = oauthService();
@@ -280,6 +625,8 @@ class ConnectionResolverGrantTest {
             pointsAt.set("${vault:rotated-secret}");
             return "minted-with-rotated-secret";
         });
+        doAnswer(inv -> new AccessTokenSupplier.BoundAccessToken(tokens.accessToken(inv.getArgument(0), inv.getArgument(1)),
+                secrets.credentialBinding(pointsAt.get(), true))).when(tokens).boundAccessToken(any(), any());
 
         var header = assertThrows(ConnectionException.class,
                 () -> repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
@@ -294,6 +641,76 @@ class ConnectionResolverGrantTest {
         // The agent the new secret admits gets the token.
         assertEquals("Bearer minted-with-rotated-secret",
                 repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)).headerValue());
+    }
+
+    @Test
+    @DisplayName("a token minted while the credential variable pointed elsewhere and back is withheld: the grant check read the other secret")
+    void credentialRepointedAndRestoredDuringTheMintIsWithheld() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:exo-secret}");
+        register(connection);
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.equals("${vars:exo-secret}") ? "${vault:client-secret}" : value;
+        });
+        var repointing = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        repointing.resolutionPrincipalContext = principals;
+        // Both grant checks read client-secret, which admits AGENT_A; the token came
+        // from rotated-secret, which does not, during a repoint that was undone.
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-with-rotated-secret", secrets.credentialBinding("${vault:rotated-secret}", true)))
+                .when(tokens).boundAccessToken(any(), any());
+
+        var refused = assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
+                () -> repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason(), "transient: the next request renews it");
+        verify(tokens, times(2)).boundAccessToken(any(), any());
+        assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
+                () -> repointing.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+    }
+
+    @Test
+    @DisplayName("a token withheld for another credential is acquired again, and the renewed one is handed out")
+    void tokenOfAnotherCredentialIsAcquiredAgain() {
+        register(oauthService());
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-with-rotated-secret", secrets.credentialBinding("${vault:rotated-secret}", true)),
+                new AccessTokenSupplier.BoundAccessToken("renewed", secrets.credentialBinding("${vault:client-secret}", true))).when(tokens)
+                .boundAccessToken(any(), any());
+
+        assertEquals("Bearer renewed", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+    }
+
+    @Test
+    @DisplayName("a token bound to a newer state than this node's cached grant is checked against that newer grant")
+    void tokenOfANewerStateIsCheckedAgainstItsGrant() throws Exception {
+        register(oauthService());
+        assertEquals("Bearer cached-access-token", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+        // Rotated and re-granted to AGENT_B only, on another node: this node's grant
+        // cache still says AGENT_A, and a token was minted under the new state.
+        var ref = new SecretReference("default", "client-secret");
+        when(provider.getMetadata(ref))
+                .thenReturn(new SecretMetadata("default", "client-secret", Instant.now(), null, null, "c2", null, List.of(AGENT_B)));
+        var elsewhere = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        elsewhere.init();
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-under-the-new-state", elsewhere.credentialBinding("${vault:client-secret}", true)))
+                .when(tokens).boundAccessToken(any(), any());
+
+        var refused = assertThrows(ConnectionException.class,
+                () -> resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, refused.getReason());
+    }
+
+    @Test
+    @DisplayName("a token whose credential is unknown is not handed to an agent the grant governs")
+    void tokenWithoutBindingIsWithheld() {
+        register(oauthService());
+        doReturn(new AccessTokenSupplier.BoundAccessToken("unbound", null)).when(tokens).boundAccessToken(any(), any());
+
+        assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
+                () -> resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        // Outside agent grants there is no grant the binding would protect.
+        assertEquals("Bearer unbound", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.outsideAgentGrants("test")).headerValue());
     }
 
     @Test

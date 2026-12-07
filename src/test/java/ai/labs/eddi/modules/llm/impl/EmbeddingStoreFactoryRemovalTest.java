@@ -27,6 +27,7 @@ import java.util.Map;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -197,5 +198,33 @@ class EmbeddingStoreFactoryRemovalTest {
         verify(store).removeAll(any(Filter.class));
         // IllegalArgumentException is what a re-embed reads as "nothing was removed".
         assertInstanceOf(IllegalStateException.class, failure);
+    }
+
+    @Test
+    @DisplayName("pgvector: a grant refused for the drop after the chunks were deleted is a failure after removal, not \"nothing removed\" (#1179)")
+    void grantRefusalAfterTheDeleteIsNotNothingRemoved() {
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        var config = new RagConfiguration();
+        config.setName("docs");
+        config.setStoreNamespace("id");
+        config.setStoreType("pgvector");
+        config.setEmbeddingProvider("openai");
+        config.setEmbeddingParameters(Map.of("model", "m"));
+        config.setStoreParameters(Map.of("password", "${vault:store-key}"));
+        @SuppressWarnings("unchecked")
+        EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
+        doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
+        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), any(), eq(false));
+        doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent")).when(factory)
+                .dropPgVectorTableIfEmpty(KB_ID, config);
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
+
+        verify(store).removeAll(any(Filter.class));
+        // A grant refusal is what a re-embed reads as "nothing was removed" while its
+        // removal step has not returned.
+        assertFalse(failure instanceof SecretResolver.SecretNotGrantedException, failure.toString());
+        assertInstanceOf(IllegalStateException.class, failure);
+        assertTrue(failure.getMessage().contains("is not resolved for"), failure.getMessage());
     }
 }

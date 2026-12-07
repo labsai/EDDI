@@ -181,6 +181,72 @@ class McpCallsTaskFailurePathTest {
     // ─── tool failures ───────────────────────────────────────────────────
 
     @Nested
+    @DisplayName("a server whose tool discovery failed")
+    class FailedDiscovery {
+
+        private void discoveryFails() {
+            var failure = new McpToolProviderManager.McpServerFailure("crm", "http://mcp.example.com/mcp",
+                    McpToolProviderManager.McpFailureKind.INVALID_CONFIGURATION, "vault secret 'k' is not granted to the agent");
+            when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+        }
+
+        @Test
+        @DisplayName("a triggered call fails as a call does: error entry, postResponse 500, the step fails")
+        void triggeredCallFailsTheStep() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(false, 3);
+
+            var thrown = assertThrows(LifecycleException.class, () -> task.execute(memory, config));
+
+            assertTrue(thrown.getMessage().contains("not granted"), thrown.getMessage());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("Tool discovery failed"));
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), eq(200), eq(false));
+            verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("continueOnError=true → the turn goes on, the failure still recorded")
+        void continueOnErrorKeepsTheTurn() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(true, 3);
+
+            task.execute(memory, config);
+
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("INVALID_CONFIGURATION"));
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("a call the turn does not trigger is left alone")
+        void untriggeredCallIsNotFailed() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(false, 3);
+            config.getMcpCalls().getFirst().setActions(List.of("something_else"));
+
+            task.execute(memory, config);
+
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), anyString(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a server that failed nothing and lists no tools is still skipped quietly")
+        void noToolsWithoutFailureIsSkipped() throws Exception {
+            when(mcpToolProviderManager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of()));
+            var config = configWithOneCall(false, 3);
+
+            task.execute(memory, config);
+
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), anyString(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+    }
+
+    @Nested
     @DisplayName("a failing MCP tool")
     class FailingTool {
 
@@ -204,6 +270,41 @@ class McpCallsTaskFailurePathTest {
 
             // non-retryable → exactly one attempt
             verify(executor, times(1)).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("a grant revoked after discovery → one attempt, error entry, postResponse 500, never a 200 response")
+        void grantRefusalIsANonRetryableFailure() throws Exception {
+            meteringSwallowsExceptions();
+            // "timeout" in the server name: a refusal classified by its wording would be
+            // retried, and a retried refusal is still a refusal.
+            when(executor.execute(any(), any())).thenThrow(new McpToolProviderManager.McpGrantRefusedException(
+                    "Error: the MCP server 'timeout-gateway' cannot be used by this agent: vault secret 'k' is not granted"));
+            var config = configWithOneCall(false, 3);
+
+            var thrown = assertThrows(LifecycleException.class, () -> task.execute(memory, config));
+            assertTrue(thrown.getMessage().contains("cannot be used by this agent"), thrown.getMessage());
+
+            verify(executor, times(1)).execute(any(), any());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("cannot be used by this agent"));
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), eq(200), eq(false));
+        }
+
+        @Test
+        @DisplayName("a grant refusal with continueOnError=true → the turn goes on, the failure still recorded")
+        void grantRefusalHonoursContinueOnError() throws Exception {
+            meteringSwallowsExceptions();
+            when(executor.execute(any(), any())).thenThrow(new McpToolProviderManager.McpGrantRefusedException(
+                    "Error: the MCP server 'timeout-gateway' cannot be used by this agent: vault secret 'k' is not granted"));
+            var config = configWithOneCall(true, 3);
+
+            task.execute(memory, config);
+
+            verify(executor, times(1)).execute(any(), any());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("cannot be used by this agent"));
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
         }
 
         @Test

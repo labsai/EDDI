@@ -19,7 +19,9 @@ import ai.labs.eddi.modules.nlp.extensions.dictionaries.providers.IDictionaryPro
 import ai.labs.eddi.modules.nlp.extensions.normalizers.providers.INormalizerProvider;
 import ai.labs.eddi.modules.nlp.extensions.normalizers.providers.PunctuationNormalizerProvider;
 import ai.labs.eddi.modules.nlp.semantic.KeywordEmbeddingModel;
+import ai.labs.eddi.secrets.SecretAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.inject.Provider;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,7 +35,12 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -315,6 +322,10 @@ class InputParserTaskQualityTest {
             List<String> details = stored(memory, MemoryKeys.EXPRESSIONS_MATCHES.key());
             assertTrue(details.getFirst().contains("[semantic"), details.toString());
             assertEquals(1.0, meterRegistry.counter(InputParserTask.METRIC_SEMANTIC_FALLBACK, "outcome", "match").count());
+            // The model is built for the turn's agent, whose grants govern its secrets
+            // (#1179), and in the query role; never for another identity.
+            verify(embeddingModelFactory, atLeastOnce()).getOrCreate(any(), eq(EmbeddingInputType.QUERY), eq(SecretAccess.agent("agent-1")));
+            verify(embeddingModelFactory, never()).getOrCreate(any(), any(), argThat(access -> !SecretAccess.agent("agent-1").equals(access)));
         }
 
         /**

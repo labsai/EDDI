@@ -580,12 +580,12 @@ class A2AToolProviderManagerUncoveredBranchTest {
             }
         }
 
-        @SuppressWarnings("unchecked")
         private Map<String, Object> invokeFetchAgentCard(String url, A2AAgentConfig config) throws Exception {
             Method method = A2AToolProviderManager.class.getDeclaredMethod(
-                    "fetchAgentCard", String.class, A2AAgentConfig.class);
+                    "fetchAgentCard", String.class, A2AAgentConfig.class, String.class);
             method.setAccessible(true);
-            return (Map<String, Object>) method.invoke(manager, url, config);
+            var fetched = (A2AToolProviderManager.FetchedCard) method.invoke(manager, url, config, config.getApiKey());
+            return fetched == null ? null : fetched.card();
         }
     }
 

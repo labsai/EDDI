@@ -98,6 +98,7 @@ class VaultGrantServiceTest {
     private FakeGrantStore store;
     private AuditLedgerService ledger;
     private VaultGrantService service;
+    private SecretResolver resolver;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -108,7 +109,8 @@ class VaultGrantServiceTest {
                 .thenAnswer(invocation -> store.write(invocation.getArgument(1), invocation.getArgument(3)));
         ledger = mock(AuditLedgerService.class);
         when(ledger.isEnabled()).thenReturn(true);
-        service = new VaultGrantService(provider, ledger);
+        resolver = mock(SecretResolver.class);
+        service = new VaultGrantService(provider, ledger, resolver);
     }
 
     @Test
@@ -125,9 +127,6 @@ class VaultGrantServiceTest {
     @Test
     @DisplayName("a written append evicts the resolver's cached grant, so the new agent resolves at once (#1179); a dry run evicts nothing")
     void appendInvalidatesTheResolverCache() throws Exception {
-        SecretResolver resolver = mock(SecretResolver.class);
-        service.secretResolver = resolver;
-
         service.grantAgent(SECRET, NEW_AGENT, "admin", "rest", true);
         verify(resolver, never()).invalidateGrant(any());
 

@@ -22,6 +22,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.net.URI;
 import java.time.Instant;
@@ -65,7 +66,7 @@ class ConnectionResolverVaultAllowedHostsTest {
                 .thenAnswer(i -> i.<String>getArgument(0).replace("${vault:partner-token}", "live-token").replace("${vault:partner-pw}", "hunter2"));
         var credentials = new CredentialReferenceResolver(secretResolver, globalVariableResolver, new VaultHostAllowlist(secretProvider));
         resolver = new ConnectionResolver(registry, credentials, mock(CallerIdentityContext.class), new SimpleMeterRegistry(),
-                mock(AccessTokenSupplier.class), false);
+                mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS), false);
         resolver.resolutionPrincipalContext = new ResolutionPrincipalContext();
     }
 

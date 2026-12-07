@@ -40,7 +40,9 @@ import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -164,6 +166,23 @@ class KnowledgeBaseReembedServiceTest {
         verify(pipeline, never()).claimForMaintenance(anyString(), any());
         verify(stateStore, never()).invalidateContent(anyString());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a refused, changing or missing secret behind the embedding model keeps its kind, not EMBEDDING_FAILED (#1179)")
+    void refusedModelGrantIsNotAFailedProbe() {
+        for (var refusal : List.of(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:model-key} is not resolved"),
+                new SecretResolver.SecretChangingException("Vault secret ${vault:model-key} is changing"),
+                new SecretResolver.SecretMissingException("embedding uses ${vault:model-key}, which does not exist"))) {
+            when(modelFactory.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenThrow(refusal);
+
+            var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+            assertSame(refusal, thrown, "the REST layer answers 403, 503 or 400 for these, not 409");
+        }
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        verify(guard, never()).markRebuilding(anyString(), any());
     }
 
     @Test
@@ -470,6 +489,79 @@ class KnowledgeBaseReembedServiceTest {
 
         assertEquals("db down", incomplete.getCause().getMessage());
         verify(guard, never()).unmarkRebuilding(anyString(), any(), any());
+    }
+
+    private static SecretResolver.SecretNotGrantedException storeRefused() {
+        return new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
+    }
+
+    @Test
+    @DisplayName("a store grant that refuses knowledge-base work refuses the re-embed before the knowledge base is marked (#1179)")
+    void refusedStoreGrantRefusesBeforeTheMark() {
+        var refusal = storeRefused();
+        doThrow(refusal).when(storeFactory).requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+
+        var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertSame(refusal, thrown, "the grant's own reason, for the REST layer to map to its status");
+        verify(guard, never()).markRebuilding(anyString(), any());
+        verify(stateStore, never()).invalidateContent(anyString());
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        verify(pipeline).releaseClaim(ID, web, "claim");
+        verify(pipeline).releaseClaim(ID, upload, "claim");
+    }
+
+    @Test
+    @DisplayName("a grant refused by the removal step before it deleted anything takes the mark back (#1179)")
+    void refusalBeforeTheDeleteTakesTheMarkBack() {
+        when(guard.markRebuilding(ID, knowledgeBase)).thenReturn("before");
+        doThrow(storeRefused()).when(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        verify(guard).unmarkRebuilding(ID, knowledgeBase, "before");
+    }
+
+    @Test
+    @DisplayName("a grant refused after the vectors were removed keeps the mark and reports the re-embed incomplete (#1179)")
+    void refusalAfterTheDeleteKeepsTheMark() {
+        when(guard.markRebuilding(ID, knowledgeBase)).thenReturn("before");
+        doThrow(storeRefused()).when(guard).reset(eq(ID), eq(knowledgeBase), anyBoolean());
+
+        var incomplete = assertThrows(KnowledgeBaseReembedService.ReembedIncompleteException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertInstanceOf(SecretResolver.SecretNotGrantedException.class, incomplete.getCause());
+        verify(storeFactory).removeKnowledgeBaseVectors(ID, knowledgeBase);
+        verify(guard, never()).unmarkRebuilding(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("another store: a refused grant is not read as a collection that keeps its size (#1179)")
+    void refusedGrantIsNotACollectionThatCannotResize() {
+        knowledgeBase.setStoreType("qdrant");
+        when(guard.recordedSize(eq(ID), any())).thenReturn(1536);
+        var refusal = storeRefused();
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenThrow(refusal);
+
+        var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertSame(refusal, thrown, "not STORE_CANNOT_CHANGE_SIZE, which tells the operator to recreate the collection");
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+        verify(guard, never()).markRebuilding(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("another store: a refused grant is not read as a failed probe search, and keeps its kind (#1179)")
+    void refusedGrantIsNotAFailedProbe() {
+        knowledgeBase.setStoreType("qdrant");
+        when(guard.recordedSize(eq(ID), any())).thenReturn(null);
+        var changing = new SecretResolver.SecretChangingException("Vault secret ${vault:store-key} is changing");
+        when(storeFactory.getOrCreate(anyString(), any(), any())).thenThrow(changing);
+
+        var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+        assertSame(changing, thrown, "not STORE_PROBE_FAILED: the REST layer answers 503 for a secret that is changing");
+        verify(guard, never()).markRebuilding(anyString(), any());
     }
 
     @Test

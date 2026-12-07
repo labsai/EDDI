@@ -405,6 +405,54 @@ class ChatModelRegistryTest {
         }
 
         @Test
+        @DisplayName("a ${vars:...} logging flag is honoured as its expanded value, the value the cache key uses (#1179)")
+        void loggingFlags_variableReference_wrapperHonoursExpandedValue() throws Exception {
+            GlobalVariableResolver vars = mock(GlobalVariableResolver.class);
+            when(vars.resolveAll(any())).thenAnswer(inv -> {
+                Map<String, String> in = inv.getArgument(0);
+                var out = new HashMap<>(in);
+                out.replaceAll((k, v) -> "${vars:logging}".equals(v) ? "true" : v);
+                return out;
+            });
+            SecretResolver secrets = mock(SecretResolver.class);
+            when(secrets.resolveSecrets(any(), any())).thenAnswer(inv -> resolvingVault(inv.getArgument(0)));
+            Map<String, Provider<ILanguageModelBuilder>> builders = new HashMap<>();
+            builders.put("openai", () -> new ApiKeyLanguageModelBuilder() {
+                @Override
+                public ChatModel build(Map<String, String> parameters) {
+                    return mock(ChatModel.class);
+                }
+
+                @Override
+                public StreamingChatModel buildStreaming(Map<String, String> parameters) {
+                    return mock(StreamingChatModel.class);
+                }
+            });
+            var varsRegistry = new ChatModelRegistry(builders, vars, secrets, null, mock(VaultHostAllowlist.class));
+
+            var viaVariable = new HashMap<String, String>();
+            viaVariable.put("apiKey", "test");
+            viaVariable.put("logRequests", "${vars:logging}");
+            viaVariable.put("logResponses", "${vars:logging}");
+            var literal = new HashMap<String, String>();
+            literal.put("apiKey", "test");
+            literal.put("logRequests", "true");
+            literal.put("logResponses", "true");
+
+            // Built from the variable first, then shared with the literal configuration.
+            var sync = (ObservableChatModel) varsRegistry.getOrCreate("openai", viaVariable, SecretAccess.outsideAgentGrants("test"));
+            assertSame(sync, varsRegistry.getOrCreate("openai", literal, SecretAccess.outsideAgentGrants("test")));
+            assertTrue(sync.logsRequests(), "the sync wrapper must log requests as the expanded flag says");
+            assertTrue(sync.logsResponses(), "the sync wrapper must log responses as the expanded flag says");
+
+            var streaming = (ObservableStreamingChatModel) varsRegistry.getOrCreateStreaming("openai", viaVariable,
+                    SecretAccess.outsideAgentGrants("test"));
+            assertSame(streaming, varsRegistry.getOrCreateStreaming("openai", literal, SecretAccess.outsideAgentGrants("test")));
+            assertTrue(streaming.logsRequests(), "the streaming wrapper must log requests as the expanded flag says");
+            assertTrue(streaming.logsResponses(), "the streaming wrapper must log responses as the expanded flag says");
+        }
+
+        @Test
         @DisplayName("stripping them from the builder input does not remove them from the cache key")
         void loggingFlags_stillPartOfCacheKey() throws Exception {
             var quiet = new HashMap<String, String>();

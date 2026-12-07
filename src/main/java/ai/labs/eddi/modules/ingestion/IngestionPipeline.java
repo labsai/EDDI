@@ -54,10 +54,15 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -721,14 +726,27 @@ public class IngestionPipeline {
         // thrown before the state changes, so nothing is tombstoned and the caller
         // reports the refusal instead of asking for a retry that cannot succeed.
         embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+        // The store is acquired before the state changes, too: its lookup checks the
+        // grant again, and a grant narrowed since the check above must refuse with
+        // nothing tombstoned — and as a refusal, not as FAILED, so the caller keeps
+        // the refusal's status instead of asking for a retry that cannot succeed.
+        EmbeddingStore<TextSegment> store;
+        try {
+            store = embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Could not open the vector store of knowledge base '%s' to remove document '%s'",
+                    LogSanitizer.sanitize(knowledgeBase.getName()), LogSanitizer.sanitize(documentId));
+            return ForgetOutcome.FAILED;
+        }
         // The state row goes first. If the removal below fails, a tombstoned row
         // means the next run re-ingests the document rather than reporting it
         // unchanged over vectors that were never deleted.
         stateStore.markTombstoned(sourceKey, List.of(documentId));
         try {
-            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
-                    .removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                            .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+            store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             return ForgetOutcome.REMOVED;
         } catch (UnsupportedFeatureException e) {
             LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks of "
@@ -789,20 +807,54 @@ public class IngestionPipeline {
 
     private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         String sourceKey = stateKey(ragConfigId, source);
+        VectorRemoval removal = removeVectors(ragConfigId, knowledgeBase, source);
+        if (removal != VectorRemoval.FAILED) {
+            // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
+            // chunks through this source again, and its state must not outlive it.
+            stateStore.purgeSource(sourceKey);
+        }
+        return removal == VectorRemoval.REMOVED;
+    }
+
+    /**
+     * Removes the vectors one source put into the store {@code knowledgeBase}
+     * addresses, and nothing else: its ingestion state and uploaded files are left
+     * alone.
+     *
+     * <p>
+     * For a removal owed at a location the knowledge base has since left (see
+     * {@code RagSourceIngestionService}): a source re-added under the same id at
+     * the new location shares the state key, so its state and files are its own
+     * now, while the vectors at the old location are owed still.
+     *
+     * @return whether the chunks are gone — false when the store cannot delete by
+     *         metadata or failed
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when the vault grant withholds the store's key from
+     *             knowledge-base work
+     */
+    public boolean removeSourceVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return removeVectors(ragConfigId, knowledgeBase, source) == VectorRemoval.REMOVED;
+    }
+
+    private enum VectorRemoval {
+        REMOVED, UNSUPPORTED, FAILED
+    }
+
+    private VectorRemoval removeVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        String sourceKey = stateKey(ragConfigId, source);
         // Thrown, not swallowed: the caller must not delete the source's files when its
         // chunks could not be removed for want of a grant (#1179).
         embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
         try {
             embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
                     .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
-            stateStore.purgeSource(sourceKey);
-            return true;
+            return VectorRemoval.REMOVED;
         } catch (UnsupportedFeatureException e) {
             LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks of "
                     + "removed source '%s' remain retrievable", LogSanitizer.sanitize(knowledgeBase.getName()),
                     LogSanitizer.sanitize(source.getName()));
-            stateStore.purgeSource(sourceKey);
-            return false;
+            return VectorRemoval.UNSUPPORTED;
         } catch (SecretResolver.SecretNotGrantedException e) {
             // From the store lookup's own check (the grant changed after the one above):
             // thrown, so the caller keeps the files rather than reading "false" as done.
@@ -811,7 +863,54 @@ public class IngestionPipeline {
             LOGGER.errorf(e, "Could not remove the chunks of source '%s' from knowledge base '%s'; they stay "
                     + "retrievable and nothing lists them any more",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(knowledgeBase.getName()));
-            return false;
+            return VectorRemoval.FAILED;
+        }
+    }
+
+    /**
+     * Where a knowledge base's vectors are, as an opaque digest: the store type,
+     * the server, database or tenant, and the table or collection — with global
+     * variables expanded, the defaults the factory applies filled in, and vault
+     * references left as references, exactly as the store is built. Not the
+     * knowledge base's name or layout as such: two configurations that resolve to
+     * one table are one destination.
+     *
+     * <p>
+     * Two configurations with the same digest address the same vectors. Used to pin
+     * an owed removal to where the vectors were when it was owed: the saved store
+     * parameters may name a {@code ${vars:...}} that is repointed later, and a
+     * retry that expanded it again would delete at, and acknowledge, another
+     * destination. A digest rather than the text, because a MongoDB connection
+     * string written into the configuration is itself a credential.
+     *
+     * <p>
+     * A vault reference whose <em>value</em> changes is not seen: the reference is
+     * what is digested, not what it resolves to.
+     *
+     * @throws RuntimeException
+     *             when the global variables cannot be expanded
+     */
+    public String destinationOf(String ragConfigId, RagConfiguration knowledgeBase) {
+        // Empty for in-memory, whose location does not depend on parameters.
+        Map<String, String> expanded = embeddingStoreFactory.credentialBinding(knowledgeBase);
+        if (expanded == null) {
+            expanded = knowledgeBase.getStoreParameters();
+        }
+        var probe = new RagConfiguration();
+        probe.setName(knowledgeBase.getName());
+        probe.setStoreType(knowledgeBase.getStoreType());
+        probe.setStoreNamespace(knowledgeBase.getStoreNamespace());
+        probe.setStoreParameters(expanded == null ? null : new HashMap<>(expanded));
+        // The physical place where there is one — server, database or tenant, and the
+        // table or collection — so two names or layouts that resolve to one table are
+        // one destination. The layout key only for a store without one (in-memory).
+        String physical = KnowledgeBaseStorage.vectorSpaceLocation(ragConfigId, probe);
+        String identity = physical != null ? "space:" + physical : "location:" + KnowledgeBaseStorage.locationKey(ragConfigId, probe);
+        try {
+            return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(identity.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
@@ -1756,7 +1855,7 @@ public class IngestionPipeline {
                 return;
             }
 
-            int stored = embed(documentId, textSegments);
+            int stored = embed(documentId, textSegments, existing.isPresent());
             if (stored < 0) {
                 discardedSegments += textSegments.size();
                 ownershipUnverified(documentId, existing.isPresent());
@@ -1829,6 +1928,14 @@ public class IngestionPipeline {
                 // back would be embedded next to the chunks that are still there.
                 replaceUnsupported = true;
                 restoreContentVersion(documentId, known);
+                return;
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                // The old text is still retrievable, so the run must not read as complete.
+                // Counted as a failure here (the document was only counted as skipped),
+                // and the run ends with the refusal. The row stays cleared, so the next
+                // run withdraws the document again or embeds its new text.
+                inconclusive++;
+                recordGrantRefusal(e);
                 return;
             } catch (RuntimeException e) {
                 inconclusive++;
@@ -1940,10 +2047,13 @@ public class IngestionPipeline {
          * not an estimate. The draft reported {@code markdown.length() / chunkSize},
          * which its own integration test then asserted on.
          *
+         * @param known
+         *            the document has a state row, whose content version is cleared
+         *            before anything is published (see below)
          * @return the number of segments stored, or -1 when the run lost its source
          *         while the embeddings were being computed and nothing was written
          */
-        private int embed(String documentId, List<TextSegment> textSegments) {
+        private int embed(String documentId, List<TextSegment> textSegments, boolean known) {
             if (textSegments.isEmpty()) {
                 return 0;
             }
@@ -1958,6 +2068,19 @@ public class IngestionPipeline {
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
             var embeddings = model().embedAll(textSegments).content();
+            try {
+                // The store's grant, after the embedding call and before anything below
+                // records the knowledge base's model or vector size: a grant narrowed
+                // while the provider was answering must leave an empty knowledge base
+                // unbound, not tied to a model whose vectors were never stored (#1179) —
+                // as RagIngestionService.Embedder does. Checked again right before the
+                // write below.
+                embeddingStore = store();
+            } catch (RuntimeException e) {
+                // Paid for and discarded, like a refusal at the write.
+                discardedSegments += textSegments.size();
+                throw e;
+            }
             if (!dimensionChecked && vectorSpaceGuard != null && !embeddings.isEmpty()) {
                 // The size is only known now. Checked before anything is written, so a
                 // model of another size is refused with a message instead of a driver
@@ -1986,6 +2109,17 @@ public class IngestionPipeline {
                 // The store's grant again, after the embedding call: it can take long
                 // enough for a grant to be narrowed meanwhile (#1179).
                 embeddingStore = store();
+                if (known) {
+                    // Forgotten before the new chunks are published, as before a
+                    // withdrawal. Between the add and recordIngested the store holds both
+                    // versions; a run that stops there (a grant refused before the
+                    // superseded chunks are removed, a store error, a crash) would leave
+                    // the row vouching for the old text, and that text coming back would
+                    // be reported unchanged with the new chunks still answering. Cleared,
+                    // the next run embeds the document again whatever it offers, and that
+                    // replacement removes what this run left behind.
+                    stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                }
                 embeddingStore.addAll(embeddings, textSegments);
 
                 try {

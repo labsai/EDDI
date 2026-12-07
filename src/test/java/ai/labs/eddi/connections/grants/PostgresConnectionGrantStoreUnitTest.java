@@ -145,6 +145,9 @@ class PostgresConnectionGrantStoreUnitTest {
                 .count();
     }
 
+    /** A client credential fingerprint, as OAuthTokenService stores one. */
+    private static final String BINDING = "v1:binding";
+
     private static ConnectionGrant grant() {
         var grant = new ConnectionGrant();
         grant.setTenantId(TENANT);
@@ -159,6 +162,7 @@ class PostgresConnectionGrantStoreUnitTest {
         grant.setLastRefreshAt(LAST_REFRESH_AT);
         grant.setScopes(List.of("read", "write"));
         grant.setStatus(ConnectionGrant.Status.ACTIVE);
+        grant.setCredentialBinding(BINDING);
         return grant;
     }
 
@@ -195,6 +199,7 @@ class PostgresConnectionGrantStoreUnitTest {
         when(resultSet.getString("scopes")).thenReturn("[\"read\",\"write\"]");
         when(resultSet.getString("status")).thenReturn("EXPIRED");
         when(resultSet.getString("refresh_in_progress")).thenReturn(CLAIMANT);
+        when(resultSet.getString("credential_binding")).thenReturn(BINDING);
         when(resultSet.getLong("version")).thenReturn(11L);
         when(resultSet.getTimestamp(eq("expires_at"), any(Calendar.class))).thenReturn(Timestamp.from(EXPIRES_AT));
         when(resultSet.getTimestamp(eq("created_at"), any(Calendar.class))).thenReturn(Timestamp.from(CREATED_AT));
@@ -249,10 +254,12 @@ class PostgresConnectionGrantStoreUnitTest {
         store.delete(TENANT, CONNECTION, PRINCIPAL);
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement, times(3)).execute(ddl.capture());
+        verify(statement, times(4)).execute(ddl.capture());
         assertTrue(ddl.getAllValues().get(0).contains("CREATE TABLE IF NOT EXISTS connection_grants"));
-        assertTrue(ddl.getAllValues().get(1).contains("CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal"));
-        assertTrue(ddl.getAllValues().get(2).contains("CREATE INDEX IF NOT EXISTS idx_cg_principal ON connection_grants (principal)"));
+        assertTrue(ddl.getAllValues().get(1).contains("ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding"),
+                "a table created by an earlier release must gain the credential binding column");
+        assertTrue(ddl.getAllValues().get(2).contains("CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal"));
+        assertTrue(ddl.getAllValues().get(3).contains("CREATE INDEX IF NOT EXISTS idx_cg_principal ON connection_grants (principal)"));
     }
 
     @Test
@@ -301,10 +308,12 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
         assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
 
-        verify(probe).setString(1, "connection_grants");
+        // the table, then the column a later release added to it
+        verify(probe, times(2)).setString(1, "connection_grants");
+        verify(probe).setString(2, "credential_binding");
         verify(statement, times(1)).execute(anyString());
-        verify(found).close();
-        verify(probe).close();
+        verify(found, times(2)).close();
+        verify(probe, times(2)).close();
     }
 
     @Test
@@ -385,6 +394,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertEquals(11L, grant.getVersion(), "the version is what a later CAS is spent against");
         assertEquals(CLAIMANT, grant.getRefreshInProgress());
         assertEquals(LEASE_EXPIRES_AT, grant.getRefreshLeaseExpiresAt());
+        assertEquals(BINDING, grant.getCredentialBinding(), "without the binding every stored token is renewed on its next use");
     }
 
     @Test
@@ -484,6 +494,7 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(10, "[\"read\",\"write\"]");
         verify(preparedStatement).setString(11, "EXPIRED");
         verify(preparedStatement).setTimestamp(eq(12), eq(Timestamp.from(LAST_REFRESH_AT)), utc());
+        verify(preparedStatement).setString(13, BINDING);
         verify(preparedStatement).executeUpdate();
         assertTrue(capturedSql().contains("ON CONFLICT (tenant_id, connection_name, principal) DO UPDATE SET"),
                 "without the conflict clause a reconnect inserts a duplicate grant instead of replacing the old tokens");
@@ -679,10 +690,11 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setTimestamp(eq(6), eq(Timestamp.from(EXPIRES_AT)), utc());
         verify(preparedStatement).setString(7, "[\"read\",\"write\"]");
         verify(preparedStatement).setString(8, "ACTIVE");
-        verify(preparedStatement).setString(9, TENANT);
-        verify(preparedStatement).setString(10, CONNECTION);
-        verify(preparedStatement).setString(11, PRINCIPAL);
-        verify(preparedStatement).setLong(12, 7L);
+        verify(preparedStatement).setString(9, BINDING);
+        verify(preparedStatement).setString(10, TENANT);
+        verify(preparedStatement).setString(11, CONNECTION);
+        verify(preparedStatement).setString(12, PRINCIPAL);
+        verify(preparedStatement).setLong(13, 7L);
 
         String sql = capturedSql();
         assertTrue(sql.contains("refresh_in_progress = NULL"), "finishing a refresh without releasing the lease strands it until the lease expires");
@@ -907,7 +919,7 @@ class PostgresConnectionGrantStoreUnitTest {
     }
 
     @Test
-    @DisplayName("updateSealedTokens reports success and rewrites only the ciphertext columns")
+    @DisplayName("updateSealedTokens reports success and rewrites only the ciphertext columns and the binding tied to them")
     void updateSealedTokensReturnsTrueWhenTheGuardHeld() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
@@ -918,10 +930,11 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(3, "cipher-refresh");
         verify(preparedStatement).setString(4, "iv-refresh");
         verify(preparedStatement).setString(5, "dek-7");
-        verify(preparedStatement).setString(6, TENANT);
-        verify(preparedStatement).setString(7, CONNECTION);
-        verify(preparedStatement).setString(8, PRINCIPAL);
-        verify(preparedStatement).setLong(9, 4L);
+        verify(preparedStatement).setString(6, BINDING);
+        verify(preparedStatement).setString(7, TENANT);
+        verify(preparedStatement).setString(8, CONNECTION);
+        verify(preparedStatement).setString(9, PRINCIPAL);
+        verify(preparedStatement).setLong(10, 4L);
 
         String sql = capturedSql();
         assertTrue(sql.contains("AND version = ?"), "without the version predicate a re-seal overwrites a token a refresh has just written");

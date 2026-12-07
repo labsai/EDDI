@@ -257,9 +257,11 @@ class IngestionPipelineConnectorTest {
     void refusalAfterAddAllStopsTheDelete() {
         Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
         when(storeFactory.bindingOf(any())).thenReturn(builtWith);
-        // The re-checks before embedding and before addAll pass; the one before
-        // removeAll, after the vectors were added, refuses.
-        doNothing().doNothing().doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+        // The re-checks before embedding, after embedding (before the vector space is
+        // recorded) and before addAll pass; the one before removeAll, after the vectors
+        // were added, refuses.
+        doNothing().doNothing().doNothing()
+                .doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
                 .when(storeFactory).requireGranted(any(RagConfiguration.class), eq(builtWith), any());
         var connector = new Scripted();
         connector.discovery = context -> context.accept(WorkItem.prefetched(text("a", "Alpha body"), context.partition()));
@@ -271,7 +273,7 @@ class IngestionPipelineConnectorTest {
         assertTrue(String.valueOf(report.message()).contains("store-key"), report.message());
         assertFalse(embeddingStore.segmentsOf("a").isEmpty(), "addAll ran before the refusal");
         assertTrue(embeddingStore.removeFilters().isEmpty(), "no removeAll after the refusal");
-        verify(storeFactory, times(3)).requireGranted(any(RagConfiguration.class), eq(builtWith), any());
+        verify(storeFactory, times(4)).requireGranted(any(RagConfiguration.class), eq(builtWith), any());
         assertEquals(embeddingStore.segmentsOf("a").size() * 1.0, report.costUsd(), 1e-9,
                 "the embeddings the provider computed are paid for, refusal or not");
     }

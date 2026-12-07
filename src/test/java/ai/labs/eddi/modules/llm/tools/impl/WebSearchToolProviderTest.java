@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -212,7 +214,8 @@ class WebSearchToolProviderTest {
         @Test
         void vaultReferenceIsResolvedBeforeSending() throws Exception {
             brave("${vault:brave-search}");
-            when(secretResolver.resolveValue(eq("${vault:brave-search}"), any())).thenReturn("from-vault");
+            when(secretResolver.resolveValue(eq("${vault:brave-search}"), argThat(WebSearchToolProviderTest::outsideAgentGrants)))
+                    .thenReturn("from-vault");
             answer(200, BRAVE_BODY);
 
             textOf(() -> tool.searchWeb("q", 5));
@@ -231,7 +234,8 @@ class WebSearchToolProviderTest {
             };
             expanded.searchProvider = "brave";
             expanded.braveApiKey = Optional.of("brave-search");
-            when(secretResolver.resolveValue(eq("${vault:brave-search}"), any())).thenReturn("from-vault");
+            when(secretResolver.resolveValue(eq("${vault:brave-search}"), argThat(WebSearchToolProviderTest::outsideAgentGrants)))
+                    .thenReturn("from-vault");
             answer(200, BRAVE_BODY);
 
             textOf(() -> expanded.searchWeb("q", 5));
@@ -259,11 +263,13 @@ class WebSearchToolProviderTest {
         @Test
         void unresolvedVaultReferenceIsRefusedAndNeverSent() throws Exception {
             brave("${vault:brave-search}");
-            when(secretResolver.resolveValue(eq("${vault:brave-search}"), any())).thenReturn("${vault:brave-search}");
+            when(secretResolver.resolveValue(eq("${vault:brave-search}"), argThat(WebSearchToolProviderTest::outsideAgentGrants)))
+                    .thenReturn("${vault:brave-search}");
 
             String result = textOf(() -> tool.searchWeb("q", 5));
 
             assertTrue(result.contains("could not be resolved"), result);
+            verify(secretResolver).resolveValue(eq("${vault:brave-search}"), argThat(WebSearchToolProviderTest::outsideAgentGrants));
             verify(client, never()).send(any(OutboundRequest.class), any());
         }
 
@@ -364,5 +370,15 @@ class WebSearchToolProviderTest {
             assertEquals(1, warnings.size(), warnings.toString());
             assertTrue(warnings.get(0).contains("provider=bing is not a known provider"), warnings.get(0));
         }
+    }
+
+    /**
+     * The Brave key is deployment configuration, not an agent's secret: it is
+     * resolved outside agent grants, so a restricted grant on it never refuses the
+     * search. A stub that only matches that kind fails the test when the tool asks
+     * for any other access (#1179).
+     */
+    private static boolean outsideAgentGrants(SecretAccess access) {
+        return access != null && access.kind() == SecretAccess.Kind.OUTSIDE_AGENT_GRANTS;
     }
 }

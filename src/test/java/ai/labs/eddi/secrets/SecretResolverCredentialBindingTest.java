@@ -1,0 +1,299 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.secrets;
+
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.model.SecretReference;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link SecretResolver#credentialBinding}: the fingerprint an OAuth token is
+ * bound to (#1179). It must change with everything that decides whether the
+ * token may still be handed out, and with nothing else.
+ */
+class SecretResolverCredentialBindingTest {
+
+    private static final SecretReference KEY = new SecretReference("default", "crm-client-secret");
+    private static final SecretReference OTHER_KEY = new SecretReference("default", "crm-client-secret-2");
+    private static final String REF = "${vault:crm-client-secret}";
+    private static final String OTHER_REF = "${vault:crm-client-secret-2}";
+    private static final String AGENT_A = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String AGENT_B = "bbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private ISecretProvider provider;
+    private SecretResolver resolver;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        provider = mock(ISecretProvider.class);
+        when(provider.isAvailable()).thenReturn(true);
+        stored(KEY, "h1:checksum-1", List.of(AGENT_A, AGENT_B));
+        stored(OTHER_KEY, "h1:checksum-1", List.of(AGENT_A, AGENT_B));
+        resolver = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        resolver.init();
+    }
+
+    private void stored(SecretReference key, String checksum, List<String> allowedAgents) throws Exception {
+        when(provider.getMetadata(key))
+                .thenReturn(new SecretMetadata(key.tenantId(), key.keyName(), Instant.now(), null, null, checksum, null, allowedAgents));
+    }
+
+    @Test
+    @DisplayName("the same secret, revision and grant give the same fingerprint, whatever order the grant lists its agents in")
+    void stableForAnUnchangedSecret() throws Exception {
+        String first = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-1", List.of(AGENT_B, AGENT_A));
+
+        assertEquals(first, resolver.credentialBinding(REF, true));
+        assertTrue(first.startsWith("v1:"));
+        assertFalse(first.contains("checksum-1"), "the fingerprint carries no part of the checksum it was taken over");
+    }
+
+    @Test
+    @DisplayName("a rotated value changes the fingerprint")
+    void rotationChangesIt() throws Exception {
+        String before = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+
+        assertNotEquals(before, resolver.credentialBinding(REF, true));
+    }
+
+    @Test
+    @DisplayName("a changed grant changes the fingerprint")
+    void grantChangeChangesIt() throws Exception {
+        String before = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-1", List.of(AGENT_A));
+
+        assertNotEquals(before, resolver.credentialBinding(REF, true));
+    }
+
+    @Test
+    @DisplayName("another secret with the same value and grant has another fingerprint: a repointed variable is a change")
+    void anotherSecretHasAnotherFingerprint() {
+        assertNotEquals(resolver.credentialBinding(REF, true), resolver.credentialBinding(OTHER_REF, true));
+    }
+
+    @Test
+    @DisplayName("the cached read answers from the grant cache; the fresh read goes to the vault and refreshes the cache")
+    void cachedAndFreshReads() throws Exception {
+        String before = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B)); // rotated where this node did not see it
+
+        assertEquals(before, resolver.credentialBinding(REF, false), "the cached state, until an invalidation or the TTL");
+        String fresh = resolver.credentialBinding(REF, true);
+        assertNotEquals(before, fresh);
+        assertEquals(fresh, resolver.credentialBinding(REF, false), "the fresh read replaced the cached entry");
+        verify(provider, times(2)).getMetadata(KEY);
+    }
+
+    @Test
+    @DisplayName("nothing to bind to: no vault, no single vault reference, a reserved key, a missing secret")
+    void nothingToBindTo() throws Exception {
+        when(provider.getMetadata(OTHER_KEY)).thenThrow(new ISecretProvider.SecretNotFoundException("gone"));
+        assertNull(resolver.credentialBinding(OTHER_REF, true));
+        assertNull(resolver.credentialBinding("plain-text", true));
+        assertNull(resolver.credentialBinding(null, true));
+        assertNull(resolver.credentialBinding("${vault:agent-signing-key:" + AGENT_A + "}", true));
+
+        when(provider.isAvailable()).thenReturn(false);
+        assertNull(resolver.credentialBinding(REF, true));
+        verify(provider, never()).getMetadata(KEY);
+    }
+
+    // ── resolveWithBinding: the value and the fingerprint of the revision it was
+    // read from ──
+
+    private void storedValue(SecretReference key, String value) throws Exception {
+        when(provider.resolve(key)).thenReturn(value);
+    }
+
+    @Test
+    @DisplayName("a value cached before a replacement on another node is never paired with the new revision's fingerprint")
+    void staleCachedValueIsNotBoundToTheNewRevision() throws Exception {
+        SecretAccess tokenEndpoint = SecretAccess.outsideAgentGrants("OAuth token endpoint of a connection");
+        storedValue(KEY, "old-secret");
+        assertEquals("old-secret", resolver.resolveValue(REF, tokenEndpoint)); // cached on this node, revision unrecorded
+
+        // Replaced on another node; this node has not received the invalidation.
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+        storedValue(KEY, "new-secret");
+        String newBinding = resolver.credentialBinding(REF, true);
+        SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, tokenEndpoint);
+
+        assertEquals("new-secret", bound.value(), "read from the vault, not the cache");
+        assertEquals(newBinding, bound.binding(), "and bound to the revision it was read from");
+    }
+
+    @Test
+    @DisplayName("the fingerprint returned with a value is the one credentialBinding gives for the same state")
+    void boundFingerprintEqualsTheStandaloneOne() throws Exception {
+        storedValue(KEY, "secret");
+
+        SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, SecretAccess.agent(AGENT_A));
+
+        assertEquals("secret", bound.value());
+        assertEquals(resolver.credentialBinding(REF, true), bound.binding());
+        assertEquals(resolver.credentialBinding(REF, false), bound.binding());
+    }
+
+    @Test
+    @DisplayName("a value replaced under the read is read again, and bound to the revision of the value finally read")
+    void replacedUnderTheReadIsReadAgain() throws Exception {
+        when(provider.getMetadata(KEY)).thenReturn(metadata(KEY, "h1:checksum-1"), metadata(KEY, "h1:checksum-2"),
+                metadata(KEY, "h1:checksum-2"), metadata(KEY, "h1:checksum-2"));
+        when(provider.resolve(KEY)).thenReturn("old-secret", "new-secret");
+
+        SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test"));
+
+        assertEquals("new-secret", bound.value());
+        assertEquals(resolver.credentialBinding(REF, true), bound.binding());
+        verify(provider, times(2)).resolve(KEY);
+    }
+
+    @Test
+    @DisplayName("a secret that keeps changing during every attempt is refused as transient, not bound to a guess")
+    void keepsChangingIsRefused() throws Exception {
+        when(provider.getMetadata(KEY)).thenReturn(metadata(KEY, "h1:a"), metadata(KEY, "h1:b"), metadata(KEY, "h1:c"),
+                metadata(KEY, "h1:d"), metadata(KEY, "h1:e"), metadata(KEY, "h1:f"));
+        storedValue(KEY, "secret");
+
+        assertThrows(SecretResolver.SecretChangingException.class,
+                () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test")));
+    }
+
+    @Test
+    @DisplayName("the grant is checked as resolveValue checks it: an agent it leaves out gets nothing")
+    void grantIsChecked() throws Exception {
+        stored(KEY, "h1:checksum-1", List.of(AGENT_B));
+        storedValue(KEY, "secret");
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.agent(AGENT_A)));
+        verify(provider, never()).resolve(KEY);
+    }
+
+    @Test
+    @DisplayName("a missing secret is left unresolved and bound to nothing; unreadable metadata fails")
+    void missingAndUnreadable() throws Exception {
+        when(provider.getMetadata(OTHER_KEY)).thenThrow(new ISecretProvider.SecretNotFoundException("gone"));
+        SecretResolver.BoundValue missing = resolver.resolveWithBinding(OTHER_REF, SecretAccess.outsideAgentGrants("test"));
+        assertEquals(OTHER_REF, missing.value());
+        assertNull(missing.binding());
+
+        when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("vault sealed"));
+        assertThrows(SecretResolver.CredentialBindingUnavailableException.class,
+                () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test")));
+    }
+
+    @Test
+    @DisplayName("a resolution outside agent grants gets the rotated value once this node knows the new revision")
+    void rotatedValueReachesAnAccessOutsideGrants() throws Exception {
+        SecretAccess a2aSession = SecretAccess.outsideAgentGrants("A2A session");
+        storedValue(KEY, "R1");
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession));
+
+        // Rotated on another node whose invalidation this node missed; any fresh read
+        // of the row here (a grant check, a binding read) learns the new revision.
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+        storedValue(KEY, "R2");
+        resolver.credentialBinding(REF, true);
+
+        assertEquals("R2", resolver.resolveValue(REF, a2aSession), "a cached value of a superseded revision must not be sent");
+    }
+
+    @Test
+    @DisplayName("a value of the current revision is served from the cache, outside agent grants too")
+    void currentRevisionIsServedFromTheCache() throws Exception {
+        SecretAccess a2aSession = SecretAccess.outsideAgentGrants("A2A session");
+        storedValue(KEY, "R1");
+
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession));
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession));
+
+        verify(provider, times(1)).resolve(KEY);
+    }
+
+    @Test
+    @DisplayName("the rotated value reaches an access outside grants under warn and off as well")
+    void rotatedValueReachesItInEveryMode() throws Exception {
+        for (String mode : List.of("warn", "off")) {
+            var other = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, mode);
+            other.init();
+            stored(KEY, "h1:checksum-1", List.of(AGENT_A, AGENT_B));
+            storedValue(KEY, "R1");
+            assertEquals("R1", other.resolveValue(REF, SecretAccess.agent(AGENT_A)), mode);
+
+            stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+            storedValue(KEY, "R2");
+            other.credentialBinding(REF, true);
+
+            assertEquals("R2", other.resolveValue(REF, SecretAccess.agent(AGENT_A)), mode);
+        }
+    }
+
+    private static SecretMetadata withHosts(SecretReference key, List<String> allowedHosts) {
+        return new SecretMetadata(key.tenantId(), key.keyName(), Instant.now(), null, null, "h1:checksum-1", null, List.of(AGENT_A, AGENT_B),
+                allowedHosts);
+    }
+
+    @Test
+    @DisplayName("the revision check sees the metadata read after the value: a host list narrowed during the read refuses")
+    void revisionCheckSeesTheMetadataAfterTheRead() throws Exception {
+        // Same checksum both times: allowedHosts is not covered by it, so only the
+        // check on the second read can see the narrowing.
+        when(provider.getMetadata(KEY)).thenReturn(withHosts(KEY, List.of("idp.example.com")), withHosts(KEY, List.of("other.example.com")));
+        storedValue(KEY, "secret");
+        List<List<String>> checked = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test"), metadata -> {
+            checked.add(metadata.allowedHosts());
+            if (!metadata.allowedHosts().contains("idp.example.com")) {
+                throw new IllegalStateException("not on allowedHosts");
+            }
+        }));
+        assertEquals(List.of(List.of("idp.example.com"), List.of("other.example.com")), checked);
+    }
+
+    @Test
+    @DisplayName("a revision the check refuses before the read is never decrypted")
+    void revisionRefusedBeforeTheReadIsNotDecrypted() throws Exception {
+        storedValue(KEY, "secret");
+
+        assertThrows(IllegalStateException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test"), metadata -> {
+            throw new IllegalStateException("refused");
+        }));
+        verify(provider, never()).resolve(KEY);
+    }
+
+    private static SecretMetadata metadata(SecretReference key, String checksum) {
+        return new SecretMetadata(key.tenantId(), key.keyName(), Instant.now(), null, null, checksum, null, List.of(AGENT_A, AGENT_B));
+    }
+
+    @Test
+    @DisplayName("metadata that cannot be read is neither a match nor a mismatch: it fails")
+    void unreadableMetadataFails() throws Exception {
+        when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("vault sealed"));
+
+        assertThrows(SecretResolver.CredentialBindingUnavailableException.class, () -> resolver.credentialBinding(REF, true));
+    }
+}

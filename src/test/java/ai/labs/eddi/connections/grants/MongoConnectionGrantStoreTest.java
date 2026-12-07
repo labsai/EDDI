@@ -179,6 +179,7 @@ class MongoConnectionGrantStoreTest {
         assertEquals(7L, grant.getVersion());
         assertEquals("replica-3", grant.getRefreshInProgress());
         assertEquals(LEASE_UNTIL, grant.getRefreshLeaseExpiresAt());
+        assertEquals("v1:binding", grant.getCredentialBinding(), "without the binding every stored token is renewed on its next use");
     }
 
     @Test
@@ -196,6 +197,7 @@ class MongoConnectionGrantStoreTest {
         assertNull(grant.getLastRefreshAt());
         assertNull(grant.getRefreshInProgress());
         assertNull(grant.getRefreshLeaseExpiresAt());
+        assertNull(grant.getCredentialBinding(), "a grant written before tokens were bound reads as unbound");
         assertEquals(ConnectionGrant.Status.ACTIVE, grant.getStatus(), "a row written before the status column existed is usable, not broken");
         assertEquals(0L, grant.getVersion());
     }
@@ -248,6 +250,7 @@ class MongoConnectionGrantStoreTest {
         assertEquals(EXPIRES_AT.toEpochMilli(), set.getDateTime("expiresAt").getValue());
         assertEquals(REFRESHED_AT.toEpochMilli(), set.getDateTime("lastRefreshAt").getValue());
         assertEquals(List.of("read:jira-work"), scopesOf(set));
+        assertEquals("v1:binding", set.getString("credentialBinding").getValue());
     }
 
     @Test
@@ -434,6 +437,26 @@ class MongoConnectionGrantStoreTest {
         assertEquals(4, filter.size());
         assertKeyedOnTheGrantTriple(filter);
         assertEquals(9L, filter.get("version").asInt64().getValue());
+    }
+
+    @Test
+    @DisplayName("completeRefresh — writes the credential binding of the tokens it stores")
+    void completeRefreshWritesTheCredentialBinding() {
+        updateOneMatches(1L);
+        assertTrue(store.completeRefresh(activeGrant(), 9L));
+        assertEquals("v1:binding", capturedUpdateOneUpdate().getDocument("$set").getString("credentialBinding").getValue());
+    }
+
+    @Test
+    @DisplayName("completeRefresh — an unbound refresh clears the binding rather than keeping the old one")
+    void completeRefreshClearsTheCredentialBinding() {
+        updateOneMatches(1L);
+        var unbound = activeGrant();
+        unbound.setCredentialBinding(null);
+        assertTrue(store.completeRefresh(unbound, 10L));
+        // set to null, not left alone: a token obtained while the credential changed
+        // must not inherit the binding of the token it replaced
+        assertTrue(capturedUpdateOneUpdate().getDocument("$set").get("credentialBinding").isNull());
     }
 
     @Test
@@ -667,7 +690,7 @@ class MongoConnectionGrantStoreTest {
     // ==================== updateSealedTokens ====================
 
     @Test
-    @DisplayName("updateSealedTokens — writes the five ciphertext columns and nothing else")
+    @DisplayName("updateSealedTokens — writes the five ciphertext columns and the binding tied to them, nothing else")
     void updateSealedTokensWritesOnlyCiphertext() {
         updateOneMatches(1L);
 
@@ -676,7 +699,7 @@ class MongoConnectionGrantStoreTest {
         BsonDocument update = capturedUpdateOneUpdate();
         assertEquals(Set.of("$set"), update.keySet(),
                 "a re-seal that bumped the version would fail a concurrent refresh that had nothing wrong with it");
-        assertEquals(Set.of("encryptedAccessToken", "accessTokenIv", "encryptedRefreshToken", "refreshTokenIv", "dekId"),
+        assertEquals(Set.of("encryptedAccessToken", "accessTokenIv", "encryptedRefreshToken", "refreshTokenIv", "dekId", "credentialBinding"),
                 update.getDocument("$set").keySet(), "updatedAt or a lease column here would make a rotation visible to a refresh in flight");
     }
 
@@ -818,6 +841,7 @@ class MongoConnectionGrantStoreTest {
         grant.setExpiresAt(EXPIRES_AT);
         grant.setScopes(List.of("read:jira-work"));
         grant.setLastRefreshAt(REFRESHED_AT);
+        grant.setCredentialBinding("v1:binding");
         return grant;
     }
 
@@ -839,7 +863,7 @@ class MongoConnectionGrantStoreTest {
                 .append("lastRefreshAt", Date.from(REFRESHED_AT))
                 .append("version", 7L)
                 .append("refreshInProgress", "replica-3")
-                .append("refreshLeaseExpiresAt", Date.from(LEASE_UNTIL));
+                .append("refreshLeaseExpiresAt", Date.from(LEASE_UNTIL)).append("credentialBinding", "v1:binding");
     }
 
     private Document documentFor(String connectionName) {

@@ -519,6 +519,7 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | `409` `STORE_PROBE_FAILED` | The collection rejected a search with a vector of the new size, does not exist, or could not be reached | Unchanged |
 | `409` `TABLE_BUSY` | pgvector, size change: the table stayed in use past the lock timeout | Vectors and record unchanged; content hashes forgotten |
 | `409` (no `code`, `sourceId`) | A run is in flight for that source | Unchanged |
+| `403` (no `code`) | The vault grant of a secret the vector store uses is not open to knowledge-base work. Checked before the knowledge base is marked; the error names the secret. `503` instead while that secret is being changed, `400` when it does not exist | Unchanged (content hashes forgotten when the grant changed while the re-embed ran) |
 | `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
 | `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
 | `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |
@@ -1011,7 +1012,28 @@ are left where they are.
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
-run, so its chunks stayed retrievable with nothing left to list or delete them.
+run, so its chunks stayed retrievable with nothing left to list or delete them. An update whose
+removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
+is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
+upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
+update or ingestion run, and at startup, until it succeeds.
+
+- **What the record keeps:** only the vector store's type, parameters, name and layout, and the
+  source's id, name and type: no embedding settings and no other sources. Literal credentials inside
+  `storeParameters` are kept, because the removal needs them; put them in the vault.
+- **Where it is owed:** the record is pinned to a digest of the physical store the vectors were in,
+  with `${vars:…}` expanded. If the parameters later resolve to another store, the removal is held
+  rather than performed there. A vault secret whose value changes behind the same reference is not
+  detected by this pin.
+- **Retries run under the source's run claim** and re-read the stored configuration. A source added
+  back under the same id and type at the same store takes its documents over, and the record is
+  dropped. Added back at another store, only the old store's vectors are removed. Added back with
+  the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
+  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed.
+- **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
+  record until the files are gone too.
+- **The startup sweep** handles up to 500 records per boot, least recently attempted first, so
+  records that stay refused do not block the rest.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on

@@ -247,6 +247,55 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         storeFingerprints.remove(key);
     }
 
+    /** Production keeps these in a table of their own, which purgeSource leaves. */
+    private final Map<String, PendingCleanup> pendingCleanups = new LinkedHashMap<>();
+
+    @Override
+    public synchronized void recordPendingCleanup(PendingCleanup cleanup) {
+        pendingCleanups.put(cleanup.cleanupKey(), cleanup);
+    }
+
+    @Override
+    public synchronized List<PendingCleanup> pendingCleanups(String ragConfigId) {
+        return pendingCleanups.values().stream()
+                .filter(cleanup -> cleanup.ragConfigId().equals(ragConfigId))
+                .sorted(PENDING_CLEANUP_ORDER)
+                .toList();
+    }
+
+    @Override
+    public synchronized List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        return pendingCleanups.values().stream()
+                .sorted(SWEEP_ORDER)
+                .limit(limit)
+                .toList();
+    }
+
+    /**
+     * As both backends sort: never attempted first, then least recently attempted.
+     */
+    private static final Comparator<PendingCleanup> SWEEP_ORDER = Comparator
+            .comparing(PendingCleanup::lastAttemptAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized boolean updatePendingCleanup(PendingCleanup cleanup) {
+        return pendingCleanups.computeIfPresent(cleanup.cleanupKey(), (key, existing) -> cleanup) != null;
+    }
+
+    private static final Comparator<PendingCleanup> PENDING_CLEANUP_ORDER = Comparator
+            .comparing(PendingCleanup::recordedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(PendingCleanup::cleanupKey);
+
+    @Override
+    public synchronized void clearPendingCleanup(String cleanupKey) {
+        pendingCleanups.remove(cleanupKey);
+    }
+
     @Override
     public synchronized List<DocumentState> listDocuments(String sourceId, int limit) {
         return documents.values().stream()

@@ -308,6 +308,17 @@ public class RestSecretStore implements IRestSecretStore {
                     after = expected == null
                             ? secretProvider.updateGrant(ref, grant, body.description())
                             : secretProvider.updateGrant(ref, grant, body.description(), expected);
+                } catch (ISecretProvider.GrantConflictException e) {
+                    throw e; // refused, so nothing was written: nothing to evict
+                } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                    // A write that failed may still have committed, its acknowledgement
+                    // lost: a narrowed grant left cached would keep admitting the removed
+                    // agent, on this node too, until the TTL. A spurious eviction costs one
+                    // metadata read. (With the host list written, the finally evicts more.)
+                    if (!hostsWritten) {
+                        secretResolver.invalidateGrant(ref);
+                    }
+                    throw e;
                 } finally {
                     if (hostsWritten) {
                         // Invalidated for the host list, unlike the grant below: the list is

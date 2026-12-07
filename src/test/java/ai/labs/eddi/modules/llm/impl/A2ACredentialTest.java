@@ -4,12 +4,15 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.Profile;
+import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
+import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionRegistry;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.ResolvedCredential;
@@ -20,6 +23,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.sun.net.httpserver.HttpServer;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -27,12 +31,15 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
+import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -484,6 +491,213 @@ class A2ACredentialTest {
 
         assertNotEquals(boundToA, boundToB);
         assertNull(manager.cachedCard(boundToB), "A's card is not found under B's binding");
+    }
+
+    private static final String CONNECTION = "${connection:peer}";
+
+    @Test
+    @DisplayName("a connection rebound away and back during the card fetch: the card the other binding fetched is not handed out (#1179)")
+    void bindingAwayAndBackDuringTheFetchIsRefused() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        // The grant is checked for A before the fetch and again after it, both times
+        // on a document bound to A; the fetch itself resolved the connection bound
+        // to B in between.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A", "A");
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-b", "B"));
+
+        var result = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        assertTrue(result.toolSpecs().isEmpty(), "B's card reached an agent granted only A: " + toolNames(result));
+        assertTrue(result.executors().isEmpty());
+        assertNull(manager.cachedCard(peer.cardKey("A")), "B's card is never cached under A's binding");
+        assertNotNull(manager.cachedCard(peer.cardKey("B")), "it is cached under the binding its request carried");
+
+        // Bound to A throughout: A's own card is fetched, never B's cached one.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A");
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", "A"));
+
+        var again = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        assertEquals(List.of("peer_a_skill"), toolNames(again));
+        assertEquals(List.of("Bearer token-b", "Bearer token-a"), peer.received, "A's card was fetched with A's credential");
+    }
+
+    @Test
+    @DisplayName("a card fetched after a rebind without an eviction is cached under the binding it was fetched with, not the one checked first (#1179)")
+    void cardFetchedAfterARebindIsCachedUnderItsOwnBinding() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        // Checked for A; the registry entry expired and reloaded bound to B before
+        // the fetch, with no eviction. The re-check is on B, which this agent holds.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A", "B");
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-b", "B"));
+
+        var result = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-b"));
+
+        assertEquals(List.of("peer_b_skill"), toolNames(result), "the grant read again covers B, the binding the card came with");
+        verify(connectionResolver, times(2)).requireGrantedBinding(eq(CONNECTION), any());
+        assertNull(manager.cachedCard(peer.cardKey("A")), "B's card under A's key would be served to the next A-granted agent");
+        assertNotNull(manager.cachedCard(peer.cardKey("B")));
+
+        // The next discovery, bound to A, misses the cache and fetches A's card.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A");
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", "A"));
+
+        var next = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        assertEquals(List.of("peer_a_skill"), toolNames(next));
+        assertEquals(2, peer.received.size(), "a second fetch, not a cache hit on B's card");
+    }
+
+    @Test
+    @DisplayName("a card fetched with a binding the asking agent is not granted is refused, though its first check passed (#1179)")
+    void cardFetchedWithAnUngrantedBindingIsRefused() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A")
+                .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "B's secret is not granted to agent-a"));
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-b", "B"));
+
+        var result = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        assertTrue(result.toolSpecs().isEmpty(), toolNames(result).toString());
+        assertTrue(result.executors().isEmpty());
+        assertNull(manager.cachedCard(peer.cardKey("A")));
+    }
+
+    @Test
+    @DisplayName("control: a discovery whose fetch carried the binding checked reads the grant once and keeps the tools")
+    void unchangedBindingIsCheckedOnce() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A");
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", "A"));
+
+        assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
+        assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
+
+        verify(connectionResolver, times(2)).requireGrantedBinding(eq(CONNECTION), any());
+        assertEquals(1, peer.received.size(), "the second discovery is served from the cache under A's binding");
+    }
+
+    /**
+     * A binding whose credential is one vault secret, as a static connection's
+     * fingerprint names it.
+     */
+    private static final String VAULT_BINDING = "STATIC|SERVICE|Bearer ${vault:peer-key}";
+
+    @Test
+    @DisplayName("a card fetched with one revision of the secret is fetched again once the secret has another, though its reference is the same")
+    void cardOfAnEarlierRevisionIsFetchedAgain() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", VAULT_BINDING),
+                bound("token-b", VAULT_BINDING));
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1");
+        assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
+
+        // Replaced on another node and granted to agent B; this node missed the value's
+        // invalidation and then saw a grant-only one, so the grant it reads is r2's.
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r2");
+        var forB = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-b"));
+
+        assertEquals(List.of("peer_b_skill"), toolNames(forB), "the card fetched with r1 is not handed to an agent checked against r2");
+        assertEquals(List.of("Bearer token-a", "Bearer token-b"), peer.received);
+    }
+
+    @Test
+    @DisplayName("a grant-only edit keeps the secret's revision, and the cached card")
+    void grantOnlyEditKeepsTheCard() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", VAULT_BINDING));
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1");
+
+        manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+        var forB = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-b"));
+
+        assertEquals(List.of("peer_a_skill"), toolNames(forB));
+        assertEquals(1, peer.received.size(), "served from the cache: the revision did not change");
+    }
+
+    @Test
+    @DisplayName("a card whose secret changed revision while it was fetched is used for that call and not cached")
+    void cardFetchedAcrossARevisionChangeIsNotCached() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", VAULT_BINDING));
+        // Read before the fetch, then after it.
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1", "r2");
+
+        assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
+        manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        assertEquals(2, peer.received.size(), "nothing was cached under a revision the fetch may not have used");
+    }
+
+    @Test
+    @DisplayName("a revision that cannot be read matches no cached card")
+    void unreadableRevisionIsAMiss() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", VAULT_BINDING));
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1");
+        manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        when(secretResolver.grantRevision("${vault:peer-key}"))
+                .thenThrow(new SecretResolver.CredentialBindingUnavailableException("vault down", new IllegalStateException()));
+        manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+
+        assertEquals(2, peer.received.size());
+    }
+
+    private static ConnectionResolver.DiscoveryCredential bound(String token, String fingerprint) {
+        return new ConnectionResolver.DiscoveryCredential(Optional.of(new ResolvedCredential("Authorization", "Bearer " + token)),
+                fingerprint);
+    }
+
+    private static List<String> toolNames(A2AToolProviderManager.A2AToolsResult result) {
+        return result.toolSpecs().stream().map(ToolSpecification::name).toList();
+    }
+
+    /**
+     * A peer, answered from memory through a real {@code OutboundHttp} facade (no
+     * socket), whose agent card lists a skill named after the token it was fetched
+     * with: {@code a_skill} for {@code token-a}, {@code b_skill} for
+     * {@code token-b}.
+     */
+    private final class BindingAwarePeer {
+
+        private final List<String> received = new CopyOnWriteArrayList<>();
+
+        private final OutboundEngine engine = hop -> {
+            List<String> values = hop.headers().get("Authorization");
+            String authorization = values == null || values.isEmpty() ? null : values.getFirst();
+            received.add(authorization);
+            String skill = "Bearer token-b".equals(authorization) ? "b_skill" : "a_skill";
+            byte[] card = ("{\"name\":\"peer\",\"skills\":[{\"id\":\"" + skill + "\",\"description\":\"" + skill + "\"}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            return new OutboundEngine.Received(200, null, Map.of(), new ByteArrayInputStream(card));
+        };
+
+        A2AToolProviderManager manager() {
+            return new A2AToolProviderManager(globalVariableResolver, secretResolver, false, A2AToolProviderManager.DEFAULT_MAX_DESCRIPTION_CHARS,
+                    A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES, A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES_PER_AGENT, connectionResolver,
+                    TestOutbound.facade(engine));
+        }
+
+        A2AAgentConfig config() {
+            return A2ACredentialTest.config(CONNECTION);
+        }
+
+        String cardKey(String fingerprint) {
+            return A2AToolProviderManager.cardCacheKey(AGENT_URL, CONNECTION + "|" + fingerprint);
+        }
     }
 
     private static ConnectionConfiguration staticConnection(String valueTemplate) {

@@ -344,6 +344,35 @@ class RestSecretStoreTest {
     }
 
     @Test
+    void updateGrant_aFailedWriteStillEvictsTheGrant() throws Exception {
+        // The write may have committed and only its acknowledgement been lost: a
+        // narrowed grant left in this node's cache would keep admitting the removed
+        // agent.
+        when(secretProvider.getMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne", "agentTwo")));
+        when(secretProvider.updateGrant(any(SecretReference.class), any(), any()))
+                .thenThrow(new ISecretProvider.SecretProviderException("acknowledgement lost"));
+
+        Response resp = rest.updateGrant("default", "llm-api-key", false, new IRestSecretStore.GrantRequest(List.of("agentOne"), null));
+
+        assertEquals(500, resp.getStatus());
+        verify(secretResolver).invalidateGrant(new SecretReference("default", "llm-api-key"));
+    }
+
+    @Test
+    void updateGrant_aConflictEvictsNothing() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne", "agentTwo"));
+        when(secretProvider.updateGrant(any(SecretReference.class), any(), any(), any()))
+                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agentTwo")));
+
+        Response resp = rest.updateGrant("default", "llm-api-key", false,
+                new IRestSecretStore.GrantRequest(List.of("agentOne"), null, List.of("agentOne", "agentTwo")));
+
+        assertEquals(409, resp.getStatus());
+        verify(secretResolver, never()).invalidateGrant(any());
+        verify(secretResolver, never()).invalidateCache(any());
+    }
+
+    @Test
     void updateGrant_invalidatesTheSecretCache() throws Exception {
         // The resolver checks the grant at every resolution against a cached copy
         // (#1179): a grant change must evict it, on every node, or a narrowed grant
