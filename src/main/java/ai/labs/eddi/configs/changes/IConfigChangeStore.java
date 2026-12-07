@@ -13,7 +13,9 @@ import java.util.Map;
  * implementation selected by {@code DataStoreProducers}.
  * <p>
  * There is deliberately no update and no delete: a row is written once, after
- * the descriptor write it describes succeeded, and outlives its resource.
+ * the descriptor write it describes succeeded, and outlives its resource. The
+ * one exception is GDPR erasure ({@link #pseudonymizeActor}), which rewrites
+ * the personal data a row holds and keeps the rest.
  */
 public interface IConfigChangeStore {
 
@@ -43,4 +45,21 @@ public interface IConfigChangeStore {
 
     /** The newest row of each resource id that has one. */
     Map<String, ConfigChange> latestFor(Collection<String> resourceIds);
+
+    /**
+     * The rows {@code actor} wrote, newest first, for a GDPR export.
+     *
+     * @param limit
+     *            at most this many rows; must be positive
+     */
+    List<ConfigChange> byActor(String actor, int limit);
+
+    /**
+     * GDPR erasure: every row {@code actor} wrote names {@code pseudonym} as its
+     * actor from now on and loses its note, the text that person wrote. What was
+     * changed, when and how stays.
+     *
+     * @return the number of rows rewritten
+     */
+    long pseudonymizeActor(String actor, String pseudonym);
 }

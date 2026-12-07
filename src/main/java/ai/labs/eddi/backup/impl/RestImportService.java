@@ -2639,6 +2639,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                 // be the duplicate name the check above exists to prevent.
                                 URI updated = updateTracked(IPromptSnippetStore.class, IRestPromptSnippetStore.resourceURI,
                                         localResId.getId(), localResId.getVersion(), snippet, restSnippetStore::updateSnippet, transaction);
+                                // The update ran in-process, past DocumentDescriptorFilter: move the
+                                // descriptor and record the version here. A failed import restores
+                                // it with the content (updateTracked's compensation rewrites the
+                                // current descriptor).
+                                advanceMergedDescriptor(localResId.getId(), updated);
                                 // A later archive file of the same name must update the version
                                 // just written: the one read before the loop is stale now, and the
                                 // store refuses an update of a version that is not current.
@@ -3435,7 +3440,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 URI oldUri = oldUris.get(idx);
                 IResourceId oldResourceId = RestUtilities.extractResourceId(oldUri);
                 if (oldResourceId != null) {
-                    var zipDescriptor = readDocumentDescriptorFromFile(directoryPath, oldResourceId);
+                    // Optional: the version is written either way, and an archive without
+                    // its descriptor file must still move the descriptor and record the
+                    // version, or the merged version has neither.
+                    DocumentDescriptor zipDescriptor = readDocumentDescriptorFromFileOrNull(directoryPath, oldResourceId);
 
                     URI newUri = newUris.get(idx);
                     IResourceId newResourceId = RestUtilities.extractResourceId(newUri);
@@ -3452,10 +3460,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                         currentDescriptorId.getId(), currentDescriptorId.getVersion());
 
                                 // Apply name/description from the ZIP's descriptor
-                                if (zipDescriptor.getName() != null) {
+                                if (zipDescriptor != null && zipDescriptor.getName() != null) {
                                     existingDescriptor.setName(zipDescriptor.getName());
                                 }
-                                if (zipDescriptor.getDescription() != null) {
+                                if (zipDescriptor != null && zipDescriptor.getDescription() != null) {
                                     existingDescriptor.setDescription(zipDescriptor.getDescription());
                                 }
                                 // Update the resource URI to point to the new version
@@ -3496,16 +3504,47 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             // or filing it under someone else's name, with none of the checks the
                             // sharing API applies. Strip that, then stamp the importing user, so
                             // an import is owned by whoever performed it.
-                            zipDescriptor.setResource(newUri);
+                            DocumentDescriptor born = zipDescriptor != null
+                                    ? DescriptorAccess.stripOwnership(zipDescriptor)
+                                    : createDocumentDescriptor(newUri);
+                            born.setResource(newUri);
                             documentDescriptorStore.createDescriptor(newResourceId.getId(), newResourceId.getVersion(),
-                                    resourceAccessGuard.stampNewDescriptor(DescriptorAccess.stripOwnership(zipDescriptor)), ChangeKind.IMPORT);
+                                    resourceAccessGuard.stampNewDescriptor(born), ChangeKind.IMPORT);
                         }
                     }
                 }
-            } catch (IOException | IResourceStore.ResourceStoreException | IResourceStore.ResourceModifiedException e) {
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceModifiedException e) {
                 LOGGER.error(e.getLocalizedMessage(), e);
             }
         });
+    }
+
+    /**
+     * Moves the descriptor of a resource a merge updated in-process to the new
+     * version, recording it as an {@code IMPORT}. A failure is logged: the content
+     * is written, and only the listing lags.
+     */
+    private void advanceMergedDescriptor(String id, URI written) {
+        try {
+            documentDescriptorStore.advanceDescriptor(id, written, ChangeKind.IMPORT);
+        } catch (Exception e) {
+            LOGGER.warnf("Merged '%s' but could not move its descriptor to %s: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(String.valueOf(written)), LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * The archive's descriptor of a resource, or {@code null} when the archive has
+     * none or it cannot be read: it only carries the name and description.
+     */
+    private DocumentDescriptor readDocumentDescriptorFromFileOrNull(Path directoryPath, IResourceId resourceId) {
+        try {
+            return readDocumentDescriptorFromFile(directoryPath, resourceId);
+        } catch (IOException e) {
+            LOGGER.debugf("No readable descriptor for %s in the archive: %s", LogSanitizer.sanitize(resourceId.getId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return null;
+        }
     }
 
     private DocumentDescriptor readDocumentDescriptorFromFile(Path workflowPath, IResourceId resourceId) throws IOException {

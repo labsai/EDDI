@@ -51,7 +51,7 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
                 resource_version INTEGER,
                 kind VARCHAR(32) NOT NULL,
                 at TIMESTAMPTZ NOT NULL,
-                actor VARCHAR(512),
+                actor TEXT,
                 origin VARCHAR(16) NOT NULL,
                 client VARCHAR(255),
                 via VARCHAR(512),
@@ -68,7 +68,10 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
             "CREATE INDEX IF NOT EXISTS idx_config_changes_resource_at ON config_changes (resource_id, at DESC, id DESC)",
             "CREATE INDEX IF NOT EXISTS idx_config_changes_type_at ON config_changes (resource_type, at DESC)",
             "CREATE INDEX IF NOT EXISTS idx_config_changes_changeset ON config_changes (changeset_id) WHERE changeset_id IS NOT NULL",
-            "CREATE INDEX IF NOT EXISTS idx_config_changes_actor ON config_changes (actor)"};
+            // Hash, not B-tree: the actor is a principal name of any length, and a B-tree
+            // entry over ~2.7 kB is refused, which would fail the append. Only equality
+            // is looked up (GDPR erasure and export).
+            "CREATE INDEX IF NOT EXISTS idx_config_changes_actor ON config_changes USING hash (actor)"};
 
     private static final String COLUMNS = "id, resource_type, resource_id, resource_version, kind, at, actor, origin, client, via, note, "
             + "changeset_id, based_on_version, restored_from, compatible";
@@ -185,6 +188,32 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
             return latest;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to read the latest config changes", e);
+        }
+    }
+
+    @Override
+    public List<ConfigChange> byActor(String actor, int limit) {
+        ensureSchema();
+        String sql = "SELECT " + COLUMNS + " FROM config_changes WHERE actor = ? ORDER BY at DESC, id DESC LIMIT ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, actor);
+            ps.setInt(2, limit);
+            return readAll(ps);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read config changes by actor", e);
+        }
+    }
+
+    @Override
+    public long pseudonymizeActor(String actor, String pseudonym) {
+        ensureSchema();
+        String sql = "UPDATE config_changes SET actor = ?, note = NULL WHERE actor = ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, pseudonym);
+            ps.setString(2, actor);
+            return ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to pseudonymize config changes", e);
         }
     }
 

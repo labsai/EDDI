@@ -11,12 +11,21 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("ChangeContextCodec: the signed loopback header")
@@ -56,6 +65,137 @@ class ChangeContextCodecTest {
         assertTrue(codec.decode(header).isPresent());
         assertTrue(codec.decode(header).isEmpty(), "a captured header cannot be used again");
         assertTrue(codec.decode(codec.encode(MCP)).isPresent(), "every encode is a fresh header");
+    }
+
+    @Test
+    void twoConcurrentRedemptionsOfOneHeaderAcceptExactlyOne() throws Exception {
+        ChangeContextCodec codec = codec(KEY, NOW);
+        for (int round = 0; round < 50; round++) {
+            String header = codec.encode(MCP);
+            CyclicBarrier start = new CyclicBarrier(2);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<Optional<ChangeContext>> a = pool.submit(() -> {
+                    start.await();
+                    return codec.decode(header);
+                });
+                Future<Optional<ChangeContext>> b = pool.submit(() -> {
+                    start.await();
+                    return codec.decode(header);
+                });
+                int accepted = (a.get(5, TimeUnit.SECONDS).isPresent() ? 1 : 0) + (b.get(5, TimeUnit.SECONDS).isPresent() ? 1 : 0);
+                assertEquals(1, accepted, "round " + round);
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    /**
+     * A replay that stalls between reading the clock and redeeming its id must not
+     * be let through because another request swept the id out meanwhile.
+     */
+    @Test
+    void aSweepCannotReopenAConsumedHeaderToAStalledReplay() throws Exception {
+        CountDownLatch replayReadTheClock = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicLong mainNow = new AtomicLong(NOW.toEpochMilli());
+        Thread[] replayThread = new Thread[1];
+        Clock clock = new Clock() {
+            @Override
+            public long millis() {
+                if (Thread.currentThread() == replayThread[0]) {
+                    long now = NOW.toEpochMilli();
+                    replayReadTheClock.countDown();
+                    try {
+                        release.await(500, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return now;
+                }
+                return mainNow.get();
+            }
+
+            @Override
+            public Instant instant() {
+                return Instant.ofEpochMilli(millis());
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        };
+        ChangeContextCodec codec = new ChangeContextCodec(KEY, clock);
+        String consumed = codec.encode(MCP);
+        assertTrue(codec.decode(consumed).isPresent());
+        // Enough ids that a size-triggered sweep would run too.
+        for (int i = 0; i <= 10_000; i++) {
+            codec.decode(codec.encode(MCP));
+        }
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<Optional<ChangeContext>> replay = pool.submit(() -> {
+                replayThread[0] = Thread.currentThread();
+                return codec.decode(consumed);
+            });
+            assertTrue(replayReadTheClock.await(5, TimeUnit.SECONDS));
+            // Past the consumed header's lifetime: this decode sweeps expired ids.
+            mainNow.set(NOW.plus(ChangeContextCodec.MAX_AGE).plusSeconds(60).toEpochMilli());
+            assertTrue(codec.decode(codec.encode(MCP)).isPresent());
+            release.countDown();
+
+            assertTrue(replay.get(5, TimeUnit.SECONDS).isEmpty(), "a consumed header stays refused");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredIdsAreSweptAndUnexpiredOnesKept() {
+        AtomicLong now = new AtomicLong(NOW.toEpochMilli());
+        Clock clock = new Clock() {
+            @Override
+            public long millis() {
+                return now.get();
+            }
+
+            @Override
+            public Instant instant() {
+                return Instant.ofEpochMilli(millis());
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        };
+        ChangeContextCodec codec = new ChangeContextCodec(KEY, clock);
+        for (int i = 0; i < 3; i++) {
+            assertTrue(codec.decode(codec.encode(MCP)).isPresent());
+        }
+        now.addAndGet(Duration.ofMinutes(4).toMillis());
+        String young = codec.encode(MCP);
+        assertTrue(codec.decode(young).isPresent());
+        assertEquals(4, codec.rememberedIds(), "no sweep before a window has passed");
+
+        now.addAndGet(Duration.ofMinutes(2).toMillis());
+        assertTrue(codec.decode(codec.encode(MCP)).isPresent());
+
+        assertEquals(2, codec.rememberedIds(), "the three expired ids are gone, the young one and the new one stay");
+        assertFalse(codec.decode(young).isPresent(), "an unexpired id is never swept");
     }
 
     @Test

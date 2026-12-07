@@ -68,15 +68,25 @@ A local review of the branch found these problems, all fixed with tests:
 
   The kinds those paths record were chosen by reading the code and are pinned by unit tests.
 - **`required` mode:** the Manager and the Platform Operator send no note before phase 3, so `required` mode refuses their saves.
-- **GDPR:** principals and notes are not yet covered by GDPR erasure or export. The docs say so.
+- **GDPR:** covered since the review follow-up below.
 
 ### What's next
 
 Phase 2 of the plan:
 - the REST and MCP read surfaces, with access-level redaction
 - a `changeNote` argument on the MCP tools, so `required` mode covers them
-- the GDPR participant
 - the retention sweep
+
+### Review follow-up (2026-12-07)
+
+CodeRabbit's review of `098a8b01e6`, fixed on the same branch:
+
+- **GDPR.** `ConfigChangeGdprParticipant` (new) erases by rewriting a row's actor to the keyed pseudonym the audit ledger uses and dropping its note; the export carries the person's rows. `IConfigChangeStore` gains `byActor` and `pseudonymizeActor`, on MongoDB and PostgreSQL. `system` and `anonymous` are never touched. [GDPR](../gdpr-compliance.md) and [the change history page](../config-change-history.md#limits) say so.
+- **Notes on endpoints outside the collections.** `ConfigChangeRequestFilter` asks for and keeps the note on agent setup (`/setup`, `/setup-api`, `/{id}/setup-api/sync`) and template instantiation before anything is written, so setup can no longer vault a credential and then fail on its first loopback write. Sharing records a note but never asks for one. With notes `off`, a malformed note header is ignored.
+- **Replay window.** `ChangeContextCodec` checks a header's age, sweeps expired ids and redeems the id in one step under a lock, reading the clock once: a sweep can no longer reopen a consumed header to a request that stalled. The sweep runs once per five-minute window instead of scanning the map on every request past 10,000 ids.
+- **Versions with no row.** `IDocumentDescriptorStore.advanceDescriptor` moves the current descriptor to a version written where no `DocumentDescriptorFilter` follows, and records it. Used by group updates (the MCP group tools call the store in-process), sender-list edits (a `POST` answering 200), merged snippets, and merged resources whose archive has no `.descriptor.json`. The filter leaves a descriptor that already names the new version, so an HTTP update still records one row.
+- **Kinds.** A `CREATE` under an import or sync origin is recorded as `IMPORT` or `SYNC` (connections write their own descriptor on create). A permanent delete and the filter's plain delete in the same request share one dedup key, so only the permanent row is kept.
+- **Smaller ones.** A changeset id the ledger would redact as a credential (`sk-…`) is replaced by a generated one, so both records and the note digest name the same id. `ConfigChange.at` is truncated to milliseconds in the record itself. The PostgreSQL `actor` column is `TEXT` with a hash index, so a long principal no longer fails the append. The plan's storage estimate states its assumptions.
 
 ```decision-log
 | 2026-12-06 | The change log is its own append-only store keyed by resource version, not a field on the descriptor | Descriptors are copied forward and rewritten in place, so a missed stamp misattributes the next version and deletes, renames and sharing overwrite it | A `change` object on each descriptor version |
@@ -84,4 +94,6 @@ Phase 2 of the plan:
 | 2026-12-06 | The loopback carries the change context in a header signed with a per-process random key | MCP, cascade, import and agent writes land in an inner request; without a signature any client could claim the `IMPORT` exemption from a required note | Trusting a plain header; a key shared across replicas (the loopback only calls its own process) |
 | 2026-12-06 | The ledger signs a keyed digest of the change note, bound to the changeset, instead of holding the note | The note was the only part of a change no signature covered; text in an immutable signed record could not be erased under GDPR, a keyed digest can stay | The note text in the ledger; an unkeyed SHA-256 (guessable for short notes); signing each change-log row |
 | 2026-12-06 | No `ledgerRef` column; the ledger record and the rows share the `changesetId` | The ledger entry is written by a later response filter, so its id is unknown when the row is appended | Writing the row after the ledger; looking the entry up by timestamp |
+| 2026-12-07 | GDPR erasure pseudonymizes change-log rows instead of deleting them | What changed, when and how describes the configuration, not the person; the actor and the note are the personal part | Deleting the rows; leaving them to a later release |
+| 2026-12-07 | Writers no response filter follows move the descriptor themselves through `advanceDescriptor`, and the filter skips a descriptor already moved | One shared step for MCP, imports and non-update endpoints, with no double row on HTTP | Recording from the filter only; a per-request dedup of `UPDATE` rows |
 ```

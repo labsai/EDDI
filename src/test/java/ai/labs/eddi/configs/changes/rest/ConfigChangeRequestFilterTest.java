@@ -9,12 +9,14 @@ import ai.labs.eddi.configs.changes.ChangeContextCodec;
 import ai.labs.eddi.configs.changes.ChangeNotePolicy;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.PathSegment;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,12 +25,16 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -127,6 +133,82 @@ class ConfigChangeRequestFilterTest {
 
         verify(request).abortWith(any());
         verify(context, never()).attachToRequest(any());
+    }
+
+    @Test
+    void theSetupAndTemplateEntrypointsAreAskedForANoteBeforeAnythingIsWritten() {
+        for (String path : List.of("/administration/agents/setup", "/administration/agents/setup-api",
+                "/administration/agents/agent-1/setup-api/sync", "/groupstore/templates/tpl-1/instantiate")) {
+            ContainerRequestContext refused = request("POST", path, Map.of(), Map.of());
+            filter("required").filter(refused);
+            verify(refused).abortWith(any());
+
+            ConfigChangeContext perPath = mock(ConfigChangeContext.class);
+            context = perPath;
+            filter("required").filter(request("POST", path, Map.of("X-EDDI-Change-Note", "new%20support%20agent"), Map.of()));
+            assertEquals("new support agent", attached().note(), path + ": the note travels on to the loopback writes");
+        }
+    }
+
+    @Test
+    void aSharingWriteRecordsANoteButIsNeverAskedForOne() {
+        ContainerRequestContext withoutNote = request("PUT", "/descriptorstore/descriptors/abc/shares", Map.of(), Map.of());
+        filter("required").filter(withoutNote);
+        verify(withoutNote, never()).abortWith(any());
+
+        context = mock(ConfigChangeContext.class);
+        filter("required").filter(request("PUT", "/descriptorstore/descriptors/abc/shares", Map.of("X-EDDI-Change-Note", "for%20QA"), Map.of()));
+        assertEquals("for QA", attached().note());
+    }
+
+    @Test
+    void withNotesOffAMalformedNoteHeaderIsIgnored() {
+        ContainerRequestContext request = request("PUT", "/agentstore/agents/abc", Map.of("X-EDDI-Change-Note", "%"), Map.of());
+
+        filter("off").filter(request);
+
+        verify(request, never()).abortWith(any());
+        assertNull(attached().note());
+    }
+
+    @Test
+    void aMatrixParameterCannotHideAConfigurationPathFromTheNoteCheck() {
+        ContainerRequestContext refused = request("PUT", "/agentstore/agents;x=1/abc", Map.of(), Map.of());
+        withSegments(refused, "agentstore", "agents", "abc");
+        filter("required").filter(refused);
+        verify(refused).abortWith(any());
+
+        ContainerRequestContext accepted = request("PUT", "/agentstore/agents;x=1/abc", Map.of("X-EDDI-Change-Note", "why"), Map.of());
+        withSegments(accepted, "agentstore", "agents", "abc");
+        filter("required").filter(accepted);
+        verify(accepted, never()).abortWith(any());
+        assertEquals("why", attached().note());
+    }
+
+    private static void withSegments(ContainerRequestContext request, String... values) {
+        List<PathSegment> segments = new ArrayList<>();
+        for (String value : values) {
+            PathSegment segment = mock(PathSegment.class);
+            when(segment.getPath()).thenReturn(value);
+            segments.add(segment);
+        }
+        when(request.getUriInfo().getPathSegments()).thenReturn(segments);
+    }
+
+    @Test
+    void aCredentialShapedChangesetIsReplacedSoTheLedgerAndTheLogNameTheSameOne() {
+        String replaced = ConfigChangeRequestFilter.changeset("sk-configuration-change-20261206");
+
+        assertFalse(replaced.startsWith("sk-"));
+        assertEquals(replaced, SecretRedactionFilter.redact(replaced), "a generated id survives the ledger's redaction");
+        assertEquals("save-42", ConfigChangeRequestFilter.changeset("save-42"));
+    }
+
+    @Test
+    void entrypointsAreMatchedWholly() {
+        assertTrue(ConfigChangeRequestFilter.isConfigEntrypoint("administration/agents/setup"));
+        assertFalse(ConfigChangeRequestFilter.isConfigEntrypoint("administration/agents/setup/extra"));
+        assertFalse(ConfigChangeRequestFilter.isConfigEntrypoint("groupstore/templates/a/b/instantiate"));
     }
 
     @Test

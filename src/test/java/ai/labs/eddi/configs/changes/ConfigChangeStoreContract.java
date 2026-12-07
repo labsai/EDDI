@@ -14,6 +14,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -109,5 +110,33 @@ public interface ConfigChangeStoreContract {
         ConfigChange appended = changeStore().append(bare);
 
         assertEquals(List.of(appended), changeStore().history("bare", 0, 5));
+    }
+    @Test
+    default void erasurePseudonymizesTheActorAndDropsTheNoteOfTheirRowsOnly() {
+        IConfigChangeStore store = changeStore();
+        store.append(row("g1", 1, ChangeKind.CREATE, T0, "erin"));
+        store.append(row("g1", 2, ChangeKind.UPDATE, T0.plusSeconds(1), "frank"));
+        store.append(row("g2", 1, ChangeKind.CREATE, T0.plusSeconds(2), "erin"));
+
+        assertEquals(2, store.byActor("erin", 10).size());
+        assertEquals(2, store.pseudonymizeActor("erin", "gdpr-erased:k1"));
+
+        assertTrue(store.byActor("erin", 10).isEmpty());
+        List<ConfigChange> erased = store.byActor("gdpr-erased:k1", 10);
+        assertEquals(List.of("g2", "g1"), erased.stream().map(ConfigChange::resourceId).toList());
+        erased.forEach(c -> assertNull(c.note(), "the note is the person's text"));
+        assertEquals(ChangeKind.UPDATE, store.history("g1", 0, 10).get(0).kind());
+        assertEquals("note 2", store.history("g1", 0, 10).get(0).note(), "another actor's row keeps its note");
+        assertEquals(0, store.pseudonymizeActor("erin", "gdpr-erased:k1"), "a second run finds nothing");
+    }
+
+    /** A principal of any length is stored, or the change would go unrecorded. */
+    @Test
+    default void aLongActorIsStored() {
+        String actor = "u".repeat(4_000);
+        changeStore().append(row("long1", 1, ChangeKind.CREATE, T0, actor));
+
+        assertEquals(actor, changeStore().history("long1", 0, 1).get(0).actor());
+        assertEquals(1, changeStore().byActor(actor, 10).size());
     }
 }

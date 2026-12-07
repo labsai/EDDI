@@ -539,6 +539,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
             Integer newVersion = location == null ? null : location.getVersion();
+            // This is a POST answering 200, which DocumentDescriptorFilter does not treat
+            // as an update: the descriptor is moved, and the update recorded, here.
+            advanceDescriptor(id, saved.getLocation());
             List<String> warnings = new ArrayList<>();
             if (change.allowlistEmptied()) {
                 warnings.add(EmailSenderLists.WARNING_ALLOWLIST_EMPTIED);
@@ -1309,6 +1312,22 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // NONE: mirrors the integration's own name onto its descriptor; the save itself
             // is recorded by DocumentDescriptorFilter as the version's UPDATE.
             documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
+        }
+    }
+
+    /**
+     * Moves the descriptor to the version a sender-list edit wrote and records it
+     * as an {@code UPDATE}. A failure is logged, not thrown: the version is written
+     * and the edit succeeded.
+     */
+    private void advanceDescriptor(String id, URI written) {
+        if (written == null) {
+            return;
+        }
+        try {
+            documentDescriptorStore.advanceDescriptor(id, written, ChangeKind.UPDATE);
+        } catch (Exception e) {
+            LOG.warnf(e, "Saved the sender lists of channel %s but could not move its descriptor to the new version", sanitize(id));
         }
     }
 

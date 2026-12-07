@@ -117,7 +117,7 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
                         }
 
                         if ((isPUT(invokedHttpMethod) || isPATCH(invokedHttpMethod)) && !isDescriptorStore(uriInfo.getPath())
-                                && isResourceIdValid(resourceId)) {
+                                && isResourceIdValid(resourceId) && !alreadyAdvanced(resourceLocationUri, resourceId)) {
                             var descriptorStore = getDescriptorStore(resourceLocationUri);
                             var resourceDescriptor = (ResourceDescriptor) descriptorStore.readDescriptor(resourceId.getId(),
                                     resourceId.getVersion() - 1);
@@ -191,6 +191,25 @@ public class DocumentDescriptorFilter implements ContainerResponseFilter {
         }
         String path = requestUri.getRawPath();
         return URI.create(version == null ? path : path + "?version=" + version);
+    }
+
+    /**
+     * Whether the store already moved the descriptor on to this version
+     * ({@link IDocumentDescriptorStore#advanceDescriptor}), as one that records its
+     * update for in-process callers too does. Moving it again would fail on the
+     * stale version and record the update twice.
+     */
+    private boolean alreadyAdvanced(String resourceLocationUri, IResourceStore.IResourceId resourceId)
+            throws IResourceStore.ResourceStoreException {
+        if (isConversationResource(resourceLocationUri)) {
+            return false;
+        }
+        try {
+            return IDocumentDescriptorStore.describesAtLeast(documentDescriptorStore.readCurrentDescriptor(resourceId.getId()),
+                    resourceId.getVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
     }
 
     @SuppressWarnings("rawtypes")

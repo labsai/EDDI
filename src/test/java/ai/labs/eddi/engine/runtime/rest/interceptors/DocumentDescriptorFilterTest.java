@@ -658,6 +658,30 @@ class DocumentDescriptorFilterTest {
             verify(documentDescriptorStore).updateDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor), eq(ChangeKind.UPDATE));
         }
 
+        /**
+         * A store that moves its own descriptor (a group, for its in-process MCP
+         * callers) already named the new version: moving it again would fail on the
+         * stale version and record the update twice.
+         */
+        @Test
+        @DisplayName("leaves a descriptor the store already moved to the new version")
+        void skipsADescriptorTheStoreAlreadyMoved() throws Exception {
+            var request = mock(ContainerRequestContext.class);
+            var response = mock(ContainerResponseContext.class);
+            when(response.getStatus()).thenReturn(200);
+            when(request.getMethod()).thenReturn("PUT");
+            when(response.getHeaderString("Location"))
+                    .thenReturn("eddi://ai.labs.group/groupstore/groups/aabbccdd11223344eeff5566?version=2");
+            when(uriInfo.getPath()).thenReturn("/groupstore/groups/aabbccdd11223344eeff5566");
+            var current = new DocumentDescriptor();
+            current.setResource(URI.create("eddi://ai.labs.group/groupstore/groups/aabbccdd11223344eeff5566?version=2"));
+            doReturn(current).when(documentDescriptorStore).readCurrentDescriptor("aabbccdd11223344eeff5566");
+
+            filter.filter(request, response);
+
+            verify(documentDescriptorStore, never()).updateDescriptor(any(), anyInt(), any(), any());
+        }
+
         @Test
         @DisplayName("should skip PUT for descriptor store paths")
         void skipsDescriptorStorePath() throws Exception {

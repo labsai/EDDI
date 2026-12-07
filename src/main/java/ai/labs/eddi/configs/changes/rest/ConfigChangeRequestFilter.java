@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.changes.ChangeContextCodec;
 import ai.labs.eddi.configs.changes.ChangeNotePolicy;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
@@ -64,6 +65,23 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
             "propertysetterstore/propertysetters", "parserstore/parsers", "dictionarystore/dictionaries", "snippetstore/snippets",
             "channelstore/channels", "connectionstore/connections", "groupstore/groups");
 
+    /**
+     * Endpoints outside the configuration collections that write configuration,
+     * in-process or through the loopback: agent setup, the API-agent setup and its
+     * re-sync, and group template instantiation. A note is asked for here, before
+     * anything (a vaulted credential, a first resource) is written, and carried to
+     * the loopback writes in the forwarded context. In {@code required} mode a dry
+     * run is asked too: the body is not read at this point.
+     */
+    private static final List<Pattern> CONFIG_ENTRYPOINTS = List.of(Pattern.compile("administration/agents/setup(-api)?"),
+            Pattern.compile("administration/agents/[^/]+/setup-api/sync"), Pattern.compile("groupstore/templates/[^/]+/instantiate"));
+
+    /**
+     * Where a note is recorded but never required: sharing changes who can use a
+     * resource, not its content (see {@code ResourceSharingService}).
+     */
+    private static final Pattern NOTE_OPTIONAL = Pattern.compile("descriptorstore/descriptors/[^/]+/shares(/.*)?");
+
     private static final Set<String> WRITES = Set.of("POST", "PUT", "PATCH", "DELETE");
 
     private static final String IMPORT_PATH = "backup/import";
@@ -115,12 +133,14 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
 
         String p = normalize(path);
         boolean importOrSync = p.startsWith(IMPORT_PATH);
+        boolean noteRequired = configWrite || isConfigEntrypoint(p);
         String note = null;
         // A note is read only where one is recorded; elsewhere the header is ignored,
         // so a stray or malformed header cannot fail a conversation or other write.
-        if (configWrite || importOrSync) {
+        // With notes off it is ignored everywhere, malformed or not.
+        if ((noteRequired || importOrSync || NOTE_OPTIONAL.matcher(p).matches()) && notePolicy.mode() != ChangeNotePolicy.Mode.OFF) {
             try {
-                note = notePolicy.accept(decodeNote(request.getHeaderString(NOTE_HEADER)), configWrite);
+                note = notePolicy.accept(decodeNote(request.getHeaderString(NOTE_HEADER)), noteRequired);
             } catch (ChangeNotePolicy.NoteRejectedException e) {
                 reject(request, e.getMessage());
                 return;
@@ -218,10 +238,18 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
     /**
      * The caller's changeset id when well-formed, otherwise a new one for this
      * request.
+     * <p>
+     * An id shaped like a credential ({@code sk-…}) is replaced too: the audit
+     * ledger redacts it in its record, which would then name a different changeset
+     * than the change-log rows and no longer match the note digest computed over
+     * it. Deciding once, here, keeps the id the same in every record.
      */
     static String changeset(String header) {
-        if (header != null && CHANGESET.matcher(header.trim()).matches()) {
-            return header.trim();
+        if (header != null) {
+            String id = header.trim();
+            if (CHANGESET.matcher(id).matches() && id.equals(SecretRedactionFilter.redact(id))) {
+                return id;
+            }
         }
         return UUID.randomUUID().toString();
     }
@@ -246,6 +274,15 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
                     // The group itself, not its workspace, outcomes, lessons or budget.
                     return p.split("/").length <= 3;
                 }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isConfigEntrypoint(String normalizedPath) {
+        for (Pattern entrypoint : CONFIG_ENTRYPOINTS) {
+            if (entrypoint.matcher(normalizedPath).matches()) {
                 return true;
             }
         }

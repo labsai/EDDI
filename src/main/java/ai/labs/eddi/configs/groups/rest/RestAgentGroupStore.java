@@ -227,8 +227,28 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
         requireSlackNotifyUse(groupConfiguration);
         requireTeamBudgetChangeAllowed(id, version, groupConfiguration);
         Response response = restVersionInfo.update(id, version, groupConfiguration);
+        advanceDescriptor(id, response);
         syncDescriptor(id, groupConfiguration);
         return response;
+    }
+
+    /**
+     * Moves the descriptor to the version just written and records the update. Here
+     * rather than left to {@code DocumentDescriptorFilter}, which runs only after
+     * an HTTP request: the MCP group tools call this store in-process, and their
+     * versions had neither a descriptor nor a change-log row. On an HTTP request
+     * the filter finds the descriptor moved and leaves it. A failure is logged, not
+     * thrown: the version is written.
+     */
+    private void advanceDescriptor(String id, Response response) {
+        if (response == null || response.getLocation() == null) {
+            return;
+        }
+        try {
+            documentDescriptorStore.advanceDescriptor(id, response.getLocation(), ChangeKind.UPDATE);
+        } catch (Exception e) {
+            LOG.warnf(e, "Wrote group %s but could not move its descriptor to the new version", sanitize(id));
+        }
     }
 
     @Override
@@ -420,7 +440,7 @@ public class RestAgentGroupStore implements IRestAgentGroupStore {
             if (changed) {
                 descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
                 // NONE: mirrors the group's own name onto its descriptor; the save itself is
-                // recorded by DocumentDescriptorFilter as the version's UPDATE.
+                // recorded as the version's UPDATE by advanceDescriptor.
                 documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
             }
         } catch (Exception e) {

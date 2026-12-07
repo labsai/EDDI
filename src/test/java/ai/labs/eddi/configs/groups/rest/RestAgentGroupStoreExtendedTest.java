@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.groups.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -14,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
+import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.security.ForbiddenException;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.Date;
 import java.util.List;
 
@@ -99,6 +102,26 @@ class RestAgentGroupStoreExtendedTest {
 
             assertThrows(IResourceStore.ResourceNotFoundException.class, () -> restStore.updateGroup("missing", 1, config));
             verify(groupStore).update("missing", 1, config);
+        }
+
+        /**
+         * The MCP group tools call this store in-process, where no
+         * DocumentDescriptorFilter runs: the store itself moves the descriptor and
+         * records the version, also when name and description stay the same.
+         */
+        @Test
+        @DisplayName("an update moves the descriptor to the new version and records it, whoever calls")
+        void anUpdateAdvancesTheDescriptorItself() throws Exception {
+            var config = new AgentGroupConfiguration();
+            config.setName("Same Name");
+            when(groupStore.getCurrentResourceId("group1")).thenReturn(createResourceId("group1", 2));
+            when(groupStore.update("group1", 1, config)).thenReturn(2);
+
+            restStore.updateGroup("group1", 1, config);
+
+            ArgumentCaptor<URI> written = ArgumentCaptor.forClass(URI.class);
+            verify(documentDescriptorStore).advanceDescriptor(eq("group1"), written.capture(), eq(ChangeKind.UPDATE));
+            assertEquals(2, RestUtilities.extractResourceId(written.getValue()).getVersion());
         }
 
         @Test

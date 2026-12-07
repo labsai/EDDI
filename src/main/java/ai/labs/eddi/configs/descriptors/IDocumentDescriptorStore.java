@@ -9,7 +9,11 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.AccessScope;
+import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.utils.RestUtilities;
 
+import java.net.URI;
+import java.util.Date;
 import java.util.List;
 
 /**
@@ -88,4 +92,51 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
 
     /** Removes every version of a descriptor; the change-log rows stay. */
     void deleteAllDescriptor(String resourceId, ChangeKind kind);
+
+    /**
+     * Moves the current descriptor on to name {@code newResource}, the version a
+     * write just produced, and records {@code kind} for it.
+     * <p>
+     * For writers that no {@code DocumentDescriptorFilter} follows: an in-process
+     * caller (an MCP tool, an import), or an endpoint whose answer the filter does
+     * not treat as an update. Nothing happens when the current descriptor already
+     * names that version or a later one, which is also how the filter, running
+     * after such a write on an HTTP request, knows not to move it a second time.
+     *
+     * @return whether the descriptor moved
+     */
+    default boolean advanceDescriptor(String resourceId, URI newResource, ChangeKind kind)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        IResourceStore.IResourceId target = newResource == null ? null : RestUtilities.extractResourceId(newResource);
+        if (target == null || target.getVersion() == null || target.getVersion() <= 0) {
+            return false;
+        }
+        IResourceStore.IResourceId current = getCurrentResourceId(resourceId);
+        if (current == null || current.getVersion() == null) {
+            return false;
+        }
+        DocumentDescriptor descriptor = readDescriptor(resourceId, current.getVersion());
+        if (describesAtLeast(descriptor, target.getVersion())) {
+            return false;
+        }
+        descriptor.setResource(newResource);
+        descriptor.setLastModifiedOn(new Date());
+        // Carrying the descriptor forward carries its ownership; rebuilding lets one
+        // written before the access index existed acquire it, as the filter does.
+        DescriptorAccess.rebuildIndex(descriptor);
+        updateDescriptor(resourceId, current.getVersion(), descriptor, kind);
+        return true;
+    }
+
+    /**
+     * Whether {@code descriptor} names resource version {@code version} or a later
+     * one.
+     */
+    static boolean describesAtLeast(DocumentDescriptor descriptor, int version) {
+        if (descriptor == null || descriptor.getResource() == null) {
+            return false;
+        }
+        IResourceStore.IResourceId described = RestUtilities.extractResourceId(descriptor.getResource());
+        return described != null && described.getVersion() != null && described.getVersion() >= version;
+    }
 }

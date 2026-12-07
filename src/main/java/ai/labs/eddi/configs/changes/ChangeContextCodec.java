@@ -4,7 +4,7 @@
  */
 package ai.labs.eddi.configs.changes;
 
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashMap;
 import java.util.Map;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -72,8 +72,15 @@ public class ChangeContextCodec {
      * once; one seen again was captured somewhere (a proxy, a trace, a log) and is
      * refused, rather than letting whoever holds it write as its actor for five
      * minutes.
+     * <p>
+     * Guarded by its own monitor, together with {@link #nextSweepAt}: the freshness
+     * check, the sweep and the redemption of an id are one step, so a sweep can
+     * never drop the id of a header that a stalled request is about to redeem.
      */
-    private final Map<String, Long> used = new ConcurrentHashMap<>();
+    private final Map<String, Long> used = new HashMap<>();
+
+    /** When expired ids are next swept out of {@link #used}. */
+    private long nextSweepAt;
 
     public ChangeContextCodec() {
         this(randomKey(), Clock.systemUTC());
@@ -133,18 +140,12 @@ public class ChangeContextCodec {
             }
             JsonNode json = MAPPER.readTree(payload);
             long issuedAt = json.path("iat").asLong(0);
-            long now = clock.millis();
-            if (issuedAt <= 0 || now - issuedAt > MAX_AGE.toMillis() || issuedAt - now > MAX_FUTURE.toMillis()) {
-                LOGGER.debug("Ignoring an expired change context");
-                return Optional.empty();
-            }
             String origin = text(json, "origin");
             String jti = text(json, "jti");
-            if (origin == null || jti == null) {
+            if (issuedAt <= 0 || origin == null || jti == null) {
                 return Optional.empty();
             }
-            if (!firstUse(jti, issuedAt + MAX_AGE.toMillis(), now)) {
-                LOGGER.debug("Ignoring a change context that was already used");
+            if (!redeem(jti, issuedAt)) {
                 return Optional.empty();
             }
             return Optional.of(new ChangeContext(text(json, "actor"), ChangeOrigin.valueOf(origin), text(json, "client"), text(json, "via"),
@@ -157,11 +158,41 @@ public class ChangeContextCodec {
         }
     }
 
-    private boolean firstUse(String jti, long expiresAt, long now) {
-        if (used.size() > 10_000) {
-            used.values().removeIf(expiry -> expiry < now);
+    /**
+     * Whether the header issued at {@code issuedAt} with id {@code jti} is fresh
+     * and seen for the first time, recording it if so.
+     * <p>
+     * One step under the lock, read against one clock reading: an id is swept out
+     * only once its header has expired, and an expired header is refused here
+     * before its id is looked up, so a swept id can never be redeemed again.
+     * Expired ids are swept at most once per {@link #MAX_AGE}, which bounds the map
+     * to the headers of about two such windows without scanning it on every
+     * request.
+     */
+    private boolean redeem(String jti, long issuedAt) {
+        synchronized (used) {
+            long now = clock.millis();
+            if (now - issuedAt > MAX_AGE.toMillis() || issuedAt - now > MAX_FUTURE.toMillis()) {
+                LOGGER.debug("Ignoring an expired change context");
+                return false;
+            }
+            if (now >= nextSweepAt) {
+                used.values().removeIf(expiry -> expiry < now);
+                nextSweepAt = now + MAX_AGE.toMillis();
+            }
+            if (used.putIfAbsent(jti, issuedAt + MAX_AGE.toMillis()) != null) {
+                LOGGER.debug("Ignoring a change context that was already used");
+                return false;
+            }
+            return true;
         }
-        return used.putIfAbsent(jti, expiresAt) == null;
+    }
+
+    /** The number of ids remembered, for tests. */
+    int rememberedIds() {
+        synchronized (used) {
+            return used.size();
+        }
     }
 
     private static String text(JsonNode json, String field) {

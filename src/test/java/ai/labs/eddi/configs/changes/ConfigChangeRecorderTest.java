@@ -14,6 +14,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,13 +48,57 @@ class ConfigChangeRecorderTest {
     @Test
     void aSecondDeleteOfTheSameResourceInOneRequestIsNotRecordedAgain() {
         when(context.current()).thenReturn(ChangeContext.system("test", null));
-        when(context.firstInRequest("DELETE:6740832a2b0f614abcaee7a1")).thenReturn(true, false);
+        when(context.firstInRequest("delete:6740832a2b0f614abcaee7a1")).thenReturn(true, false);
 
         recorder.record(ChangeKind.DELETE, AGENT_V3, null);
         recorder.record(ChangeKind.DELETE, AGENT_V3, null);
         recorder.record(ChangeKind.UPDATE, AGENT_V3, 2);
 
         verify(store, times(2)).append(any());
+    }
+
+    /**
+     * A permanent delete of a soft-deleted resource addressed at an old version:
+     * RestVersionInfo records DELETE_PERMANENT, then DocumentDescriptorFilter reads
+     * the old descriptor (still deleted=false) and reports DELETE. One row, the
+     * permanent one.
+     */
+    @Test
+    void aPlainDeleteAfterAPermanentOneInTheSameRequestIsNotRecorded() {
+        when(context.current()).thenReturn(ChangeContext.system("test", null));
+        when(context.firstInRequest("delete:6740832a2b0f614abcaee7a1")).thenReturn(true, false);
+
+        recorder.record(ChangeKind.DELETE_PERMANENT, "ai.labs.agent", "6740832a2b0f614abcaee7a1", 2, null);
+        recorder.record(ChangeKind.DELETE, URI.create("eddi://ai.labs.agent/agentstore/agents/6740832a2b0f614abcaee7a1?version=1"), null);
+
+        ArgumentCaptor<ConfigChange> row = ArgumentCaptor.forClass(ConfigChange.class);
+        verify(store).append(row.capture());
+        assertEquals(ChangeKind.DELETE_PERMANENT, row.getValue().kind());
+    }
+
+    @Test
+    void aCreateMadeByAnImportOrASyncIsRecordedAsSuch() {
+        ArgumentCaptor<ConfigChange> row = ArgumentCaptor.forClass(ConfigChange.class);
+
+        when(context.current()).thenReturn(new ChangeContext("alice", ChangeOrigin.IMPORT, null, "zip import", null, "cs", null, null));
+        recorder.record(ChangeKind.CREATE, "ai.labs.connection", "c1", 1, null);
+        when(context.current()).thenReturn(new ChangeContext("alice", ChangeOrigin.SYNC, null, "sync", null, "cs", null, null));
+        recorder.record(ChangeKind.CREATE, "ai.labs.connection", "c2", 1, null);
+        when(context.current()).thenReturn(new ChangeContext("alice", ChangeOrigin.API, null, null, null, "cs", null, null));
+        recorder.record(ChangeKind.CREATE, "ai.labs.connection", "c3", 1, null);
+
+        verify(store, times(3)).append(row.capture());
+        assertEquals(List.of(ChangeKind.IMPORT, ChangeKind.SYNC, ChangeKind.CREATE),
+                row.getAllValues().stream().map(ConfigChange::kind).toList());
+    }
+
+    @Test
+    void aRowsTimeIsKeptToTheMillisecondHoweverItIsBuilt() {
+        ConfigChange row = new ConfigChange(null, "ai.labs.agent", "a", 1, ChangeKind.CREATE, NOW, "alice", ChangeOrigin.API, null, null, null,
+                null, null, null, null);
+
+        assertEquals(Instant.parse("2026-12-06T10:00:00.123Z"), row.at());
+        assertEquals(row.at(), row.withId("x").at());
     }
 
     @Test

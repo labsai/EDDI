@@ -52,7 +52,7 @@ eddi.config-changes.note.mode=optional
 eddi.config-changes.note.max-length=280
 ```
 
-With `required`, every `POST`, `PUT`, `PATCH` or `DELETE` under a configuration collection (agents, workflows and their extensions, snippets, groups, channel integrations, connections) without a note answers `400` before anything is written. That includes the writes below a resource: an agent's cascade, key rotation and duplicate. A group's workspace, outcomes, lessons and budget are not configuration and are not asked. Imports, syncs, agents and EDDI's own writes are never asked. The mode applies to the whole deployment.
+With `required`, every `POST`, `PUT`, `PATCH` or `DELETE` under a configuration collection (agents, workflows and their extensions, snippets, groups, channel integrations, connections) without a note answers `400` before anything is written. That includes the writes below a resource: an agent's cascade, key rotation and duplicate. A group's workspace, outcomes, lessons and budget are not configuration and are not asked. Agent setup (`/administration/agents/setup`, `/setup-api` and `/{agentId}/setup-api/sync`) and group template instantiation (`/groupstore/templates/{templateId}/instantiate`) write configuration too, and are asked on the request itself, before anything is written; the note is carried to every resource they create. A dry run is asked as well. Sharing (`/descriptorstore/descriptors/{id}/shares`) records a note when one is sent but never asks for one. With `off`, the header is ignored everywhere, even when it is malformed. Imports, syncs, agents and EDDI's own writes are never asked. The mode applies to the whole deployment.
 
 > **Not yet usable with the Manager.** The Manager and the Platform Operator send no note until a later release, so in `required` mode their saves are refused. MCP tools take a note in a later release too; until then their writes are not asked. Use `required` today only where configuration is written by your own scripts.
 
@@ -93,5 +93,5 @@ The rows themselves are not signed, but their reason is: when the ledger has a s
 
 - **Old versions show nothing.** Versions written before this release have no rows, and none are reconstructed.
 - **Rolling upgrades.** Writes handled by a replica still on an older release during a rollout produce no rows.
-- **Personal data.** A row holds the actor's principal and the note the author wrote. GDPR erasure and data export do not cover these rows yet; that follows in a later release. Until then, an erasure leaves the subject's principal and notes in the change log.
+- **Personal data.** A row holds the actor's principal and the note the author wrote. [GDPR erasure](gdpr-compliance.md) keeps the row but replaces the principal with the same keyed pseudonym the audit ledger uses and removes the note; the export carries the rows the person wrote. A note that mentions somebody else is that author's text and is not searched.
 - **A note is the author's claim.** It is shown as written. It can be wrong or misleading.

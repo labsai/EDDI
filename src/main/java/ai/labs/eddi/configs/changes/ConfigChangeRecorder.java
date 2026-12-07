@@ -109,6 +109,12 @@ public class ConfigChangeRecorder {
                         sanitize(resourceId));
                 ctx = ChangeContext.system(null, null);
             }
+            // A store that writes its own descriptor on create (connections) says
+            // CREATE whoever calls it; called by an import or a sync, the resource came
+            // from the archive or the source instance.
+            if (kind == ChangeKind.CREATE && (ctx.origin() == ChangeOrigin.IMPORT || ctx.origin() == ChangeOrigin.SYNC)) {
+                kind = ChangeKind.IMPORT;
+            }
             // Import and sync share their writers (the import's create path, the
             // upgrade executor), which say IMPORT. The origin, taken from the endpoint,
             // says which one it was.
@@ -117,9 +123,11 @@ public class ConfigChangeRecorder {
             }
             // One delete of a resource is one row, even where two layers flag its
             // descriptor in the same request (RestVersionInfo and DocumentDescriptorFilter,
-            // at descriptor versions that can differ).
-            if ((kind == ChangeKind.DELETE || kind == ChangeKind.DELETE_PERMANENT)
-                    && !context.firstInRequest(kind.name() + ":" + resourceId)) {
+            // at descriptor versions that can differ). The kinds share the key: after a
+            // permanent delete the filter can read an older descriptor still saying
+            // deleted=false and report a plain DELETE, and the first, permanent, row is
+            // the one that is true.
+            if ((kind == ChangeKind.DELETE || kind == ChangeKind.DELETE_PERMANENT) && !context.firstInRequest("delete:" + resourceId)) {
                 return;
             }
             // Versions start at 1; 0 is what a URI without one parses to.

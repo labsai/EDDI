@@ -350,6 +350,13 @@ each of their conversations, and every node drains its asynchronous writers — 
     ([details](agent-health.md#gdpr)). The export
     carries them under `turns` in the `agentHealthTurns` section of `additionalData`, newest first,
     at most 10,000; past that the section says `"truncated": true`. See [Agent Health](agent-health.md#gdpr)
+19. **Configuration change history** (`configChanges`) — **pseudonymized**, not deleted, by the
+    `configChanges` participant: every row whose actor is the erased user names the keyed pseudonym
+    instead, and loses its note, the text the person wrote. What was changed, when and how stays,
+    because it describes the configuration, not the person. The rows `system` and `anonymous` wrote
+    name no person and are never touched. The export carries the rows the user wrote under the
+    `configChanges` section of `additionalData`, newest first, at most 10,000. See
+    [Configuration change history](config-change-history.md)
 
 #### The erasure guarantee for asynchronously written data
 
@@ -679,6 +686,8 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   agent and version, score, tags, comment, triage status and note — without the
   reviewing maintainer's identity; capped at 10,000). Processing restriction (Art. 18)
   blocks new ratings
+- Configuration changes the user made (`configChanges`: resource, version, kind, time,
+  origin, client, note and changeset; capped at 10,000)
 - HITL oversight (`hitlOversight`): audit samples of the user's conversations (redacted tool arguments) and the approval-decision
   facts of their conversations and decisions (capped at 10,000 each)
 - Alerting (`alerts`): for a user who runs agents, the alert rules they created or last

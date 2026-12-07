@@ -15,6 +15,7 @@ import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -102,6 +103,19 @@ public class ConfigChangeStore implements IConfigChangeStore {
                     latest.put(row.resourceId(), row);
                 });
         return latest;
+    }
+
+    @Override
+    public List<ConfigChange> byActor(String actor, int limit) {
+        List<ConfigChange> rows = new ArrayList<>();
+        changes.find(eq("actor", actor)).sort(NEWEST_FIRST).limit(limit).forEach(doc -> rows.add(fromDocument(doc)));
+        return rows;
+    }
+
+    @Override
+    public long pseudonymizeActor(String actor, String pseudonym) {
+        return changes.updateMany(eq("actor", actor), Updates.combine(Updates.set("actor", pseudonym), Updates.unset("note")))
+                .getModifiedCount();
     }
 
     static Document toDocument(ObjectId id, ConfigChange c) {

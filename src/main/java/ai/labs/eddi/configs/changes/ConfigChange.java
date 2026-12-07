@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.changes;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /**
  * One row of the configuration change log: who changed which resource version,
@@ -50,6 +51,11 @@ import java.time.Instant;
 public record ConfigChange(String id, String resourceType, String resourceId, Integer resourceVersion, ChangeKind kind, Instant at, String actor,
         ChangeOrigin origin, String client, String via, String note, String changesetId, Integer basedOnVersion, Integer restoredFrom,
         Boolean compatible) {
+
+    /** Millisecond precision on every instance, as both stores keep it. */
+    public ConfigChange {
+        at = at == null ? null : at.truncatedTo(ChronoUnit.MILLIS);
+    }
 
     public ConfigChange withId(String newId) {
         return new ConfigChange(newId, resourceType, resourceId, resourceVersion, kind, at, actor, origin, client, via, note, changesetId,
