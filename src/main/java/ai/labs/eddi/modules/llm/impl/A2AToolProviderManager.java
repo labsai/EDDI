@@ -371,25 +371,29 @@ public class A2AToolProviderManager {
                 // Settled, or -1 while an eviction runs: a grant read then may be the old
                 // binding's while the card comes from the new one.
                 long generation = cardGeneration();
-                // The binding the grant is checked for, to compare with the one in force
-                // once the card is in hand: a connection whose registry entry expired in
-                // between reloads another binding without any eviction (#1179).
-                String bindingChecked = cardKeyMaterial(config.getApiKey());
-                requireSecretGranted(config, access);
+                // The binding the grant is checked for, read from the same connection
+                // document as the check itself: a connection whose registry entry expired
+                // reloads another binding without any eviction (#1179).
+                String bindingChecked = requireSecretGranted(config, access);
                 int specsBefore = toolSpecs.size();
                 Set<String> executorsBefore = new HashSet<>(executors.keySet());
                 Set<String> resolversBefore = new HashSet<>(requestResolvers.keySet());
                 try {
-                    discoverAgentTools(config, toolSpecs, executors, requestResolvers, access);
-                    if (generation < 0 || cardGeneration() != generation
-                            || !Objects.equals(bindingChecked, cardKeyMaterial(config.getApiKey()))) {
-                        // A credential changed while the card was looked up or fetched, so it
-                        // may be the new credential's: the grant is read again, for what is
-                        // current now, before its tools are handed out (#1179). One
-                        // re-check: a grant keyed on the reference covers every value the
-                        // card could have been fetched with; a chain of changes during one
-                        // discovery is checked at its end.
-                        requireSecretGranted(config, access);
+                    String bindingFetched = discoverAgentTools(config, bindingChecked, toolSpecs, executors, requestResolvers, access);
+                    if (bindingFetched != null && (generation < 0 || cardGeneration() != generation
+                            || !Objects.equals(bindingChecked, bindingFetched))) {
+                        // The card came with another binding than the one checked, or a
+                        // credential changed while it was looked up or fetched: the grant is
+                        // read again, and the tools are handed out only if the binding it
+                        // covers now is the one the card was actually fetched with. Comparing
+                        // the binding before and after the fetch would pass a connection
+                        // rebound and rebound back during it, and hand out the card the
+                        // other binding fetched (#1179).
+                        String bindingNow = requireSecretGranted(config, access);
+                        if (!Objects.equals(bindingNow, bindingFetched)) {
+                            throw new IllegalStateException("the credential binding of the A2A agent at " + config.getUrl()
+                                    + " changed while its agent card was fetched, so its tools are not handed out on this turn");
+                        }
                     }
                 } catch (Exception e) {
                     // Nothing of a peer that did not finish is handed out: a card that failed
@@ -426,21 +430,24 @@ public class A2AToolProviderManager {
      * through a {@code ${vars:…}} or behind a {@code ${connection:…}}, that is not
      * granted to it. The calls that follow resolve under {@link #A2A_SESSION}.
      *
+     * @return the card key material ({@link #cardKeyMaterial}) of the binding the
+     *         grant was checked for: for a {@code ${connection:…}} apiKey, of the
+     *         connection document that check read
      * @throws IllegalStateException
      *             (a {@link SecretResolver.SecretNotGrantedException}) or a
      *             {@link ConnectionException}, both kept away from the circuit
      *             breaker by the caller
      */
-    void requireSecretGranted(A2AAgentConfig config, SecretAccess access) {
+    String requireSecretGranted(A2AAgentConfig config, SecretAccess access) {
         String apiKey = config.getApiKey();
         if (isNullOrEmpty(apiKey)) {
-            return;
+            return apiKey;
         }
         if (ConnectionResolver.containsReference(apiKey)) {
-            if (connectionResolver != null) {
-                connectionResolver.requireGranted(apiKey, access);
+            if (connectionResolver == null) {
+                return apiKey;
             }
-            return;
+            return connectionKeyMaterial(apiKey, connectionResolver.requireGrantedBinding(apiKey, access));
         }
         // The bound apiKey is the final credential: one that still holds a variable is
         // refused as it stands, never expanded again (see the MCP manager).
@@ -451,6 +458,7 @@ public class A2AToolProviderManager {
                     + "not resolve to a value, or expands past the length limit, so its vault grant cannot be checked.");
         }
         secretResolver.requireGranted(VaultHostAllowlist.referencesIn(List.of(apiKey)), access, "A2A agent at " + config.getUrl());
+        return apiKey;
     }
 
     /**
@@ -495,9 +503,18 @@ public class A2AToolProviderManager {
 
     // === Internal ===
 
+    /**
+     * Adds the tools of the peer {@code config} names.
+     *
+     * @param bindingChecked
+     *            the card key material the agent's grant was checked for: the card
+     *            cached under it is the one used
+     * @return the card key material the card used was fetched with, or null when
+     *         there is no card
+     */
     @SuppressWarnings("unchecked")
-    private void discoverAgentTools(A2AAgentConfig config, List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> executors,
-                                    Map<String, ToolRequestResolver> requestResolvers, SecretAccess access)
+    private String discoverAgentTools(A2AAgentConfig config, String bindingChecked, List<ToolSpecification> toolSpecs,
+                                      Map<String, ToolExecutor> executors, Map<String, ToolRequestResolver> requestResolvers, SecretAccess access)
             throws Exception {
 
         // Warn once at discovery time if raw key is used
@@ -507,11 +524,12 @@ public class A2AToolProviderManager {
 
         String agentUrl = config.getUrl().endsWith("/") ? config.getUrl().substring(0, config.getUrl().length() - 1) : config.getUrl();
 
-        Map<String, Object> agentCard = fetchAgentCard(agentUrl, config);
-        if (agentCard == null) {
+        FetchedCard fetched = fetchAgentCard(agentUrl, config, bindingChecked);
+        if (fetched == null) {
             LOGGER.warnf("No Agent Card found at %s", agentUrl);
-            return;
+            return null;
         }
+        Map<String, Object> agentCard = fetched.card();
 
         // A blank configured name counts as none: the Manager writes "" once a typed
         // name is cleared, and it would otherwise give every such peer the same
@@ -534,7 +552,7 @@ public class A2AToolProviderManager {
             String toolName = toolName(agentName);
             if (claimedByAnotherPeer(toolName, executors)) {
                 warnClaimed(agentName, 1);
-                return;
+                return fetched.binding();
             }
             String desc = (String) agentCard.getOrDefault("description", "Remote A2A agent: " + agentName);
 
@@ -543,12 +561,12 @@ public class A2AToolProviderManager {
                     .build();
             spec = governSchema(spec, agentName, schemaBudget);
             if (spec == null) {
-                return;
+                return fetched.binding();
             }
             toolSpecs.add(spec);
             executors.put(toolName, createA2AToolExecutor(endpoint, config, access));
             requestResolvers.put(toolName, RemoteToolRequestResolvers.forA2A(endpoint.url(), !isNullOrEmpty(config.getApiKey())));
-            return;
+            return fetched.binding();
         }
 
         // Create a tool for each skill
@@ -619,6 +637,7 @@ public class A2AToolProviderManager {
         if (claimed > 0) {
             warnClaimed(agentName, claimed);
         }
+        return fetched.binding();
     }
 
     /**
@@ -786,30 +805,41 @@ public class A2AToolProviderManager {
         return value == null ? "null" : value.replaceAll("[\r\n]", "_");
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> fetchAgentCard(String agentUrl, A2AAgentConfig config) throws Exception {
+    /**
+     * An agent card and the card key material ({@link #cardKeyMaterial}) of the
+     * credential binding it was fetched with.
+     */
+    record FetchedCard(Map<String, Object> card, String binding) {
+    }
+
+    /**
+     * The card for {@code agentUrl}: the one cached under {@code bindingChecked},
+     * else one fetched now, cached under the binding its request actually carried,
+     * which need not be {@code bindingChecked} when the connection was rebound in
+     * between (#1179).
+     */
+    private FetchedCard fetchAgentCard(String agentUrl, A2AAgentConfig config, String bindingChecked) throws Exception {
 
         // Check cache (5 min TTL)
-        String cacheKey = cardCacheKey(agentUrl, cardKeyMaterial(config.getApiKey()));
         long generation = cardGeneration();
-        CachedAgentInfo cached = cachedCard(cacheKey);
+        CachedAgentInfo cached = cachedCard(cardCacheKey(agentUrl, bindingChecked));
         if (cached != null) {
-            return cached.agentCard();
+            return new FetchedCard(cached.agentCard(), bindingChecked);
         }
 
-        Map<String, Object> card = null;
+        FetchedCard fetched = null;
         for (String cardUrl : cardUrlCandidates(agentUrl)) {
-            card = fetchAgentCardFrom(cardUrl, agentUrl, config);
-            if (card != null) {
+            fetched = fetchAgentCardFrom(cardUrl, agentUrl, config);
+            if (fetched != null) {
                 break;
             }
         }
-        if (card == null) {
+        if (fetched == null) {
             return null;
         }
 
-        publishCard(cacheKey, new CachedAgentInfo(card, System.currentTimeMillis()), generation);
-        return card;
+        publishCard(cardCacheKey(agentUrl, fetched.binding()), new CachedAgentInfo(fetched.card(), System.currentTimeMillis()), generation);
+        return fetched;
     }
 
     /**
@@ -893,7 +923,15 @@ public class A2AToolProviderManager {
         if (isNullOrEmpty(apiKey) || connectionResolver == null || !ConnectionResolver.containsReference(apiKey)) {
             return apiKey;
         }
-        return apiKey + "|" + connectionResolver.bindingFingerprint(apiKey);
+        return connectionKeyMaterial(apiKey, connectionResolver.bindingFingerprint(apiKey));
+    }
+
+    /**
+     * {@link #cardKeyMaterial} of a {@code ${connection:…}} apiKey whose connection
+     * document has {@code fingerprint}.
+     */
+    private static String connectionKeyMaterial(String apiKey, String fingerprint) {
+        return apiKey + "|" + fingerprint;
     }
 
     /**
@@ -964,12 +1002,13 @@ public class A2AToolProviderManager {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> fetchAgentCardFrom(String cardUrl, String agentUrl, A2AAgentConfig config) throws Exception {
+    private FetchedCard fetchAgentCardFrom(String cardUrl, String agentUrl, A2AAgentConfig config) throws Exception {
         validatePeerUrl(cardUrl);
 
         OutboundRequest.Builder requestBuilder = a2aRequest(cardUrl, config).method("GET");
 
-        applyCredential(requestBuilder, config, agentUrl, true);
+        // The binding this request carries, from the document its credential came from.
+        String binding = applyCredentialBound(requestBuilder, config, agentUrl, true, A2A_SESSION);
 
         // Bounded read: the body is capped as it arrives rather than buffered whole
         // and measured afterwards. A body cut short (over the cap or past its read
@@ -993,7 +1032,7 @@ public class A2AToolProviderManager {
             LOGGER.warnf("Agent Card from %s missing 'name' field — rejecting", cardUrl);
             return null;
         }
-        return card;
+        return new FetchedCard(card, binding);
     }
 
     /** Which wire dialect a remote agent is called in. */
@@ -1366,10 +1405,21 @@ public class A2AToolProviderManager {
      */
     void applyCredential(OutboundRequest.Builder requestBuilder, A2AAgentConfig config, String agentUrl, boolean discovery,
                          SecretAccess access) {
+        applyCredentialBound(requestBuilder, config, agentUrl, discovery, access);
+    }
+
+    /**
+     * {@link #applyCredential}, returning the card key material
+     * ({@link #cardKeyMaterial}) of the binding the request carries: for a
+     * {@code ${connection:…}} discovery, of the connection document its credential
+     * was resolved from.
+     */
+    private String applyCredentialBound(OutboundRequest.Builder requestBuilder, A2AAgentConfig config, String agentUrl, boolean discovery,
+                                        SecretAccess access) {
         SecretAccess asking = discovery || access == null ? A2A_SESSION : access;
         String apiKey = config.getApiKey();
         if (isNullOrEmpty(apiKey)) {
-            return;
+            return apiKey;
         }
         // A connection resolves per CALL - it may be refreshed between two calls a
         // second apart - so it is checked before the static resolution chain rather
@@ -1381,25 +1431,27 @@ public class A2AToolProviderManager {
             }
             ConnectionReference.requireSole(apiKey, "The apiKey of the A2A agent at " + agentUrl);
             if (discovery) {
-                var credential = connectionResolver.resolveForDiscovery(apiKey, URI.create(agentUrl), A2A_SESSION);
+                var bound = connectionResolver.resolveBoundForDiscovery(apiKey, URI.create(agentUrl), A2A_SESSION);
+                String binding = connectionKeyMaterial(apiKey, bound.bindingFingerprint());
+                var credential = bound.credential();
                 if (credential.isEmpty()) {
                     // Same rule and same warning as the MCP handshake: the agent card is
                     // fetched once and reused, so a per-caller credential must not pin one
                     // caller's authority onto everybody after them — but a peer that
                     // requires a token then answers 401, and without this line nothing
                     // names the cause.
-                    String binding = connectionResolver.bindingOf(apiKey).map(Enum::name).orElse("PER_USER or CALLER_SUPPLIED");
+                    String bindingName = connectionResolver.bindingOf(apiKey).map(Enum::name).orElse("PER_USER or CALLER_SUPPLIED");
                     LOGGER.warnf("A2A agent at %s is bound to a %s connection, so agent-card discovery is sent unauthenticated. If the peer "
                             + "requires a token to serve its agent card, bind it to a SERVICE connection instead.", LogSanitizer.sanitize(agentUrl),
-                            binding);
-                    return;
+                            bindingName);
+                    return binding;
                 }
                 requestBuilder.header(credential.get().headerName(), credential.get().headerValue());
-                return;
+                return binding;
             }
             var credential = connectionResolver.resolve(apiKey, URI.create(agentUrl), null, asking);
             requestBuilder.header(credential.headerName(), credential.headerValue());
-            return;
+            return apiKey;
         }
         String withVariables = globalVariableResolver.resolveValue(apiKey);
         // Against agentUrl, the request's own target: for a task call that is the
@@ -1410,6 +1462,7 @@ public class A2AToolProviderManager {
         }
         String resolved = secretResolver.resolveValue(withVariables, asking);
         requestBuilder.header("Authorization", "Bearer " + resolved);
+        return apiKey;
     }
 
     private void warnIfRawKey(String apiKey, String url) {

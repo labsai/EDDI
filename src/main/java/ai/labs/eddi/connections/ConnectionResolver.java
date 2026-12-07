@@ -139,6 +139,14 @@ public class ConnectionResolver {
             countLookupFailure(e);
             throw e;
         }
+        return fingerprintOf(connection);
+    }
+
+    /**
+     * {@link #bindingFingerprint} of a connection already loaded, {@code ""} for
+     * none.
+     */
+    private String fingerprintOf(ConnectionConfiguration connection) {
         if (connection == null) {
             return "";
         }
@@ -675,6 +683,61 @@ public class ConnectionResolver {
     }
 
     /**
+     * What {@link #resolveBoundForDiscovery} returns: the credential, empty when
+     * withheld from discovery, with the {@link #bindingFingerprint} of the one
+     * connection document it was resolved from.
+     */
+    public record DiscoveryCredential(Optional<ResolvedCredential> credential, String bindingFingerprint) {
+    }
+
+    /**
+     * {@link #resolveForDiscovery}, from ONE read of the connection, together with
+     * that document's {@link #bindingFingerprint}. For a cache keyed on the
+     * binding: a fingerprint read before or after the resolution may belong to
+     * another document than the one the credential came from, when the connection
+     * was rebound (and perhaps rebound back) in between, so a result fetched with
+     * one binding could be cached, or served, as another's (#1179).
+     *
+     * @throws ConnectionException
+     *             as {@link #resolveForDiscovery}, and {@code SECRET_CHANGING} when
+     *             a {@code ${vars:…}} behind the credential changed while it was
+     *             resolved, so the fingerprint cannot name what was sent
+     */
+    public DiscoveryCredential resolveBoundForDiscovery(String reference, URI targetUrl, SecretAccess access) {
+        ConnectionConfiguration connection = load(reference);
+        String fingerprint = fingerprintOf(connection);
+        Optional<ResolvedCredential> credential;
+        if (isWithheldFromDiscovery(connection.getBinding())) {
+            credential = Optional.empty();
+        } else {
+            credential = Optional.of(resolveLoaded(connection, targetUrl, null, access));
+        }
+        requireSettled(connection, fingerprint);
+        return new DiscoveryCredential(credential, fingerprint);
+    }
+
+    /**
+     * Throws when {@code connection}'s fingerprint is no longer {@code before}: a
+     * {@code ${vars:…}} it names was repointed while it was read.
+     */
+    private void requireSettled(ConnectionConfiguration connection, String before) {
+        if (!before.equals(fingerprintOf(connection))) {
+            throw new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "A variable behind the credential of connection '"
+                    + connection.getName() + "' changed while it was read; retrying is reasonable.");
+        }
+    }
+
+    /** One registry read of {@code reference}, a failure counted. */
+    private ConnectionConfiguration load(String reference) {
+        try {
+            return connectionRegistry.require(ConnectionReference.parse(reference));
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+    }
+
+    /**
      * Whether a connection of this binding contributes nothing to a shared, cached
      * session.
      */
@@ -741,6 +804,26 @@ public class ConnectionResolver {
             throw e;
         }
         requireCredentialsGranted(connection, access);
+    }
+
+    /**
+     * {@link #requireGranted}, returning the {@link #bindingFingerprint} of the one
+     * connection document whose credentials it checked: the binding the grant
+     * covers, to compare with the one a cached result was fetched with
+     * ({@link #resolveBoundForDiscovery}). A fingerprint read separately may name
+     * another document, if the connection was rebound in between (#1179).
+     *
+     * @throws ConnectionException
+     *             as {@link #requireGranted}, and {@code SECRET_CHANGING} when a
+     *             {@code ${vars:…}} behind the credential changed while it was
+     *             checked
+     */
+    public String requireGrantedBinding(String reference, SecretAccess access) {
+        ConnectionConfiguration connection = load(reference);
+        String fingerprint = fingerprintOf(connection);
+        requireCredentialsGranted(connection, access);
+        requireSettled(connection, fingerprint);
+        return fingerprint;
     }
 
     /**

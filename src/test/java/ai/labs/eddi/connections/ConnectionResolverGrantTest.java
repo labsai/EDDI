@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -189,6 +190,78 @@ class ConnectionResolverGrantTest {
         assertTrue(before.contains("${vault:token}"), before);
         assertTrue(after.contains("${vault:rotated-secret}"), after);
         assertTrue(!before.equals(after), "the same template, another secret: another key");
+    }
+
+    @Test
+    @DisplayName("a discovery credential comes with the fingerprint of the document it was resolved from, read once (#1179)")
+    void discoveryCredentialCarriesItsOwnDocumentsFingerprint() {
+        var boundToA = staticHeader();
+        var boundToB = staticHeader();
+        boundToB.getStaticAuth().setValueTemplate("Bearer ${vault:rotated-secret}");
+        // A second read would see the connection rebound to B.
+        when(registry.require(any(ConnectionReference.class))).thenReturn(boundToA, boundToB);
+        when(registry.find(any(ConnectionReference.class))).thenReturn(Optional.of(boundToB));
+
+        var discovered = resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.agent(AGENT_A));
+
+        assertEquals("Bearer plain-token", discovered.credential().orElseThrow().headerValue());
+        assertTrue(discovered.bindingFingerprint().contains("${vault:token}"), discovered.bindingFingerprint());
+        verify(registry, times(1)).require(any(ConnectionReference.class));
+        verify(registry, never()).find(any(ConnectionReference.class));
+    }
+
+    @Test
+    @DisplayName("a withheld discovery credential still reports the binding of the document it read")
+    void withheldDiscoveryCredentialReportsItsBinding() {
+        var connection = staticHeader();
+        connection.setBinding(Binding.PER_USER);
+        register(connection);
+
+        var discovered = resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.agent(AGENT_A));
+
+        assertTrue(discovered.credential().isEmpty());
+        assertEquals(resolver.bindingFingerprint("${connection:crm}"), discovered.bindingFingerprint());
+    }
+
+    @Test
+    @DisplayName("the grant check reports the binding of the document it checked, and refuses as requireGranted does")
+    void grantCheckReportsTheBindingItChecked() {
+        var boundToA = staticHeader();
+        var boundToB = staticHeader();
+        boundToB.getStaticAuth().setValueTemplate("Bearer ${vault:rotated-secret}");
+        when(registry.require(any(ConnectionReference.class))).thenReturn(boundToA, boundToB);
+
+        String checked = resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A));
+
+        assertTrue(checked.contains("${vault:token}"), checked);
+        var e = assertThrows(ConnectionException.class, () -> resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason(), "B's secret is granted to agent B only");
+    }
+
+    @Test
+    @DisplayName("a credential variable repointed while the discovery credential is resolved is refused, not reported under either binding")
+    void variableRepointedDuringResolutionIsRefused() throws Exception {
+        var connection = staticHeader();
+        connection.getStaticAuth().setValueTemplate("Bearer ${vars:crm-token}");
+        register(connection);
+        var pointsAt = new AtomicReference<>("${vault:token}");
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.replace("${vars:crm-token}", pointsAt.get());
+        });
+        // Repointed by the time the secret it named is read.
+        when(provider.resolve(new SecretReference("default", "token"))).thenAnswer(inv -> {
+            pointsAt.set("${vault:client-secret}");
+            return "plain-token";
+        });
+        var repointable = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+
+        var e = assertThrows(ConnectionException.class,
+                () -> repointable.resolveBoundForDiscovery("${connection:crm}", GRAPH, SecretAccess.agent(AGENT_A)));
+
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, e.getReason());
     }
 
     @Test
