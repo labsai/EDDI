@@ -558,6 +558,10 @@ class KvLeaseManagerTest {
         var held = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
         assertFalse(held.isDone(), "the grace has not run out");
         held.cancel(false);
+        // The hold-back outlives the cancelled acquire; let it run out and be swept.
+        now.addAndGet(grace);
+        a.expireUnconfirmed();
+        assertFalse(a.hasHoldback("c.conv1"));
 
         // Once more, letting the grace run out past the wrap.
         now.set(Long.MAX_VALUE - grace / 2);
@@ -566,6 +570,51 @@ class KvLeaseManagerTest {
         a.expireUnconfirmed();
         var free = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
         assertTrue(free.isDone(), "the grace ran out");
+        assertNotNull(free.get());
+    }
+
+    @Test
+    @DisplayName("an acquire that times out during the handoff grace leaves the rest of the grace to the next acquire")
+    void holdbackOutlivesTimedOutAcquire() throws Exception {
+        config.withLeaseHandoffGrace(Duration.ofSeconds(10));
+        long grace = config.leaseHandoffGrace().toNanos();
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        KvLeaseManager a = inlineManager(now::get);
+        a.release(holdWithWaitingNode(a));
+        assertTrue(a.hasHoldback("c.conv1"));
+
+        // A wait shorter than the grace times out at its own deadline...
+        var shortWait = a.acquire("conv1", Duration.ofMillis(50)).toCompletableFuture();
+        ExecutionException e = assertThrows(ExecutionException.class, () -> shortWait.get(5, TimeUnit.SECONDS));
+        assertEquals(LeaseUnavailableException.Reason.TIMEOUT, assertInstanceOf(LeaseUnavailableException.class, e.getCause()).reason());
+        // ...but the grace belongs to the key, not to that acquire.
+        assertTrue(a.hasHoldback("c.conv1"), "a timed-out acquire must not end the grace");
+
+        now.addAndGet(grace / 2);
+        a.expireUnconfirmed();
+        assertTrue(a.hasHoldback("c.conv1"), "the sweep keeps a grace that has not run out");
+        var next = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertFalse(next.isDone(), "the next acquire still waits out what is left of the grace");
+
+        now.addAndGet(grace / 2 + 1); // the grace ends
+        bus.publishReleased("c.conv1"); // any wake-up; the peer never claimed the key
+        assertNotNull(next.get(5, TimeUnit.SECONDS), "once the grace is over the acquire proceeds");
+        assertFalse(a.hasHoldback("c.conv1"), "acquiring the key clears its hold-back");
+    }
+
+    @Test
+    @DisplayName("the heartbeat sweep removes a hold-back once its grace has run out, and the next acquire is not held back")
+    void sweepRemovesElapsedHoldback() throws Exception {
+        long grace = config.leaseHandoffGrace().toNanos();
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        KvLeaseManager a = inlineManager(now::get);
+        a.release(holdWithWaitingNode(a));
+        assertTrue(a.hasHoldback("c.conv1"));
+        now.addAndGet(grace + 1);
+        a.expireUnconfirmed();
+        assertFalse(a.hasHoldback("c.conv1"), "an elapsed hold-back must not stay in the map");
+        var free = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(free.isDone(), "nothing holds the acquire back any more");
         assertNotNull(free.get());
     }
 
