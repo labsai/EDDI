@@ -688,20 +688,25 @@ class McpConnectionCredentialTest {
         }
 
         @Test
-        @DisplayName("a variable repointed while the grant is checked is refused, not keyed on a secret the check never read")
-        void variableRepointedDuringTheCheckIsRefused() {
+        @DisplayName("a variable repointed while the grant is checked: the check reads the secret the session is keyed on, never another")
+        void variableRepointedDuringTheCheckIsCheckedOnTheKeyedSecret() {
             var connection = serviceConnection();
             connection.getStaticAuth().setValueTemplate("Bearer ${vars:crm-token}");
             register(connection);
-            // The first expansion (the fingerprint) sees one secret, the grant check and
-            // everything after it another.
+            // ONLY_NEW is granted other-token, not mcp-token.
+            doThrow(new SecretResolver.SecretNotGrantedException("vault secret 'mcp-token' is not granted to the agent")).when(secretResolver)
+                    .requireGranted(argThat((Iterable<String> refs) -> refs != null && refs.toString().contains("mcp-token")),
+                            eq(SecretAccess.agent(ONLY_NEW)), anyString());
+            // Expanded per read, the fingerprint saw mcp-token and the grant check
+            // other-token: a binding keyed on mcp-token was checked against other-token.
             when(globalVariableResolver.resolveValue("Bearer ${vars:crm-token}")).thenReturn("Bearer ${vault:mcp-token}",
                     "Bearer ${vault:other-token}");
 
             var e = assertThrows(IllegalArgumentException.class,
-                    () -> manager().grantBound(config("${connection:crm}"), SecretAccess.agent(GRANTED)));
+                    () -> manager().grantBound(config("${connection:crm}"), SecretAccess.agent(ONLY_NEW)));
 
-            assertEquals(ConnectionException.Reason.SECRET_CHANGING, ((ConnectionException) e.getCause()).getReason());
+            assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, ((ConnectionException) e.getCause()).getReason(),
+                    "the check read the expansion the binding names");
         }
 
         @Test

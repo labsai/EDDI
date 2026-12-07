@@ -23,6 +23,7 @@ import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -138,15 +139,21 @@ public class A2AToolProviderManager {
     private final AtomicLong cardInvalidationsFinished = new AtomicLong();
 
     /**
-     * A cached card and the eviction generation it was published under. A reader
-     * uses it only while that generation is current: {@code get} takes no lock, so
-     * a card that slipped in between an eviction's counter bump and its clear could
-     * otherwise be read in that window.
+     * A cached card, the eviction generation it was published under, and the vault
+     * revisions it was fetched with ({@link #vaultRevisions}). A reader uses it
+     * only while that generation is current: {@code get} takes no lock, so a card
+     * that slipped in between an eviction's counter bump and its clear could
+     * otherwise be read in that window. And only while the secrets behind its
+     * binding still have those revisions: see {@link #fetchAgentCard}.
      */
-    record CachedAgentInfo(Map<String, Object> agentCard, long timestamp, long generation) {
+    record CachedAgentInfo(Map<String, Object> agentCard, long timestamp, long generation, String revisions) {
 
         CachedAgentInfo(Map<String, Object> agentCard, long timestamp) {
-            this(agentCard, timestamp, 0);
+            this(agentCard, timestamp, 0, "");
+        }
+
+        CachedAgentInfo(Map<String, Object> agentCard, long timestamp, long generation) {
+            this(agentCard, timestamp, generation, "");
         }
     }
 
@@ -817,13 +824,24 @@ public class A2AToolProviderManager {
      * else one fetched now, cached under the binding its request actually carried,
      * which need not be {@code bindingChecked} when the connection was rebound in
      * between (#1179).
+     * <p>
+     * A cached card is used only while the vault secrets behind its binding have
+     * the revisions it was fetched with. The binding names a secret by reference,
+     * not by value: a secret replaced on another node, granted to other agents,
+     * keeps its reference, and this node may miss the value's invalidation and then
+     * see a grant-only one. The agent asking now is checked against the new
+     * revision's grant, so a card fetched with the old value is fetched again
+     * rather than handed to it, as {@code SecretResolver} reads a cached value
+     * again on a later revision's grant. A grant-only edit keeps the revision, and
+     * the card.
      */
     private FetchedCard fetchAgentCard(String agentUrl, A2AAgentConfig config, String bindingChecked) throws Exception {
 
         // Check cache (5 min TTL)
         long generation = cardGeneration();
+        String revisions = vaultRevisions(bindingChecked);
         CachedAgentInfo cached = cachedCard(cardCacheKey(agentUrl, bindingChecked));
-        if (cached != null) {
+        if (cached != null && revisions != null && revisions.equals(cached.revisions())) {
             return new FetchedCard(cached.agentCard(), bindingChecked);
         }
 
@@ -838,8 +856,43 @@ public class A2AToolProviderManager {
             return null;
         }
 
-        publishCard(cardCacheKey(agentUrl, fetched.binding()), new CachedAgentInfo(fetched.card(), System.currentTimeMillis()), generation);
+        // The revisions the card was fetched with: read on both sides of the fetch
+        // for the binding checked; a card whose secrets changed meanwhile is used for
+        // this call and not cached. A card fetched with another binding is tagged
+        // with that binding's revisions as read now.
+        String revisionsAfter = vaultRevisions(fetched.binding());
+        boolean settled = revisionsAfter != null
+                && (!Objects.equals(fetched.binding(), bindingChecked) || revisionsAfter.equals(revisions));
+        if (settled) {
+            publishCard(cardCacheKey(agentUrl, fetched.binding()), new CachedAgentInfo(fetched.card(), System.currentTimeMillis(), 0, revisionsAfter),
+                    generation);
+        }
         return fetched;
+    }
+
+    /**
+     * The revisions ({@link SecretResolver#grantRevision}) of the vault secrets a
+     * card's binding names, one {@code reference=revision} line each in reference
+     * order; {@code ""} for a binding that names none, or none with a revision.
+     * {@code null} when one could not be read, which matches no cached card.
+     */
+    String vaultRevisions(String binding) {
+        if (isNullOrEmpty(binding) || secretResolver == null) {
+            return "";
+        }
+        StringBuilder revisions = new StringBuilder();
+        try {
+            for (String reference : new TreeSet<>(VaultHostAllowlist.referencesIn(List.of(binding)))) {
+                String revision = secretResolver.grantRevision(reference);
+                if (revision != null) {
+                    revisions.append(reference).append('=').append(revision).append('\n');
+                }
+            }
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            LOGGER.debugf("The revision of a secret behind an A2A agent card could not be read: %s", e.getMessage());
+            return null;
+        }
+        return revisions.toString();
     }
 
     /**
@@ -856,7 +909,7 @@ public class A2AToolProviderManager {
         if (generation < 0) {
             return false;
         }
-        var tagged = new CachedAgentInfo(card.agentCard(), card.timestamp(), generation);
+        var tagged = new CachedAgentInfo(card.agentCard(), card.timestamp(), generation, card.revisions());
         CachedAgentInfo stored = agentCache.compute(cacheKey,
                 (key, previous) -> cardInvalidations.get() == generation ? tagged : previous);
         return stored == tagged;
@@ -1128,6 +1181,8 @@ public class A2AToolProviderManager {
         return (request, memoryId) -> {
             try {
                 return executeA2ATask(endpoint, config, request, access);
+            } catch (A2ACredentialRefusedException e) {
+                throw e;
             } catch (Exception e) {
                 LOGGER.errorf("A2A tool execution failed for %s: %s", endpoint.url(), e.getMessage());
                 // The operator gets the detail, in the log above. The MODEL gets a
@@ -1137,6 +1192,21 @@ public class A2AToolProviderManager {
                 return "Error calling A2A agent: the request could not be completed. See the server log for details.";
             }
         };
+    }
+
+    /**
+     * An A2A task call refused because its credential could not be resolved for the
+     * calling agent (a grant narrowed since the tools were assembled, a connection
+     * rebound, a secret's host list): nothing was sent. A
+     * {@link ToolFailureException}, so the model still reads the message while the
+     * tool cache does not keep it as the call's answer.
+     */
+    public static final class A2ACredentialRefusedException extends ToolFailureException {
+        private static final long serialVersionUID = 1L;
+
+        A2ACredentialRefusedException() {
+            super("Error: the A2A agent could not be called: its credential cannot be used for this agent. See the server log for details.");
+        }
     }
 
     /** The JSON-RPC request for one message, in the peer's dialect. */
@@ -1201,7 +1271,14 @@ public class A2AToolProviderManager {
 
         // For the agent the tools were assembled for, checked again at the call: a
         // grant narrowed after assembly must not let this call carry the credential.
-        applyCredential(requestBuilder, config, agentUrl, false, access);
+        try {
+            applyCredential(requestBuilder, config, agentUrl, false, access);
+        } catch (ConnectionException | SecretResolver.SecretNotGrantedException | VaultHostAllowlist.HostNotAllowedException e) {
+            LOGGER.warnf("A2A call to %s refused before it was sent: %s", LogSanitizer.sanitize(agentUrl), LogSanitizer.sanitize(e.getMessage()));
+            // Thrown, not returned: a returned string is a result, which the tool cache
+            // keeps for its TTL, so a refusal would outlive a grant restored meanwhile.
+            throw new A2ACredentialRefusedException();
+        }
 
         // Bounded read: the body is capped as it arrives rather than buffered whole
         // and measured afterwards. A body cut short is rejected outright.
