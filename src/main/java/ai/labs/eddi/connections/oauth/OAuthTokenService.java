@@ -224,7 +224,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
         if (servable(connection, grant)) {
             return servedFrom(tenantId, grant, connection);
         }
-        return refreshSingleFlight(connection, tenantId, principal, grant);
+        return refreshSingleFlight(connection, tenantId, principal);
     }
 
     /**
@@ -313,8 +313,8 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * Collapses concurrent callers on this replica, then defers to the
      * cross-replica claim.
      */
-    private BoundAccessToken refreshSingleFlight(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant) {
-        return singleFlight(flightKey(tenantId, connection, principal), () -> refreshOrAwait(connection, tenantId, principal, grant));
+    private BoundAccessToken refreshSingleFlight(ConnectionConfiguration connection, String tenantId, String principal) {
+        return singleFlight(flightKey(tenantId, connection, principal), () -> refreshOrAwait(connection, tenantId, principal));
     }
 
     /**
@@ -384,7 +384,12 @@ public class OAuthTokenService implements AccessTokenSupplier {
         }
     }
 
-    private BoundAccessToken refreshOrAwait(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant) {
+    /**
+     * Claims the refresh or waits for the replica that holds it. Takes no grant:
+     * the claimant re-reads it inside the claim ({@link #refreshAsClaimant}) and a
+     * waiter reads each poll, so the one the caller read is never acted on.
+     */
+    private BoundAccessToken refreshOrAwait(ConnectionConfiguration connection, String tenantId, String principal) {
         Instant deadline = Instant.now().plus(awaitTimeout);
         while (true) {
             if (grantStore.claimRefresh(tenantId, connection.getName(), principal, claimantId, REFRESH_LEASE)) {

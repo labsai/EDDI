@@ -1029,8 +1029,11 @@ an expiry:
 
 The fingerprint is taken in the same resolution as the credential sent to the
 provider: the value is read from the vault, not from this node's plaintext cache,
-between two reads of the secret's stored state, and the fingerprint names the
-revision the value was read from. It is read again after the token request. If the
+in one read of the secret's stored record, and the fingerprint is computed from that
+record's checksum and grant. Two reads of the stored state on either side of the
+value would not do: a value replaced and then restored within the read leaves both
+equal while the value read in between is the other one, and a token minted with it
+would be stored under the restored state's fingerprint. It is read again after the token request. If the
 credential changed while the request was in flight, the token is not handed out
 (`503`, `SECRET_CHANGING`; retry): a service token is discarded, and a refreshed
 grant is stored unbound, so the refresh token a provider may have rotated is not
@@ -1045,11 +1048,11 @@ A refreshed mailbox grant whose account could not be verified is stored unbound 
 well as already expired, so no replica serves it before it is checked again, whatever
 its clock says.
 
-The secret's `allowedHosts` is checked on the same reads: on the stored state read
-before the value, so nothing is decrypted for a token endpoint the list refuses, and
-on the state read after it, so a list narrowed while the value was read is not
-missed (the revision checksum does not cover the list). A list that cannot be read
-there is a vault outage (`503`, retried), not a refusal.
+The secret's `allowedHosts` and its agent grant are checked on the same record,
+before its value is decrypted: nothing is decrypted for a token endpoint the list
+refuses, and the list checked is the one stored with the value sent (the revision
+checksum does not cover the list). A record that cannot be read is a vault outage
+(`503`, retried), not a refusal.
 
 The check made after the token is obtained compares the token's fingerprint with the
 fingerprint of the credential whose grant it has just checked, expanded once for
@@ -1059,9 +1062,18 @@ token was minted, and pointed back before the check, would pass it with a token
 minted from the other secret. A token whose fingerprint differs is withheld and
 obtained once more (the token service renews a token whose credential is no longer
 the current one); a credential that keeps changing fails with `503`
-(`SECRET_CHANGING`). A token bound to a state newer than this node's cached one has
-its grant checked again on that state. This applies
+(`SECRET_CHANGING`). The token is released only on one snapshot of the secret's
+state, this node's cached one or else one read fresh from the vault, whose
+fingerprint is the token's **and** whose grant admits the agent: a grant check and a
+separate fingerprint lookup could disagree, a grant narrowed between them passing
+the check on the wider grant and matching the narrower state's token. A snapshot
+with the token's fingerprint that leaves the agent out refuses it (`403`,
+`SECRET_NOT_GRANTED`). This applies
 under `eddi.vault.grant-enforcement=enforce`, for an access the grant governs.
+With grants `off` the binding still decides whether a stored token is served: it
+names the credential that minted the token, so a token of a rotated or replaced
+client secret is renewed in every mode, and a renewal of a credential that no longer
+names a vault secret is refused.
 
 The binding is stored tied to the access token it was written with (the fingerprint
 followed by that token's seal IV). A node that replaces the tokens without writing a

@@ -16,6 +16,8 @@ import ai.labs.eddi.connections.grants.ConnectionGrant;
 import ai.labs.eddi.connections.grants.InMemoryConnectionGrantStore;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -67,14 +69,18 @@ class OAuthTokenServiceCredentialBindingTest {
      */
     private final AtomicReference<String> currentBinding = new AtomicReference<>("binding-A");
     private OAuthTokenService service;
+    private IConnectionStore connectionStore;
+    /** Seals and opens the stored tokens; not the vault the client secret is in. */
+    private ISecretProvider tokenSealer;
 
     @BeforeEach
     void setUp() throws Exception {
         grantStore = new InMemoryConnectionGrantStore();
         tokenClient = mock(OAuthTokenClient.class);
-        IConnectionStore connectionStore = mock(IConnectionStore.class);
+        connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
         ISecretProvider secretProvider = mock(ISecretProvider.class);
+        tokenSealer = secretProvider;
         // A reversible stand-in for the vault's seal: the property under test is which
         // token is released, not the cipher.
         lenient().when(secretProvider.sealAll(anyString(), any(), any())).thenAnswer(i -> {
@@ -157,6 +163,49 @@ class OAuthTokenServiceCredentialBindingTest {
 
         verify(tokenClient, times(2)).clientCredentials(any(), anyString());
         assertEquals("binding-B", stored().boundFingerprint());
+    }
+
+    @Test
+    @DisplayName("with grants off, a warm token of a replaced client secret is renewed, not served; a literal secret refuses the renewal")
+    void grantsOffStillRenewATokenOfAReplacedCredential() throws Exception {
+        // The real binding gate, over a real resolver with grant enforcement off: the
+        // binding names the credential that minted the token, which is not a grant
+        // check and is not switched off with them (a rotated client secret is often a
+        // compromised one).
+        ISecretProvider vault = mock(ISecretProvider.class);
+        when(vault.isAvailable()).thenReturn(true);
+        var key = new SecretReference(TENANT, "crm-client-secret");
+        var row = new AtomicReference<>(new SecretMetadata(TENANT, key.keyName(), Instant.now(), null, null, "h1:one", null, List.of("*")));
+        var value = new AtomicReference<>("secret-one");
+        when(vault.getMetadata(key)).thenAnswer(i -> row.get());
+        when(vault.resolveWithMetadata(eq(key), any())).thenAnswer(i -> new ISecretProvider.ResolvedSecret(value.get(), row.get()));
+        var off = new SecretResolver(vault, new SimpleMeterRegistry(), 5, 100, "off");
+        off.init();
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
+        var offService = new OAuthTokenService(grantStore, tokenClient, tokenSealer, new CredentialReferenceResolver(off, variables),
+                new SimpleMeterRegistry(), connectionStore);
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("token-1", null), token("token-2", null));
+
+        assertEquals("token-1", offService.boundAccessToken(connection, PRINCIPAL).value());
+        assertEquals("token-1", offService.boundAccessToken(connection, PRINCIPAL).value(), "an unchanged credential keeps its token");
+
+        // Rotated; the secret-changed event evicts this node's cached state.
+        row.set(new SecretMetadata(TENANT, key.keyName(), Instant.now(), null, null, "h1:two", null, List.of("*")));
+        value.set("secret-two");
+        off.invalidateLocal(key);
+        var renewed = offService.boundAccessToken(connection, PRINCIPAL);
+        assertEquals("token-2", renewed.value());
+        assertEquals(off.credentialBinding(CLIENT_SECRET, true), renewed.credentialBinding());
+        verify(tokenClient).clientCredentials(any(), eq("secret-two"));
+
+        // Edited to a literal: it has no fingerprint, so the warm token-2 is not
+        // served, and the renewal refuses the literal before any token request.
+        connection.getOauth().setClientSecret("not-a-vault-reference");
+        var refused = assertThrows(ConnectionException.class, () -> offService.boundAccessToken(connection, PRINCIPAL));
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, refused.getReason());
+        verify(tokenClient, times(2)).clientCredentials(any(), anyString());
     }
 
     @Test
