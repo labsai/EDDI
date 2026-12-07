@@ -54,7 +54,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * take), re-read under it, and left to lapse (outcome {@code deferred}, no
  * attempt counted) when the guard cannot be had — a teardown still working on
  * it, for one. An intent is first due {@link #INTENT_GRACE} after it is
- * written, past any teardown that does not hold the guard;</li>
+ * written; every teardown that writes one holds the agent's guard until it has
+ * settled it;</li>
  * <li>the marker is deleted only once every leftover it names was removed (the
  * deletes are idempotent, so a success means nothing is left);</li>
  * <li>a failed retry waits 1, 2, 4 … minutes (at most 6 hours) and, after
@@ -413,8 +414,9 @@ public class PendingSubAgentDeletes {
         }
         if (exhausted) {
             count("exhausted");
-            LOGGER.errorf("[DYNAMIC] Gave up removing what is left of deleted sub-agent '%s' (%s) after %d attempts — remove it by hand",
-                    sanitize(agentId), describe(historyLeft, recordsLeft), attempts);
+            LOGGER.errorf("[DYNAMIC] Gave up removing what is left of deleted sub-agent '%s' (%s) after %d attempts — remove it by hand; "
+                    + "its pending-delete marker (id '%s') stays, marked exhausted", sanitize(agentId), describe(historyLeft, recordsLeft), attempts,
+                    sanitize(agentId));
         } else {
             count("retry_failed");
             LOGGER.warnf("[DYNAMIC] Could not yet remove what is left of deleted sub-agent '%s' (%s), attempt %d; retried later",
@@ -504,8 +506,9 @@ public class PendingSubAgentDeletes {
     private void countFailure(boolean exhausted, String agentId, int attempts, String what) {
         if (exhausted) {
             count("exhausted");
-            LOGGER.errorf("[DYNAMIC] Gave up on the pending delete of sub-agent '%s' (%s) after %d attempts — check it by hand", sanitize(agentId),
-                    what, attempts);
+            LOGGER.errorf("[DYNAMIC] Gave up on the pending delete of sub-agent '%s' (%s) after %d attempts — check it by hand: if its "
+                    + "configuration exists, redeploy it, otherwise remove what is left; its pending-delete marker (id '%s') stays, marked exhausted",
+                    sanitize(agentId), what, attempts, sanitize(agentId));
         } else {
             count("retry_failed");
             LOGGER.warnf("[DYNAMIC] Pending delete of sub-agent '%s': %s, attempt %d; retried later", sanitize(agentId), what, attempts);

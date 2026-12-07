@@ -375,14 +375,16 @@ whatever the teardown cannot finish (a failure, a crash part-way, a marker updat
 sweep's on every node ([Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion)).
 A teardown that finishes clears its intent and counts nothing here. `intent_failed` is an intent
 that could not be written: the agent is not deleted that time (the automatic teardown and the
-ephemeral cleanup keep it, `teardown_agent` answers that the deletion was not started). `recorded`
+ephemeral cleanup keep it, `teardown_agent` writes its intent before undeploying and answers that
+nothing was changed). `recorded`
 is a delete that removed the configuration but left the version history or deployment records
 behind, and `record_failed` one whose marker could not be updated to say so — the intent written
 before the delete still hands it to the sweep, so nothing has to be removed by hand. `cleared` is a
 marker whose leftovers were all removed. `retry_failed` is a retry that left something behind; the
 marker is tried again after a backoff. `exhausted` is a marker given up on after
 `eddi.dynamic-agents.pending-delete.max-attempts` retries: it leaves data for an administrator to
-remove by hand, and the ERROR log names the agent. `abandoned` is a confirmed marker dropped because
+remove by hand, and the ERROR log names the agent and its marker (keyed by the agent id) so the
+alert is actionable without an agent label here. `abandoned` is a confirmed marker dropped because
 its agent id has a configuration again (read from the primary); nothing more is deleted for it.
 `survived` is an intent whose configuration turned out to be still there — the delete never ran, or
 failed before it removed anything: the sweep sets each deployment record the teardown marked

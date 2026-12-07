@@ -11,6 +11,8 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -43,6 +45,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.*;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,6 +55,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -1602,9 +1606,28 @@ class DynamicAgentToolsTest {
         }
 
         private TeardownAgentTool toolWithPendingDeletes(PendingSubAgentDeletes pending) {
+            return toolWithPendingDeletes(pending, null);
+        }
+
+        private TeardownAgentTool toolWithPendingDeletes(PendingSubAgentDeletes pending, IConversationLeaseManager leases) {
             when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+            when(pending.clearRestoreRecords(anyString())).thenReturn(true);
             return new TeardownAgentTool(agentFactory, agentStore, deploymentStore, createdAgentIds, retainedAgentIds,
-                    ConcurrentHashMap.newKeySet(), TEARDOWN_CONVERSATION_ID, null, null, pending);
+                    ConcurrentHashMap.newKeySet(), TEARDOWN_CONVERSATION_ID, null, leases, pending);
+        }
+
+        /**
+         * A clustered lease manager whose fenced lease is lost once {@code lost} is
+         * set.
+         */
+        private IConversationLeaseManager leasesLostWhen(AtomicBoolean lost) {
+            IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+            when(leases.isClustered()).thenReturn(true);
+            LeaseHandle handle = mock(LeaseHandle.class);
+            when(handle.fence()).thenReturn(7L);
+            when(handle.isLost()).thenAnswer(invocation -> lost.get());
+            when(leases.acquireKey(anyString(), any(Duration.class))).thenReturn(CompletableFuture.completedFuture(handle));
+            return leases;
         }
 
         @Test
@@ -1693,17 +1716,89 @@ class DynamicAgentToolsTest {
         }
 
         @Test
-        @DisplayName("an intent that cannot be written: undeployed, not deleted, still tracked")
-        void teardownAgent_intentFailureStartsNoDelete() throws Exception {
+        @DisplayName("an intent that cannot be written changes nothing: not undeployed, no record flipped, not deleted, still tracked")
+        void teardownAgent_intentFailureChangesNothing() throws Exception {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
             TeardownAgentTool teardown = toolWithPendingDeletes(pending);
             when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(false);
+            DeploymentInfo deployed = new DeploymentInfo();
+            deployed.setAgentId("created-1");
+            deployed.setAgentVersion(1);
+            deployed.setEnvironment(Environment.production);
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed));
 
             String result = teardown.teardownAgent("created-1", true);
 
-            assertTrue(result.contains("not started"), result);
+            assertTrue(result.contains("nothing was changed"), result);
+            assertTrue(result.startsWith("❌"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            // Nothing of this call's for an earlier teardown's restore records to undo.
+            verify(pending, never()).clearRestoreRecords(anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("the intent is written before the undeploy: the restore records it supersedes never outlive an undeploy")
+        void teardownAgent_intentIsWrittenBeforeTheUndeploy() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            InOrder order = inOrder(pending, agentFactory, agentStore);
+            order.verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+            order.verify(agentStore).deleteAllPermanently("created-1");
+        }
+
+        @Test
+        @DisplayName("an undeploy that fails after the intent was written withdraws the intent and deletes nothing")
+        void teardownAgent_undeployFailureWithdrawsTheIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doThrow(new RuntimeException("registry down")).when(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("Failed to undeploy"), result);
+            ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+            verify(pending).recordIntent(eq("created-1"), intent.capture(), eq(List.of()), eq(true));
+            verify(pending).withdrawIntent("created-1", intent.getValue());
             verify(agentStore, never()).deleteAllPermanently(anyString());
             assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a guard lost during the undeploy starts no delete and withdraws the intent")
+        void teardownAgent_guardLostAfterTheUndeployStartsNoDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            AtomicBoolean lost = new AtomicBoolean();
+            doAnswer(invocation -> {
+                lost.set(true);
+                return null;
+            }).when(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+
+            String result = toolWithPendingDeletes(pending, leasesLostWhen(lost)).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deletion was not started"), result);
+            ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+            verify(pending).recordIntent(eq("created-1"), intent.capture(), eq(List.of()), eq(true));
+            verify(pending).withdrawIntent("created-1", intent.getValue());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a guard already lost when the teardown starts changes nothing")
+        void teardownAgent_guardLostBeforeAnythingChangesNothing() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            String result = toolWithPendingDeletes(pending, leasesLostWhen(new AtomicBoolean(true))).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("not torn down"), result);
+            verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
         }
 
         @Test
@@ -1728,8 +1823,26 @@ class DynamicAgentToolsTest {
             String result = toolWithPendingDeletes(pending).teardownAgent("created-1", false);
 
             assertTrue(result.contains("undeployed successfully"), result);
-            verify(pending).clearRestoreRecords("created-1");
+            InOrder order = inOrder(pending, agentFactory);
+            order.verify(pending).clearRestoreRecords("created-1");
+            order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
             verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("an undeploy-only teardown whose earlier restores cannot be cancelled changes nothing and says so")
+        void teardownAgent_undeployOnlyRefusedWhenRestoresCannotBeCancelled() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending);
+            when(pending.clearRestoreRecords("created-1")).thenReturn(false);
+
+            String result = teardown.teardownAgent("created-1", false);
+
+            assertTrue(result.startsWith("❌"), result);
+            assertTrue(result.contains("nothing was changed"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+            assertTrue(createdAgentIds.contains("created-1"));
         }
 
         @Test

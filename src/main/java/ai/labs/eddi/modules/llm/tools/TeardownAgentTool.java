@@ -217,6 +217,35 @@ public class TeardownAgentTool {
 
     /** Undeploys and optionally deletes {@code agentId}, holding its guard. */
     private String teardownGuarded(String agentId, Boolean delete, SubAgentLocks.Guard guard) {
+        boolean deleteRequested = Boolean.TRUE.equals(delete);
+        // --- Before anything changes ---
+        // An explicit undeploy is the newer decision: deployment records an earlier
+        // failed teardown left for the pending-delete sweep to put back must not undo
+        // it. So those restore records are cancelled first, and when that cannot be
+        // written nothing is changed at all — undeploying while they stand would let
+        // the sweep deploy the agent again.
+        String intentId = PendingSubAgentDeletes.newIntentId();
+        boolean intentRecorded = false;
+        if (pendingDeletes != null) {
+            if (!guard.stillHeld()) {
+                return "⚠️ Agent '%s' was not torn down: it is being changed elsewhere. Try again.".formatted(agentId);
+            }
+            if (deleteRequested) {
+                // Write-ahead, and in the same single write supersedes what an earlier
+                // teardown left to put back: whatever this delete cannot finish (a
+                // failure, a crash, a marker write that fails afterwards), the sweep does.
+                // Not recorded, nothing is started — not even the undeploy.
+                if (!pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
+                    return "❌ Agent '%s' was not torn down: its deletion could not be recorded for cleanup, so nothing was changed. Try again."
+                            .formatted(agentId);
+                }
+                intentRecorded = true;
+            } else if (!pendingDeletes.clearRestoreRecords(agentId)) {
+                return "❌ Agent '%s' was not undeployed: an earlier teardown's pending redeploy could not be cancelled, so nothing was changed. "
+                        .formatted(agentId) + "Try again.";
+            }
+        }
+
         // --- Undeploy ---
         // The records first, the registry second: the deployment sweep deploys what
         // is recorded deployed and not served, so a sweep running between a
@@ -227,42 +256,29 @@ public class TeardownAgentTool {
             LOGGER.infof("[TEARDOWN] Undeployed agent '%s'", agentId);
         } catch (Exception e) {
             // Still served: the records go back to deployed, or they would say
-            // undeployed for an agent that answers.
+            // undeployed for an agent that answers. Nothing to delete: the intent goes.
             restoreDeploymentRecords(agentId, flipped);
+            if (intentRecorded) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
             LOGGER.warnf("[TEARDOWN] Undeploy failed for agent '%s': %s", agentId, e.getMessage());
             return "❌ Failed to undeploy agent '%s': %s".formatted(agentId, e.getMessage());
         }
 
-        if (!Boolean.TRUE.equals(delete)) {
-            if (pendingDeletes != null) {
-                // An explicit undeploy: deployment records an earlier failed teardown left
-                // for the pending-delete sweep to put back must not undo it.
-                pendingDeletes.clearRestoreRecords(agentId);
-            }
+        if (!deleteRequested) {
             forget(agentId);
             return "✅ Agent '%s' has been undeployed successfully.".formatted(agentId);
         }
 
         // --- Delete agent configuration ---
         if (!guard.stillHeld()) {
-            // Lost to another node: nothing irreversible without the guard. Still tracked.
+            // Lost to another node: nothing irreversible without the guard. Still tracked;
+            // nothing to put back (the undeploy was asked for), so the intent goes.
+            if (intentRecorded) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
             return "⚠️ Agent '%s' was undeployed, but its deletion was not started: it is being changed elsewhere. Try again."
                     .formatted(agentId);
-        }
-        String intentId = PendingSubAgentDeletes.newIntentId();
-        boolean intentRecorded = false;
-        if (pendingDeletes != null) {
-            // Write-ahead: whatever this delete cannot finish (a failure, a crash, a
-            // marker write that fails afterwards), the pending-delete sweep does. It also
-            // supersedes what an earlier teardown left to put back: nothing is restored
-            // over this undeploy. Not recorded, the delete is not started.
-            if (!pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
-                // The undeploy happened all the same: still cancel earlier restores.
-                pendingDeletes.clearRestoreRecords(agentId);
-                return "⚠️ Agent '%s' was undeployed, but its deletion was not started: it could not be recorded for cleanup. Try again."
-                        .formatted(agentId);
-            }
-            intentRecorded = true;
         }
         boolean historyLeft = false;
         try {

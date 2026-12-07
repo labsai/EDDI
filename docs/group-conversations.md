@@ -1589,10 +1589,25 @@ about to mark undeployed, and nothing else (no user or conversation id). If the
 intent cannot be written, nothing is deleted that time:
 `eddi_subagents_pending_delete_total{outcome="intent_failed"}` counts it, the
 automatic teardown and the ephemeral cleanup keep the agent for a later cleanup,
-and `teardown_agent` answers that the deletion was not started. Each deployment
+and `teardown_agent(delete=true)` changes nothing at all — it writes its intent
+before it undeploys, so it answers that nothing was changed and the agent stays
+deployed and tracked. Each deployment
 record the automatic teardown marks undeployed is stamped with the intent's
 write token, and only while it still says deployed: an undeploy decided after
 the teardown read the record is left as it is.
+
+All three hold the agent's guard (the `subagent.<agentId>` cluster lease that
+`retain_agent`, `unretain_agent` and the sweep below take) from before they read
+the agent until the delete is settled. A discussion's ephemeral cleanup that
+cannot get it — held elsewhere, or the lease manager degraded (NATS unreachable)
+— leaves that agent as it is, deployed and still in the discussion's created
+list, and logs a WARN naming it; closing or deleting the group conversation runs
+the cleanup again. A lease lost part-way starts nothing irreversible: lost before
+the undeploy, nothing changes; lost after it, the agent stays undeployed and is
+not deleted (an intent already written is withdrawn). Under `agent-decides` the
+cleanup also reads the agent's own retain flag under the guard, so an agent
+retained a moment ago is kept even when the discussion's retained list has not
+caught up.
 
 When the teardown finishes, it settles its intent: nothing left, and the marker
 is dropped; the agent kept (its configuration survived a failed delete, or it
@@ -1654,8 +1669,31 @@ teardown names records to put back: `teardown_agent` and the ephemeral cleanup
 undeployed on purpose, so an agent of theirs that survives stays undeployed, and
 their intent (or, for an undeploy without delete, `teardown_agent` itself)
 cancels whatever an earlier failed teardown of the same agent had left to put
-back. Outcomes are counted on `eddi_subagents_pending_delete_total` (see
-[Metrics](metrics.md)).
+back. `teardown_agent` does that before it undeploys anything: with
+`delete=true` the intent replaces the earlier list in the same write, and an
+undeploy without delete first empties the list. If that write fails, it answers
+with an error that nothing was changed, so no earlier restore can deploy again
+an agent it undeployed. The cancellation stands even when the undeploy then
+fails: the explicit decision is the newer one. Outcomes are counted on
+`eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)).
+
+**Exhausted markers.** A marker that ends exhausted is never retried again. The
+ERROR log names the agent (`Gave up … sub-agent '<agentId>'`) and the marker's
+id, which is the agent id, in `subagentpendingdeletes` (MongoDB) or
+`subagent_pending_deletes` (PostgreSQL). The counter
+`eddi_subagents_pending_delete_total{outcome="exhausted"}` deliberately carries
+no agent label, so alert on it and take the agent from the log or from the
+store's exhausted markers. If the agent's configuration exists, it survived its
+delete: redeploy it if it should serve. Otherwise remove its version history
+and deployment records by hand. Either way, delete the marker afterwards.
+
+**Rolling upgrades on PostgreSQL.** The write token lives in the
+`deployments.write_token` column, which this release adds. A node still running
+an earlier build writes deployment records without clearing that column, so an
+undeploy it performs does not cancel the restore of a record a teardown on an
+upgraded node stamped, and a later sweep can deploy that record again. Finish
+the upgrade of every node before you rely on this. MongoDB is unaffected, since
+every ordinary write replaces the whole record and drops the token.
 
 ### Tenant Quota Enforcement
 

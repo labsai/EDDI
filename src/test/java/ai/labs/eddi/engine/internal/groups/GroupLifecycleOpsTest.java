@@ -24,6 +24,8 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -34,16 +36,23 @@ import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
+import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -208,6 +217,152 @@ class GroupLifecycleOpsTest {
 
         verify(pending).record(AGENT_A, false, true);
         verify(pending, never()).clearIntent(anyString(), anyString());
+    }
+
+    /**
+     * A clustered lease manager whose lease is unfenced, or fenced and lost once
+     * {@code lost} is set.
+     */
+    private static IConversationLeaseManager leases(boolean fenced, AtomicBoolean lost) {
+        IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+        when(leases.isClustered()).thenReturn(true);
+        LeaseHandle handle = mock(LeaseHandle.class);
+        when(handle.fence()).thenReturn(fenced ? 7L : null);
+        when(handle.isLost()).thenAnswer(invocation -> lost.get());
+        when(leases.acquireKey(anyString(), any(Duration.class))).thenReturn(CompletableFuture.completedFuture(handle));
+        return leases;
+    }
+
+    @Test
+    void cleanupEphemeralAgents_takesTheAgentsGuardAndReleasesIt() throws Exception {
+        var ops = ops();
+        IConversationLeaseManager leases = leases(true, new AtomicBoolean());
+        ops.setLeaseManager(leases);
+        stubOrigin(AGENT_A, "gc-1");
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(leases).acquireKey(eq(SubAgentLocks.LEASE_PREFIX + AGENT_A), any(Duration.class));
+        verify(leases).release(any(LeaseHandle.class));
+        verify(agentStore).deleteAllPermanently(AGENT_A);
+        assertFalse(SubAgentLocks.isTearingDown(AGENT_A), "the tearing-down mark is cleared with the guard");
+    }
+
+    @Test
+    void cleanupEphemeralAgents_guardHeldElsewhere_agentLeftUntouchedAndTracked() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        var gc = gc(AGENT_A);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            SubAgentLocks.lockFor(AGENT_A).lock();
+            try {
+                locked.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                SubAgentLocks.lockFor(AGENT_A).unlock();
+            }
+        });
+        holder.start();
+        try {
+            assertTrue(locked.await(5, TimeUnit.SECONDS));
+            ops.cleanupEphemeralAgents(gc, configWithPolicy(LifecyclePolicy.EPHEMERAL));
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(any());
+        verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        assertTrue(gc.getCreatedAgentIds().contains(AGENT_A), "still tracked: closing or deleting the discussion cleans it up");
+    }
+
+    @Test
+    void cleanupEphemeralAgents_degradedLease_agentLeftUntouched() throws Exception {
+        var ops = ops();
+        ops.setLeaseManager(leases(false, new AtomicBoolean()));
+        stubOrigin(AGENT_A, "gc-1");
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_leaseLostBeforeTheUndeploy_nothingChanged() throws Exception {
+        var ops = ops();
+        ops.setLeaseManager(leases(true, new AtomicBoolean(true)));
+        stubOrigin(AGENT_A, "gc-1");
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(deploymentStore, never()).readDeploymentInfos(any());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_leaseLostDuringTheUndeploy_noIntentNoDelete() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        AtomicBoolean lost = new AtomicBoolean();
+        ops.setLeaseManager(leases(true, lost));
+        stubOrigin(AGENT_A, "gc-1");
+        doAnswer(invocation -> {
+            lost.set(true);
+            return null;
+        }).when(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+        verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_leaseLostWhileTheIntentIsWritten_intentWithdrawnNoDelete() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        AtomicBoolean lost = new AtomicBoolean();
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenAnswer(invocation -> {
+            lost.set(true);
+            return true;
+        });
+        ops.setPendingDeletes(pending);
+        ops.setLeaseManager(leases(true, lost));
+        stubOrigin(AGENT_A, "gc-1");
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+        verify(pending).recordIntent(eq(AGENT_A), intent.capture(), eq(List.of()), eq(true));
+        verify(pending).withdrawIntent(AGENT_A, intent.getValue());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_agentDecides_retainFlagOnTheAgentWinsOverAStaleList() throws Exception {
+        // retain_agent writes the flag on the agent under the same guard; the
+        // discussion's retained list may not have caught up yet.
+        var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
+        agentStore.read(AGENT_A, 1).getDynamicOrigin().setRetained(true);
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.AGENT_DECIDES));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(any());
     }
 
     @Test

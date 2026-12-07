@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -39,6 +40,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
+import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
@@ -124,6 +126,11 @@ public class GroupLifecycleOps {
      * starts; {@code null} (direct-construction tests): the delete runs unrecorded.
      */
     private PendingSubAgentDeletes pendingDeletes;
+    /**
+     * The cluster lease manager behind each agent's guard ({@link SubAgentLocks});
+     * {@code null}: this node only.
+     */
+    private IConversationLeaseManager leaseManager;
 
     public GroupLifecycleOps(IGroupConversationStore conversationStore, IAgentGroupStore groupStore,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
@@ -175,6 +182,16 @@ public class GroupLifecycleOps {
      */
     public void setPendingDeletes(PendingSubAgentDeletes pendingDeletes) {
         this.pendingDeletes = pendingDeletes;
+    }
+
+    /**
+     * Wires the cluster lease manager behind each sub-agent's guard: the ephemeral
+     * cleanup undeploys and deletes an agent holding it, like
+     * {@code teardown_agent} and the pending-delete sweep. Without it the guard is
+     * this node's lock only.
+     */
+    public void setLeaseManager(IConversationLeaseManager leaseManager) {
+        this.leaseManager = leaseManager;
     }
 
     public GroupConversation readGroupConversation(String groupConversationId)
@@ -789,45 +806,103 @@ public class GroupLifecycleOps {
             }
 
             try {
-                // The created list alone used to decide a PERMANENT delete here, the
-                // same trust teardown_agent placed in it. The agent's own dynamicOrigin
-                // must name this discussion too (review #3):
-                // - names this discussion: the policy applies in full;
-                // - names another conversation/discussion: not ours — left alone;
-                // - no marker (created before markers existed, or never created by
-                // create_sub_agent at all) or unreadable: undeploy only, never delete.
-                OriginVerdict verdict = originVerdict(agentId, gc.getId());
-                if (verdict == OriginVerdict.FOREIGN) {
-                    LOGGER.warnf("Ephemeral cleanup: agent '%s' was not created by group conversation %s — leaving it alone",
-                            LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(gc.getId()));
-                    continue;
-                }
-                boolean shouldDelete = (policy == LifecyclePolicy.EPHEMERAL || policy == LifecyclePolicy.AGENT_DECIDES)
-                        && verdict == OriginVerdict.CREATED_HERE;
-                if (verdict == OriginVerdict.UNVERIFIED && policy != LifecyclePolicy.UNDEPLOY_ONLY) {
-                    LOGGER.warnf("Ephemeral cleanup: agent '%s' carries no verifiable dynamic origin — undeploying only, not deleting",
+                // Under the agent's guard, cluster-wide — the one teardown_agent, retain /
+                // unretain and the pending-delete sweep take: none of them runs beside this
+                // undeploy and delete on any node. Not to be had (held elsewhere, or the
+                // lease manager degraded): the agent is left as it is and stays tracked,
+                // so closing or deleting the discussion runs this cleanup again.
+                boolean guarded = SubAgentLocks.withGuard(leaseManager, agentId, held -> {
+                    if (!held.coordinated()) {
+                        LOGGER.warnf("Ephemeral cleanup: cluster lease of agent '%s' is unfenced (degraded) — left for a later cleanup",
+                                LogSanitizer.sanitize(agentId));
+                        return true;
+                    }
+                    try {
+                        cleanupEphemeralAgentGuarded(agentId, gc, policy, held);
+                    } finally {
+                        // Inside the guard: only the holder clears what the holder marked.
+                        SubAgentLocks.clearTearingDown(agentId);
+                    }
+                    return true;
+                }, () -> false);
+                if (!guarded) {
+                    LOGGER.warnf("Ephemeral cleanup: agent '%s' is being changed elsewhere — left for a later cleanup",
                             LogSanitizer.sanitize(agentId));
-                }
-                // The records first, the registry second: the deployment sweep deploys
-                // what is recorded deployed and not served, so a sweep running between a
-                // registry drop and the record write would deploy the agent again.
-                List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
-                try {
-                    agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
-                } catch (RuntimeException e) {
-                    // Still served: the records go back to deployed, or they would say
-                    // undeployed for an agent that answers. Nothing is deleted either.
-                    restoreDeploymentRecords(agentId, flipped);
-                    throw e;
-                }
-                LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
-
-                if (shouldDelete) {
-                    deleteEphemeralAgent(agentId);
                 }
             } catch (Exception e) {
                 LOGGER.warnf("Ephemeral cleanup failed for agent '%s': %s", agentId, e.getMessage());
             }
+        }
+    }
+
+    /** One agent's ephemeral cleanup, holding its guard. */
+    private void cleanupEphemeralAgentGuarded(String agentId, GroupConversation gc, LifecyclePolicy policy, SubAgentLocks.Guard guard) {
+        // The created list alone used to decide a PERMANENT delete here, the
+        // same trust teardown_agent placed in it. The agent's own dynamicOrigin
+        // must name this discussion too (review #3):
+        // - names this discussion: the policy applies in full;
+        // - names another conversation/discussion: not ours — left alone;
+        // - no marker (created before markers existed, or never created by
+        // create_sub_agent at all) or unreadable: undeploy only, never delete.
+        OriginVerdict verdict = originVerdict(agentId, gc.getId());
+        if (verdict == OriginVerdict.FOREIGN) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' was not created by group conversation %s — leaving it alone",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(gc.getId()));
+            return;
+        }
+        if (policy == LifecyclePolicy.AGENT_DECIDES && verdict == OriginVerdict.CREATED_HERE && retainedOnAgent(agentId)) {
+            // The flag on the agent is the authority: retain_agent writes it at once,
+            // under this same guard, and the discussion's own list may not have caught
+            // up with it yet.
+            LOGGER.infof("Ephemeral cleanup: agent '%s' retained by creator — skipping", LogSanitizer.sanitize(agentId));
+            return;
+        }
+        boolean shouldDelete = (policy == LifecyclePolicy.EPHEMERAL || policy == LifecyclePolicy.AGENT_DECIDES)
+                && verdict == OriginVerdict.CREATED_HERE;
+        if (verdict == OriginVerdict.UNVERIFIED && policy != LifecyclePolicy.UNDEPLOY_ONLY) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' carries no verifiable dynamic origin — undeploying only, not deleting",
+                    LogSanitizer.sanitize(agentId));
+        }
+        if (!guard.stillHeld()) {
+            LOGGER.warnf("Ephemeral cleanup: lost the lease of agent '%s' — left for a later cleanup", LogSanitizer.sanitize(agentId));
+            return;
+        }
+        if (shouldDelete) {
+            // A retain_agent waiting for this guard on this node refuses once it gets it.
+            SubAgentLocks.markTearingDown(agentId);
+        }
+        // The records first, the registry second: the deployment sweep deploys
+        // what is recorded deployed and not served, so a sweep running between a
+        // registry drop and the record write would deploy the agent again.
+        List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
+        try {
+            agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+        } catch (RuntimeException e) {
+            // Still served: the records go back to deployed, or they would say
+            // undeployed for an agent that answers. Nothing is deleted either.
+            restoreDeploymentRecords(agentId, flipped);
+            throw e;
+        }
+        LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
+
+        if (shouldDelete) {
+            deleteEphemeralAgent(agentId, guard);
+        }
+    }
+
+    /**
+     * Whether the agent's own {@code dynamicOrigin} says it is retained. Read under
+     * the agent's guard; unreadable counts as not retained (the origin verdict read
+     * the same configuration just before).
+     */
+    private boolean retainedOnAgent(String agentId) {
+        try {
+            IResourceStore.IResourceId current = agentStore.getCurrentResourceId(agentId);
+            AgentConfiguration configuration = current != null ? agentStore.read(agentId, current.getVersion()) : null;
+            AgentConfiguration.DynamicOrigin origin = configuration != null ? configuration.getDynamicOrigin() : null;
+            return origin != null && origin.isRetained();
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -923,13 +998,27 @@ public class GroupLifecycleOps {
      * owner, an intent is recorded first (superseding anything an earlier teardown
      * meant to put back: this undeploy was decided): a delete that fails or stops
      * part-way is then finished, or found never to have happened, by the
-     * pending-delete sweep. Without the intent, nothing is deleted.
+     * pending-delete sweep. Without the intent, nothing is deleted; and nothing is
+     * started once the agent's guard is lost.
      */
-    private void deleteEphemeralAgent(String agentId) {
+    private void deleteEphemeralAgent(String agentId, SubAgentLocks.Guard guard) {
+        if (!guard.stillHeld()) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its lease was lost", LogSanitizer.sanitize(agentId));
+            return;
+        }
         String intentId = PendingSubAgentDeletes.newIntentId();
         if (pendingDeletes != null && !pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
             LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its delete could not be recorded",
                     LogSanitizer.sanitize(agentId));
+            return;
+        }
+        if (!guard.stillHeld()) {
+            // Lost while the intent was written: nothing irreversible without the guard.
+            // Nothing to put back (the undeploy was decided), so the intent goes.
+            if (pendingDeletes != null) {
+                pendingDeletes.withdrawIntent(agentId, intentId);
+            }
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its lease was lost", LogSanitizer.sanitize(agentId));
             return;
         }
         // A failure from here leaves the intent: the sweep reads the primary and

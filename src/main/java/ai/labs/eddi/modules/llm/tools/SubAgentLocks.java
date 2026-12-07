@@ -20,8 +20,10 @@ import java.util.function.Supplier;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Per-agent coordination between the end-of-conversation teardown of a
- * sub-agent and {@code retain_agent} / {@code unretain_agent}, cluster-wide.
+ * Per-agent coordination, cluster-wide, between everything that undeploys or
+ * deletes a sub-agent — the end-of-conversation teardown,
+ * {@code teardown_agent}, a discussion's ephemeral cleanup and the
+ * pending-delete sweep — and {@code retain_agent} / {@code unretain_agent}.
  * <p>
  * Teardown reads the agent's retain flag and then undeploys and deletes it. A
  * retain written in between would report success for an agent that is deleted

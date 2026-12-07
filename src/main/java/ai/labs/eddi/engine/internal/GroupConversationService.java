@@ -2407,6 +2407,7 @@ public class GroupConversationService implements IGroupConversationService, User
                 counterGroupFollowUp, counterGroupContinue, counterGroupClose, counterGroupFailure);
         ops.setSigningGuard(signingGuard);
         ops.setPendingDeletes(pendingSubAgentDeletes);
+        ops.setLeaseManager(leaseManager);
         return ops;
     }
 
