@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.properties.mongo;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
@@ -498,7 +499,12 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         return includeTainted ? filter : and(filter, eq(FIELD_ORIGIN, null));
     }
 
-    private List<UserMemoryEntry> visibleEntries(Bson filter, String recallOrder, int maxEntries) {
+    private List<UserMemoryEntry> visibleEntries(Bson visibility, String recallOrder, int maxEntries) {
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the PostgreSQL
+        // store.
+        Bson filter = and(visibility, ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
 
         if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {
             List<UserMemoryEntry> entries = new ArrayList<>();

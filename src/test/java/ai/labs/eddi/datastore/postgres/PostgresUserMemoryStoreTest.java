@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentCardStoreChecks;
 import org.junit.jupiter.api.*;
 
 import javax.sql.DataSource;
@@ -49,6 +50,29 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
         try {
             truncateTables(ds, "usermemories");
         } catch (SQLException ignored) {
+        }
+    }
+
+    @Nested
+    @DisplayName("Document library memory cards (WP-5a.3)")
+    class DocumentCards {
+
+        @Test
+        @DisplayName("cards take no place in the recall window")
+        void recallWindow() throws Exception {
+            DocumentCardStoreChecks.cardsTakeNoPlaceInTheRecallWindow(store);
+        }
+
+        @Test
+        @DisplayName("a card survives the round trip: write, recall order, visibility, remove")
+        void roundTrip() throws Exception {
+            DocumentCardStoreChecks.cardRoundTrip(store);
+        }
+
+        @Test
+        @DisplayName("the user-memory erasure deletes the cards")
+        void erasure() throws Exception {
+            DocumentCardStoreChecks.userMemoryErasureDeletesCards(store);
         }
     }
 

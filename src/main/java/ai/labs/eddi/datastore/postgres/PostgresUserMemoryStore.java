@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -141,6 +142,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 (visibility = 'self' AND source_agent_id = ?)
                 OR (visibility = 'global')
             """;
+
+    /** Appended to a recall's visibility query: memory cards are loaded apart. */
+    static final String NOT_A_DOCUMENT_CARD = " AND category <> '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "'";
 
     private static final String ORDER_BY_ACCESS_COUNT = " ORDER BY access_count DESC";
     private static final String ORDER_BY_RECENCY = " ORDER BY updated_at DESC";
@@ -620,7 +624,11 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                                                  boolean verifyingReader, boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader), includeTainted);
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the MongoDB
+        // store. The origin clause still applies on top.
+        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD, includeTainted);
 
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {

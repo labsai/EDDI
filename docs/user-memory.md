@@ -249,7 +249,8 @@ REST `PUT` and MCP `upsert_user_memory` share one rule set (`UserMemoryWriteRule
 
 - `userId`, `key` and `visibility` are required; keys are at most 255 characters and values at most 64 KiB of JSON;
 - `self` and `group` entries need a `sourceAgentId` (MCP: `agentId`), and `group` entries need `groupIds` — an entry without them could never be read by anyone;
-- `category` must be one of `preference`, `fact`, `context`, `legacy`, `property`; an absent category is stored as `fact`.
+- `category` must be one of `preference`, `fact`, `context`, `legacy`, `property`; an absent category is stored as `fact`;
+- keys starting with `doc:` belong to the [document library](#document-library-cards) and are refused, for writes and for deletes, as is the category `document`.
 
 ### Example: Upsert a memory
 
@@ -313,6 +314,24 @@ A signed-in person reviews and deletes their own memory in Workforce, at `/workf
 - **Search** is done in the browser over what the page shows (the key, the value, the agent and team names, the category), not with `GET /{userId}/search`, which matches keys and string values only, newest 200.
 - **Values are shown as text.** A stored value is rendered as a plain text child, never as markdown or HTML, and JSON values as compact JSON.
 - With sign-in off there is no principal, so the page explains that there is no personal memory instead of requesting one.
+
+## Document library cards
+
+A document saved to the user's [personal document library](document-handover.md#memory-cards) gets one memory entry of its own, a **card**, so that agents know at the start of a conversation which documents the user keeps:
+
+```json
+{
+  "key": "doc:3f9a1c0b7e2d4a65",
+  "value": { "name": "mine/annual-report", "title": "Annual report 2025", "pages": 84, "savedAt": "2026-12-01T10:00:00Z" },
+  "category": "document",
+  "visibility": "global"
+}
+```
+
+- **Written by the library only.** The key is `doc:` and 16 hex characters of a hash of the document's owner and storage reference — never the reference itself, which is a capability. The value is metadata only, at most 1,000 characters; the title is the one the document was saved under, never text from inside the PDF. `document` is not among the categories a writer may use: `rememberFact`, `forgetFact`, REST, MCP and the flat properties API refuse `doc:` keys and the category, a property setter's `longTerm` property named `doc:…` is not persisted, `evict_oldest` never evicts a card, and Dream consolidation skips cards (no stale prune, no merge, no consolidated entry under a `doc:` key).
+- **Visibility** follows the document: `self` (owned by the agent it was saved for) or `global`. `group` is not used.
+- **Recall is separate.** The stores leave category `document` out of every recall (`getVisibleEntries`, `recallMemories`, the visible-memories REST and MCP calls), so cards never take the place of a memory in `maxRecallEntries`. At the start of a conversation of a verified user, an agent with `documents.library.memoryCard` on loads up to `documents.library.maxCardsRecalled` (5) of the cards it may see into the conversation property `{properties.document_library}` — see [Document Handover → Memory cards](document-handover.md#memory-cards). The full list (`GET /usermemorystore/memories/{userId}`, MCP `list_user_memories`) still shows cards.
+- **Lifecycle:** saving writes the card, opening rewrites it, removing the document hides it, restoring brings it back, deleting the document for good deletes it. Erasing a user's memories (GDPR, or "delete all") deletes the cards with them; the documents themselves are erased by the library.
 
 ## Dream Consolidation
 

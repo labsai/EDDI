@@ -657,6 +657,7 @@ Limits of the **personal document library**, enforced by the attachment store. A
 | `eddi.documents.library.allowed-scopes` | `self,global,team` | The library scopes this deployment offers. An agent's `documents.library.scopes` are narrowed to them; an agent left with none gets no `saveToLibrary`. `team` is reserved for the team library, not available yet |
 | `eddi.documents.library.tools.max-changes-per-turn` | `3` | Most `saveToLibrary` and `removeFromLibrary` calls, together, in one turn of a conversation, across its LLM tasks. Not a positive number: the default |
 | `eddi.documents.library.tools.max-opens-per-turn` | `5` | Most `openLibraryDocument` calls in one turn of a conversation. Not a positive number: the default |
+| `eddi.documents.library.max-cards-recalled` | `5` | Bound on `documents.library.maxCardsRecalled`: most document memory cards loaded into `{properties.document_library}` when a conversation starts. A higher designer value is refused at save and clamped at deploy ([Document Handover → Memory cards](document-handover.md#memory-cards)) |
 
 ### Documents
 

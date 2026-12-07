@@ -81,6 +81,7 @@ public class LibraryTools {
     private final int maxChangesPerTurn;
     private final TurnCounter opens;
     private final int maxOpensPerTurn;
+    private final boolean memoryCard;
 
     /**
      * @param memory
@@ -101,6 +102,17 @@ public class LibraryTools {
      */
     public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
             int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn) {
+        this(memory, library, caller, changes, maxChangesPerTurn, opens, maxOpensPerTurn, true);
+    }
+
+    /**
+     * @param memoryCard
+     *            the agent's {@code library.memoryCard}: whether opening a document
+     *            rewrites its memory card
+     */
+    public LibraryTools(IConversationMemory memory, DocumentLibraryService library, Caller caller, TurnCounter changes,
+            int maxChangesPerTurn, TurnCounter opens, int maxOpensPerTurn, boolean memoryCard) {
+        this.memoryCard = memoryCard;
         this.memory = Objects.requireNonNull(memory, "memory");
         this.library = Objects.requireNonNull(library, "library");
         this.caller = Objects.requireNonNull(caller, "caller");
@@ -163,7 +175,7 @@ public class LibraryTools {
         opens.increment();
         LibraryEntry entry;
         try {
-            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory));
+            entry = library.open(caller, name, AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory), memoryCard);
         } catch (LibraryRefusal e) {
             return e.getMessage();
         }

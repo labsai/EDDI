@@ -483,6 +483,12 @@ public interface IUserMemoryStore {
      * each supplied group. The team branch never widens the user's own scope — a
      * personal entry of another human user is unreachable through it, because team
      * owner ids are derived from the supplied group ids, not caller-supplied.
+     * <p>
+     * A document library's memory cards (category
+     * {@code UserMemoryWriteRules.DOCUMENT_CATEGORY}) are never returned: they
+     * would take places in the recall window, and a conversation loads them on
+     * their own, capped ({@link #getEntriesByCategory}). Left out in the query, so
+     * {@code maxEntries} counts memories only.
      *
      * @param recallOrder
      *            "most_recent" (updatedAt DESC) or "most_accessed" (accessCount

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -60,6 +61,12 @@ public class UserMemoryTool {
             + "written or forgotten by an agent.";
     private static final String ENGINE_KEY_REFUSAL = "⚠️ Keys starting with '%s' are the conversation's own engine properties and "
             + "cannot be stored as memories. Choose another key.";
+    /**
+     * A document library's memory card is written by the library and goes with its
+     * document: no model writes, overwrites or forgets one.
+     */
+    private static final String DOCUMENT_CARD_REFUSAL = "⚠️ Keys starting with '%s' belong to the user's document library and cannot "
+            + "be written or forgotten by an agent. Use the library tools instead.";
 
     private final IUserMemoryStore store;
     private final String userId;
@@ -209,13 +216,20 @@ public class UserMemoryTool {
         if (IUserMemoryStore.isEngineKey(key)) {
             return ENGINE_KEY_REFUSAL.formatted(IUserMemoryStore.ENGINE_KEY_PREFIX);
         }
+        if (UserMemoryWriteRules.isDocumentCardKey(key)) {
+            return DOCUMENT_CARD_REFUSAL.formatted(UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
+        }
 
         // Guardrail: value length
         if (value != null && value.length() > guardrails.getMaxValueLength()) {
             return "⚠️ Value too long. Maximum %d characters.".formatted(guardrails.getMaxValueLength());
         }
 
-        // Guardrail: category
+        // Guardrail: category. "document" is refused before normalisation, which would
+        // quietly turn it into "fact"; no guardrail setting can allow it.
+        if (UserMemoryWriteRules.isDocumentCategory(category)) {
+            return "⚠️ Category '%s' not allowed. Allowed: %s".formatted(category, guardrails.getAllowedCategories());
+        }
         String normalizedCategory = UserMemoryEntry.normalizeCategory(category);
         if (!guardrails.getAllowedCategories().contains(normalizedCategory)) {
             return "⚠️ Category '%s' not allowed. Allowed: %s".formatted(category, guardrails.getAllowedCategories());
@@ -449,6 +463,9 @@ public class UserMemoryTool {
         // row is what the admin unrestrict endpoint does, with an audit entry.
         if (IUserMemoryStore.isReservedKey(key.trim())) {
             return RESERVED_KEY_REFUSAL.formatted(IUserMemoryStore.RESERVED_KEY_PREFIX);
+        }
+        if (UserMemoryWriteRules.isDocumentCardKey(key)) {
+            return DOCUMENT_CARD_REFUSAL.formatted(UserMemoryWriteRules.DOCUMENT_CARD_KEY_PREFIX);
         }
 
         try {
@@ -869,6 +886,9 @@ public class UserMemoryTool {
                 .filter(entry -> entry.id() != null)
                 .filter(entry -> agentId != null && agentId.equals(entry.sourceAgentId()))
                 .filter(entry -> entry.key() == null || !entry.key().startsWith(GDPR_KEY_PREFIX))
+                // A document's memory card goes with the document, never to make room.
+                .filter(entry -> !UserMemoryWriteRules.isDocumentCardKey(entry.key())
+                        && !UserMemoryWriteRules.isDocumentCategory(entry.category()))
                 .toList());
         candidates.sort(Comparator.comparing(UserMemoryEntry::updatedAt, Comparator.nullsFirst(Comparator.<Instant>naturalOrder())));
         return candidates;

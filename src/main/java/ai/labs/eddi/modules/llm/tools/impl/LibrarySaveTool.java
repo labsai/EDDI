@@ -54,6 +54,7 @@ public class LibrarySaveTool {
     private final Set<Scope> offeredScopes;
     private final TurnCounter changes;
     private final int maxChangesPerTurn;
+    private final boolean memoryCard;
 
     /**
      * @param offeredScopes
@@ -65,6 +66,17 @@ public class LibrarySaveTool {
      */
     public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
             Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn) {
+        this(memory, store, library, caller, offeredScopes, changes, maxChangesPerTurn, true);
+    }
+
+    /**
+     * @param memoryCard
+     *            the agent's {@code library.memoryCard}: whether a saved document
+     *            gets a memory card
+     */
+    public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
+            Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard) {
+        this.memoryCard = memoryCard;
         this.memory = Objects.requireNonNull(memory, "memory");
         this.store = Objects.requireNonNull(store, "store");
         this.library = Objects.requireNonNull(library, "library");
@@ -109,7 +121,7 @@ public class LibrarySaveTool {
         ConversationListing.Entry root = lookup.root();
         LibraryEntry saved;
         try {
-            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName());
+            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard);
         } catch (LibraryRefusal e) {
             return "Not saved: " + e.getMessage();
         }

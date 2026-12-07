@@ -123,11 +123,11 @@ class LibraryToolsProvider implements ToolSourceProvider {
         TurnCounter changes = TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES);
         int maxChanges = effectiveSettings.libraryMaxChangesPerTurn();
         tools.add(new LibraryTools(memory, library, caller, changes, maxChanges, TurnCounter.onStep(memory, LibraryTools.KEY_OPENS),
-                effectiveSettings.libraryMaxOpensPerTurn()));
+                effectiveSettings.libraryMaxOpensPerTurn(), config.memoryCard()));
         if (config.promote() == EffectiveDocumentsConfig.Promote.TOOL) {
             Set<Scope> offered = DocumentLibraryService.offeredScopes(config, effectiveSettings.libraryAllowedScopes());
             if (!offered.isEmpty()) {
-                tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges));
+                tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard()));
             }
         }
     }
