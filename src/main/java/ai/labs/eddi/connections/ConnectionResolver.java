@@ -1036,9 +1036,8 @@ public class ConnectionResolver {
             return connection; // nothing a later read could expand differently
         }
         // A variable left unexpanded (missing) is refused here too: passed on, the
-        // token
-        // service would expand it again and might read a value the fingerprint never
-        // named.
+        // token service would expand it again and might read a value the fingerprint
+        // never named.
         String expanded = expansion.of(template);
         credentialReferenceResolver.requireVaultBackedExpansion(template, expanded, connection.getName(),
                 oauth.clientCredentialDescription(authType));

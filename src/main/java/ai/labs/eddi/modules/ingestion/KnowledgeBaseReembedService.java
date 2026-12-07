@@ -567,6 +567,10 @@ public class KnowledgeBaseReembedService {
      * One embedding call with the knowledge base's settings: the vector size, and a
      * proof that the credentials and the model work. A re-embed that cannot embed
      * must not delete anything.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a secret behind the model is refused, changing or missing:
+     *             propagated as it is, so the REST layer answers with its status
      */
     private Embedding probe(RagConfiguration knowledgeBase) {
         try {
@@ -578,6 +582,10 @@ public class KnowledgeBaseReembedService {
                 throw new IllegalStateException("the embedding model returned an empty vector");
             }
             return embedding;
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // A grant refusal (or a secret changing or missing) keeps its own status
+            // (403, 503, 400) rather than reading as a model that does not work (#1179).
+            throw e;
         } catch (RuntimeException e) {
             LOGGER.warnf("The embedding probe of a re-embed failed: %s", failureLog(knowledgeBase, e));
             throw new ReembedRefusedException(CODE_EMBEDDING_FAILED, "The embedding model could not be called with this knowledge "

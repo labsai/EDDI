@@ -121,6 +121,7 @@ public final class StoreParameterChecks {
             "global_variables",
             "group_lesson_history", "group_outcomes", "health_turns",
             "hitl_tool_execution_journal", "migration_log", "model_price_catalog", "rag_ingested_files", "rag_ingestion_documents",
+            "rag_ingestion_pending_cleanups",
             "rag_ingestion_runs", "rag_ingestion_sources", "resources", "resources_history", "secret_vault_deks", "secret_vault_meta",
             "secret_vault_secrets", "slack_hitl_approval_records", "spend_control_changes", "system_settings", "team_budget_months",
             "tenant_quotas", "tenant_usage", "tool_quota_counters", "user_conversations", "user_directory", "usermemories",

@@ -169,6 +169,23 @@ class KnowledgeBaseReembedServiceTest {
     }
 
     @Test
+    @DisplayName("a refused, changing or missing secret behind the embedding model keeps its kind, not EMBEDDING_FAILED (#1179)")
+    void refusedModelGrantIsNotAFailedProbe() {
+        for (var refusal : List.of(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:model-key} is not resolved"),
+                new SecretResolver.SecretChangingException("Vault secret ${vault:model-key} is changing"),
+                new SecretResolver.SecretMissingException("embedding uses ${vault:model-key}, which does not exist"))) {
+            when(modelFactory.getOrCreate(any(RagConfiguration.class), eq(EmbeddingInputType.DOCUMENT), any())).thenThrow(refusal);
+
+            var thrown = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase));
+
+            assertSame(refusal, thrown, "the REST layer answers 403, 503 or 400 for these, not 409");
+        }
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+        verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        verify(guard, never()).markRebuilding(anyString(), any());
+    }
+
+    @Test
     @DisplayName("a provider error quoting the knowledge base's secret is logged without it, and never as the exception object")
     void aFailingProbeLogsNoSecret() {
         String secret = "plain-secret-value-123";
