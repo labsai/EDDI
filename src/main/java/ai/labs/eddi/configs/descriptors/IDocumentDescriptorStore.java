@@ -94,14 +94,35 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
     void deleteAllDescriptor(String resourceId, ChangeKind kind);
 
     /**
+     * Records {@code kind} for {@code resource} in the change log without writing a
+     * descriptor: for a version a later write overtook before its descriptor could
+     * name it ({@link #advanceDescriptor}). For an {@link ChangeKind#UPDATE} the
+     * row's {@code basedOnVersion} is the resource version before
+     * {@code resource}'s, as {@link #updateDescriptor} records it.
+     */
+    void recordChange(URI resource, ChangeKind kind);
+
+    /** How often {@link #advanceDescriptor} re-reads after a concurrent move. */
+    int ADVANCE_ATTEMPTS = 5;
+
+    /**
      * Moves the current descriptor on to name {@code newResource}, the version a
      * write just produced, and records {@code kind} for it.
      * <p>
      * For writers that no {@code DocumentDescriptorFilter} follows: an in-process
      * caller (an MCP tool, an import), or an endpoint whose answer the filter does
-     * not treat as an update. Nothing happens when the current descriptor already
+     * not treat as an update. Nothing moves when the current descriptor already
      * names that version or a later one, which is also how the filter, running
      * after such a write on an HTTP request, knows not to move it a second time.
+     * <p>
+     * Every version gets its row, whatever the descriptor does. When it already
+     * names this version, whoever moved it there recorded it. When it names a later
+     * one, a concurrent write overtook this one between its resource write and this
+     * call: the descriptor stays where it is, and this version's row is recorded
+     * here ({@link #recordChange}). When a concurrent move lands between the read
+     * and the write here ({@code ResourceModifiedException}), the descriptor is
+     * read again and the same decision taken, up to {@link #ADVANCE_ATTEMPTS}
+     * times.
      *
      * @return whether the descriptor moved
      */
@@ -111,21 +132,33 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
         if (target == null || target.getVersion() == null || target.getVersion() <= 0) {
             return false;
         }
-        IResourceStore.IResourceId current = getCurrentResourceId(resourceId);
-        if (current == null || current.getVersion() == null) {
-            return false;
+        for (int attempt = 1;; attempt++) {
+            IResourceStore.IResourceId current = getCurrentResourceId(resourceId);
+            if (current == null || current.getVersion() == null) {
+                return false;
+            }
+            DocumentDescriptor descriptor = readDescriptor(resourceId, current.getVersion());
+            Integer described = describedVersion(descriptor);
+            if (described != null && described >= target.getVersion()) {
+                if (described > target.getVersion()) {
+                    recordChange(newResource, kind);
+                }
+                return false;
+            }
+            descriptor.setResource(newResource);
+            descriptor.setLastModifiedOn(new Date());
+            // Carrying the descriptor forward carries its ownership; rebuilding lets one
+            // written before the access index existed acquire it, as the filter does.
+            DescriptorAccess.rebuildIndex(descriptor);
+            try {
+                updateDescriptor(resourceId, current.getVersion(), descriptor, kind);
+                return true;
+            } catch (IResourceStore.ResourceModifiedException e) {
+                if (attempt >= ADVANCE_ATTEMPTS) {
+                    throw e;
+                }
+            }
         }
-        DocumentDescriptor descriptor = readDescriptor(resourceId, current.getVersion());
-        if (describesAtLeast(descriptor, target.getVersion())) {
-            return false;
-        }
-        descriptor.setResource(newResource);
-        descriptor.setLastModifiedOn(new Date());
-        // Carrying the descriptor forward carries its ownership; rebuilding lets one
-        // written before the access index existed acquire it, as the filter does.
-        DescriptorAccess.rebuildIndex(descriptor);
-        updateDescriptor(resourceId, current.getVersion(), descriptor, kind);
-        return true;
     }
 
     /**
@@ -133,10 +166,16 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
      * one.
      */
     static boolean describesAtLeast(DocumentDescriptor descriptor, int version) {
+        Integer described = describedVersion(descriptor);
+        return described != null && described >= version;
+    }
+
+    /** The resource version {@code descriptor} names, or {@code null}. */
+    private static Integer describedVersion(DocumentDescriptor descriptor) {
         if (descriptor == null || descriptor.getResource() == null) {
-            return false;
+            return null;
         }
         IResourceStore.IResourceId described = RestUtilities.extractResourceId(descriptor.getResource());
-        return described != null && described.getVersion() != null && described.getVersion() >= version;
+        return described == null ? null : described.getVersion();
     }
 }

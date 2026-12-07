@@ -92,6 +92,11 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
     }
 
     @Override
+    public void recordChange(URI resource, ChangeKind kind) {
+        recorder.record(kind, resource, kind == ChangeKind.UPDATE ? previousVersion(resource) : null);
+    }
+
+    @Override
     public void setDescriptor(String resourceId, Integer version, DocumentDescriptor descriptor, ChangeKind kind)
             throws ResourceStoreException, ResourceNotFoundException {
 

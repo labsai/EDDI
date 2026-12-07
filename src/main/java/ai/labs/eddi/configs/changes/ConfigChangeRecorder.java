@@ -5,6 +5,8 @@
 package ai.labs.eddi.configs.changes;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.gdpr.ErasedSubjects;
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.utils.RestUtilities;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -32,6 +34,22 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@link ChangeOrigin#SYSTEM} by {@code system} and counted in
  * {@code eddi.config.changes.unbound}: a non-zero count means a writer path
  * that binds no context.
+ * <p>
+ * <b>Against a concurrent erasure.</b> A write admitted before a GDPR erasure
+ * of its actor can store its row after the erasure's {@code configChanges}
+ * participant has pseudonymised that actor's rows. So once the row is stored
+ * the recorder asks {@link ErasedSubjects} (a fresh read) whether the actor was
+ * erased at or after the row's time, and if so rewrites that one row as the
+ * participant would have. Erasure records the person before its participants
+ * run, so either this check runs after the record and sees it, or the row was
+ * stored before the record and the participant's pass reaches it. When the
+ * check cannot be read, the row is pseudonymised all the same (fail closed,
+ * counted in {@code eddi.config.changes.erasure_check_failures}): it loses who
+ * wrote it rather than risk naming an erased person.
+ * <p>
+ * An actor neither backend can match exactly (U+0000, an unpaired surrogate;
+ * {@link IConfigChangeStore#isStorableActor}) gets no row, counted as an append
+ * failure.
  */
 @ApplicationScoped
 public class ConfigChangeRecorder {
@@ -46,19 +64,32 @@ public class ConfigChangeRecorder {
     private final Counter unbound;
     private final Counter appendFailures;
     private final Counter recorded;
+    private final Counter erasureCheckFailures;
+    private final ErasedSubjects erasedSubjects;
+    private final GdprPseudonymizer pseudonymizer;
 
     @Inject
-    public ConfigChangeRecorder(IConfigChangeStore store, ConfigChangeContext context, MeterRegistry meterRegistry) {
-        this(store, context, meterRegistry, Clock.systemUTC());
+    public ConfigChangeRecorder(IConfigChangeStore store, ConfigChangeContext context, MeterRegistry meterRegistry,
+            ErasedSubjects erasedSubjects, GdprPseudonymizer pseudonymizer) {
+        this(store, context, meterRegistry, Clock.systemUTC(), erasedSubjects, pseudonymizer);
     }
 
+    /** Without the erased-subject check, for tests that do not exercise it. */
     ConfigChangeRecorder(IConfigChangeStore store, ConfigChangeContext context, MeterRegistry meterRegistry, Clock clock) {
+        this(store, context, meterRegistry, clock, null, null);
+    }
+
+    ConfigChangeRecorder(IConfigChangeStore store, ConfigChangeContext context, MeterRegistry meterRegistry, Clock clock,
+            ErasedSubjects erasedSubjects, GdprPseudonymizer pseudonymizer) {
         this.store = store;
         this.context = context;
         this.clock = clock;
+        this.erasedSubjects = erasedSubjects;
+        this.pseudonymizer = pseudonymizer;
         this.unbound = meterRegistry.counter("eddi.config.changes.unbound");
         this.appendFailures = meterRegistry.counter("eddi.config.changes.append_failures");
         this.recorded = meterRegistry.counter("eddi.config.changes.recorded");
+        this.erasureCheckFailures = meterRegistry.counter("eddi.config.changes.erasure_check_failures");
     }
 
     /**
@@ -132,13 +163,56 @@ public class ConfigChangeRecorder {
             }
             // Versions start at 1; 0 is what a URI without one parses to.
             Integer version = resourceVersion != null && resourceVersion > 0 ? resourceVersion : null;
+            if (!IConfigChangeStore.isStorableActor(ctx.actor())) {
+                appendFailures.increment();
+                LOGGER.warnf("Not recording a %s of %s/%s: its actor contains U+0000 or an unpaired surrogate, which the change log "
+                        + "cannot tell apart from another principal", kind, sanitize(resourceType), sanitize(resourceId));
+                return;
+            }
             Instant at = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
-            store.append(new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(), ctx.client(),
-                    ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible()));
+            ConfigChange stored = store.append(new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(),
+                    ctx.client(), ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible()));
             recorded.increment();
+            scrubIfErased(stored, at);
         } catch (RuntimeException e) {
             appendFailures.increment();
             LOGGER.warnf(e, "Failed to record a %s of %s/%s in the config change log", kind, sanitize(resourceType), sanitize(resourceId));
+        }
+    }
+
+    /**
+     * Rewrites a just-stored row as erasure would have, when its actor was erased
+     * at or after the row's time (see the class comment).
+     */
+    private void scrubIfErased(ConfigChange stored, Instant at) {
+        if (erasedSubjects == null || pseudonymizer == null || stored == null || stored.id() == null) {
+            return;
+        }
+        String actor = stored.actor();
+        if (actor == null || ChangeContext.SYSTEM_ACTOR.equals(actor) || ChangeContext.ANONYMOUS_ACTOR.equals(actor)
+                || !ErasedSubjects.isPersonalIdentity(actor)) {
+            return;
+        }
+        boolean erased;
+        try {
+            erased = erasedSubjects.covers(actor, at);
+        } catch (RuntimeException e) {
+            erasureCheckFailures.increment();
+            LOGGER.warnf("Could not check whether the actor of config change %s was erased; pseudonymising the row: %s",
+                    sanitize(stored.id()), e.toString());
+            erased = true;
+        }
+        if (!erased) {
+            return;
+        }
+        try {
+            store.pseudonymizeRow(stored.id(), actor, pseudonymizer.pseudonymFor(actor));
+        } catch (RuntimeException e) {
+            // A re-run of the erasure reaches the row: its participant rewrites every row
+            // of the actor.
+            erasureCheckFailures.increment();
+            LOGGER.errorf("GDPR: config change %s may name an erased actor and could not be pseudonymised; re-run the erasure: %s",
+                    sanitize(stored.id()), e.toString());
         }
     }
 }

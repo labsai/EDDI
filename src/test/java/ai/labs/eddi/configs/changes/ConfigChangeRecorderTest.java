@@ -4,9 +4,13 @@
  */
 package ai.labs.eddi.configs.changes;
 
+import ai.labs.eddi.datastore.postgres.PostgresText;
+import ai.labs.eddi.engine.gdpr.ErasedSubjects;
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -14,11 +18,15 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -43,6 +51,118 @@ class ConfigChangeRecorderTest {
         meters = new SimpleMeterRegistry();
         recorder = new ConfigChangeRecorder(store, context, meters, Clock.fixed(NOW, ZoneOffset.UTC));
         when(context.firstInRequest(any())).thenReturn(true);
+    }
+
+    private static ChangeContext byActor(String actor) {
+        return new ChangeContext(actor, ChangeOrigin.API, "manager", null, "why", "cs", null, null);
+    }
+
+    @Test
+    @DisplayName("an actor the change log cannot match exactly gets no row, and the write is not failed")
+    void anUnstorableActorIsNotRecorded() {
+        when(context.current()).thenReturn(byActor("a\u0000"), byActor("a\uD800"), byActor("a\uDC00b"));
+
+        assertDoesNotThrow(() -> recorder.record(ChangeKind.UPDATE, AGENT_V3, 2));
+        assertDoesNotThrow(() -> recorder.record(ChangeKind.UPDATE, AGENT_V3, 2));
+        assertDoesNotThrow(() -> recorder.record(ChangeKind.UPDATE, AGENT_V3, 2));
+
+        verify(store, never()).append(any());
+        assertEquals(3.0, meters.counter("eddi.config.changes.append_failures").count());
+    }
+
+    @Test
+    void aSupplementaryCharacterInTheActorIsStorable() {
+        when(context.current()).thenReturn(byActor("a\uD83D\uDE00"));
+
+        recorder.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+        verify(store).append(any());
+    }
+
+    @Test
+    void storableActorsAreTheOnesPostgresStoresUnchanged() {
+        for (String actor : new String[]{"alice", "", "a\uFFFD", "a\uD83D\uDE00", "a\u0000", "\uD800", "a\uDC00", "\uDE00\uD83D"}) {
+            assertEquals(PostgresText.text(actor).equals(actor), IConfigChangeStore.isStorableActor(actor), actor);
+        }
+        assertTrue(IConfigChangeStore.isStorableActor(null));
+    }
+
+    @Nested
+    @DisplayName("against a concurrent erasure of the actor")
+    class ConcurrentErasure {
+
+        private ErasedSubjects erasedSubjects;
+        private GdprPseudonymizer pseudonymizer;
+        private ConfigChangeRecorder guarded;
+
+        @BeforeEach
+        void setUp() {
+            erasedSubjects = mock(ErasedSubjects.class);
+            pseudonymizer = mock(GdprPseudonymizer.class);
+            when(pseudonymizer.pseudonymFor("alice")).thenReturn("gdpr-erased:k1");
+            guarded = new ConfigChangeRecorder(store, context, meters, Clock.fixed(NOW, ZoneOffset.UTC), erasedSubjects, pseudonymizer);
+            when(store.append(any())).thenAnswer(inv -> ((ConfigChange) inv.getArgument(0)).withId("row-1"));
+            when(context.current()).thenReturn(byActor("alice"));
+        }
+
+        @Test
+        @DisplayName("a row stored after the erasure was recorded is pseudonymised, that row only")
+        void aRowOfAnErasedActorIsScrubbed() {
+            Instant at = NOW.truncatedTo(ChronoUnit.MILLIS);
+            when(erasedSubjects.covers("alice", at)).thenReturn(true);
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store).pseudonymizeRow("row-1", "alice", "gdpr-erased:k1");
+            verify(store, never()).pseudonymizeActor(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("a row of an actor not erased since is kept as written")
+        void aRowOfALiveActorIsKept() {
+            when(erasedSubjects.covers(eq("alice"), any())).thenReturn(false);
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store).append(any());
+            verify(store, never()).pseudonymizeRow(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("an erased-subject check that cannot be read pseudonymises the row (fail closed)")
+        void anUnreadableCheckFailsClosed() {
+            when(erasedSubjects.covers(eq("alice"), any())).thenThrow(new IllegalStateException("store down"));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(store).pseudonymizeRow("row-1", "alice", "gdpr-erased:k1");
+            assertEquals(1.0, meters.counter("eddi.config.changes.erasure_check_failures").count());
+            assertEquals(1.0, meters.counter("eddi.config.changes.recorded").count());
+        }
+
+        @Test
+        @DisplayName("the reserved actors name no person and are not checked")
+        void reservedActorsAreNotChecked() {
+            when(context.current()).thenReturn(ChangeContext.system("test", null), byActor(ChangeContext.ANONYMOUS_ACTOR));
+
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+            guarded.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+            verify(erasedSubjects, never()).covers(anyString(), any());
+            verify(store, never()).pseudonymizeRow(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("a failed rewrite is logged and counted, never thrown")
+        void aFailedRewriteDoesNotFailTheWrite() {
+            when(erasedSubjects.covers(eq("alice"), any())).thenReturn(true);
+            when(store.pseudonymizeRow(anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("db down"));
+
+            assertDoesNotThrow(() -> guarded.record(ChangeKind.UPDATE, AGENT_V3, 2));
+
+            assertEquals(1.0, meters.counter("eddi.config.changes.erasure_check_failures").count());
+            assertEquals(0.0, meters.counter("eddi.config.changes.append_failures").count());
+        }
     }
 
     @Test

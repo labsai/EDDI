@@ -13,8 +13,10 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -138,5 +140,45 @@ public interface ConfigChangeStoreContract {
 
         assertEquals(actor, changeStore().history("long1", 0, 1).get(0).actor());
         assertEquals(1, changeStore().byActor(actor, 10).size());
+    }
+
+    /**
+     * PostgreSQL would store {@code "nul<NUL>"} as {@code "nul"} followed by
+     * U+FFFD, the actor of another principal. Such an actor is refused, and reading
+     * or erasing by it reaches nobody else's rows.
+     */
+    @Test
+    default void anActorWithUnstorableCharactersNeverSharesAnotherPrincipalsRows() {
+        IConfigChangeStore store = changeStore();
+        String replaced = "nul\uFFFD";
+        ConfigChange kept = store.append(row("u1", 1, ChangeKind.CREATE, T0, replaced));
+
+        assertThrows(IllegalArgumentException.class, () -> store.append(row("u2", 1, ChangeKind.CREATE, T0, "nul\u0000")));
+        assertThrows(IllegalArgumentException.class, () -> store.append(row("u3", 1, ChangeKind.CREATE, T0, "nul\uD800")));
+
+        assertTrue(store.byActor("nul\u0000", 10).isEmpty());
+        assertEquals(0, store.pseudonymizeActor("nul\u0000", "gdpr-erased:k1"));
+        assertEquals(0, store.pseudonymizeActor("nul\uD800", "gdpr-erased:k1"));
+        assertFalse(store.pseudonymizeRow(kept.id(), "nul\u0000", "gdpr-erased:k1"));
+
+        assertEquals(List.of(kept), store.byActor(replaced, 10), "the other principal's row and note are unchanged");
+        assertTrue(store.history("u2", 0, 10).isEmpty());
+        assertTrue(store.history("u3", 0, 10).isEmpty());
+    }
+
+    @Test
+    default void pseudonymizeRowRewritesThatRowOnlyWhileItStillNamesTheActor() {
+        IConfigChangeStore store = changeStore();
+        ConfigChange late = store.append(row("r1", 2, ChangeKind.UPDATE, T0, "gina"));
+        ConfigChange other = store.append(row("r1", 3, ChangeKind.UPDATE, T0.plusSeconds(1), "gina"));
+
+        assertFalse(store.pseudonymizeRow(late.id(), "hank", "gdpr-erased:k2"), "a row of another actor is left alone");
+        assertTrue(store.pseudonymizeRow(late.id(), "gina", "gdpr-erased:k2"));
+        assertFalse(store.pseudonymizeRow(late.id(), "gina", "gdpr-erased:k2"), "a second run finds nothing");
+
+        List<ConfigChange> rows = store.history("r1", 0, 10);
+        assertEquals(other, rows.get(0), "the actor's other row is untouched");
+        assertEquals("gdpr-erased:k2", rows.get(1).actor());
+        assertNull(rows.get(1).note());
     }
 }

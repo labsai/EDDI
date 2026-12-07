@@ -92,6 +92,7 @@ The rows themselves are not signed, but their reason is: when the ledger has a s
 ## Limits
 
 - **Old versions show nothing.** Versions written before this release have no rows, and none are reconstructed.
-- **Rolling upgrades.** Writes handled by a replica still on an older release during a rollout produce no rows.
-- **Personal data.** A row holds the actor's principal and the note the author wrote. [GDPR erasure](gdpr-compliance.md) keeps the row but replaces the principal with the same keyed pseudonym the audit ledger uses and removes the note; the export carries the rows the person wrote. A note that mentions somebody else is that author's text and is not searched.
+- **Rolling upgrades.** Writes handled by a replica still on an older release during a rollout produce no rows. An erasure handled by such a replica does not reach the change history either: re-run it once every replica is upgraded.
+- **Personal data.** A row holds the actor's principal and the note the author wrote. [GDPR erasure](gdpr-compliance.md) keeps the row but replaces the principal with the same keyed pseudonym the audit ledger uses and removes the note. A write that was under way while the erasure ran checks the erased-subject record after storing its row and scrubs that row itself. The export carries the rows the person wrote, newest first, at most 10,000; past that its section says `"truncated": true`. A note that mentions somebody else is that author's text and is not searched.
+- **Principals PostgreSQL cannot store.** A principal name containing U+0000 or an unpaired UTF-16 surrogate gets no row, on either backend: PostgreSQL would store it with U+FFFD in their place, and two principals would then share one actor. The write itself succeeds; the refusal is counted in `eddi.config.changes.append_failures`.
 - **A note is the author's claim.** It is shown as written. It can be wrong or misleading.

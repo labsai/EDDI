@@ -5,13 +5,18 @@
 package ai.labs.eddi.configs.changes;
 
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.gdpr.UserDataExport;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -48,9 +53,41 @@ class ConfigChangeGdprParticipantTest {
     void exportCarriesThePersonsRowsOrNothing() {
         ConfigChange row = new ConfigChange("1", "ai.labs.agent", "a1", 2, ChangeKind.UPDATE, Instant.EPOCH, "alice", ChangeOrigin.API, null,
                 null, "why", "cs", 1, null, null);
-        when(store.byActor("alice", ConfigChangeGdprParticipant.MAX_EXPORTED_CHANGES)).thenReturn(List.of(row));
+        when(store.byActor("alice", ConfigChangeGdprParticipant.MAX_EXPORTED_CHANGES + 1)).thenReturn(List.of(row));
 
-        assertEquals(List.of(row), participant.export("alice"));
+        Map<?, ?> section = (Map<?, ?>) participant.export("alice");
+        assertEquals(List.of(row), section.get("changes"));
+        assertFalse(UserDataExport.isSectionTruncated(section));
         assertNull(participant.export("bob"));
+    }
+
+    @Test
+    void anExportAtTheCapSaysItIsTruncated() {
+        int cap = ConfigChangeGdprParticipant.MAX_EXPORTED_CHANGES;
+        List<ConfigChange> held = IntStream.rangeClosed(0, cap)
+                .mapToObj(i -> new ConfigChange(String.valueOf(i), "ai.labs.agent", "a1", i + 1, ChangeKind.UPDATE, Instant.EPOCH, "alice",
+                        ChangeOrigin.API, null, null, null, null, null, null, null))
+                .toList();
+        when(store.byActor("alice", cap + 1)).thenReturn(held);
+
+        Map<?, ?> section = (Map<?, ?>) participant.export("alice");
+
+        assertTrue(UserDataExport.isSectionTruncated(section));
+        assertEquals(held.subList(0, cap), section.get("changes"), "the newest rows, up to the cap");
+    }
+
+    @Test
+    void anExportOfExactlyTheCapIsComplete() {
+        int cap = ConfigChangeGdprParticipant.MAX_EXPORTED_CHANGES;
+        List<ConfigChange> held = IntStream.range(0, cap)
+                .mapToObj(i -> new ConfigChange(String.valueOf(i), "ai.labs.agent", "a1", i + 1, ChangeKind.UPDATE, Instant.EPOCH, "alice",
+                        ChangeOrigin.API, null, null, null, null, null, null, null))
+                .toList();
+        when(store.byActor("alice", cap + 1)).thenReturn(held);
+
+        Map<?, ?> section = (Map<?, ?>) participant.export("alice");
+
+        assertFalse(UserDataExport.isSectionTruncated(section));
+        assertEquals(cap, ((List<?>) section.get("changes")).size());
     }
 }

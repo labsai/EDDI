@@ -65,6 +65,8 @@ public class ConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public ConfigChange append(ConfigChange change) {
+        // Refused here too, so both backends keep the same rows (IConfigChangeStore).
+        IConfigChangeStore.requireStorableActor(change.actor());
         ObjectId id = new ObjectId();
         ConfigChange stored = change.withId(id.toHexString());
         changes.insertOne(toDocument(id, stored));
@@ -107,6 +109,9 @@ public class ConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public List<ConfigChange> byActor(String actor, int limit) {
+        if (!IConfigChangeStore.isStorableActor(actor)) {
+            return List.of();
+        }
         List<ConfigChange> rows = new ArrayList<>();
         changes.find(eq("actor", actor)).sort(NEWEST_FIRST).limit(limit).forEach(doc -> rows.add(fromDocument(doc)));
         return rows;
@@ -114,8 +119,20 @@ public class ConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public long pseudonymizeActor(String actor, String pseudonym) {
+        if (!IConfigChangeStore.isStorableActor(actor)) {
+            return 0;
+        }
         return changes.updateMany(eq("actor", actor), Updates.combine(Updates.set("actor", pseudonym), Updates.unset("note")))
                 .getModifiedCount();
+    }
+
+    @Override
+    public boolean pseudonymizeRow(String id, String actor, String pseudonym) {
+        if (id == null || actor == null || !IConfigChangeStore.isStorableActor(actor) || !ObjectId.isValid(id)) {
+            return false;
+        }
+        return changes.updateOne(and(eq("_id", new ObjectId(id)), eq("actor", actor)),
+                Updates.combine(Updates.set("actor", pseudonym), Updates.unset("note"))).getModifiedCount() > 0;
     }
 
     static Document toDocument(ObjectId id, ConfigChange c) {

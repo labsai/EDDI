@@ -104,6 +104,9 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public ConfigChange append(ConfigChange change) {
+        // The sanitising data source would store such an actor with U+FFFD in place of
+        // the offending characters, the same value another principal may carry.
+        IConfigChangeStore.requireStorableActor(change.actor());
         ensureSchema();
         ConfigChange stored = change.withId(new ObjectId().toHexString());
         String sql = "INSERT INTO config_changes (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
@@ -193,6 +196,10 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public List<ConfigChange> byActor(String actor, int limit) {
+        if (!IConfigChangeStore.isStorableActor(actor)) {
+            // Bound, it would match the rows of the principal it sanitises to.
+            return List.of();
+        }
         ensureSchema();
         String sql = "SELECT " + COLUMNS + " FROM config_changes WHERE actor = ? ORDER BY at DESC, id DESC LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -206,6 +213,10 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
 
     @Override
     public long pseudonymizeActor(String actor, String pseudonym) {
+        if (!IConfigChangeStore.isStorableActor(actor)) {
+            // Bound, it would rewrite the rows of the principal it sanitises to.
+            return 0;
+        }
         ensureSchema();
         String sql = "UPDATE config_changes SET actor = ?, note = NULL WHERE actor = ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -214,6 +225,23 @@ public class PostgresConfigChangeStore implements IConfigChangeStore {
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to pseudonymize config changes", e);
+        }
+    }
+
+    @Override
+    public boolean pseudonymizeRow(String id, String actor, String pseudonym) {
+        if (id == null || actor == null || !IConfigChangeStore.isStorableActor(actor)) {
+            return false;
+        }
+        ensureSchema();
+        String sql = "UPDATE config_changes SET actor = ?, note = NULL WHERE id = ? AND actor = ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, pseudonym);
+            ps.setString(2, id);
+            ps.setString(3, actor);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to pseudonymize config change " + id, e);
         }
     }
 
