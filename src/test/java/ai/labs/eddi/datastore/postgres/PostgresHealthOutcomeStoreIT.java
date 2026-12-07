@@ -38,7 +38,7 @@ class PostgresHealthOutcomeStoreIT extends PostgresTestBase implements HealthOut
         store = new PostgresHealthOutcomeStore(createDataSourceInstance());
         // The first call creates the schema; then start from empty tables.
         store.findByUserId("nobody", 1);
-        truncateTables(DATA_SOURCE, TABLE, "health_rollup_state");
+        truncateTables(DATA_SOURCE, TABLE, "health_rollup_state", "health_pending_marks");
     }
 
     @Override

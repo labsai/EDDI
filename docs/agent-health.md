@@ -464,7 +464,17 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    stays deferred until that write succeeds (see [Metrics](#metrics)). On a
    graceful shutdown the worker gets up to 5 seconds to empty its queue; the
    marks it could not run are deferred, and every deferred mark is then stored
-   (up to 5 seconds more) before the node stops. Each due session is
+   (up to 5 seconds more) before the node stops. What is still deferred then is
+   **kept** in one bulk write (`healthpendingmarks` / `health_pending_marks`,
+   one entry per conversation — its id and a time, the later time when another
+   node kept one too — at most 10,000), and the next pass on whichever node
+   runs it **replays** them right after its own deferred marks: up to 1,000 per
+   pass, oldest first, each marking every session of its conversation at the
+   replay's time, then removed (only while not kept again meanwhile, so that
+   one is replayed again). A replay is just a mark, so replaying one twice is
+   harmless; a replay that fails stops there and the rest wait for the next
+   pass. Only a mark that this write too cannot store (the store is down at
+   shutdown) is lost with the node, with a WARN. Each due session is
    judged over its own steps only, up to the next stored session. A due session
    whose evaluation fails is made due again later — 15 minutes at the least,
    growing with the time since it was last judged, up to 6 hours — so sessions
@@ -842,7 +852,12 @@ Turn rows are personal data about a user's use of an agent:
   each session it wrote, or records a pending removal. The `agentHealthOutcomes`
   step then verifies that no session of the user is left, and a conversation
   delete that none of the conversation is. Their deletes re-roll no day: the
-  daily rows hold no outcome counts.
+  daily rows hold no outcome counts. A rating mark kept across a shutdown
+  (`healthpendingmarks` / `health_pending_marks`) holds only a conversation id
+  and a time — no user id, no content; a permanent conversation delete removes
+  it with the sessions, and one whose sessions an erasure removed matches
+  nothing when replayed (a mark only updates stored sessions, never creates
+  one) and is removed then.
 - **Deleting a conversation** permanently — explicitly or by the
   conversation-retention sweep — deletes its rows and verifies that none is
   left; otherwise the delete fails and a retry finishes it. The days of the

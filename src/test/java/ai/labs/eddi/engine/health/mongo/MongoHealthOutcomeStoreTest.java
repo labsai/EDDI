@@ -41,7 +41,7 @@ class MongoHealthOutcomeStoreTest {
         when(found.sort(any())).thenReturn(found);
         when(found.skip(anyInt())).thenReturn(found);
         when(found.iterator()).thenReturn(rows);
-        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
 
         assertTrue(store.findByConversation("c1").isEmpty());
 
