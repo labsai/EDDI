@@ -33,6 +33,8 @@ class HistorizedResourceStoreTest {
     @BeforeEach
     void setUp() {
         storage = mock(IResourceStorage.class);
+        // A storage without replicas is its own primary view (the interface default).
+        when(storage.primaryReads()).thenReturn(storage);
         store = new HistorizedResourceStore<>(storage);
     }
 
@@ -225,6 +227,28 @@ class HistorizedResourceStoreTest {
         when(storage.readHistoryLatest("id1")).thenReturn(deleted);
 
         assertEquals(4, store.getNewestVersionIncludingDeleted("id1"));
+    }
+
+    /**
+     * A permanent delete checks every version up to this answer and removes them
+     * all: a lagging secondary that knew only an older version would leave the
+     * newer ones unchecked.
+     */
+    @Test
+    void theNewestVersionIncludingDeletedIsReadFromThePrimary() throws Exception {
+        @SuppressWarnings("unchecked")
+        IResourceStorage<String> primary = mock(IResourceStorage.class);
+        when(storage.primaryReads()).thenReturn(primary);
+        when(storage.getCurrentVersion("id1")).thenReturn(-1);
+        when(primary.getCurrentVersion("id1")).thenReturn(-1);
+        IResourceStorage.IHistoryResource<String> stale = mock(IResourceStorage.IHistoryResource.class);
+        when(stale.getVersion()).thenReturn(1);
+        when(storage.readHistoryLatest("id1")).thenReturn(stale);
+        IResourceStorage.IHistoryResource<String> newest = mock(IResourceStorage.IHistoryResource.class);
+        when(newest.getVersion()).thenReturn(3);
+        when(primary.readHistoryLatest("id1")).thenReturn(newest);
+
+        assertEquals(3, store.getNewestVersionIncludingDeleted("id1"));
     }
 
     @Test

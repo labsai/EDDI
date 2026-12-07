@@ -985,6 +985,23 @@ jobs:
             "${optin[@]}")
           grep -qF 'type: Recreate' <<<"$rendered" \
             || { echo "::error::single-node (in-memory) EDDI must roll out with Recreate"; exit 1; }
+          # helm upgrade --reuse-values from a chart before 2.15.0 reuses values with no
+          # ssrfProtection block; the Platform Operator's self-call must stay allowed.
+          echo "--- SSRF allow-list: defaults without the values block, empty when cleared"
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set eddi.security.ssrfProtection=null)
+          grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS: "127.0.0.1:7070,localhost:7070"' <<<"$rendered" \
+            || { echo "::error::without an ssrfProtection block the self-call hosts must still be allowed"; exit 1; }
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set-json 'eddi.security.ssrfProtection.allowedHosts=[]')
+          if grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS' <<<"$rendered"; then
+            echo "::error::an explicitly empty allowedHosts must render no allow-list"; exit 1
+          fi
+          echo "--- SSRF switch: a quoted string override is honoured"
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set-string eddi.security.ssrfProtection.enabled=TRUE)
+          grep -qF 'EDDI_SECURITY_SSRF_PROTECTION_ENABLED: "true"' <<<"$rendered" \
+            || { echo "::error::a quoted TRUE must turn SSRF protection on"; exit 1; }
 
       - name: The chart's guards still fire
         # Every one of these used to render happily and hand the operator a
@@ -1084,14 +1101,11 @@ jobs:
             --set eddi.datastore.externalJdbcUrl=jdbc:postgresql://db.example.com:5432/eddi \
             --set eddi.datastore.externalJdbcUsername=eddi \
             --set eddi.datastore.externalJdbcPassword=ci-placeholder-pg
-          # Mixed case. EDDI compares EDDI_DATASTORE_TYPE exactly — isPostgres()
-          # is `"postgres".equals(datastoreType)` — so a guard that lowercased
-          # the declared type before comparing was case-INSENSITIVE against a
-          # case-SENSITIVE reader: this shape passed it, rendered
-          # EDDI_DATASTORE_TYPE "Postgres", matched neither Java branch and
-          # booted the MongoDB store against mongodb://mongodb:27017/eddi. Every
-          # other case here spells the type the way the chart's own docs do, so
-          # only this one can see that.
+          # Mixed case. EDDI itself reads EDDI_DATASTORE_TYPE through DatastoreType, which
+          # accepts "mongodb" in any case but PostgreSQL only as exactly "postgres" ("Postgres"
+          # selected MongoDB in older releases and is refused at startup); the chart renders
+          # only the lower-case "mongodb" or "postgres". This shape stays a failure so a
+          # value EDDI would refuse never reaches the ConfigMap.
           expect_failure "a mixed-case datastore type EDDI would not match" \
             --set eddi.vaultMasterKey=$key --set eddi.datastoreType=Postgres \
             --set mongodb.enabled=false --set postgres.enabled=true \
@@ -1132,6 +1146,22 @@ jobs:
             --set mongodb.enabled=false --set postgres.enabled=true \
             --set postgres.password=ci-placeholder-pg \
             --set eddi.datastore.externalJdbcUrl=jdbc:postgresql://db.example.com:5432/eddi
+          # `default ""` turns a numeric 0 or an empty map into "", which read as
+          # "follow the install": the override was ignored with no render error.
+          # Asserted on the message, so another guard cannot stand in for this one.
+          for bad in "--set eddi.security.ssrfProtection.enabled=0" \
+                     "--set-json eddi.security.ssrfProtection.enabled={}" \
+                     "--set eddi.security.ssrfProtection.enabled=no"; do
+            # shellcheck disable=SC2086
+            if out=$(helm template eddi helm/eddi "${optin[@]}" --set eddi.vaultMasterKey=$key \
+                --set mongodb.rootPassword=$mongopw $bad 2>&1 >/dev/null); then
+              echo "::error::'$bad' rendered — the ssrfProtection.enabled type check no longer fires"
+              exit 1
+            fi
+            grep -qF 'eddi.security.ssrfProtection.enabled must be true, false or empty' <<<"$out" \
+              || { echo "::error::'$bad' refused, but not by the ssrfProtection.enabled check: $out"; exit 1; }
+            echo "ok: '$bad' is refused"
+          done
 
   # ─── Maven repository cache ─────────────────────────────────────
   # The one writer of the ~/.m2/repository cache. Every other Maven job only
@@ -1179,8 +1209,10 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
         if: steps.lookup.outputs.cache-hit != 'true'
@@ -1188,6 +1220,34 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
+
+      # The Maven distribution zip that mvnw would otherwise download with one wget
+      # and no retry (a single failed request failed whole jobs, merge-queue runs
+      # included). Only the zip is cached, never the extracted Maven: on every run
+      # the install script checks the zip against distributionSha256Sum from the
+      # checked-out wrapper properties, replaces a zip that does not match, and
+      # unpacks it over whatever is in mvnw's Maven home, which mvnw would
+      # otherwise run unchecked. The zip is saved only on a miss, right after that
+      # check and before any build step runs. See
+      # .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.lookup.outputs.cache-hit != 'true' && steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Resolve dependencies and plugins
         if: steps.lookup.outputs.cache-hit != 'true'
@@ -1293,8 +1353,29 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Build and test
         # -DskipUi=true is belt and braces: `test` stops before prepare-package, where
@@ -1422,8 +1503,29 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Run integration tests
         # -DskipUi=true: the ITs are API-level, and ContainerBaseIT's image needs no UI.
@@ -1486,8 +1588,29 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Download unit-test coverage data
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1660,8 +1783,29 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@8aad20d150bbac5944a9f9d289da16a4b0d87c1e # v4.36.2
@@ -2402,8 +2546,29 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Set up Node ${{ env.NODE_VERSION }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -2512,8 +2677,29 @@ jobs:
         with:
           path: ~/.m2/repository
           key: maven-v1-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
-          restore-keys: |
-            maven-v1-${{ runner.os }}-
+          # Prefix fallback only off tags: a release build restores its exact key or
+          # starts empty, so a cache saved under a looser key by an earlier run (a PR,
+          # a fork-triggered workflow) cannot flow into the published image.
+          restore-keys: ${{ !startsWith(github.ref, 'refs/tags/') && format('maven-v1-{0}-', runner.os) || '' }}
+
+      # Restored, SHA-256 verified and installed with retries, saved on a miss:
+      # see .mvn/wrapper/ci-install-distribution.sh.
+      - name: Restore the Maven wrapper distribution
+        id: mvnw-zip
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: maven-wrapper-zip-v1-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Install the Maven wrapper distribution
+        run: bash .mvn/wrapper/ci-install-distribution.sh
+
+      - name: Save the Maven wrapper distribution
+        if: steps.mvnw-zip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        with:
+          path: ~/.m2/wrapper/ci-zip
+          key: ${{ steps.mvnw-zip.outputs.cache-primary-key }}
 
       - name: Compute Docker tags
         id: meta
@@ -3687,13 +3873,15 @@ jobs:
           persist-credentials: false  # this job's token can write releases; nothing below needs git auth
 
       # install.sh and install.ps1 fetch these files from raw.githubusercontent.com
+      # (gcp/provision-vm.sh fetches install.sh itself and checks it here too)
       # at the release tag and refuse one whose hash differs from this list, so a
       # tag moved after the release (or a tampered file) is not installed.
       - name: Hash the files the installers download
         run: |
-          git ls-files -z -- 'docker-compose*.yml' 'keycloak/eddi-realm.json' 'keycloak/themes/eddi' 'docs/monitoring' \
+          git ls-files -z -- 'docker-compose*.yml' 'keycloak/eddi-realm.json' 'keycloak/themes/eddi' 'docs/monitoring' 'install.sh' \
             | sort -z | xargs -0 sha256sum > SHA256SUMS
           grep -Eq ' [ *]docker-compose\.yml$' SHA256SUMS
+          grep -Eq ' [ *]install\.sh$' SHA256SUMS
           grep -Eq ' [ *]keycloak/eddi-realm\.json$' SHA256SUMS
           cat SHA256SUMS
 

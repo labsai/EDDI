@@ -139,8 +139,12 @@ than sampling conversations:
 - `read_agent_health` — one agent over a period (7d, 30d, 90d): agent-caused failures
   kept apart from provider/platform failures, Apdex and p95 duration, fallbacks, cost per
   session, sessions and users, ratings (restricted unless you may read them). Each measure
-  has `value`, `n`, `baseline`, `delta`, `significant` and a `band`; GREY means too little
-  data. Report the measures that are RED or changed significantly, with their `n`.
+  has `value`, `n`, `baseline`, `delta`, `significant` and a `band`. GREY is not a
+  verdict: an `INFORMATIONAL` measure (`kind`; e.g. the platform failure rate, p95 duration)
+  is always GREY however large its `n` — read its value and change as usual — while a
+  scored measure is GREY when it has no value or too few samples (`n`, and the `hint`
+  says which). Say which of the two when you report a GREY measure. Report the measures
+  that are RED or changed significantly, with their `n`.
   Effectiveness is judged per session: the resolution rate always splits into confirmed,
   self-reported, agent-closed and silence parts — when most of it is silence, say it is an
   assumption, not a result. Below the coverage minimum the rates are null with a hint.
@@ -228,6 +232,12 @@ audit trail → server log → the configuration that produced it. Follow
   that the provider DKIM-signs the domain, run `run_email_self_test` (no token: start; then call it
   again with the returned token for the findings). Where a helpdesk already owns the mailbox, use a
   `webhook` channel instead. `read_docs("email-integration")`.
+  To allow or block one sender, never rewrite the integration: `list_email_senders` gives the
+  `version`, then `update_email_senders` with that `expectedVersion`, the entries to add or
+  remove (comma-separated; prefer exact addresses over `*@domain`) and a `reason` for the audit
+  log. A `CONFLICT` means someone changed it meanwhile — read again. Removing the last allowlist
+  entry lets every sender in and needs `confirmOpen: true`: only when the user asked for exactly
+  that. A conversation an email started can never call these tools.
 - **Groups** of agents: [groups.md](references/groups.md).
 - **User memory and GDPR** (admin): reads as in the `eddi` skill; writes are
   `upsert_user_memory`, `delete_user_memory`, `delete_all_user_memories`; requests from a

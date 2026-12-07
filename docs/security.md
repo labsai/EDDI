@@ -466,7 +466,7 @@ When an LLM is given access to tools, every argument it supplies must be treated
 
 ### Input and output screening
 
-Tool *arguments* are governed at the tool-execution layer, tool *results* by the tool-result guardrail. The user's message and the model's final answer are screened by **input and output guardrails** — opt-in per LLM task (`inputGuardrails`, `outputGuardrails`), see [Input and Output Guardrails](langchain.md#input-and-output-guardrails). The built-ins are deterministic and cheap: `prompt-injection` (instruction-override phrasings), `pii-redaction` (e-mail, SSN, payment card, phone and IBAN by default; national identifiers of 27 countries, IP addresses and passport MRZs on request; each checked by check digit or keyword), `regex-filter` (author patterns), `max-length`, `json-object` and `expression` (an author-written check over a JSON answer). Design points that matter for a security review:
+Tool *arguments* are governed at the tool-execution layer, tool *results* by the tool-result guardrail. The user's message and the model's final answer are screened by **input and output guardrails** — opt-in per LLM task (`inputGuardrails`, `outputGuardrails`), see [Input and Output Guardrails](guardrails.md). The built-ins are deterministic and cheap: `prompt-injection` (instruction-override phrasings), `pii-redaction` (e-mail, SSN, payment card, phone and IBAN by default; national identifiers of 27 countries, IP addresses and passport MRZs on request; each checked by check digit or keyword), `regex-filter` (author patterns), `max-length`, `json-object` and `expression` (an author-written check over a JSON answer). Design points that matter for a security review:
 
 - **A blocked input never reaches the model** — and no `preRequest` property mutation runs for it. Earlier messages of the history window are screened again on every turn, so a message blocked or redacted on its own turn is not replayed to the model later.
 - **Redaction changes what the model sees and what is delivered, not what is stored as the user's message.** Conversation memory keeps the user's input as typed — `input:initial` always (a turn flagged `secretInput` is masked once the turn ends), and the output `input` the model reads, minus leading and trailing whitespace, whenever the parser has no normalizers (see `preserveInput` in [Semantic Parser](semantic-parser.md); `preserveInput: false` restores the normalised text) — because it is the record; the ledger records the guardrail outcome and the delivered answer, never the guardrail's view of the screened text.
@@ -644,8 +644,8 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > The validation described in this section is unconditional for **tool** URLs,
 > because those are chosen by the LLM and therefore attacker-influenceable. It is
 > **not** applied by default to outbound calls whose target comes from *your own
-> configuration* — httpCalls, MCP servers and A2A peers — because those routinely
-> and legitimately address internal hosts (`http://billing.internal/api`), which
+> configuration*, because those routinely and legitimately address internal hosts
+> (`http://billing.internal/api`, a local Ollama, an in-cluster pgvector), which
 > the validator would reject.
 >
 > Turn it on with:
@@ -653,6 +653,24 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > ```properties
 > eddi.security.ssrf-protection.enabled=true   # default: false
 > ```
+>
+> **What the switch covers.** It is one global switch for every configured outbound
+> target, not for httpCalls alone:
+>
+> | Target | Checked by | `allowed-hosts` admits an internal host |
+> |---|---|---|
+> | httpCalls | `ApiCallExecutor` | Yes |
+> | LLM provider `baseUrl`/`endpoint`/`apiEndpoint` (every builder), embedding endpoints | `OutboundTargetPolicy` | Yes; so does this deployment's own origin (`eddi.self.base-url`) |
+> | Vector-store hosts: pgvector, Qdrant, every host of a MongoDB connection string, Elasticsearch, Chroma | `OutboundTargetPolicy` (`EmbeddingStoreFactory`) | Yes |
+> | OpenAPI spec location (endpoint discovery, MCP API tools) and the setup wizard's `llmBaseUrl` | `OutboundTargetPolicy` | Yes; so does EDDI's own origin |
+> | MCP servers | `McpToolProviderManager` | Yes, on images newer than 6.7.1. **No** up to and including 6.7.1 (6.6.0, the chart's default, among them): an internal MCP server is refused while protection is on |
+> | A2A peers | `A2AToolProviderManager` | Yes, on images newer than 6.7.1. **No** up to and including 6.7.1: an internal A2A peer is refused while protection is on |
+>
+> So turning it on for an existing deployment that reaches an Ollama, a pgvector
+> database, an MCP server or an A2A peer on a private address breaks those calls:
+> list those hosts in `allowed-hosts` first. On an image up to and including 6.7.1,
+> where MCP servers and A2A peers ignore the list, keep protection off (or give the
+> server a public address) for an internal MCP server or A2A peer.
 >
 > When enabled, `ApiCallExecutor`, `McpToolProviderManager` and
 > `A2AToolProviderManager` validate the **fully resolved** target — after
@@ -685,9 +703,10 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > with no wildcards; a bare host matches any port. An httpCall to a listed host
 > skips the private-address check but never the cloud-metadata check, and
 > redirects stay off. A templated host can then only resolve to a listed host or
-> a public one. MCP servers and A2A peers honour the same list with the same
-> match: a listed server or peer skips the private-address check, never the
-> scheme or cloud-metadata check, and neither client follows redirects.
+> a public one. The allow-list applies to httpCalls and to the configured
+> endpoints of the table above. MCP servers and A2A peers honour the same list
+> with the same match: a listed server or peer skips the private-address check,
+> never the scheme or cloud-metadata check, and neither client follows redirects.
 > httpCalls have **no self exception**: an httpCall to
 > EDDI's own address (`127.0.0.1:7070`, or whatever `eddi.self.base-url` names —
 > the Platform Operator's tools, for one) must be on this list unless that
@@ -717,6 +736,41 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > WARN at startup in production while `eddi.security.ssrf-protection.enabled` is
 > `false`. The default stays `false` because configured targets legitimately reach
 > internal hosts (the rule-based reference agent calls `http://localhost:7070`).
+>
+> **Two Kubernetes paths turn it on; the plain manifests do not.** The
+> `k8s/overlays/production` component turns it on. The Helm chart turns it on
+> conditionally: it renders `eddi.security.ssrfProtection.enabled` as `true` whenever
+> `eddi.oidc.enabled` or `ingress.enabled` is true (an install other people can reach)
+> and as `false` when both are off; set the value explicitly to override either way.
+> The `k8s/base` ConfigMap and `k8s/quickstart.yaml` keep the application default
+> (off).
+> `eddi.security.ssrfProtection.allowedHosts` defaults to `127.0.0.1:7070` and
+> `localhost:7070`: the allow-list compares the URL's host text exactly, so
+> `127.0.0.1` does not admit `localhost`, and the Platform Operator calls
+> `127.0.0.1:7070` while the shipped rule-based reference agent's httpCalls target
+> `http://localhost:7070`. Both entries keep those working — add your internal
+> hosts to the list, because with protection on an in-cluster Service name is
+> refused: an httpCall's API, an Ollama at `http://ollama.<ns>.svc:11434`, the
+> chart's PostgreSQL used as a pgvector store. **Upgrading a chart install that has
+> `ingress.enabled` or `eddi.oidc.enabled` turns protection on** (chart 2.15.0), so
+> those calls start failing after the upgrade unless their hosts are listed first.
+> An in-cluster MCP server or A2A peer can be listed like any other host on an image
+> that carries the MCP and A2A allow-list support described above. Images up to and
+> including 6.7.1 do not — among them 6.6.0, the chart's default `appVersion` and the
+> tag `k8s/base` pins: there MCP server and A2A peer URLs ignore the list, so an
+> install that uses an in-cluster MCP server or A2A peer needs
+> `eddi.security.ssrfProtection.enabled=false` until it runs a newer image. The
+> `k8s/overlays/production` component sets the same two properties, with the same
+> effect on a running install it is applied to, and the Helm value does not reach
+> it: on a Kustomize install set `EDDI_SECURITY_SSRF_PROTECTION_ENABLED` to `"false"`
+> instead, in the component's `eddi-config` patch or in a `patches:` entry of the
+> kustomization that lists the component (those apply after the component's). EDDI reads `eddi-config` only at container start,
+> so if the component was already applied, restart the pods after reapplying
+> (`kubectl rollout restart deployment/eddi -n eddi`). Docker Compose keeps the application default (service names are
+> its internal APIs). The compose files pass `EDDI_SECURITY_SSRF_PROTECTION_ENABLED`
+> (default `false`) and `EDDI_SECURITY_SSRF_PROTECTION_ALLOWED_HOSTS` (default
+> `127.0.0.1:7070,localhost:7070`) to the container, so setting them in `.env`
+> turns it on; `.env.example` carries the commented lines.
 >
 > **The cloud instance-metadata service is blocked either way.** With protection
 > off, httpCalls, MCP servers and A2A peers still refuse
@@ -754,9 +808,28 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > and a URL on this deployment's own origin (`eddi.self.base-url`), so an agent
 > may still call EDDI's own `/v1` API. The spec document is fetched by EDDI
 > itself (`OpenApiSpecFetcher`: every redirect hop checked, body capped at 16 MB)
-> rather than by swagger-parser. Residual:
-> `$ref`s inside a fetched spec are resolved by swagger-parser's own resolver,
-> which checks each reference's URL but follows that URL's redirects itself.
+> rather than by swagger-parser — and so is **every document a `$ref` names**,
+> in a downloaded spec or an inline one, recursively (a relative reference resolves against the URL its document was read from, so only a downloaded spec, or a document it references, may use one; an inline spec has no URL, and its external references must be absolute `http(s)` URLs — or import the spec by URL instead):
+> `OpenApiRefBundler` fetches each through `OpenApiSpecFetcher` (the same policy
+> on every hop, the same 16 MB cap, at most 32 documents and 16 MB together, a
+> reference chain at most 16 deep) and inlines the referenced node before
+> parsing, so swagger-parser is handed internal (`#/…`) references only and
+> never opens a connection. A reference that cannot be fetched under the policy
+> refuses the spec, with the reason. Until this release swagger-parser fetched
+> `$ref`s with its own client, whose deny-list missed `100.64.0.0/10` (Alibaba's
+> `100.100.100.200`), Azure's `168.63.129.16` and OCI's `192.0.0.192`, ignored
+> `eddi.security.ssrf-protection.*`, resolved the host again after checking it,
+> followed same-scheme redirects unchecked and read the body without a limit.
+> A recursive schema across remote documents is cut where it recurses (an empty
+> schema), a relative or `#` reference inside a schema whose `$id` names another base is refused (that base is not tracked), siblings beside a `$ref` are merged with its target (bounds keep the stricter value, `required` and `properties` the union, `enum` the values both allow; any other keyword both set, `type` included, takes the sibling's value; the union of `properties` stops at either side's `additionalProperties`: a property only the other side declares is dropped where that is `false`, which refuses the spec if the merged `required` names it, and merged with it where it is a schema; `patternProperties` are not evaluated and are taken to match nothing), a `$ref` inside literal data (`example`, `examples` arrays, `default`, `const`, `enum`, an Example `value`, a Link Object's `parameters` and `requestBody`, `x-` extensions) is kept as a value and never fetched (in an inline spec only when it is internal (`#…`) or an absolute `http(s)` URL: the editor's own document is checked before bundling over every object, literal data included, so a literal `{"$ref": "customer-record:42"}` or `{"$ref": "./local.json"}` there refuses the spec; a downloaded document is checked over its structure only, and keeps any literal value), a discriminator `mapping` in a referenced document is rewritten to the mapped schema moved into the root's `components.schemas`, the bundled document is capped at 32 M characters while it is written, and a schema `$id` is dropped, since every reference is already
+> resolved. A discriminator `mapping` value is resolved by the parser like a
+> `$ref`. In the root spec, a mapping value outside the document is refused.
+> In a referenced document, an external mapping target is fetched like any
+> other reference (the same policy and caps), moved into the root and the
+> mapping rewritten to it, so it succeeds when that fetch does. Backstop: the parser runs
+> with a remote-reference deny list of `*`, which its checker applies to every
+> host before any DNS lookup, so a reference-bearing field the bundler did not
+> know about is refused rather than fetched.
 
 ### Scheme Allowlist
 
@@ -823,6 +896,7 @@ The checks above resolve the host; the HTTP client then resolves it **again** to
 | `OutboundHttp` on the Vert.x engine (`eddi.http.outbound.<profile>.engine=vertx`; the `apicalls` profile's default, which nothing sends through yet) | As on the JDK engine below, **plus** the address the connection actually reached is checked before a byte of the request is written, on every hop and every pooled connection: a `STRICT` hop refuses a loopback, private, link-local or metadata peer, a `METADATA_ONLY` hop a metadata or link-local one (`ConnectedPeers`). The request fails and its connection is closed, which evicts it from the pool, so no later request is sent over it; a pooled connection is checked again by each request it is handed to. | Nothing for the address check — except through a forward proxy, whose connection's peer is the proxy; there only the post-exchange recheck applies |
 | `OutboundHttp` (LLM tools, crawler, attachments, A2A, OpenAPI specs) | The hop's check runs a second time once the response headers are in. The connection's own lookup is the one the cache now holds, so a target that has turned private, or into the metadata service, is refused and its response discarded before it reaches the caller or a redirect. | The request itself was sent (a blind request, no response). An exchange slower than the cache lifetime, or `networkaddress.cache.ttl=0`, defeats the second look; EDDI logs a warning at startup when the cache is disabled. A pooled connection opened under a laxer policy for the same host is not re-checked |
 | LLM providers and embedding models (langchain4j JDK client, `BoundedJdkHttpClient`) | Models are cached for as long as they are used, so the endpoint is validated when the model is built **and** again before every request the cached client sends (OpenAI, OpenAI-compatible presets, Ollama, Anthropic, Gemini, Mistral; OpenAI, Ollama, Gemini and Mistral embeddings; the Chroma vector store). | The same cache-expiry window as any pre-connect check. Providers built on their own SDK transport (Azure, Bedrock, Vertex, Oracle, Hugging Face; the other embedding providers) and the other vector stores are checked at build time only. A MongoDB Atlas store's checks cover the hosts its connection string names and its `proxyHost`; replica-set members the driver discovers from those seeds are not re-checked, so list only seeds you trust |
+| Any path through the forward proxy (`eddi.http.outbound.proxy.*`) | None of the above can help: the proxy resolves the target name itself and connects wherever its own answer points, so EDDI's checks — and the post-exchange recheck, which looks up the target host itself — rest on a lookup the proxy need not share (split-horizon DNS, or a rebinding name answering the two resolvers differently). EDDI logs a `WARN` at startup when a proxy is configured while `eddi.security.ssrf-protection.enabled=true`. | Everything: **the proxy must enforce the egress deny list itself** — loopback, private, CGNAT (`100.64.0.0/10`), link-local, unique-local and the cloud metadata addresses listed above. Proxy routing is unchanged |
 | MCP servers (langchain4j transport on `BoundedJdkHttpClient`, `McpToolProviderManager`) | The server URL is validated on every discovery, a cache hit included, and again by the transport's HTTP client before each request — handshake, `tools/list`, every tool call — is sent. The same client caps each response at `eddi.llm.max-response-bytes`, and a paginated listing at `eddi.mcp.list.max-pages` pages, `eddi.mcp.list.max-items` entries and `eddi.mcp.list.deadline-ms` (see [MCP Client](mcp-client.md#what-is-governed)). | The same cache-expiry window as any pre-connect check; the transport exposes no connected address to check after the fact |
 
 Keep `networkaddress.cache.ttl` at its default or above 0: with the positive cache off every lookup is fresh and the two answers can differ at will.
@@ -1260,11 +1334,123 @@ the ref is a release tag the installers check every downloaded file against it a
 one whose hash differs. A ref without the asset (`main`, a branch, a release published
 before it existed) still installs, with a warning that only TLS vouches for the files; an
 unlisted file is warned about, not refused. The installers do not verify themselves —
-fetch `install.sh` from a release tag rather than `main` for a pinned install. The CLI's
-`eddi update` re-downloads compose files without this check. The GCP provisioner
-(`gcp/provision-vm.sh`) now defaults `--eddi-branch` to `--eddi-version`'s tag or the
-newest stable release instead of `main`, falling back to `main` with a warning when the
-lookup fails.
+fetch `install.sh` from a release tag rather than `main` for a pinned install; the release
+job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` can be compared
+with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
+functions and the Windows `eddi.cmd` hands the download to the generated `eddi-fetch.ps1`,
+which embeds the installer's functions. Every compose file and monitoring asset is fetched
+and checked before any is moved into place, with one exception: files generated on the
+machine itself are kept as they are and never downloaded — `docker-compose.local.yml` (the
+checkout's overlay on a `--local` install) and `docker-compose.override.yml` (written by the
+GCP provisioner with the HTTPS issuer and proxy settings, and listed in `COMPOSE_FILES`).
+Neither pins an image, so neither has to match the selected ref. Optional Grafana provisioning files (the files inside the
+`grafana-provisioning/*` directory mounts) are a second exception on both update paths: one
+the selected ref answers with HTTP 404 for is skipped, and an installed copy, which may come
+from an earlier ref, stays in place; any other failure to fetch one refuses the update. A
+checksum mismatch, a file whose hash cannot be computed, or, when
+`cosign` is installed, a list whose signature does not verify stops the update with nothing
+changed (without `cosign` the unsigned list is used, as described below). One case
+installs without any checksum check: on the bash CLI, when the selected release is older
+than 6.6.0 (the first that signs its `SHA256SUMS`) and the host has neither `sha256sum` nor
+`shasum`, the update prints a warning and installs the downloaded files unverified; from
+6.6.0 on the same host is refused. (The Windows path always has `Get-FileHash`.) If a move fails
+part-way, the update tries to restore every file already replaced before it stops. A
+restore can fail too: both update paths then name each file they could not restore, keep
+its original beside it as `<file>.eddi-old` and record no version or ref — move each
+`.eddi-old` back over its file before running EDDI again; until then the next `eddi update`
+refuses to start. Each run stages its downloads under its own name
+(`<file>.<pid>.tmp`, `<file>.<pid>.download`).
+
+**Running two `eddi update`s at the same time is not supported.** There is no lock: run one
+update at a time per installation. **An update killed while it is replacing files** (Ctrl+C,
+SIGTERM, a lost SSH session, a power cut) is not rolled back: it can leave originals as
+`<file>.eddi-old`, some files already replaced, and the version and ref of the previous
+update still recorded. To recover, find every backup under the install directory
+(`EDDI_DIR`, by default `~/.eddi`) with `find ~/.eddi -name '*.eddi-old'` (PowerShell:
+`Get-ChildItem -Recurse -Filter *.eddi-old $HOME\.eddi`) and move each one back over its
+file: `mv -f <file>.eddi-old <file>` (PowerShell: `Move-Item -Force <file>.eddi-old <file>`).
+Then run `eddi update` again with the same arguments (the same `--eddi-version`, if one was
+given): that also records the version and ref an update killed after its last move did not
+get to write. Move the backups back first: the next update refuses to start
+while a backup of a file it would replace exists, but it does **not** look for backups of
+optional Grafana provisioning files the selected ref no longer carries (HTTP 404, skipped
+as above), so such a leftover is only found by the search. An install
+pinned to a release (a version tag, or
+`latest` resolved to one) **refuses** to fall back to `main` when the lookup of the newest
+release fails — retry, name a version, or choose `main` on purpose by setting
+`EDDI_BRANCH` to `main` for that one run: `EDDI_BRANCH=main eddi update` (bash),
+`set "EDDI_BRANCH=main" & eddi update & set "EDDI_BRANCH="` (Windows cmd; the quotes stop
+a trailing space being stored in the value, `eddi.cmd` trims one anyway, and the last
+command clears the variable, which otherwise stays set for that cmd session) or `& { $previousBranch = $env:EDDI_BRANCH; try { $env:EDDI_BRANCH = 'main'; eddi update } finally { $env:EDDI_BRANCH = $previousBranch } }`
+(PowerShell; restores the previous value, and assigning `$null` removes the variable when it was unset). A required file that cannot be downloaded also
+refuses the update: nothing is replaced, and the recorded version and ref stay as they were. The GCP provisioner
+(`gcp/provision-vm.sh`) defaults `--eddi-branch` to `--eddi-version`'s tag or the
+newest stable release instead of `main`, and stops before creating anything when that
+lookup fails (`--eddi-branch=main` installs `main` on purpose); on the VM it downloads `install.sh` to a file and, for a release tag, compares
+it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
+release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
+(fail closed; reboot the VM to retry a failed download). For an old release that never
+listed `install.sh`, opt in explicitly when provisioning:
+`EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
+warning and runs the installer with TLS as the only check, as it always does for a ref that
+is not a release. It also validates
+`--eddi-version` and `--eddi-branch` with the installer's own patterns, creates the VM with
+no service account and no scopes (nothing on it calls a Google API), and with `--https` opens
+no direct EDDI port, binds EDDI to the VM's loopback so nginx on 443 is the only way in, and
+replaces the loopback redirect URIs and the `+` web origin of the `eddi-frontend` client with
+the public origin instead of adding to them. It does that first: the public site is
+enabled only once Keycloak has accepted the client change, and the override that
+points EDDI's token issuer and Keycloak's hostname at the public domain is written and
+applied only after the site is live. A run that stops at either step leaves the issuer,
+the hostname and the running stack as they were; when nginx rejects the site, the
+client's previous redirect URIs and web origins are put back. The startup script runs
+again on every boot. On such a re-run the public site an earlier run enabled stays up
+while the installer is downloaded and verified and the client is rechecked, so a
+transient failure there (GitHub, `SHA256SUMS`, the external IP lookup, the Keycloak
+admin API not answering) leaves the VM serving HTTPS as before and ends the run with an
+error. The site is taken down only when the run reads the client from Keycloak, finds
+`localhost` redirect URIs or web origins (or `+`) on it, and cannot remove them; or when
+no certificate can be obtained and the existing one expires within a day. Before any
+admin password is sent to a local port, Docker must report this installation's running
+container with that host port bound on `127.0.0.1` or `0.0.0.0` (`docker port`). The
+installers do not rely on `docker ps --filter publish=` for this: whether it matches the
+host or the container port has differed between Docker versions, and it ignores the
+address the port is bound to.
+
+**Known limits.** Two guarantees are narrower than they may look:
+
+- **`eddi update` replaces files all-or-nothing, but not the installed release as a
+  whole.** The rollback covers moving the compose files and assets into place. Recording
+  and activating the release are later, separate steps: the bash CLI deletes the
+  `.eddi-old` backups, then writes `EDDI_VERSION` to `.env` and `EDDI_BRANCH` to
+  `.eddi-config`, then runs `docker compose pull` and `up -d`; on Windows `eddi-fetch.ps1`
+  deletes its backups before it returns, and `eddi.cmd` then records the ref and starts the
+  stack. An update interrupted between those steps leaves the new files with the previous
+  version and ref recorded, and a failed `pull` or `up` leaves the new version and ref
+  recorded ahead of the containers still running. `eddi start` and `eddi restart` do not
+  detect either. Recover by running `eddi update` again with the same arguments: it fetches
+  the files, records the version and ref, and activates them. On an installation that
+  tracks `latest`, that retry looks the newest release up again, so if a release was
+  published in between it completes the update to that newer release rather than the one
+  the interrupted run had selected; pass `--eddi-version=<tag>` to finish a specific one.
+- **The GCP HTTPS setup is ordered, not transactional.** Its three changes — the
+  `eddi-frontend` client in Keycloak, the public nginx site, the Compose override with the
+  public issuer and hostname — are applied one after the other, and only the first gates
+  the others. When the client update gets no 204, the run reads the client back and
+  carries on if the update was in fact applied. When even that read fails (Keycloak
+  applied the update but the admin API stopped answering), the client has lost its
+  `localhost` redirects while the site stays unpublished: a `localhost` sign-in through
+  the SSH tunnel then fails until a re-run succeeds, which recognises the applied change. After an acknowledged update the
+  site is public before the override is applied, so a failed `docker compose` restart
+  leaves the public site and the restricted client while the stack is down or still on the
+  loopback issuer, and the run stops with an error. Readiness is checked through nginx on 443, so it
+  confirms that the public site serves and EDDI answers behind it; when that fails within
+  five minutes of the restart, the run also ends with an error and prints no success
+  message, with the site already enabled. A re-run whose re-rendered site nginx rejects
+  puts the previous site back and keeps serving it; a first run withdraws the site (or
+  stops nginx, if it cannot reload without it) before it gives the client its `localhost`
+  redirects back. In each case fix the cause and re-run the startup script
+  (`sudo google_metadata_script_runner startup`).
 
 The checksum list is signed too. A `SHA256SUMS` on its own proves only that the files
 match whatever list the release carries; whoever could replace one release asset could

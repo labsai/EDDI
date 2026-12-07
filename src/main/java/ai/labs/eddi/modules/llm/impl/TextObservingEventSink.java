@@ -139,6 +139,20 @@ final class TextObservingEventSink implements ConversationEventSink {
     }
 
     @Override
+    public boolean canRetractStreamedText() {
+        return delegate.canRetractStreamedText();
+    }
+
+    /**
+     * Forwarded like any event. What was forwarded stays recorded: a failure after
+     * text still fails the turn even when that text was later withdrawn.
+     */
+    @Override
+    public void onStreamRetracted(String reason, String taskId, int chars) {
+        forward(() -> delegate.onStreamRetracted(reason, taskId, chars));
+    }
+
+    @Override
     public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
         forward(() -> delegate.onGuardrailTriggered(type, phase, action, taskId));
     }

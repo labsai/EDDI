@@ -198,12 +198,12 @@ They are recomputed, never incremented:
    agent is marked instead, with a WARN — the agent comes from the
    conversation (purge, and a pending removal's retry while the conversation
    still exists), the row (the recorder's clean-up, which also reads the day the
-   row is stored on just before deleting it) or the sweep's candidate read. A purge that can read neither the agent nor the days
-   (MongoDB only, since PostgreSQL returns the days with the delete) **keeps** the
-   rows, with a WARN. The next orphan sweep then deletes them and marks their
-   agent's days, because its candidate read names the agent. Kept rows
-   captured within `eddi.health.orphan-sweep-window` are removed by that sweep;
-   older ones expire with `eddi.health.facts-retention`. An erasure deletes the
+   row is stored on just before deleting it) or the sweep's candidate read. A
+   delete that can read neither the agent nor the days (MongoDB only, since
+   PostgreSQL returns the days with the delete) still deletes the rows, which
+   carry ids; nothing can be re-rolled then, so the daily rows keep those counts
+   until `eddi.health.daily-retention`, with a WARN. For an agent-test purge
+   those are `agent-test` daily rows, which no default report origin includes. An erasure deletes the
    user's rows the same way, but has no agent fallback: the rows of the user's
    own conversations are erased first, in the cascade's conversation step, with
    each conversation's agent known; for rows left after that whose days cannot
@@ -261,8 +261,18 @@ They are recomputed, never incremented:
    is dropped from the queue without recomputing: its turns are gone, and the
    daily rows it already has are kept.
 
-The rollup is idempotent: recomputing a day from the same turn rows writes the
-same rows, so a retried pass or a duplicated schedule does no harm. The
+The rollup is idempotent for passes that run one after another: recomputing a
+day from unchanged turn rows writes the same rows, so a retried pass does no
+harm. Overlapping passes are not fenced: the daily-row replacement carries no
+version check, so a rollup of a day that stalls past the schedule's lease (the
+poller's fire timeout, a wedged store call) and finishes after a newer rollup of
+the same day overwrites that day's rows with what it read earlier. The newer
+rollup has already cleared the dirty entry, so the day keeps the older counts
+until a later turn marks it again. On MongoDB a day's replacement is also not
+atomic — each version and origin row is written on its own before the obsolete
+ones are removed — so a reader can see a day half replaced while a pass runs,
+and until a later pass when it fails midway (the day stays queued); PostgreSQL
+replaces a day in one transaction. The
 schedule is server-managed like `alerts-maintenance`: it cannot be created,
 changed or deleted over REST or MCP (`SYSTEM_SCHEDULE`), only fired, and the
 name `health-rollup` (and the `healthType` metadata key) is reserved — a user
@@ -655,8 +665,10 @@ both.
   the previous period's count **scaled to that exposure**, so a window read at
   09:00 is compared with 37.5 % of a baseline day, not a whole one, and does not
   show a "significant" drop every morning. Rates are unaffected.
-- **`delta`** is `value − baseline` in the measure's unit (percentage points for
-  rates); the portfolio's `sessionsDelta` is relative to the exposure-scaled
+- **`delta`** is `value − baseline` in the measure's unit. Rates are fractions
+  on the wire (`0.12` is 12 %), and so are their deltas: a rate going from
+  `0.10` to `0.12` has `delta: 0.02`, which is **2 percentage points** —
+  multiply by 100 to show points. The portfolio's `sessionsDelta` is relative to the exposure-scaled
   baseline (−0.08 = −8 %).
 
 ### Checks
@@ -665,6 +677,39 @@ both.
 version deployed to production (any version when none is deployed): `PASS` or
 `FAIL`, `UNKNOWN` when no run finished (an `ERROR`, aborted or cancelled run
 says nothing about the agent), `stale` when older than 14 days.
+
+## Diagnosing a worse agent
+
+The Platform Operator's prompt points here; it is the routine for "why is agent
+X red?" or "why did X get worse?".
+
+1. Read the report (`GET /agents/{agentId}/health`, `period` 7d, 30d or 90d, or
+   `from`/`to`; optionally `version` and `origin`). Name the `RED` and `AMBER`
+   measures and the `significant` changes in the wrong direction, each with its
+   `value`, `baseline` and `n`. A `GREY` band is not a verdict, and has two
+   causes: a measure of `kind` `INFORMATIONAL` (such as `platformFailureRate`
+   or `turnDurationP95`) has no thresholds and is always `GREY`, whatever its
+   `n` — read its `value`, `delta` and `significant` as usual; a scored measure
+   is `GREY` when it has no value or `n` is below its minimum sample — the
+   `hint` says which: say so rather than reading anything into the value.
+2. Read `/agents/{agentId}/health/series` for those measures, grouped by `version` or `origin`.
+   A step change right after one of the period's change markers points at that
+   change: a deployment, a global-variable or snippet change, a version's first
+   turn.
+3. Separate the agent from the platform. If `platformFailureRate` rose rather
+   than `agentFailureRate` (the failures the agent is accountable for), the
+   cause is outside the agent: the model provider (its `breakdown` by
+   `TRANSIENT`, `RATE_LIMITED`, `TIMEOUT`) or the platform (interrupted turns,
+   tenant-budget stops). The `platformIncidents` of `GET /health/agents` (the
+   portfolio, agents needing attention first) only corroborate that; they do
+   not prove it.
+4. For a new version, compare it with the previous one:
+   `/agents/{agentId}/health/compare?from=7&to=8`.
+
+`dataThrough` says how far the numbers are complete. A null `status` and null
+effectiveness measures are expected until health profiles and outcomes exist:
+say so rather than calling them missing. The thresholds are the
+administrator's to set, not the operator's.
 
 ## MCP
 
@@ -785,10 +830,10 @@ Turn rows are personal data about a user's use of an agent:
   conversation-retention sweep — deletes its rows and verifies that none is
   left; otherwise the delete fails and a retry finishes it. The days of the
   deleted rows are re-rolled; when they cannot be read, every retained day of
-  the conversation's agent (read before the snapshot goes) is. Unlike the
-  agent-test purge, which keeps such rows for the orphan sweep, this delete
-  removes the rows even when neither is known — the guarantee needs them gone —
-  and the daily rows then keep their counts (a WARN). A row the guard deletes
+  the conversation's agent (read before the snapshot goes) is. Like the
+  agent-test purge, this delete removes the rows even when neither is known —
+  the guarantee needs them gone — and the daily rows then keep their counts (a
+  WARN). A row the guard deletes
   again right after its write has its days re-rolled the same way.
 - **A row still queued cannot outlive the erasure or the delete — the
   [erasure guarantee](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data).**

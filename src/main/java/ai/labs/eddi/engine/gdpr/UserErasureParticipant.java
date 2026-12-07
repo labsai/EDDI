@@ -59,4 +59,17 @@ public interface UserErasureParticipant {
     default int stopInFlightWorkByHash(String userIdHash) {
         return 0;
     }
+
+    /**
+     * Cluster mode, before {@link #stopInFlightWorkByHash}: the hash of the user id
+     * in the form the audit store holds it, sent only when that differs from the id
+     * (PostgreSQL replaces U+0000 and unpaired surrogates). A participant that keys
+     * work it queued by the stored form marks it here, so the stop it confirms
+     * covers that work too.
+     *
+     * @param storedUserIdHash
+     *            {@code KvKeys.sha256} of the stored form
+     */
+    default void noteStoredUserIdHash(String storedUserIdHash) {
+    }
 }

@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableExceptionMapper;
 import ai.labs.eddi.engine.exception.InputTooLargeExceptionMapper;
+import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.TurnFinishReason;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -33,6 +34,8 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
@@ -70,6 +73,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code reason}, {@code durationMs})</li>
  * <li>{@code llm_retry} — the LLM task re-asked the same model after an
  * unusable reply ({@code reason}, {@code attempt})</li>
+ * <li>{@code stream_retracted} — the text an LLM task streamed for its answer
+ * is withdrawn; the client clears it from the reply ({@code reason}:
+ * {@code retry}, {@code guardrail} or {@code fallback}; {@code taskId};
+ * {@code chars}, how many UTF-16 code units to remove from the reply's
+ * end)</li>
  * <li>{@code guardrail_triggered} — an input or output guardrail fired
  * ({@code type}, {@code phase}, {@code action}, {@code taskId})</li>
  * <li>{@code tool_call} / {@code tool_result} — one tool call started /
@@ -266,6 +274,24 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     @Inject
     RestAgentEngine restAgentEngine;
 
+    /**
+     * Reads the {@value #RETRACTABLE_PARAM} query parameter of the active request;
+     * nullable in unit tests (then no client can retract).
+     */
+    @Inject
+    CurrentVertxRequest currentVertxRequest;
+
+    /**
+     * Query parameter by which a client of {@code /stream} and
+     * {@code /resume/stream} declares that it handles {@code stream_retracted}.
+     * Without it the turn is streamed as before this event existed: an answer that
+     * may still be replaced (a re-asking {@code streamTextField} task, a
+     * {@code retract} output guardrail) is buffered and sent once, so a client that
+     * ignores unknown events never shows withdrawn text with its replacement
+     * appended.
+     */
+    static final String RETRACTABLE_PARAM = "retractable";
+
     /** Reads {@code X-EDDI-Turn-Deadline-Ms}; nullable in unit tests. */
     @Inject
     TurnDeadlineHeaderReader turnDeadlineHeaderReader;
@@ -345,7 +371,7 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
         try {
             conversationService.sayStreaming(conversationId, returnDetailed, returnCurrentStepOnly, returningFields, inputData,
-                    turnHandler(stream, safeConversationId, false));
+                    turnHandler(stream, safeConversationId, false, clientAcceptsRetraction()));
         } catch (Throwable e) {
             // Throwable, not Exception: an Error here must not leak the slot either. A
             // path that already claimed the terminal frame closes the stream itself.
@@ -418,7 +444,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         Response refusal;
         try {
             refusal = restAgentEngine.resumeStreaming(conversationId, decision,
-                    turnHandler(stream, safeConversationId, true), returnDetailed, returnCurrentStepOnly, returningFields);
+                    turnHandler(stream, safeConversationId, true, clientAcceptsRetraction()), returnDetailed, returnCurrentStepOnly,
+                    returningFields);
         } catch (RuntimeException | Error e) {
             // An Error too: the unused slot is released whatever ends the admission.
             stream.releaseIfUnused();
@@ -434,11 +461,28 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     }
 
     /**
+     * Whether the active request opted in to {@code stream_retracted}
+     * ({@value #RETRACTABLE_PARAM}{@code =true}). Read on the request thread,
+     * before the turn runs; false without an active request.
+     */
+    boolean clientAcceptsRetraction() {
+        if (currentVertxRequest == null) {
+            return false;
+        }
+        try {
+            RoutingContext current = currentVertxRequest.getCurrent();
+            return current != null && Boolean.parseBoolean(current.request().getParam(RETRACTABLE_PARAM));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * The events of one streamed turn, written to {@code stream}. Shared by a say
      * and a resume; a resume additionally announces its accepted decision and
      * answers a dropped resume with a typed error.
      */
-    private StreamingResponseHandler turnHandler(SseStream stream, String safeConversationId, boolean resume) {
+    private StreamingResponseHandler turnHandler(SseStream stream, String safeConversationId, boolean resume, boolean retractable) {
         return new StreamingResponseHandler() {
             @Override
             public void onTurnStarted(String streamingClientDisconnect) {
@@ -565,12 +609,31 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             }
 
             @Override
+            public boolean canRetractStreamedText() {
+                // Only a client that opted in (?retractable=true; the EDDI clients do)
+                // handles stream_retracted; any other gets a replaceable answer buffered.
+                return retractable;
+            }
+
+            @Override
+            public void onStreamRetracted(String reason, String taskId, int chars) {
+                stream.sendJson("stream_retracted", new StreamRetractedEvent(reason, taskId, chars));
+            }
+
+            @Override
             public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
                 stream.sendJson("guardrail_triggered", new GuardrailTriggeredEvent(type, phase, action, taskId));
             }
 
             @Override
             public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                // A turn that ran but was not stored never ends a stream with done, even
+                // when it reaches this callback as a snapshot (a request waiting on the
+                // idempotency key of a turn another request owned).
+                if (snapshot != null && TurnNotStored.isNotStored(snapshot.getError())) {
+                    onError(new TurnNotStored.TurnNotStoredException(snapshot.getError(), snapshot));
+                    return;
+                }
                 // One terminal event per stream: the backstop or a shutdown may have
                 // claimed it first; that path writes its frame and closes the stream, and
                 // this one must not cut it off. The claimant's close sits in a finally
@@ -629,8 +692,9 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                                 + "turn; send it again", TURN_TIMEOUT_CODE, true));
                         return;
                     }
-                    stream.send("error", logAndBuildOpaqueErrorEvent(
-                            "Streaming error for conversation " + safeConversationId, error));
+                    stream.send("error", error instanceof TurnNotStored.TurnNotStoredException notStored
+                            ? notStoredErrorEvent(notStored)
+                            : logAndBuildOpaqueErrorEvent("Streaming error for conversation " + safeConversationId, error));
                 } finally {
                     stream.close(SseChannel.CloseReason.FAILED);
                 }
@@ -693,6 +757,12 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         } else if (e instanceof ConversationEndedException) {
             code = "conversation_ended";
             message = "Conversation has ended";
+        } else if (e instanceof ConversationTooLargeException) {
+            // S6: refused before it ran — the twin answers 507. A fixed text: the
+            // exception's own message names sizes and the property, not secrets, but
+            // the client needs only the decision.
+            code = "conversation_too_large";
+            message = TurnNotStored.conversationFull().message();
         } else if (e instanceof AgentNotReadyException) {
             code = "agent_not_ready";
             message = "Agent is not deployed or not ready";
@@ -756,6 +826,21 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                 error != null ? error.getMessage() : "null");
         return String.format("{\"message\":\"Internal server error\",\"code\":\"%s\",\"retryable\":false,\"correlationId\":\"%s\"}",
                 INTERNAL_ERROR_CODE, correlationId);
+    }
+
+    /**
+     * The terminal event of a streamed turn that ran but was not stored (A1): its
+     * tokens are already on the wire, so instead of {@code done} the stream ends
+     * with {@code {"message":…,"code":"turn_not_stored","reason":…,"retryable":…}}.
+     * The message is the reason's fixed text, never the driver's. Not one of the
+     * pre-turn refusal codes: the turn did run, so a client keeps the user's
+     * message and shows the error in place of the answer.
+     */
+    String notStoredErrorEvent(TurnNotStored.TurnNotStoredException notStored) {
+        TurnNotStored.Reason reason = TurnNotStored.reasonOf(notStored.getError());
+        TurnError error = notStored.getError() != null ? notStored.getError() : reason.error();
+        return String.format("{\"message\":\"%s\",\"code\":\"turn_not_stored\",\"reason\":\"%s\",\"retryable\":%s}",
+                escapeJson(error.message()), reason.tag(), error.retryable());
     }
 
     /**
@@ -1091,6 +1176,10 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
 
     /** Typed payload for the {@code llm_retry} SSE event. */
     private record LlmRetryEvent(String reason, int attempt) {
+    }
+
+    /** Typed payload for the {@code stream_retracted} SSE event. */
+    private record StreamRetractedEvent(String reason, String taskId, int chars) {
     }
 
     /** Typed payload for the {@code guardrail_triggered} SSE event. */

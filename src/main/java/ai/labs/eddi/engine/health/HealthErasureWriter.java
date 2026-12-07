@@ -54,11 +54,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * ({@link IHealthTurnStore#deleteConversationReturningDays}); when those cannot
  * be read, every retained day of the conversation's agent is re-rolled — read
  * from the conversation store, which still holds the conversation: the guard
- * erases these rows before the snapshot is deleted. Unlike the unguarded
+ * erases these rows before the snapshot is deleted. As in the unguarded
  * agent-test purge, the rows are deleted even when neither the days nor the
- * agent can be read (the delete is verified to leave none); the daily rows then
- * keep their counts until {@code eddi.health.daily-retention}, with a WARN.
- * They hold counts only, no personal data.
+ * agent can be read (here the delete is verified to leave none); the daily rows
+ * then keep their counts until {@code eddi.health.daily-retention}, with a
+ * WARN. They hold counts only, no personal data.
  */
 @ApplicationScoped
 public class HealthErasureWriter implements AsyncErasureWriter {

@@ -223,15 +223,6 @@ public interface IHealthTurnStore {
     HealthDeletedRows deleteConversationReturningDays(String conversationId);
 
     /**
-     * As {@link #deleteConversationReturningDays}, but deletes nothing — and
-     * answers {@code null} — when the days cannot be read: for a caller that does
-     * not know the conversation's agent either, so nothing could be re-rolled. The
-     * rows are then left to the orphan sweep, whose candidate read names the agent.
-     * On PostgreSQL the days come with the delete, so this never keeps anything.
-     */
-    HealthDeletedRows deleteConversationIfDaysKnown(String conversationId);
-
-    /**
      * As {@link #forEachConversationUpdatedSince}, with the agent id each
      * conversation's recent rows carry ({@code null} when a row has none) — what
      * the orphan sweep needs to re-roll an orphan's days when they cannot be read

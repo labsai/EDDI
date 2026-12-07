@@ -27,18 +27,23 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
- * Makes an embedding-model or vector-store failure safe to hand back to the
- * caller of a knowledge base's endpoints.
+ * Makes an embedding-model or vector-store failure safe to write to the server
+ * log.
  * <p>
- * Those failures are reported on purpose — a bad key or an unreachable store is
- * what an operator opens the search view or polls the ingestion status to find
- * out — but the message is the provider's, and a provider may quote what it was
- * sent. {@code VaultReferencePlacement} keeps a secret out of every parameter
- * but the credential; this is the second layer, for whatever a provider still
- * echoes: the literal value of each credential parameter, and every plaintext
- * the knowledge base's own vault references resolve to is removed by value,
- * then credential shapes are redacted. A configuration holding a credential too
- * short to replace by value never has its provider text returned.
+ * A caller of a knowledge base's endpoints never gets the provider's text: it
+ * gets one of {@link RagFailures}' fixed sentences. The full failure is for the
+ * operator, in the log — but the message is the provider's, and a provider may
+ * quote what it was sent. {@code VaultReferencePlacement} keeps a secret out of
+ * every parameter but the credential; this is the second layer, for whatever a
+ * provider still echoes: the literal value of each credential parameter, and
+ * every plaintext the knowledge base's own vault references resolve to is
+ * removed by value, then credential shapes are redacted. A configuration
+ * holding a credential too short to replace by value never has a message
+ * logged, only the classes of its cause chain.
+ * <p>
+ * {@link Redacted#text()} and {@link #redact(RagConfiguration, String)} are
+ * kept for tests and must not feed a response or a stored status: those use
+ * {@link RagFailures#clientMessage}.
  * <p>
  * Resolving the references here releases nothing: the plaintexts are used only
  * to find and remove them, and the same references were resolved a moment ago
@@ -68,7 +73,8 @@ public class KnowledgeBaseFailureRedactor {
      * A redacted failure.
      *
      * @param text
-     *            what a caller may return or store
+     *            the redacted top-level message; never returned or stored for a
+     *            client, which gets {@link RagFailures#clientMessage} instead
      * @param altered
      *            whether redaction changed anything it inspected, or withheld it
      * @param logText
@@ -176,6 +182,16 @@ public class KnowledgeBaseFailureRedactor {
             return redactor.redactFailure(config, failure, clientCredentials);
         }
         return redactChain(failure, SecretRedactionFilter::redact);
+    }
+
+    /**
+     * What to log, in place of the exception object, for a failure that may have
+     * come from {@code config}'s embedding model or vector store: the redacted
+     * cause chain of {@link Redacted#logText()}. Null-safe like
+     * {@link #redactFailure(KnowledgeBaseFailureRedactor, RagConfiguration, Throwable)}.
+     */
+    public static String logText(KnowledgeBaseFailureRedactor redactor, RagConfiguration config, Throwable failure) {
+        return redactFailure(redactor, config, failure).logText();
     }
 
     /**
