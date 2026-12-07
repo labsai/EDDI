@@ -1220,7 +1220,7 @@ by its **position** among the discussion's attachments and, optionally, which pa
 |---|---|
 | `attachmentIndex` | Required. 0-based position of the file among the discussion's `attachments`, in the order they were sent. It must be a stored file (inline `data`, or a stored file a nested group passed down); a hosted `url` cannot be sent in parts. |
 | `pages` | `"<from>-<to>"`, 1-based and inclusive. Authoritative. |
-| `unit` | A chapter id such as `u3` or `u3.1`, as the document's structure numbers it under the group's split. A group has no split setting yet, so this is the default split every agent gets (one unit per outline chapter where the PDF has an outline). It is turned into pages when the task is created. |
+| `unit` | A chapter id such as `u3` or `u3.1`, as the document's structure numbers it under the group's split: its [`documentSplit.split`](#chapter-tasks-from-one-document-documentsplit) when the group has that block, else the default split every agent gets (one unit per outline chapter where the PDF has an outline). It is turned into pages when the task is created. |
 
 Neither `unit` nor `pages` sends the whole file. Both must name the same pages. A file part is only for a
 PDF.
@@ -1253,6 +1253,93 @@ not what the member could read with `readAttachment`. A part is given only when 
 read the file. If the discussion is resumed before its tasks are created, the attachment list is rebuilt
 from the store, which holds stored files only — so name stored files first if a group also takes `url`
 attachments.
+
+#### Chapter tasks from one document (`documentSplit`)
+
+A group can file **one task per chapter** of the PDF a discussion is started with, in document order, with
+no LLM planning: a fan-out over a long report, each member summarizing its chapters. `documentSplit` is a
+task source beside `tasks`, at the top level of the group:
+
+```json
+{
+  "name": "Report Readers",
+  "style": "TASK_FORCE",
+  "moderatorAgentId": "moderator-id",
+  "members": [
+    {"agentId": "reader-a", "displayName": "Reader A"},
+    {"agentId": "reader-b", "displayName": "Reader B"},
+    {"agentId": "reader-c", "displayName": "Reader C"}
+  ],
+  "documentSplit": {
+    "enabled": true,
+    "split": {"strategy": "AUTO", "maxUnitTokens": 12000, "maxUnits": 40},
+    "perUnitInstruction": "Summarize '{unit.title}' (pages {unit.pages}) of {document.name} in at most 200 words.",
+    "assign": "ROUND_ROBIN",
+    "maxUnitsPerMember": 6,
+    "maxParallelUnits": 4,
+    "waitForStructure": true
+  },
+  "protocol": {"maxCostPerDiscussion": 5.00}
+}
+```
+
+**What `null` means.** `documentSplit` is a **switch, not a defaults block**: absent, or present with
+`enabled` other than `true`, the split does not run — no structure is read, no task filed, no estimate
+made. An enabled block, or one that sets `split`, gives the group its own split, which the [file parts](#task-file-parts-tasksattachments)
+of its configured `tasks` are resolved under; otherwise they keep the deployment's split.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | — | `true` turns the split on |
+| `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | `AUTO`, 10, 12000, 500, **40** | How the document is cut into chapters — the keys of an agent's [`documents.split`](document-handover.md#split-strategies). Unset values come from the operator defaults `eddi.documents.defaults.split.*`, else these; the operator bounds of `split.*` apply |
+| `perUnitInstruction` | the instruction above | The task description. Exactly three placeholders: `{unit.title}`, `{unit.pages}`, `{document.name}`; any other expression is refused at save |
+| `assign` | `ROUND_ROBIN` | `ROUND_ROBIN` over the members that are not HUMAN (and not the moderator, unless no one else is left), in member order; `ROLE:<name>` over the non-HUMAN members of that role |
+| `maxUnitsPerMember` | 6 | Most chapter tasks one member takes (1–50) |
+| `maxParallelUnits` | 4 | Most members working on chapters at the same time (1–100): an EXECUTE wave runs at most this many members, the others' tasks wait for the next wave |
+| `waitForStructure` | `true` | Wait for a document structure that is still being computed. Today the structure is always computed on the spot, so there is nothing to wait for |
+
+Not available yet, and refused at save: `assign: "BID"`, `merge.*` (`strategy`, `maxInputTokens`),
+`maxCostPerUnit`, `onUnitFailure` and `retryOnOtherMember`. The model accepts the keys, so a client may send
+the full shape; they become available with the ordered merge and the unit failure policy.
+
+**How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
+
+1. The discussion must hold **exactly one stored PDF** among its attachments. With none or several, a `PLAN`
+   transcript note says so and the split contributes nothing — the group behaves as if it had no
+   `documentSplit` (with no configured `tasks` either, the moderator plans as usual).
+2. The document's chapters are read under the group's `split` (the [document structure](document-handover.md)).
+3. **Chapters are fitted to the team, never refused for their number.** The team takes
+   `members × maxUnitsPerMember` tasks (counting the members `assign` hands chapters to). With more chapters,
+   adjacent ones are merged — the pair with the fewest tokens first, preferring a pair that still fits
+   `maxUnitTokens`, whole pages only — and a note says "merged 40 chapters into 18 tasks". A merged task
+   covers its chapters' pages and has no chapter id. The run is refused only when fitting would put more than
+   one member's share (`maxUnitsPerMember × maxUnitTokens` tokens) into one task, with the numbers.
+4. One task per chapter (or merged run of chapters), in document order: subject `u3 — <title>`, priority the
+   chapter's position, description the rendered `perUnitInstruction`, and as its [file part](#task-file-parts-tasksattachments)
+   the chapter's pages. The member's turn carries exactly those pages. The tasks are assigned when they are
+   created, even in a group whose task default is `BID`.
+5. **The cost is estimated before any model call.** Per chapter: its tokens, the instruction and some prompt
+   around it at the assignee's input price, plus an expected 1,000 output tokens at its output price —
+   priced like every model call (the task's own prices, else the price catalog). When the estimate plus what
+   the discussion already spent exceeds `protocol.maxCostPerDiscussion` (for a nested group, the tighter of its own
+   and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
+   transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
+   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. A member whose model has no price
+   makes the estimate "unknown" for it; the run proceeds and the note says so. Only the chapter turns are
+   estimated, not a synthesis or verification turn after them; and the estimate is made at the PLAN phase, so in a
+   `CUSTOM` group, phases before it have already run. The split may file more tasks than `protocol.maxTurns`
+   leaves turns for; the tasks beyond it do not run.
+
+**HUMAN members.** A document in a personal library is refused when the group has a HUMAN member who is not
+its owner; a document in a team library is refused when the group has any HUMAN member, until team
+membership can be verified. A document the discussion itself owns (uploaded to it) has no such rule.
+
+**Template safety.** The chapter title comes from the PDF and the file name from the uploader: both are
+values, never part of the template's source, so a title such as `{#eval …}` reaches the member as that text.
+A title is stripped of control characters and cut at 200 characters.
+
+The chapter results go to the synthesis like any task's; merging them in document order with named gaps
+comes with the ordered merge.
 
 #### Task Dependencies
 

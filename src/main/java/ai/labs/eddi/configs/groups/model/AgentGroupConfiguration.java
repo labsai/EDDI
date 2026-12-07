@@ -142,6 +142,96 @@ public class AgentGroupConfiguration {
     }
 
     /**
+     * A task source beside {@link #tasks} (WP 3.2): one task per chapter of the
+     * single stored PDF the discussion was started with, in document order, with no
+     * LLM planning. See {@link DocumentSplitConfig}.
+     * <p>
+     * <b>A switch, not a defaults block:</b> {@code null}, or a block whose
+     * {@code enabled} is not {@code true}, means the split does not run — no
+     * manifest is read, no task is filed and no estimate is made. A block that is
+     * present still supplies the group's split ({@code split}) to the file parts of
+     * configured {@link #tasks}.
+     *
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private DocumentSplitConfig documentSplit;
+
+    public DocumentSplitConfig getDocumentSplit() {
+        return documentSplit;
+    }
+
+    public void setDocumentSplit(DocumentSplitConfig documentSplit) {
+        this.documentSplit = documentSplit;
+    }
+
+    /**
+     * The {@code documentSplit} block (WP 3.2). Every field is boxed and nullable,
+     * like an agent's {@code documents} block: unset means the default, and a group
+     * that sets nothing saves byte-identical. The engine reads it through
+     * {@code EffectiveDocumentSplit.resolve}.
+     * <p>
+     * {@code null} or {@code enabled != true}: the split does not run (a switch,
+     * not a defaults block). Keys whose behaviour has not shipped yet —
+     * {@code assign: "BID"}, {@code merge.*}, {@code maxCostPerUnit},
+     * {@code onUnitFailure}, {@code retryOnOtherMember} — exist in the model so a
+     * client may send the full shape, but are refused at save until their package
+     * makes them available.
+     *
+     * @param enabled
+     *            {@code true} turns the split on; anything else leaves it off
+     * @param split
+     *            how the document is cut into chapters; unset values come from the
+     *            operator defaults ({@code eddi.documents.defaults.split.*}), else
+     *            AUTO / 10 pages / 12,000 tokens / 500 tokens / 40 chapters
+     * @param perUnitInstruction
+     *            the task description, an author-written template with exactly the
+     *            placeholders {@code {unit.title}}, {@code {unit.pages}} and
+     *            {@code {document.name}}; their values are data, never template
+     *            source
+     * @param assign
+     *            {@code ROUND_ROBIN} (default) or {@code ROLE:<name>}; {@code BID}
+     *            is not available yet
+     * @param maxUnitsPerMember
+     *            how many chapter tasks one member takes at most (default 6); more
+     *            chapters than the team can take are merged, never refused
+     * @param maxParallelUnits
+     *            how many members work on chapters at the same time (default 4)
+     * @param waitForStructure
+     *            whether to wait for a document's structure that is still being
+     *            computed (default {@code true}); today the structure is always
+     *            computed inline
+     * @param merge
+     *            how the results are merged (not available yet)
+     * @param maxCostPerUnit
+     *            dollar ceiling for one chapter (not available yet)
+     * @param onUnitFailure
+     *            {@code NOTE_GAP} or {@code FAIL} (not available yet)
+     * @param retryOnOtherMember
+     *            whether a failed chapter is retried once on another member (not
+     *            available yet)
+     * @since 6.7.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record DocumentSplitConfig(Boolean enabled, Split split, String perUnitInstruction, String assign, Integer maxUnitsPerMember,
+            Integer maxParallelUnits, Boolean waitForStructure, Merge merge, Double maxCostPerUnit, String onUnitFailure,
+            Boolean retryOnOtherMember) {
+
+        /**
+         * How the group's document is cut, with the same keys as an agent's
+         * {@code documents.split}.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record Split(String strategy, Integer pagesPerUnit, Integer maxUnitTokens, Integer minUnitTokens, Integer maxUnits) {
+        }
+
+        /** How chapter results are merged (WP 3.3; not available yet). */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record Merge(String strategy, Integer maxInputTokens) {
+        }
+    }
+
+    /**
      * Cross-team handoff, both halves: the teams this group may file tasks into
      * (tools and decision rules) and the sources it accepts from. {@code null}
      * means the group neither sends nor receives — see {@link HandoffPolicies}.

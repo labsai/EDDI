@@ -96,6 +96,15 @@ Every control has a *Deployment default* state, and that state leaves the key ou
 
 When the server refuses a save, for example with "… is not available in this version" or "… above the operator bound of …", the message appears next to the field it names. It also appears at the top of the section if the section has no control for that key.
 
+## Splitting a document across a group
+
+A group can turn the chapters of one PDF into one task each, handed out to its members in document order with
+no LLM planning — `documentSplit` on the group. The chapters come from the same structure as
+`describeDocument`, cut by the group's own `split` (default `maxUnits` 40), and each task carries its
+chapter's pages, which the member receives whatever its own agent's split. More chapters than the team can
+take are merged into fewer tasks; the cost is estimated before any model call and the run refused above the
+group's cost ceiling. See [Chapter tasks from one document](group-conversations.md#chapter-tasks-from-one-document-documentsplit).
+
 ## Availability
 
 | Capability | Available when |
