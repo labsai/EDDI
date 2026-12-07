@@ -43,8 +43,10 @@ import java.util.function.BooleanSupplier;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -321,6 +323,8 @@ class HealthTurnRetentionTest {
     @DisplayName("the orphan sweep with session outcomes")
     class WithOutcomes {
 
+        private static final String TRUNCATED = "The Agent Health orphan sweep checks";
+
         @SuppressWarnings("unchecked")
         private HealthTurnRetention retention(IHealthTurnStore store, IHealthOutcomeStore outcomes, IConversationMemoryStore conversations,
                                               int max) {
@@ -331,6 +335,17 @@ class HealthTurnRetentionTest {
             when(instance.get()).thenReturn(outcomes);
             retention.outcomeStore = instance;
             return retention;
+        }
+
+        @SuppressWarnings("unchecked")
+        private IHealthOutcomeStore outcomesWith(List<String> ids) {
+            IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+            doAnswer(inv -> {
+                int limit = inv.getArgument(1);
+                ids.stream().limit(limit).forEach(((Consumer<String>) inv.getArgument(2))::accept);
+                return null;
+            }).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
+            return outcomes;
         }
 
         /**
@@ -360,6 +375,38 @@ class HealthTurnRetentionTest {
             assertEquals(List.of("gone"), checked);
             verify(store).deleteConversationReturningDays("gone");
             verify(outcomes).deleteByConversationId("gone");
+        }
+
+        @Test
+        @DisplayName("turn rows of conversations already taken from the sessions use no capacity: the free places go to the next ones, "
+                + "and no WARN")
+        void sharedConversationsTakeNoPlace() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("A", "B", "C", "D"));
+            IHealthOutcomeStore outcomes = outcomesWith(List.of("A", "B"));
+            List<String> checked = new ArrayList<>();
+            HealthTurnRetention retention = retention(store, outcomes, noneExist(checked), 4);
+
+            List<String> logs = captureLogsOf(HealthTurnRetention.class, retention::removeOrphans);
+
+            assertEquals(List.of("A", "B", "C", "D"), checked);
+            verify(store).deleteConversationReturningDays("D");
+            verify(store).forEachConversationAgentUpdatedSince(any(), eq(5), any());
+            assertTrue(logs.stream().noneMatch(line -> line.contains(TRUNCATED)), logs.toString());
+        }
+
+        @Test
+        @DisplayName("more conversations than the cap: at most the cap are checked, and a WARN says so")
+        void pastTheCapWarns() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("A", "B", "C", "D", "E"));
+            IHealthOutcomeStore outcomes = outcomesWith(List.of("A", "B"));
+            List<String> checked = new ArrayList<>();
+            HealthTurnRetention retention = retention(store, outcomes, noneExist(checked), 4);
+
+            List<String> logs = captureLogsOf(HealthTurnRetention.class, retention::removeOrphans);
+
+            assertEquals(List.of("A", "B", "C", "D"), checked);
+            verify(store, never()).deleteConversationReturningDays("E");
+            assertTrue(logs.stream().anyMatch(line -> line.contains(TRUNCATED)), logs.toString());
         }
     }
 
@@ -619,8 +666,12 @@ class HealthTurnRetentionTest {
 
         @Override
         public synchronized void forEachConversationAgentUpdatedSince(Instant since, int limit, BiConsumer<String, String> consumer) {
-            rows.values().stream().filter(turn -> turn.updatedAt() != null && !turn.updatedAt().isBefore(since))
-                    .map(turn -> new AbstractMap.SimpleImmutableEntry<>(turn.conversationId(), turn.agentId())).distinct().limit(limit).toList()
+            // The limit counts conversations, each passed with every agent of its rows.
+            List<HealthTurn> recent = rows.values().stream().filter(turn -> turn.updatedAt() != null && !turn.updatedAt().isBefore(since))
+                    .toList();
+            Set<String> picked = recent.stream().map(HealthTurn::conversationId).distinct().limit(limit).collect(Collectors.toSet());
+            recent.stream().filter(turn -> picked.contains(turn.conversationId()))
+                    .map(turn -> new AbstractMap.SimpleImmutableEntry<>(turn.conversationId(), turn.agentId())).distinct().toList()
                     .forEach(e -> consumer.accept(e.getKey(), e.getValue()));
         }
 

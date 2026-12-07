@@ -580,14 +580,17 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
 
     @Override
     public void forEachConversationAgentUpdatedSince(Instant since, int limit, BiConsumer<String, String> consumer) {
-        Date at = date(since);
-        List<Bson> pipeline = List.of(Aggregates.match(or(gte(FIELD_UPDATED, at), gte(FIELD_DISCARDED_AT, at))),
-                Aggregates.group(new Document("c", "$" + FIELD_CONVERSATION).append("a", "$" + FIELD_AGENT)), Aggregates.limit(Math.max(1, limit)));
-        try (MongoCursor<Document> cursor = committed().aggregate(pipeline).allowDiskUse(true).iterator()) {
+        try (MongoCursor<Document> cursor = committed().aggregate(conversationAgentsUpdatedSincePipeline(since, limit)).allowDiskUse(true)
+                .iterator()) {
             while (cursor.hasNext()) {
-                Document key = cursor.next().get("_id", Document.class);
-                if (key.get("c") != null) {
-                    consumer.accept(key.get("c").toString(), key.getString("a"));
+                Document d = cursor.next();
+                String conversationId = d.get("_id").toString();
+                List<?> agents = d.getList("agents", Object.class, List.of());
+                if (agents.isEmpty()) {
+                    consumer.accept(conversationId, null);
+                }
+                for (Object agent : agents) {
+                    consumer.accept(conversationId, agent == null ? null : agent.toString());
                 }
             }
         } catch (MongoException e) {
@@ -696,6 +699,16 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
         } catch (MongoException e) {
             throw new HealthStoreException("Could not read the conversations of recent health turns", e);
         }
+    }
+
+    /**
+     * The distinct conversations of rows and markers written since {@code since},
+     * each with the agents of those rows, at most {@code limit} conversations.
+     */
+    static List<Bson> conversationAgentsUpdatedSincePipeline(Instant since, int limit) {
+        Date at = date(since);
+        return List.of(Aggregates.match(and(or(gte(FIELD_UPDATED, at), gte(FIELD_DISCARDED_AT, at)), ne(FIELD_CONVERSATION, null))),
+                Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.addToSet("agents", "$" + FIELD_AGENT)), Aggregates.limit(Math.max(1, limit)));
     }
 
     /**
