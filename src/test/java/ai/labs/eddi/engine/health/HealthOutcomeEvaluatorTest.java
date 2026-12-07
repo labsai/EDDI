@@ -109,8 +109,12 @@ class HealthOutcomeEvaluatorTest {
     }
 
     static HealthTurn turn(String conversation, int step, Instant at, boolean input, boolean question, String user) {
-        return new HealthTurn(conversation, step, "e" + step, "agent", 1, null, user, "api", LocalDate.ofInstant(at, ZoneOffset.UTC), at, at, 0.01,
-                null, null, null, null, 100L, null, false, List.of(), false, 0, 0, 0, 0, input, true, question, List.of("act"), false);
+        return turn(conversation, step, at, input, question, user, 1);
+    }
+
+    static HealthTurn turn(String conversation, int step, Instant at, boolean input, boolean question, String user, int version) {
+        return new HealthTurn(conversation, step, "e" + step, "agent", version, null, user, "api", LocalDate.ofInstant(at, ZoneOffset.UTC), at, at,
+                0.01, null, null, null, null, 100L, null, false, List.of(), false, 0, 0, 0, 0, input, true, question, List.of("act"), false);
     }
 
     static HealthTurn discarded(String conversation, int step, Instant at) {
@@ -842,9 +846,18 @@ class HealthOutcomeEvaluatorTest {
             Resolved v1 = new Resolved(Map.of(), false, Map.of(), false);
             when(policy.require("agent", 1)).thenReturn(v1);
             when(policy.require("agent", 2)).thenReturn(Resolved.DEFAULTS);
-            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
+            // Two closed sessions, two days apart: the first on version 1, the second on
+            // version 2 — an evaluator using one version for both gets one of them wrong.
+            Instant first = NOW.minus(Duration.ofDays(4));
+            Instant second = NOW.minus(Duration.ofDays(2));
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(List.of(turn("c1", 0, first, false, false, "user", 1),
+                    turn("c1", 1, first.plusSeconds(60), true, false, "user", 1), turn("c1", 2, second, false, false, "user", 2),
+                    turn("c1", 3, second.plusSeconds(60), true, false, "user", 2)));
             evaluator.evaluate("c1", null);
-            assertEquals(HealthOutcomes.ENDED_QUIETLY, upserted().get(0).outcome(), "v1 turned the silence assumption off");
+            List<HealthOutcome> sessions = upserted();
+            assertEquals(List.of(0, 2), sessions.stream().map(HealthOutcome::sessionNo).toList());
+            assertEquals(HealthOutcomes.ENDED_QUIETLY, sessions.get(0).outcome(), "v1 turned the silence assumption off");
+            assertEquals(HealthOutcomes.ASSUMED_RESOLVED, sessions.get(1).outcome(), "v2 keeps the default silence assumption");
         }
     }
 
