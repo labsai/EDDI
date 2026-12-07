@@ -27,14 +27,14 @@ import java.util.function.Predicate;
 /**
  * Answers "who would this grant change break?" before an operator makes it.
  * <p>
- * <b>Advisory, never the control.</b> The grant is enforced by
- * {@link SecretResolver}, for the asking agent, every time a secret is resolved
- * — from the vault or from a cache (#1179). Nothing here lets a secret through
- * at resolution. What this adds is foresight: narrowing a grant, or creating a
- * secret with a grant that leaves out an agent already configured to use it,
- * refuses those agents the secret from the next resolution on, and an operator
- * should see who that is before making the change rather than in the next
- * failed turn. The one place it still decides is the creation of a secret,
+ * <b>Advisory at resolution; a gate only at creation.</b> The grant is enforced
+ * by {@link SecretResolver}, for the asking agent, every time a secret is
+ * resolved — from the vault or from a cache (#1179). Nothing here lets a secret
+ * through at resolution. What this adds is foresight: narrowing a grant, or
+ * creating a secret with a grant that leaves out an agent already configured to
+ * use it, refuses those agents the secret from the next resolution on, and an
+ * operator should see who that is before making the change rather than in the
+ * next failed turn. The one place it still decides is the creation of a secret,
  * under {@code enforce}: see {@link #checkCreate} for why that is refused
  * unless every node is known to enforce.
  * <p>
@@ -362,7 +362,7 @@ public class VaultGrantImpactAnalyzer {
         List<String> visible = all.stream().filter(id -> mayView(callerMayView, id)).toList();
         int hidden = all.size() - visible.size();
         if (visible.isEmpty()) {
-            return hidden + " deployed agent(s) you may not view";
+            return hidden + " deployed agent(s) you may not view (an administrator can see which)";
         }
         String named = "Deployed agent(s) " + agentIds(new LinkedHashSet<>(visible));
         return hidden == 0 ? named : named + " and " + hidden + " other deployed agent(s) you may not view";
