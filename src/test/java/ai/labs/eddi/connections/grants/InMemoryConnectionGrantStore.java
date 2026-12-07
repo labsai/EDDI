@@ -56,6 +56,7 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
         copy.setVersion(source.getVersion());
         copy.setRefreshInProgress(source.getRefreshInProgress());
         copy.setRefreshLeaseExpiresAt(source.getRefreshLeaseExpiresAt());
+        copy.setCredentialBinding(source.getCredentialBinding());
         return copy;
     }
 

@@ -1,0 +1,130 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.secrets;
+
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.model.SecretReference;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * {@link SecretResolver#credentialBinding}: the fingerprint an OAuth token is
+ * bound to (#1179). It must change with everything that decides whether the
+ * token may still be handed out, and with nothing else.
+ */
+class SecretResolverCredentialBindingTest {
+
+    private static final SecretReference KEY = new SecretReference("default", "crm-client-secret");
+    private static final SecretReference OTHER_KEY = new SecretReference("default", "crm-client-secret-2");
+    private static final String REF = "${vault:crm-client-secret}";
+    private static final String OTHER_REF = "${vault:crm-client-secret-2}";
+    private static final String AGENT_A = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String AGENT_B = "bbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private ISecretProvider provider;
+    private SecretResolver resolver;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        provider = mock(ISecretProvider.class);
+        when(provider.isAvailable()).thenReturn(true);
+        stored(KEY, "h1:checksum-1", List.of(AGENT_A, AGENT_B));
+        stored(OTHER_KEY, "h1:checksum-1", List.of(AGENT_A, AGENT_B));
+        resolver = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        resolver.init();
+    }
+
+    private void stored(SecretReference key, String checksum, List<String> allowedAgents) throws Exception {
+        when(provider.getMetadata(key))
+                .thenReturn(new SecretMetadata(key.tenantId(), key.keyName(), Instant.now(), null, null, checksum, null, allowedAgents));
+    }
+
+    @Test
+    @DisplayName("the same secret, revision and grant give the same fingerprint, whatever order the grant lists its agents in")
+    void stableForAnUnchangedSecret() throws Exception {
+        String first = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-1", List.of(AGENT_B, AGENT_A));
+
+        assertEquals(first, resolver.credentialBinding(REF, true));
+        assertTrue(first.startsWith("v1:"));
+        assertFalse(first.contains("checksum-1"), "the fingerprint carries no part of the checksum it was taken over");
+    }
+
+    @Test
+    @DisplayName("a rotated value changes the fingerprint")
+    void rotationChangesIt() throws Exception {
+        String before = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+
+        assertNotEquals(before, resolver.credentialBinding(REF, true));
+    }
+
+    @Test
+    @DisplayName("a changed grant changes the fingerprint")
+    void grantChangeChangesIt() throws Exception {
+        String before = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-1", List.of(AGENT_A));
+
+        assertNotEquals(before, resolver.credentialBinding(REF, true));
+    }
+
+    @Test
+    @DisplayName("another secret with the same value and grant has another fingerprint: a repointed variable is a change")
+    void anotherSecretHasAnotherFingerprint() {
+        assertNotEquals(resolver.credentialBinding(REF, true), resolver.credentialBinding(OTHER_REF, true));
+    }
+
+    @Test
+    @DisplayName("the cached read answers from the grant cache; the fresh read goes to the vault and refreshes the cache")
+    void cachedAndFreshReads() throws Exception {
+        String before = resolver.credentialBinding(REF, true);
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B)); // rotated where this node did not see it
+
+        assertEquals(before, resolver.credentialBinding(REF, false), "the cached state, until an invalidation or the TTL");
+        String fresh = resolver.credentialBinding(REF, true);
+        assertNotEquals(before, fresh);
+        assertEquals(fresh, resolver.credentialBinding(REF, false), "the fresh read replaced the cached entry");
+        verify(provider, times(2)).getMetadata(KEY);
+    }
+
+    @Test
+    @DisplayName("nothing to bind to: no vault, no single vault reference, a reserved key, a missing secret")
+    void nothingToBindTo() throws Exception {
+        when(provider.getMetadata(OTHER_KEY)).thenThrow(new ISecretProvider.SecretNotFoundException("gone"));
+        assertNull(resolver.credentialBinding(OTHER_REF, true));
+        assertNull(resolver.credentialBinding("plain-text", true));
+        assertNull(resolver.credentialBinding(null, true));
+        assertNull(resolver.credentialBinding("${vault:agent-signing-key:" + AGENT_A + "}", true));
+
+        when(provider.isAvailable()).thenReturn(false);
+        assertNull(resolver.credentialBinding(REF, true));
+        verify(provider, never()).getMetadata(KEY);
+    }
+
+    @Test
+    @DisplayName("metadata that cannot be read is neither a match nor a mismatch: it fails")
+    void unreadableMetadataFails() throws Exception {
+        when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("vault sealed"));
+
+        assertThrows(SecretResolver.CredentialBindingUnavailableException.class, () -> resolver.credentialBinding(REF, true));
+    }
+}

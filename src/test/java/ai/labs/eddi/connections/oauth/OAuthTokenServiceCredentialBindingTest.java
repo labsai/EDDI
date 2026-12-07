@@ -1,0 +1,289 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.connections.oauth;
+
+import ai.labs.eddi.configs.connections.IConnectionStore;
+import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.ConnectionException;
+import ai.labs.eddi.connections.CredentialReferenceResolver;
+import ai.labs.eddi.connections.grants.ConnectionGrant;
+import ai.labs.eddi.connections.grants.InMemoryConnectionGrantStore;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.SecretResolver;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * A stored OAuth token is handed out only while the client credential that
+ * obtained it is still the one the connection names, in the same revision and
+ * under the same agent grant (#1179).
+ * <p>
+ * The fingerprint {@code SecretResolver#credentialBinding} computes is stood in
+ * for by a value the test sets: a rotation, a repointed {@code ${vars:…}} and a
+ * grant change each change it, which is all this service sees of them.
+ */
+class OAuthTokenServiceCredentialBindingTest {
+
+    private static final String TENANT = "default";
+    private static final String CONNECTION = "crm";
+    private static final String PRINCIPAL = "service";
+    private static final String CLIENT_SECRET = "${vault:crm-client-secret}";
+
+    private InMemoryConnectionGrantStore grantStore;
+    private OAuthTokenClient tokenClient;
+    private SecretResolver secretResolver;
+    /**
+     * The fingerprint the client credential has now, as the vault would report it.
+     */
+    private final AtomicReference<String> currentBinding = new AtomicReference<>("binding-A");
+    private OAuthTokenService service;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        grantStore = new InMemoryConnectionGrantStore();
+        tokenClient = mock(OAuthTokenClient.class);
+        IConnectionStore connectionStore = mock(IConnectionStore.class);
+        lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
+        ISecretProvider secretProvider = mock(ISecretProvider.class);
+        // A reversible stand-in for the vault's seal: the property under test is which
+        // token is released, not the cipher.
+        lenient().when(secretProvider.sealAll(anyString(), any(), any())).thenAnswer(i -> {
+            List<String> plaintexts = i.getArgument(1);
+            List<ISecretProvider.SealedValue> sealed = new ArrayList<>();
+            for (String plaintext : plaintexts) {
+                sealed.add(plaintext == null ? null : new ISecretProvider.SealedValue("sealed#" + plaintext, "iv-" + plaintext, "dek-1"));
+            }
+            return sealed;
+        });
+        lenient().when(secretProvider.unseal(anyString(), any(), anyString()))
+                .thenAnswer(i -> ((ISecretProvider.SealedValue) i.getArgument(1)).ciphertext().substring("sealed#".length()));
+        secretResolver = mock(SecretResolver.class);
+        lenient().when(secretResolver.resolveValue(anyString(), any())).thenReturn("client-secret-value");
+        lenient().when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenAnswer(i -> currentBinding.get());
+        GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
+        lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
+        service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
+                new CredentialReferenceResolver(secretResolver, globalVariableResolver),
+                new SimpleMeterRegistry(), connectionStore);
+    }
+
+    private static ConnectionConfiguration connection(AuthType authType) {
+        var connection = new ConnectionConfiguration();
+        connection.setName(CONNECTION);
+        connection.setTenantId(TENANT);
+        connection.setAuthType(authType);
+        connection.setBinding(authType.isServiceAccount() ? Binding.SERVICE : Binding.PER_USER);
+        var oauth = new OAuthConfig();
+        oauth.setTokenUrl("https://auth.example.com/token");
+        oauth.setAuthorizationUrl("https://auth.example.com/authorize");
+        oauth.setClientId("client");
+        oauth.setClientSecret(CLIENT_SECRET);
+        connection.setOauth(oauth);
+        return connection;
+    }
+
+    private static TokenResponse token(String accessToken, String refreshToken) {
+        return new TokenResponse(accessToken, refreshToken, Duration.ofHours(1), List.of());
+    }
+
+    /** A grant whose access token is still good for an hour, bound as given. */
+    private void seedUsableGrant(String accessToken, String refreshToken, String binding) {
+        var grant = new ConnectionGrant();
+        grant.setTenantId(TENANT);
+        grant.setConnectionName(CONNECTION);
+        grant.setPrincipal(PRINCIPAL);
+        grant.setEncryptedAccessToken("sealed#" + accessToken);
+        grant.setAccessTokenIv("iv-" + accessToken);
+        if (refreshToken != null) {
+            grant.setEncryptedRefreshToken("sealed#" + refreshToken);
+            grant.setRefreshTokenIv("iv-" + refreshToken);
+        }
+        grant.setDekId("dek-1");
+        grant.setLastRefreshAt(Instant.now());
+        grant.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
+        grant.setStatus(ConnectionGrant.Status.ACTIVE);
+        grant.setCredentialBinding(binding);
+        grantStore.seed(grant);
+    }
+
+    private ConnectionGrant stored() {
+        return grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+    }
+
+    @Test
+    @DisplayName("a service token minted before the client secret was rotated is not served; a new one is minted and bound")
+    void rotatedCredentialIsNotServedTheOldToken() {
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("token-1", null), token("token-2", null));
+
+        assertEquals("token-1", service.accessToken(connection, PRINCIPAL));
+        assertEquals("binding-A", stored().getCredentialBinding());
+        assertEquals("token-1", service.accessToken(connection, PRINCIPAL), "an unchanged credential keeps serving its token");
+
+        currentBinding.set("binding-B"); // the secret's value was rotated
+        assertEquals("token-2", service.accessToken(connection, PRINCIPAL));
+
+        verify(tokenClient, times(2)).clientCredentials(any(), anyString());
+        assertEquals("binding-B", stored().getCredentialBinding());
+    }
+
+    @Test
+    @DisplayName("an authorization-code token obtained under the old grant is refreshed with the current credential, never served")
+    void grantChangeRefreshesUnderTheCurrentCredential() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", "binding-A");
+        currentBinding.set("binding-B"); // the secret's agent grant was changed
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenReturn(token("new-access", "new-refresh"));
+
+        assertEquals("new-access", service.accessToken(connection, PRINCIPAL));
+
+        // the user's consent is carried over by a refresh, not thrown away
+        verify(tokenClient).refresh(any(), eq("client-secret-value"), eq("old-refresh"));
+        ConnectionGrant grant = stored();
+        assertEquals("binding-B", grant.getCredentialBinding());
+        assertEquals(ConnectionGrant.Status.ACTIVE, grant.getStatus());
+    }
+
+    @Test
+    @DisplayName("a provider that refuses the refresh under the new credential marks the grant REFRESH_FAILED: the user authorizes again")
+    void refusedRefreshRequiresReauthorization() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", "binding-A");
+        currentBinding.set("binding-B");
+        when(tokenClient.refresh(any(), anyString(), anyString()))
+                .thenThrow(new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "invalid_client"));
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, refused.getReason());
+        assertEquals(ConnectionGrant.Status.REFRESH_FAILED, stored().getStatus());
+    }
+
+    @Test
+    @DisplayName("an authorization-code grant with no refresh token cannot be carried over to a changed credential: the user authorizes again")
+    void grantWithoutARefreshTokenRequiresReauthorization() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", null, "binding-A");
+        currentBinding.set("binding-B");
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, refused.getReason());
+        assertEquals(ConnectionGrant.Status.REFRESH_FAILED, stored().getStatus());
+        verify(tokenClient, never()).refresh(any(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a grant written before tokens were bound is re-minted once, then served from the store")
+    void legacyUnboundRowIsReMintedOnce() {
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        seedUsableGrant("legacy-token", null, null);
+        when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("bound-token", null));
+
+        assertEquals("bound-token", service.accessToken(connection, PRINCIPAL));
+        assertEquals("bound-token", service.accessToken(connection, PRINCIPAL));
+
+        verify(tokenClient, times(1)).clientCredentials(any(), anyString());
+        assertEquals("binding-A", stored().getCredentialBinding());
+    }
+
+    @Test
+    @DisplayName("a stale cached fingerprint on this node is confirmed against the vault before a bound token is renewed")
+    void staleCacheDoesNotRenewABoundToken() {
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        seedUsableGrant("token-B", null, "binding-B");
+        when(secretResolver.credentialBinding(CLIENT_SECRET, false)).thenReturn("binding-A");
+        when(secretResolver.credentialBinding(CLIENT_SECRET, true)).thenReturn("binding-B");
+
+        assertEquals("token-B", service.accessToken(connection, PRINCIPAL));
+
+        verify(tokenClient, never()).clientCredentials(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a service token minted while the credential changed is refused as transient and not stored")
+    void credentialChangedDuringTheMintIsNotHandedOut() {
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenReturn("binding-A", "binding-B");
+        when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("token-1", null));
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        assertTrue(grantStore.find(TENANT, CONNECTION, PRINCIPAL).isEmpty(), "a token that cannot be tied to one credential is not kept");
+    }
+
+    @Test
+    @DisplayName("a refresh during which the credential changed keeps the rotated refresh token, unbound, and hands nothing out")
+    void credentialChangedDuringARefreshIsStoredUnbound() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenReturn("binding-A", "binding-B");
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenReturn(token("new-access", "rotated-refresh"));
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        ConnectionGrant grant = stored();
+        assertNull(grant.getCredentialBinding(), "unbound, so the next use refreshes again under the settled credential");
+        assertEquals("sealed#rotated-refresh", grant.getEncryptedRefreshToken(), "the provider may already have retired the old one");
+    }
+
+    @Test
+    @DisplayName("a waiter does not adopt a token another replica left bound to the old credential; it renews it")
+    void waiterDoesNotAdoptATokenBoundToTheOldCredential() throws Exception {
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        seedUsableGrant("token-A", null, "binding-A");
+        // Another replica holds the refresh lease when this request arrives.
+        assertTrue(grantStore.claimRefresh(TENANT, CONNECTION, PRINCIPAL, "other-replica", Duration.ofMinutes(1)));
+        currentBinding.set("binding-B");
+        when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("token-B", null));
+        service.awaitTimeoutForTests(Duration.ofSeconds(10));
+
+        // The other replica gives the lease back without writing a token.
+        Thread releaser = new Thread(() -> {
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            grantStore.releaseRefresh(TENANT, CONNECTION, PRINCIPAL, "other-replica");
+        });
+        releaser.start();
+        try {
+            assertEquals("token-B", service.accessToken(connection, PRINCIPAL));
+        } finally {
+            releaser.join();
+        }
+        assertEquals("binding-B", stored().getCredentialBinding());
+    }
+}

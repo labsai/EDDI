@@ -1092,6 +1092,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", refused);
             }
             throw refused;
+        } catch (SecretResolver.SecretChangingException changing) {
+            // Transient, unlike the refusal below: the secret was being changed while its
+            // grant was to be bound to the value, and a retry once it settles succeeds.
+            // execute() may well run against the settled state, so this is no answer to
+            // refuse the call on; it takes the generic failure and the call is approved
+            // unpinned, as any other failure to preview it is.
+            throw new LifecycleException(
+                    "could not resolve the request for ApiCall '" + LogSanitizer.sanitize(call.getName()) + "'", changing);
         } catch (SecretResolver.SecretNotGrantedException refused) {
             // A vault grant that leaves the agent out (#1179): as deterministic as a
             // refused reference — execute() resolves with the same agent's access and

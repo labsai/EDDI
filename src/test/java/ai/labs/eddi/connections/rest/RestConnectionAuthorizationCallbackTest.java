@@ -63,6 +63,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -181,7 +182,7 @@ class RestConnectionAuthorizationCallbackTest {
         doAnswer(invocation -> {
             grantsStoredFor.add(invocation.getArgument(2));
             return storedGrant();
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         // The uncached reads — at authorize, before the exchange and after the grant
         // is written: by default the name stays with the connection the flow was
         // started for, which is every test's ordinary case.
@@ -286,7 +287,7 @@ class RestConnectionAuthorizationCallbackTest {
             grantsStoredFor.add(invocation.getArgument(2));
             meanwhile.run();
             return storedGrant();
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
     }
 
     /**
@@ -376,7 +377,7 @@ class RestConnectionAuthorizationCallbackTest {
         StartedFlow flow = startFlow(resource, "/manage/connections");
         doAnswer(invocation -> {
             throw new IllegalStateException("Failed to write connection grant");
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
 
         Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
 
@@ -430,7 +431,7 @@ class RestConnectionAuthorizationCallbackTest {
 
         assertEquals(List.of(CODE), codesRedeemed, "the pre-exchange check passed: the update landed afterwards");
         var order = inOrder(tokenService, connectionStore, grantStore);
-        order.verify(tokenService).persistNew(any(), any(), any(), any(), any());
+        order.verify(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         order.verify(connectionStore).read(CONNECTION_ID, 1);
         order.verify(grantStore).deleteIfSealedWith(TENANT, CONNECTION_NAME, PRINCIPAL, STORED_IV);
         verify(grantStore, never()).delete(any(), any(), any());
@@ -588,7 +589,7 @@ class RestConnectionAuthorizationCallbackTest {
 
         assertEquals(List.of(CODE), codesRedeemed, "the pre-exchange check passed: the replacement landed afterwards");
         var order = inOrder(tokenService, grantStore);
-        order.verify(tokenService).persistNew(any(), any(), any(), any(), any());
+        order.verify(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         order.verify(grantStore).deleteIfSealedWith(TENANT, CONNECTION_NAME, PRINCIPAL, STORED_IV);
         verify(grantStore, never()).delete(any(), any(), any());
         assertEquals(URI.create("/manage/connections?error=exchange_failed"), response.getLocation());
@@ -631,10 +632,37 @@ class RestConnectionAuthorizationCallbackTest {
 
         assertEquals(List.of(PRINCIPAL), grantsStoredFor, "the grant is stored before the counter is touched, which is what makes a "
                 + "throwing registry unrecoverable rather than merely untidy");
-        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN));
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), any());
         assertEquals(303, response.getStatus(), "an instrumentation failure must not stop the browser being redirected");
         assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation(),
                 "the user must still land on the page that shows the account they just linked");
+    }
+
+    @Test
+    @DisplayName("the grant is bound to the client credential's fingerprint, read before the code was redeemed")
+    void grantIsBoundToTheCredentialItWasObtainedWith() {
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-a");
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), eq("v1:binding-a"));
+    }
+
+    @Test
+    @DisplayName("a credential that changed while the code was redeemed leaves the grant unbound, and the link still completes")
+    void credentialChangedDuringTheExchangeStoresTheGrantUnbound() {
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-a", "v1:binding-b");
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        // Unbound, the token is refreshed under the current credential on first use;
+        // the user's consent is not thrown away for it.
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), isNull());
+        assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation());
     }
 
     // ── the browser binding ──────────────────────────────────────────────────
@@ -657,7 +685,7 @@ class RestConnectionAuthorizationCallbackTest {
                         + "(mallory) — the row is the only trustworthy identity on a permit path");
         verify(tokenClient).authorizationCode(same(connection), eq(CLIENT_SECRET), eq(CODE), eq(flow.row().getCodeVerifier()),
                 eq(flow.row().getRedirectUri()));
-        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN));
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), any());
         assertEquals(303, response.getStatus(), "a completed link redirects the browser back to the page it came from");
         assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation(),
                 "the outcome must be reported on the returnTo the flow was started with");

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -208,7 +209,7 @@ public class CredentialReferenceResolver {
         }
         String expanded = globalVariableResolver.resolveValue(template);
         String effective = expanded == null ? template : expanded;
-        if (access != null && access.checksGrant() && GlobalVariableResolver.containsReference(effective)) {
+        if (checksShape(access) && GlobalVariableResolver.containsReference(effective)) {
             // A ${vars:…} the expansion left in place (a deleted variable) names no
             // secret, so a grant check over it would pass while a token minted from the
             // credential the variable used to hold is still in the grant store (#1179).
@@ -243,7 +244,7 @@ public class CredentialReferenceResolver {
      *             otherwise as {@link #requireGranted}
      */
     public void requireGrantedVaultBacked(String template, SecretAccess access, String connectionName, String what) {
-        if (access != null && access.checksGrant()) {
+        if (checksShape(access)) {
             String expanded = expandVariables(template);
             if (expanded == null || expanded.isBlank()) {
                 throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION, "The " + what + " for connection '"
@@ -259,6 +260,51 @@ public class CredentialReferenceResolver {
             }
         }
         requireGranted(template, access, connectionName, what);
+    }
+
+    /**
+     * Whether the grant checks above hold a credential to naming a vault secret:
+     * for an access the grant governs, unless grants are not checked at all
+     * ({@code eddi.vault.grant-enforcement=off}). Off, the grant check passes
+     * whatever the field names, so refusing a field that names none would stop a
+     * warm OAuth token that nothing else refuses. Under {@code warn} the shape is
+     * still refused, as a missing secret is: there is no grant to warn about.
+     */
+    private boolean checksShape(SecretAccess access) {
+        return access != null && access.checksGrant() && secretResolver.grantEnforcement() != VaultGrantGate.Mode.OFF;
+    }
+
+    /**
+     * The fingerprint of the one vault secret a client credential field names,
+     * after {@code ${vars:…}} expansion: see
+     * {@link SecretResolver#credentialBinding}. An OAuth token is bound to it when
+     * obtained and handed out only while the field still has it, so a rotated
+     * secret, a repointed variable or a changed grant renews the token instead of
+     * serving one minted under the old state (#1179).
+     *
+     * @param fresh
+     *            read the secret's metadata from the vault rather than the grant
+     *            cache
+     * @return the fingerprint, or {@code null} when the field is empty, does not
+     *         expand to exactly one vault reference, or names a secret that does
+     *         not exist; {@code null} matches no stored binding
+     * @throws ConnectionException
+     *             {@code TOKEN_ENDPOINT_UNAVAILABLE} when the secret's metadata
+     *             could not be read (transient: the binding is neither confirmed
+     *             nor refuted)
+     */
+    public String credentialBinding(String template, String connectionName, String what, boolean fresh) {
+        String expanded = expandVariables(template);
+        if (expanded == null || expanded.isBlank() || !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+            return null;
+        }
+        try {
+            return secretResolver.credentialBinding(expanded, fresh);
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The " + what + " for connection '"
+                    + connectionName + "' could not be read to check a stored token against it. The grant is unchanged; the next "
+                    + "request will retry.", e);
+        }
     }
 
     /**

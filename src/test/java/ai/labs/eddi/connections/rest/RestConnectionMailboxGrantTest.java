@@ -134,7 +134,7 @@ class RestConnectionMailboxGrantTest {
             var grant = new ConnectionGrant();
             grant.setAccessTokenIv("iv-of-this-link");
             return grant;
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         doReturn(MailboxAccountCheck.Outcome.MATCH).when(accountCheck).check(any(), eq("ya29.mailbox"), eq(MAILBOX));
 
         doReturn(CONNECTION_ID).when(connectionStore).idOfName(TENANT, CONNECTION_NAME);
@@ -334,7 +334,7 @@ class RestConnectionMailboxGrantTest {
                 var grant = new ConnectionGrant();
                 grant.setAccessTokenIv("iv-of-this-link");
                 return grant;
-            }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+            }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
 
             Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
 
