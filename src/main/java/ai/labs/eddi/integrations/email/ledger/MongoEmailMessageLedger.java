@@ -21,6 +21,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
+import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -32,6 +33,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -44,6 +46,13 @@ import java.util.regex.Pattern;
  * and due: the first sweeper's update moves {@code nextAttemptAt} past
  * {@code now}, so the second one's filter no longer matches. A TTL index on
  * {@code expiresAt} backs up the explicit retention sweep.
+ * <p>
+ * The indexes that arrived after ledgers already held rows
+ * ({@link #LATE_INDEXES}) are built off the constructor, on a virtual thread,
+ * like the PostgreSQL ledger's late indexes: the ledger is usable at once, and
+ * a slow or failing build never delays or prevents its initialisation. Until
+ * such an index exists the query it serves scans the integration's rows; the
+ * results are the same.
  */
 @ApplicationScoped
 @DefaultBean
@@ -75,10 +84,43 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     /** OUT rows: whether the message left S/MIME-signed; absent when not known. */
     static final String F_SIGNED = "signed";
 
+    private static final Logger LOGGER = Logger.getLogger(MongoEmailMessageLedger.class);
+
+    /** Delays before the retries of a late index build that failed. */
+    static final long[] RETRY_DELAYS_MILLIS = {30_000L, 120_000L, 600_000L};
+
+    /**
+     * Indexes added after ledgers already held rows, built in the background (see
+     * the class comment): the per-thread reply cap and the mail log.
+     */
+    static final List<LateIndex> LATE_INDEXES = List.of(
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_THREAD), Indexes.ascending(F_KIND),
+                    Indexes.ascending(F_CREATED)), "idx_email_ledger_thread"),
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.descending(F_CREATED), Indexes.descending(F_ID)),
+                    "idx_email_ledger_integration_created"));
+
+    record LateIndex(Bson keys, String name) {
+    }
+
+    /** Waits between retries; a test swaps it to retry at once. */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
     private final MongoCollection<Document> rows;
 
     @Inject
     public MongoEmailMessageLedger(MongoDatabase database) {
+        this(database, task -> Thread.ofVirtual().name("mongo-email-ledger-index-build").start(task));
+    }
+
+    /**
+     * @param indexBuildLauncher
+     *            where the late index build runs: a virtual thread in production; a
+     *            test passes one that never runs it, or one that runs it inline.
+     */
+    MongoEmailMessageLedger(MongoDatabase database, Consumer<Runnable> indexBuildLauncher) {
         this.rows = database.getCollection(COLLECTION);
         rows.createIndex(Indexes.ascending(F_IDEMPOTENCY), new IndexOptions().name("idx_email_ledger_idempotency").unique(true));
         rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_DIRECTION), Indexes.ascending(F_MESSAGE_ID)),
@@ -93,11 +135,49 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 Indexes.ascending(F_CREATED)), new IndexOptions().name("idx_email_ledger_inbound_sender"));
         rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_CONVERSATION), Indexes.ascending(F_KIND), Indexes.ascending(F_CREATED)),
                 new IndexOptions().name("idx_email_ledger_conversation"));
-        rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_THREAD), Indexes.ascending(F_KIND),
-                Indexes.ascending(F_CREATED)), new IndexOptions().name("idx_email_ledger_thread"));
-        rows.createIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.descending(F_CREATED), Indexes.descending(F_ID)),
-                new IndexOptions().name("idx_email_ledger_integration_created"));
         rows.createIndex(Indexes.ascending(F_EXPIRES), new IndexOptions().name("idx_email_ledger_ttl").expireAfter(0L, TimeUnit.SECONDS));
+        MongoCollection<Document> collection = rows;
+        try {
+            indexBuildLauncher.accept(() -> buildLateIndexesWithRetries(collection, Thread::sleep));
+        } catch (RuntimeException e) {
+            // The ledger works without them; the next restart tries again.
+            LOGGER.warnf(
+                    "Could not start the email ledger's late index build (%s); thread reply caps and the mail log scan an integration's rows until it runs",
+                    e.toString());
+        }
+    }
+
+    /** Builds every {@link #LATE_INDEXES} entry once, without the retries. */
+    static void buildLateIndexes(MongoCollection<Document> rows) {
+        for (LateIndex index : LATE_INDEXES) {
+            rows.createIndex(index.keys(), new IndexOptions().name(index.name()));
+        }
+    }
+
+    /**
+     * Builds every {@link #LATE_INDEXES} entry, retrying with back-off; logs and
+     * gives up after the last retry (the next restart tries again). Never throws.
+     */
+    static void buildLateIndexesWithRetries(MongoCollection<Document> rows, Sleeper sleeper) {
+        for (int attempt = 0;; attempt++) {
+            try {
+                buildLateIndexes(rows);
+                return;
+            } catch (RuntimeException e) {
+                if (attempt >= RETRY_DELAYS_MILLIS.length) {
+                    LOGGER.warnf("Could not build the email ledger indexes %s (%s). Thread reply caps and the mail log scan an integration's rows "
+                            + "until then; the next restart retries.", LATE_INDEXES.stream().map(LateIndex::name).toList(), e.getMessage());
+                    return;
+                }
+                LOGGER.infof("Email ledger index build failed (%s); retrying in %d s", e.getMessage(), RETRY_DELAYS_MILLIS[attempt] / 1000);
+                try {
+                    sleeper.sleep(RETRY_DELAYS_MILLIS[attempt]);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
     }
 
     @Override

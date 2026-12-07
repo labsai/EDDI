@@ -772,6 +772,16 @@ and
 `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);`
 (the first needs the `thread_key` column, which the first start of this version adds).
 
+**Upgrading on MongoDB.** The same two indexes (`idx_email_ledger_thread` and `idx_email_ledger_integration_created`)
+are built on a background thread the first time the ledger is used, not while the ledger starts: mail processing never
+waits for them, and a slow or failing build cannot delay or prevent the ledger's start. Until an index exists, the
+query it serves scans the integration's rows and returns the same results. A failed build is retried after 30 seconds,
+2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart. To build them ahead of an upgrade
+instead, in `mongosh`:
+`db.email_message_ledger.createIndex({integrationId: 1, threadKey: 1, kind: 1, createdAt: 1}, {name: "idx_email_ledger_thread"})`
+and
+`db.email_message_ledger.createIndex({integrationId: 1, createdAt: -1, _id: -1}, {name: "idx_email_ledger_integration_created"})`.
+
 **Rolling upgrades and rollbacks.** A node of an **earlier** version behaves differently: on its first use of the
 ledger it runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` unconditionally, and both
 take a table lock before they check whether there is anything to do. Issued while the concurrent build runs, that DDL

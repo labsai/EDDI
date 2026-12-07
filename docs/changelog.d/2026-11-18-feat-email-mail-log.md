@@ -136,3 +136,14 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   email conversations the operator already reads, and the prompt now says a reason can quote a remote mail server and
   is data (revision 94 kept, fingerprint refreshed). The MSW mock's mail log filters `reason` by the whole
   category and normalises a looked-up Message-ID as the backend does (trimmed, bracketed).
+- CodeRabbit's architecture finding on `dd5bd62`: on MongoDB the new mail-log index was created synchronously in the
+  ledger's constructor, so mail processing waited for it and a slow or failed build could delay or prevent the ledger's
+  start on an upgrading node. `MongoEmailMessageLedger` now builds its late indexes (`idx_email_ledger_thread`,
+  `idx_email_ledger_integration_created`, the same pair as `PostgresEmailMessageLedger.LATE_INDEXES`) on a virtual
+  thread, retried after 30 s, 2 min and 10 min, then logged as a WARN; the ledger is usable at once and the queries
+  scan the integration's rows until the indexes exist. No other Mongo store builds indexes off the constructor, so
+  this follows the PostgreSQL ledger's launcher-and-retry shape. `MongoEmailMessageLedgerIndexTest` shows that a
+  hanging, failing or unlaunchable build leaves the constructor alone and that both indexes are still requested;
+  `MongoEmailMessageLedgerIT` now runs the ledger contracts without the late indexes (as on a node whose build has not
+  finished) and checks against a real MongoDB that the build creates both;
+  `docs/email-integration.md` gains an "Upgrading on MongoDB" note with the `mongosh` statements to build them ahead.
