@@ -1624,6 +1624,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
 | `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
+| `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady` (`NONE`, `NOTE`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
@@ -1632,6 +1633,10 @@ With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
 A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+
+### Large documents (`large.*`)
+
+A whole stored PDF that is too large to send reaches the model as a **card** — its name, size, pages, the state of its background reading, its outline and the document tools — and is never loaded: for every agent when the file is above `eddi.attachments.max-size-bytes` (an agent without the document tools gets a fixed note that names no tool), and for an agent with `structure` not `OFF` when it is over `large.thresholdPages` or `large.thresholdBytes` (80 pages, 10 MB; a designer may only lower them). `large.processOnUpload: true` starts the background reading on the first turn; otherwise the document tools start it on first use. `large.onReady: NOTE` (default) tells the next turn in one line when it is done; `NONE` does not; `CONTINUE` is refused at save. An agent that configured nothing sends an ordinary PDF as before. See [Document Handover → Large documents](document-handover.md#large-documents-cards-and-status).
 
 ### The personal library (`library.enabled`)
 

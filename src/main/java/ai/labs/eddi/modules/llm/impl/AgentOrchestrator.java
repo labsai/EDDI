@@ -30,6 +30,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -336,6 +337,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile DocumentStructureService documentStructureService;
+
+    /**
+     * Where the background reading of a large document stands, for the document
+     * tools; null under direct construction, where the tools read documents in the
+     * turn as before.
+     */
+    @Inject
+    volatile DocumentProcessing documentProcessing;
 
     /**
      * The personal document library, for the library tools
@@ -1310,7 +1319,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // before it, as in buildToolSetup.
             documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
             libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
-            addReadAttachmentToolIfEnabled(tools, memory);
+            addReadAttachmentToolIfEnabled(tools, memory, task);
             return tools;
         }
 
@@ -1401,7 +1410,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // come just before it, as in buildToolSetup, and so do the library tools.
         documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
         libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
-        addReadAttachmentToolIfEnabled(tools, memory);
+        addReadAttachmentToolIfEnabled(tools, memory, task);
 
         return tools;
     }
@@ -1458,7 +1467,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * field-injected and still null when this class's constructor runs.
      */
     private ContextualToolsProvider contextualToolsProvider() {
-        return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService);
+        return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService)
+                .withDocumentSettings(documentSettings);
     }
 
     /**
@@ -1467,7 +1477,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * field-injected.
      */
     private DocumentToolsProvider documentToolsProvider() {
-        return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings);
+        return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings)
+                .withProcessing(documentProcessing);
     }
 
     /**
@@ -1490,8 +1501,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         contextualToolsProvider().addConversationRecallToolIfEnabled(tools, task, memory);
     }
 
-    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory) {
-        contextualToolsProvider().addReadAttachmentToolIfEnabled(tools, memory);
+    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
+        contextualToolsProvider().addReadAttachmentToolIfEnabled(tools, memory, task);
     }
 
     /**

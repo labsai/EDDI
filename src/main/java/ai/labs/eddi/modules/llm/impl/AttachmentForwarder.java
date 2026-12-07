@@ -8,12 +8,17 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.engine.documents.UnitBlocks;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
@@ -27,6 +32,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
 import ai.labs.eddi.modules.ingestion.extract.PdfSliceBuilder;
 import ai.labs.eddi.modules.ingestion.extract.PdfSliceBuilder.SliceTooLargeException;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
@@ -65,9 +71,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -75,6 +85,7 @@ import java.util.StringJoiner;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENTS;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENT_ERRORS;
 import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENT_EXTRACTS;
+import static ai.labs.eddi.engine.memory.MemoryKeys.ATTACHMENTS_PROCESSING;
 import static ai.labs.eddi.modules.llm.tools.UrlValidationUtils.validateUrl;
 
 /**
@@ -102,7 +113,11 @@ import static ai.labs.eddi.modules.llm.tools.UrlValidationUtils.validateUrl;
  * reads no PDFs) becomes text and figures in reading order
  * ({@link DocumentContentAssembler}); a whole stored PDF that cannot go
  * natively, for an agent with {@code documents.structure: AUTO_EXPAND}, becomes
- * its units in that form.</li>
+ * its units in that form. A whole stored PDF too large to send — above
+ * {@code eddi.attachments.max-size-bytes} for any agent, or over the task's
+ * large-document threshold for an agent with the document tools — becomes a
+ * {@link DocumentCard}, and is never loaded
+ * ({@link DocumentForwardPlanner#card}).</li>
  * <li>text-like ({@code text/*}, JSON, XML, CSV, YAML) → decoded and inlined
  * (no capability required).</li>
  * <li>{@code audio/*} → {@link AudioContent} when supported, else a note.</li>
@@ -153,6 +168,14 @@ public class AttachmentForwarder {
      * only so unit tests need no DNS.
      */
     HostResolver hostResolver = InetAddress::getAllByName;
+
+    /**
+     * Where the background reading of a large document stands, for its card; and
+     * the request a card makes when the task asks for processing on upload.
+     * {@code null}: cards carry no state.
+     */
+    @Inject
+    DocumentProcessing documentProcessing;
 
     @Inject
     public AttachmentForwarder(IAttachmentStore attachmentStore,
@@ -216,6 +239,14 @@ public class AttachmentForwarder {
     AttachmentForwarder withDocuments(DocumentStructureService structure, DocumentSettings settings) {
         this.documentStructureService = structure;
         this.documentSettings = settings;
+        return this;
+    }
+
+    /**
+     * The processing status of large documents, for tests. Returns this forwarder.
+     */
+    AttachmentForwarder withProcessing(DocumentProcessing processing) {
+        this.documentProcessing = processing;
         return this;
     }
 
@@ -291,8 +322,15 @@ public class AttachmentForwarder {
             return;
         }
         List<Attachment> attachments = readAttachments(memory);
+        // Rows for attachments:processing: one per document carded or whose
+        // processing changed state; the newest row per document wins.
+        Map<String, Map<String, Object>> processing = new LinkedHashMap<>();
         if (attachments.isEmpty()) {
             noteAttachmentsFromEarlierTurns(messages, memory, provider, model, visionOverride, record);
+            appendNotes(messages, processingChanges(memory, documents, Set.of(), processing, record));
+            if (record) {
+                persistProcessing(memory.getCurrentStep(), processing);
+            }
             return;
         }
         int lastUserIdx = lastUserMessageIndex(messages);
@@ -317,23 +355,247 @@ public class AttachmentForwarder {
                 documentSettings != null ? documentSettings.maxImagesPerRequest(provider).orElse(0) : 0, maxImagesPerUnit(documents)),
                 capabilityService.supportsVision(provider, model, visionOverride), record);
 
+        Set<String> carded = new HashSet<>();
         for (Attachment att : attachments) {
-            List<Content> produced = process(att, memory.getConversationId(), provider, model, aggregate, extracts, errors,
-                    visionOverride, documentsOverride, audioOverride, withheld, documents, blocks);
+            // A document too large to send is a card, decided before any branch below
+            // can load it.
+            List<Content> produced = cardOrNull(att, memory, documents, errors, processing, record);
+            if (produced != null) {
+                carded.add(rootRefOf(att));
+            } else {
+                produced = process(att, memory.getConversationId(), provider, model, aggregate, extracts, errors,
+                        visionOverride, documentsOverride, audioOverride, withheld, documents, blocks);
+            }
             if (!produced.isEmpty()) {
                 contents.addAll(produced);
                 added++;
             }
         }
+        for (String line : processingChanges(memory, documents, carded, processing, record)) {
+            contents.add(TextContent.from(line));
+        }
 
-        if (added > 0) {
+        if (contents.size() > original.contents().size()) {
             messages.set(lastUserIdx, UserMessage.from(contents));
             LOGGER.debugf("Forwarded %d attachment(s) to the LLM", added);
         }
         if (record) {
             recordMetrics(added, errors.size());
             persist(memory.getCurrentStep(), extracts, errors);
+            persistProcessing(memory.getCurrentStep(), processing);
         }
+    }
+
+    // --- WP-4.4a: cards for documents too large to send ---
+
+    /**
+     * The card for a whole stored PDF that {@link DocumentForwardPlanner#card} says
+     * may not be sent; {@code null} for anything else, which then takes its usual
+     * path. Reads metadata only: the size the turn already resolved, and — for a
+     * task with the document tools — the recorded page count, the job's state and
+     * the outline a job already stored. The file is never loaded or opened. With
+     * {@code record}, the card's state is recorded in
+     * {@code attachments:processing}, sent as an {@code attachment_progress} event,
+     * and — when the task sets {@code large.processOnUpload} — processing is
+     * requested.
+     */
+    private List<Content> cardOrNull(Attachment att, IConversationMemory memory, EffectiveDocumentsConfig documents, List<String> errors,
+                                     Map<String, Map<String, Object>> processing, boolean record) {
+        if (att.getContentSource() != Attachment.ContentSource.STORED || att.getStorageRef() == null || att.getMimeType() == null
+                || !att.getMimeType().toLowerCase(Locale.ROOT).startsWith("application/pdf")) {
+            return null;
+        }
+        AttachmentSelector selector = AttachmentSelector.fromAttachment(att);
+        if (DocumentForwardPlanner.isPart(selector)) {
+            return null;
+        }
+        boolean tools = DocumentForwardPlanner.hasDocumentTools(documents);
+        String ref = att.getStorageRef();
+        String conversationId = memory.getConversationId();
+        // The page count is asked only of a task with the document tools: an agent
+        // that configured nothing makes no call it did not make before.
+        Integer pages = tools ? recordedPageCount(ref, conversationId) : null;
+        long guard = documentSettings != null ? documentSettings.attachmentMaxSizeBytes() : DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        var facts = new DocumentForwardPlanner.Facts(att.getSizeBytes(), pages, guard);
+        if (!DocumentForwardPlanner.card(selector, facts, documents)) {
+            return null;
+        }
+        String name = safeName(att.getFileName());
+        DocumentCard card = DocumentCard.of(name, att.getMimeType(), att.getSizeBytes()).tools(tools);
+        String reason = att.getSizeBytes() > guard
+                ? "it is larger than the " + guard + " bytes a file may have to be loaded (eddi.attachments.max-size-bytes)"
+                : "it is over the task's large-document threshold (documents.large)";
+        if (tools) {
+            card.pages(pages).outline(outline(ref, conversationId, documents));
+            Status status = null;
+            if (documentProcessing != null) {
+                status = record && documents.large() != null && documents.large().processOnUpload()
+                        ? documentProcessing.request(rootRefOf(att), conversationId, memory.getUserId())
+                        : documentProcessing.status(rootRefOf(att));
+                card.state(status.phase() == Phase.NOT_STARTED
+                        ? "not started; describeDocument or readDocumentUnit starts it, and the document can be read once it is done."
+                        : status.sentence());
+            }
+            if (record && status != null) {
+                recordProcessing(memory, processing, rootRefOf(att), name, status);
+            }
+        }
+        errors.add("Attachment '" + name + "' was sent as a document card, not as the document: " + reason + ".");
+        return List.of(TextContent.from(card.text()));
+    }
+
+    /** The page count the store records for a root, or {@code null}. */
+    private Integer recordedPageCount(String ref, String conversationId) {
+        try {
+            Integer known = attachmentStore.pageCount(ref, conversationId);
+            return known != null && known > 0 ? known : null;
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("The page count of a stored PDF is not recorded: %s", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /**
+     * The top-level outline for a card, from what is already stored: a manifest
+     * under the task's split, else a job's outline. Never extracted from the file.
+     */
+    private List<DocumentCard.OutlineEntry> outline(String ref, String conversationId, EffectiveDocumentsConfig documents) {
+        if (documentStructureService == null) {
+            return List.of();
+        }
+        try {
+            Optional<DocumentManifest> manifest = documentStructureService.availableManifest(ref, conversationId,
+                    DocumentStructureService.splitConfig(documents.split()));
+            if (manifest.isPresent()) {
+                return manifest.get().units().stream().filter(unit -> unit.parentId() == null)
+                        .map(unit -> new DocumentCard.OutlineEntry(unit.title(), unit.firstPage(), unit.lastPage())).toList();
+            }
+            Optional<OutlinePart> outline = documentStructureService.availableOutline(ref, conversationId);
+            if (outline.isPresent() && outline.get().sections() != null) {
+                return outline.get().sections().stream()
+                        .map(section -> new DocumentCard.OutlineEntry(section.title(), section.firstPage(), section.lastPage())).toList();
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("No stored outline for a document card in conversation='%s': %s", LogSanitizer.sanitize(conversationId),
+                    e.getClass().getSimpleName());
+        }
+        return List.of();
+    }
+
+    /**
+     * Records a document's processing state in this turn's rows and sends it as an
+     * {@code attachment_progress} event.
+     */
+    private static void recordProcessing(IConversationMemory memory, Map<String, Map<String, Object>> processing, String rootRef,
+                                         String name, Status status) {
+        processing.put(rootRef, DocumentProcessing.row(rootRef, name, status));
+        ConversationEventSink sink = memory.getEventSink();
+        if (sink != null) {
+            try {
+                sink.onAttachmentProgress(name, status.phase().label(), status.pagesDone(),
+                        status.pagesTotal() != null ? status.pagesTotal() : 0);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("An attachment_progress event could not be sent: %s", e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** States a later turn still asks about: the job may yet finish. */
+    private static final Set<String> PENDING = Set.of(Phase.QUEUED.label(), Phase.RUNNING.label());
+
+    /**
+     * For each document whose newest row on an earlier step says it was still
+     * queued or being read: its state now. A document whose state changed gets a
+     * new row; with {@code large.onReady: NOTE} (the default) one that finished
+     * gets one line for the model, once — the new row ends the asking. Documents
+     * carded this turn already carry their state. Reads memory first: a
+     * conversation without such a row never reaches the job store.
+     *
+     * @return the lines for the model
+     */
+    private List<String> processingChanges(IConversationMemory memory, EffectiveDocumentsConfig documents, Set<String> carded,
+                                           Map<String, Map<String, Object>> processing, boolean record) {
+        if (documentProcessing == null) {
+            return List.of();
+        }
+        Map<String, Map<String, Object>> newest = newestProcessingRows(memory);
+        List<String> lines = new ArrayList<>();
+        boolean note = documents == null || documents.large() == null
+                || documents.large().onReady() == EffectiveDocumentsConfig.OnReady.NOTE;
+        for (Map.Entry<String, Map<String, Object>> entry : newest.entrySet()) {
+            String ref = entry.getKey();
+            Object state = entry.getValue().get("state");
+            if (carded.contains(ref) || !PENDING.contains(String.valueOf(state))) {
+                continue;
+            }
+            Status now = documentProcessing.status(ref);
+            if (now.phase() == Phase.UNAVAILABLE || now.phase().label().equals(state)
+                    && Objects.equals(now.pagesDone(), number(entry.getValue().get("pagesDone")))) {
+                continue;
+            }
+            String name = safeName(String.valueOf(entry.getValue().getOrDefault("fileName", "unnamed")));
+            if (record) {
+                recordProcessing(memory, processing, ref, name, now);
+            }
+            if (note && now.phase().terminal()) {
+                lines.add(now.phase().readable()
+                        ? "[The document " + name + " has been read in the background and is " + now.sentence()
+                                + " Use describeDocument(\"" + name + "\") to see its chapters.]"
+                        : "[Background reading of the document " + name + " " + now.sentence() + "]");
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * The newest {@code attachments:processing} row per document across the earlier
+     * steps.
+     */
+    static Map<String, Map<String, Object>> newestProcessingRows(IConversationMemory memory) {
+        Map<String, Map<String, Object>> newest = new LinkedHashMap<>();
+        IConversationMemory.IConversationStepStack previous = memory.getPreviousSteps();
+        if (previous == null) {
+            return newest;
+        }
+        for (int i = 0; i < previous.size(); i++) {
+            IData<List<?>> data = previous.get(i).getData(ATTACHMENTS_PROCESSING.key());
+            if (data == null || data.getResult() == null) {
+                continue;
+            }
+            List<?> rows = data.getResult();
+            // Within a step, a later row is newer; across steps, get(0) is the newest.
+            for (int j = rows.size() - 1; j >= 0; j--) {
+                if (rows.get(j) instanceof Map<?, ?> raw && raw.get("storageRef") instanceof String ref && !newest.containsKey(ref)) {
+                    Map<String, Object> row = new HashMap<>();
+                    raw.forEach((k, v) -> row.put(String.valueOf(k), v));
+                    newest.put(ref, row);
+                }
+            }
+        }
+        return newest;
+    }
+
+    private static Integer number(Object value) {
+        return value instanceof Number n ? n.intValue() : null;
+    }
+
+    /** Appends lines to the last user message. */
+    private static void appendNotes(List<ChatMessage> messages, List<String> lines) {
+        if (lines.isEmpty()) {
+            return;
+        }
+        int lastUserIdx = lastUserMessageIndex(messages);
+        if (lastUserIdx < 0) {
+            return;
+        }
+        List<Content> contents = new ArrayList<>(((UserMessage) messages.get(lastUserIdx)).contents());
+        lines.forEach(line -> contents.add(TextContent.from(line)));
+        messages.set(lastUserIdx, UserMessage.from(contents));
+    }
+
+    /** Adds this turn's rows to {@code attachments:processing}. */
+    private static void persistProcessing(IWritableConversationStep step, Map<String, Map<String, Object>> rows) {
+        DocumentProcessing.recordRows(step, rows);
     }
 
     /**

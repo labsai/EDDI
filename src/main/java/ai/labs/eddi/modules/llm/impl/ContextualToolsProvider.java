@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -108,6 +110,13 @@ class ContextualToolsProvider implements ToolSourceProvider {
 
     private final GuardrailService guardrailService;
 
+    /**
+     * The memory guard and the task's {@code documents} resolution, for the card
+     * {@code readAttachment} answers a file too large to load with; {@code null}
+     * uses the built-in defaults.
+     */
+    private DocumentSettings documentSettings;
+
     ContextualToolsProvider(IUserMemoryStore userMemoryStore, IAttachmentStore attachmentStore,
             AttachmentTextExtractor attachmentTextExtractor) {
         this(userMemoryStore, attachmentStore, attachmentTextExtractor, null);
@@ -131,6 +140,14 @@ class ContextualToolsProvider implements ToolSourceProvider {
         this.userMemoryStore = userMemoryStore;
         this.attachmentStore = attachmentStore;
         this.attachmentTextExtractor = attachmentTextExtractor;
+    }
+
+    /**
+     * The documents settings ({@link #documentSettings}). Returns this provider.
+     */
+    ContextualToolsProvider withDocumentSettings(DocumentSettings settings) {
+        this.documentSettings = settings;
+        return this;
     }
 
     @Override
@@ -380,6 +397,29 @@ class ContextualToolsProvider implements ToolSourceProvider {
      * would answer that no file had ever been shared.
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory) {
+        addReadAttachmentToolIfEnabled(tools, memory, null);
+    }
+
+    /**
+     * Whether {@code task} has the document tools: its effective
+     * {@code documents.structure} is not {@code OFF}. False without a task.
+     */
+    private static boolean hasDocumentTools(LlmConfiguration.Task task, DocumentSettings settings) {
+        if (task == null || task.getDocuments() == null) {
+            return false;
+        }
+        try {
+            return DocumentForwardPlanner.hasDocumentTools(EffectiveDocumentsConfig.resolve(task.getDocuments(), settings));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * As above, for {@code task}: whether it has the document tools decides whether
+     * the card of a file too large to load names them.
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
         if (attachmentStore == null || attachmentTextExtractor == null) {
             return;
         }
@@ -415,6 +455,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
         // this turn is listed too.
         var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,
                 () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
+        DocumentSettings settings = documentSettings != null ? documentSettings : DocumentSettings.none();
+        tool.withLargeDocuments(settings.attachmentMaxSizeBytes(), hasDocumentTools(task, settings));
         tools.add(tool);
         LOGGER.debugf(
                 "[ATTACHMENTS] ReadAttachmentTool enabled for conversation='%s' (%d this turn, %d from earlier turns)",

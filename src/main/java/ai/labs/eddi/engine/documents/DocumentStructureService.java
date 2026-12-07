@@ -190,6 +190,38 @@ public class DocumentStructureService {
     }
 
     /**
+     * The manifest of a stored PDF under {@code split} when it can be had without
+     * opening the file: from the cache, a stored {@code MANIFEST}, or assembled
+     * from a background job's parts. Empty otherwise — the file itself is never
+     * loaded, so this is safe for a document too large to load (WP-4.4a).
+     *
+     * @throws SelectorException
+     *             {@link Reason#NOT_FOUND} when the conversation cannot read the
+     *             file
+     */
+    public Optional<DocumentManifest> availableManifest(String storageRef, String conversationId, SplitConfig split) {
+        SplitConfig config = split != null ? split : SplitConfig.defaults();
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, storageRef, conversationId);
+        return Optional.ofNullable(manifestOfRoot(store, root, conversationId, config, false));
+    }
+
+    /**
+     * The outline a background job stored for a stored PDF (stage 0), read as
+     * {@code conversationId}: page count and top-level sections. Empty when there
+     * is none. Never opens the file.
+     *
+     * @throws SelectorException
+     *             {@link Reason#NOT_FOUND} when the conversation cannot read the
+     *             file
+     */
+    public Optional<PdfStructureExtractor.OutlinePart> availableOutline(String storageRef, String conversationId) {
+        IAttachmentStore store = requireStore();
+        String root = rootOf(store, storageRef, conversationId);
+        return DocumentParts.outline(store, root, conversationId);
+    }
+
+    /**
      * {@link #resolve(String, String, String, String, String, SplitConfig)} without
      * a carried split hash.
      */
@@ -632,6 +664,17 @@ public class DocumentStructureService {
     }
 
     private DocumentManifest manifestOfRoot(IAttachmentStore store, String root, String conversationId, SplitConfig config) {
+        return manifestOfRoot(store, root, conversationId, config, true);
+    }
+
+    /**
+     * @param extract
+     *            whether a manifest neither stored nor assembled from parts is
+     *            extracted from the file; {@code false} returns {@code null}
+     *            instead and never loads the file
+     */
+    private DocumentManifest manifestOfRoot(IAttachmentStore store, String root, String conversationId, SplitConfig config,
+                                            boolean extract) {
         // The store answers first, on every call: a cache hit must never answer a
         // conversation that cannot read the file.
         OwnerRef owner;
@@ -654,6 +697,9 @@ public class DocumentStructureService {
         if (manifest == null) {
             // A job's parts first: assembling them never opens the file.
             manifest = DocumentParts.manifest(store, root, conversationId, config, extractor).orElse(null);
+            if (manifest == null && !extract) {
+                return null;
+            }
             if (manifest == null) {
                 requirePdf(store, root, conversationId);
                 manifest = extract(store, root, conversationId, config);
