@@ -362,4 +362,31 @@ public interface HealthOutcomeStoreContract {
         assertEquals(0, store().deleteByConversationId(longId));
         assertTrue(store().pendingMarks(10).isEmpty());
     }
+
+    @Test
+    @DisplayName("the orphan scan pages the distinct conversations in id order after a position, which is stored, read back and reset")
+    default void orphanScan() {
+        assertTrue(store().conversationsAfter(null, 10).isEmpty());
+        String longId = "d".repeat(200);
+        store().upsert(List.of(closed("c", 0, T0, "FAILED", "structural"), closed("c", 1, T0, "FAILED", "structural"),
+                closed("a", 0, T0, "FAILED", "structural"), closed("b", 0, T0, "FAILED", "structural"),
+                closed("b", 2, T0, "FAILED", "structural"), closed(longId, 0, T0, "FAILED", "structural")));
+
+        assertEquals(List.of("a", "b"), store().conversationsAfter(null, 2));
+        assertEquals(List.of("c", longId), store().conversationsAfter("b", 2));
+        assertEquals(List.of(longId), store().conversationsAfter("c", 10));
+        assertTrue(store().conversationsAfter(longId, 10).isEmpty());
+
+        assertTrue(store().orphanScanPosition().isEmpty());
+        store().setOrphanScanPosition(longId);
+        assertEquals(longId, store().orphanScanPosition().orElseThrow());
+        store().setOrphanScanPosition("b");
+        assertEquals("b", store().orphanScanPosition().orElseThrow());
+        // The feed cursor shares the state table and is not touched.
+        store().setFeedCursor(HealthFeedCursor.at(T0));
+        assertEquals("b", store().orphanScanPosition().orElseThrow());
+        store().setOrphanScanPosition(null);
+        assertTrue(store().orphanScanPosition().isEmpty());
+        assertEquals(HealthFeedCursor.at(T0), store().feedCursor().orElseThrow());
+    }
 }

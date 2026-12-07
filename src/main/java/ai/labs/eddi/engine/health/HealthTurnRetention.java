@@ -64,6 +64,27 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * there were more. Every node runs it; two nodes deleting the same orphan's
  * rows is one delete and one no-op.
  * <p>
+ * <b>The full scan.</b> The window above finds rows that land after a delete.
+ * It cannot find rows a delete never reached: an erasure or a permanent
+ * conversation delete coordinated by a node of a release without session
+ * outcomes (during a rolling upgrade, or after a rollback) deletes the
+ * conversations but does not know {@link IHealthOutcomeStore}, so their
+ * sessions stay, however long ago they were evaluated. So each run also checks
+ * one page of up to {@code eddi.health.orphan-sweep-max} conversations of the
+ * session outcomes, walking the whole table in id order from where the previous
+ * run stopped ({@link IHealthOutcomeStore#orphanScanPosition}, kept in the
+ * database and shared by every node), and removes the rows of those that no
+ * longer exist the same way — turn rows (their days marked dirty), sessions and
+ * pending rating marks. A user erasure deletes all of the user's conversations,
+ * so its leftover sessions are orphans too; no list of erased users is needed
+ * (the erased-subject record holds one-way tokens only and cannot be listed),
+ * and a returning user's newer conversations, which exist, are never touched.
+ * The same rules hold: only a definite "does not exist" deletes, and the
+ * position does not move past a batch the conversation store could not answer.
+ * Two nodes scanning the same page delete once. A whole pass takes about
+ * (conversations with sessions / {@code orphan-sweep-max}) days; the retention
+ * takes the rest in any case.
+ * <p>
  * Runs whether or not {@code eddi.health.enabled} is set: switching collection
  * off must not keep old rows forever.
  */
@@ -125,6 +146,7 @@ public class HealthTurnRetention {
     void sweep() {
         deleteExpired();
         removeOrphans();
+        scanForOrphans();
     }
 
     void deleteExpired() {
@@ -244,39 +266,11 @@ public class HealthTurnRetention {
         int[] counts = new int[2];
         for (int from = 0; from < candidates.size(); from += BATCH) {
             List<String> batch = candidates.subList(from, Math.min(candidates.size(), from + BATCH));
-            Map<String, ConversationListingSummary> existing;
-            try {
-                existing = conversationStore.loadListingSummaries(batch);
-            } catch (Exception e) {
-                // Cannot tell: keep the rows. Never delete on uncertainty.
+            long batchRemoved = removeOrphansOf(batch, agentsOf, sessions, conversationStore, counts);
+            if (batchRemoved < 0) {
                 unanswered += batch.size();
-                continue;
-            }
-            if (existing == null) {
-                unanswered += batch.size();
-                continue;
-            }
-            for (String conversationId : batch) {
-                if (existing.containsKey(conversationId)) {
-                    continue;
-                }
-                // A conversation found only by its sessions has no recent turn rows, but
-                // may have older ones a failed purge left: they are deleted here too.
-                long turnRows = deleteOrphanTurns(conversationId, agentsOf.getOrDefault(conversationId, Set.of()), counts);
-                if (turnRows < 0) {
-                    // Turn rows kept: so are the sessions, the next sweep's way back to them.
-                    continue;
-                }
-                removed += turnRows;
-                if (sessions != null) {
-                    // Session outcomes are not rolled up into daily rows: deleting them
-                    // marks no day, and a failure here cannot skip the turn rows' marks.
-                    try {
-                        removed += sessions.deleteByConversationId(conversationId);
-                    } catch (RuntimeException e) {
-                        counts[FAILED_DELETES]++;
-                    }
-                }
+            } else {
+                removed += batchRemoved;
             }
         }
         metrics.dropped(HealthMetrics.REASON_ORPHANED, removed);
@@ -293,6 +287,112 @@ public class HealthTurnRetention {
             LOGGER.warnf("The Agent Health orphan sweep could not check %d conversation(s) and could not clean up %d; the next daily sweep "
                     + "retries while their rows are within eddi.health.orphan-sweep-window, after that they stay until "
                     + "eddi.health.facts-retention", unanswered, failedDeletes);
+        }
+        return removed;
+    }
+
+    /**
+     * Checks one batch of conversations against the conversation store and removes
+     * the rows (turns, then sessions) of those that no longer exist.
+     *
+     * @return the rows removed, or {@code -1} when the conversation store could not
+     *         answer — then nothing was deleted: never delete on uncertainty
+     */
+    private long removeOrphansOf(List<String> batch, Map<String, Set<String>> agentsOf, IHealthOutcomeStore sessions,
+                                 IConversationMemoryStore conversationStore, int[] counts) {
+        Map<String, ConversationListingSummary> existing;
+        try {
+            existing = conversationStore.loadListingSummaries(batch);
+        } catch (Exception e) {
+            return -1L;
+        }
+        if (existing == null) {
+            return -1L;
+        }
+        long removed = 0;
+        for (String conversationId : batch) {
+            if (existing.containsKey(conversationId)) {
+                continue;
+            }
+            // A conversation found only by its sessions has no recent turn rows, but
+            // may have older ones a failed purge left: they are deleted here too.
+            long turnRows = deleteOrphanTurns(conversationId, agentsOf.getOrDefault(conversationId, Set.of()), counts);
+            if (turnRows < 0) {
+                // Turn rows kept: so are the sessions, the next sweep's way back to them.
+                continue;
+            }
+            removed += turnRows;
+            if (sessions != null) {
+                // Session outcomes are not rolled up into daily rows: deleting them
+                // marks no day, and a failure here cannot skip the turn rows' marks.
+                try {
+                    removed += sessions.deleteByConversationId(conversationId);
+                } catch (RuntimeException e) {
+                    counts[FAILED_DELETES]++;
+                }
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * The full scan (see the class comment): one page of at most
+     * {@code eddi.health.orphan-sweep-max} of the conversations that have session
+     * outcomes, from where the previous run stopped, checked like the recent ones.
+     * The position moves past a batch only once the conversation store answered for
+     * it; a page shorter than the cap reached the end, and the next run starts
+     * again from the first conversation.
+     *
+     * @return the rows removed
+     */
+    long scanForOrphans() {
+        IHealthOutcomeStore sessions = outcomes();
+        if (sessions == null || conversations == null || !conversations.isResolvable()) {
+            return 0L;
+        }
+        int max = settings.orphanSweepMax();
+        String after;
+        List<String> page;
+        try {
+            after = sessions.orphanScanPosition().orElse(null);
+            page = sessions.conversationsAfter(after, max);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The Agent Health orphan scan could not read its page of session outcomes; the next daily sweep retries: %s",
+                    sanitize(e.getMessage()));
+            return 0L;
+        }
+        IConversationMemoryStore conversationStore = conversations.get();
+        long removed = 0;
+        int[] counts = new int[2];
+        String reached = after;
+        boolean complete = true;
+        for (int from = 0; from < page.size(); from += BATCH) {
+            List<String> batch = page.subList(from, Math.min(page.size(), from + BATCH));
+            long batchRemoved = removeOrphansOf(batch, Map.of(), sessions, conversationStore, counts);
+            if (batchRemoved < 0) {
+                // Cannot tell: stop here, so the next run asks again from this batch.
+                complete = false;
+                LOGGER.warnf("The Agent Health orphan scan could not check %d conversation(s) against the conversation store; the next daily "
+                        + "sweep continues from there", page.size() - from);
+                break;
+            }
+            removed += batchRemoved;
+            reached = batch.get(batch.size() - 1);
+        }
+        try {
+            // At the end of the table, start over next time.
+            sessions.setOrphanScanPosition(complete && page.size() < max ? null : reached);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The Agent Health orphan scan could not store its position; the next daily sweep repeats this page: %s",
+                    sanitize(e.getMessage()));
+        }
+        metrics.dropped(HealthMetrics.REASON_ORPHANED, removed);
+        if (removed > 0) {
+            LOGGER.infof("The Agent Health orphan scan removed %d row(s) (turns and sessions) of conversations that no longer exist", removed);
+        }
+        if (counts[NO_AGENT] > 0 || counts[FAILED_DELETES] > 0) {
+            LOGGER.warnf("The Agent Health orphan scan kept the rows of %d orphaned conversation(s) whose days could not be read and could not "
+                    + "clean up %d; the scan reaches them again on its next pass over the table", counts[NO_AGENT], counts[FAILED_DELETES]);
         }
         return removed;
     }

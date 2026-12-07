@@ -755,7 +755,7 @@ the review rule applies to the MCP caller exactly as over REST) and
 | `eddi.health.queue-capacity` | `10000` | Rows the health worker may have waiting; past it a row is dropped (`eddi_health_dropped_total`), never waited for |
 | `eddi.health.facts-retention` | `90d` | How long turn rows are kept, in whole UTC days. Also the oldest day the rollup recomputes, and how far back sessions and users are counted |
 | `eddi.health.orphan-sweep-window` | `48h` | How far back the daily orphan sweep looks, by the time each row was **captured** on the turn's thread (its `updatedAt`, set before the row is queued for the health worker): the conversations of those rows are checked, and the rows of those that no longer exist deleted |
-| `eddi.health.orphan-sweep-max` | `50000` | The most conversations one orphan sweep checks; past it a WARN. The sweep keeps no cursor, so the excess is **not** guaranteed a later check: what leaves the window unchecked stays until `eddi.health.facts-retention` |
+| `eddi.health.orphan-sweep-max` | `50000` | The most conversations one orphan sweep checks; past it a WARN. The windowed sweep keeps no cursor, so the excess is **not** guaranteed a later check: turn rows that leave the window unchecked stay until `eddi.health.facts-retention`. Also the page size of the daily full scan of the session outcomes, which keeps its position in the database and walks the whole table |
 | `eddi.health.rollup-interval` | `5m` | How often the `health-rollup` job runs — the normal cadence at which today's numbers catch up, not a bound on their lag (failed or queued days wait for a later pass). At least 15 s; read when the schedule is created |
 | `eddi.health.daily-retention` | `730d` | How long daily rows and change markers are kept |
 | `eddi.health.cache-ttl` | `60s` | How long the views cache what they read from the stores; `0` switches the cache off |
@@ -800,8 +800,9 @@ with their count) rather than deleted without a way to correct the daily rows,
 the sessions being the next sweep's way back to turn rows outside its window.
 At most
 `eddi.health.orphan-sweep-max` conversations are checked per run (a WARN when
-there were more); the sweep keeps no cursor, so conversations past the cap are
-not guaranteed a check before they leave the window, and their rows then stay
+there were more); the windowed sweep keeps no cursor, so conversations past the
+cap are not guaranteed a check before they leave the window (the full scan
+below still reaches those with sessions), and their turn rows then stay
 until retention. The window is measured by **capture** time — `updatedAt` is
 set when the turn's thread captures the row, before it is queued — so a row
 delayed long enough on a queue can be written after its conversation was
@@ -810,6 +811,26 @@ the retention it runs on every node and is idempotent. Every delete but one is
 covered by the [erasure guarantee](#gdpr), so the sweep matters only for that
 one: an agent-test conversation, purged without a tombstone (its user is
 synthetic), whose row was still queued.
+
+The same job then runs the **full scan**, for rows no delete reached at all:
+an erasure or a permanent conversation delete coordinated by a node of a
+release without session outcomes — during a rolling upgrade, or after a
+rollback with the data left in place — deletes the conversations but not their
+`agentHealthOutcomes` rows, however long ago those were evaluated. Each run
+checks one page of up to `eddi.health.orphan-sweep-max` of the conversations
+that have session outcomes, walking the table in id order from where the last
+run stopped. The position is kept in the database (`health_rollup_state` /
+`healthrollupstate`, shared by every node), and after the last page the next
+run starts over. An orphan found this way loses its turn rows (their days
+re-rolled), its sessions and any pending rating mark, under the same rules as
+above: only a definite "does not exist" deletes, and the position does not move
+past a batch the conversation store could not answer. A user erasure deletes
+all of the user's conversations, so the sessions it left are orphans too; a
+returning user's newer conversations exist and are never touched. A pass over
+the table takes about (conversations with sessions ÷
+`eddi.health.orphan-sweep-max`) days, and the retention removes whatever is
+older in any case. Removals count as
+`eddi_health_dropped_total{reason="orphaned"}`, like the windowed sweep's.
 
 ## GDPR
 
@@ -857,7 +878,10 @@ Turn rows are personal data about a user's use of an agent:
   and a time — no user id, no content; a permanent conversation delete removes
   it with the sessions, and one whose sessions an erasure removed matches
   nothing when replayed (a mark only updates stored sessions, never creates
-  one) and is removed then.
+  one) and is removed then. An erasure or permanent delete coordinated by an
+  older release, which does not know this participant, leaves the sessions of
+  the conversations it deleted; the [full scan](#retention) removes them
+  (see [GDPR → Rolling upgrades](gdpr-compliance.md#residual-limits-of-the-erasure-guarantee)).
 - **Deleting a conversation** permanently — explicitly or by the
   conversation-retention sweep — deletes its rows and verifies that none is
   left; otherwise the delete fails and a retry finishes it. The days of the

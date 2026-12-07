@@ -23,6 +23,7 @@ import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.DeleteOneModel;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.UpdateOneModel;
@@ -50,6 +51,7 @@ import java.util.function.Consumer;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
@@ -74,6 +76,8 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     static final String COLLECTION = "healthoutcomes";
     static final String STATE_COLLECTION = "healthrollupstate";
     static final String WATERMARK_ID = "outcomes";
+    /** The orphan sweep's full-scan position, in the state collection. */
+    static final String ORPHAN_SCAN_ID = "outcomes.orphan-scan";
     static final String PENDING_COLLECTION = "healthpendingmarks";
 
     static final String FIELD_CONVERSATION = "conversationId";
@@ -489,6 +493,59 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
             }
         } catch (MongoException e) {
             throw new HealthStoreException("Could not read the conversations of recent health outcomes", e);
+        }
+    }
+
+    /**
+     * Walks {@code idx_health_outcomes_conversation} in order and stops at the
+     * {@code limit}-th distinct conversation: a conversation's sessions are
+     * adjacent, so no grouping stage has to read past the page.
+     */
+    @Override
+    public List<String> conversationsAfter(String afterConversationId, int limit) {
+        int max = Math.max(1, limit);
+        Bson filter = afterConversationId == null ? new Document() : gt(FIELD_CONVERSATION, afterConversationId);
+        List<String> found = new ArrayList<>();
+        try (MongoCursor<Document> cursor = committed().find(filter).projection(Projections.include(FIELD_CONVERSATION))
+                .sort(Sorts.ascending(FIELD_CONVERSATION, FIELD_SESSION)).iterator()) {
+            while (cursor.hasNext()) {
+                String conversationId = cursor.next().getString(FIELD_CONVERSATION);
+                if (conversationId == null || (!found.isEmpty() && conversationId.equals(found.get(found.size() - 1)))) {
+                    continue;
+                }
+                if (found.size() >= max) {
+                    break;
+                }
+                found.add(conversationId);
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the conversations of stored health outcomes", e);
+        }
+    }
+
+    @Override
+    public Optional<String> orphanScanPosition() {
+        try {
+            Document d = state.find(eq("_id", ORPHAN_SCAN_ID)).first();
+            return d == null ? Optional.empty() : Optional.ofNullable(d.getString(FIELD_AFTER));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the health outcome orphan scan position", e);
+        }
+    }
+
+    @Override
+    public void setOrphanScanPosition(String afterConversationId) {
+        try {
+            if (afterConversationId == null) {
+                state.deleteOne(eq("_id", ORPHAN_SCAN_ID));
+                return;
+            }
+            state.replaceOne(eq("_id", ORPHAN_SCAN_ID),
+                    new Document("_id", ORPHAN_SCAN_ID).append(FIELD_AT, new Date()).append(FIELD_AFTER, afterConversationId),
+                    new ReplaceOptions().upsert(true));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not store the health outcome orphan scan position", e);
         }
     }
 

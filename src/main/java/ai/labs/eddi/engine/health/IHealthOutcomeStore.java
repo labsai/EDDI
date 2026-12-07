@@ -178,6 +178,27 @@ public interface IHealthOutcomeStore {
      */
     void forEachConversationEvaluatedSince(Instant since, int limit, Consumer<String> consumer);
 
+    /**
+     * The distinct conversations of stored sessions, in ascending id order,
+     * strictly after {@code afterConversationId} ({@code null}: from the first), at
+     * most {@code limit} — one page of the orphan sweep's full scan, which walks
+     * every stored conversation however long ago it was evaluated. Read from what
+     * has committed, as {@link #countByUserId}.
+     */
+    List<String> conversationsAfter(String afterConversationId, int limit);
+
+    /**
+     * Where the orphan sweep's full scan stands: the last conversation it checked;
+     * empty before its first page and after a scan reached the end.
+     */
+    Optional<String> orphanScanPosition();
+
+    /**
+     * Records where the full scan stands; {@code null} starts the next scan from
+     * the first conversation.
+     */
+    void setOrphanScanPosition(String afterConversationId);
+
     /** Deletes the sessions that ended before {@code day} (retention). */
     long deleteOlderThan(LocalDate day);
 

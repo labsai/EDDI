@@ -160,6 +160,12 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     static final String WRITE_CURSOR = "INSERT INTO health_rollup_state (name, at_ms, ref) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET "
             + "at_ms = EXCLUDED.at_ms, ref = EXCLUDED.ref";
     static final String DELETE_CURSOR = "DELETE FROM health_rollup_state WHERE name = ?";
+    /** The orphan sweep's full-scan position: a {@code health_rollup_state} row. */
+    static final String ORPHAN_SCAN = "outcomes.orphan-scan";
+    static final String READ_SCAN_POSITION = "SELECT ref FROM health_rollup_state WHERE name = ?";
+    /** Walks the primary key's order. */
+    static final String CONVERSATIONS_AFTER = "SELECT DISTINCT conversation_id FROM health_outcomes WHERE conversation_id > ? "
+            + "ORDER BY conversation_id LIMIT ?";
 
     /**
      * Binds agent, from, to, the origins array and, with a version, the version.
@@ -535,6 +541,49 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         } catch (SQLException e) {
             throw new HealthStoreException("Could not read the conversations of recent health outcomes", e);
         }
+    }
+
+    @Override
+    public List<String> conversationsAfter(String afterConversationId, int limit) {
+        try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(CONVERSATIONS_AFTER)) {
+            // Every id sorts after the empty string.
+            s.setString(1, afterConversationId == null ? "" : afterConversationId);
+            s.setInt(2, Math.max(1, limit));
+            List<String> found = new ArrayList<>();
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    found.add(r.getString(1));
+                }
+            }
+            return found;
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not read the conversations of stored health outcomes", e);
+        }
+    }
+
+    @Override
+    public Optional<String> orphanScanPosition() {
+        try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(READ_SCAN_POSITION)) {
+            s.setString(1, ORPHAN_SCAN);
+            try (ResultSet r = s.executeQuery()) {
+                return r.next() ? Optional.ofNullable(r.getString(1)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not read the health outcome orphan scan position", e);
+        }
+    }
+
+    @Override
+    public void setOrphanScanPosition(String afterConversationId) {
+        if (afterConversationId == null) {
+            update(DELETE_CURSOR, "Could not reset the health outcome orphan scan position", (c, s) -> s.setString(1, ORPHAN_SCAN));
+            return;
+        }
+        update(WRITE_CURSOR, "Could not store the health outcome orphan scan position", (c, s) -> {
+            s.setString(1, ORPHAN_SCAN);
+            s.setLong(2, System.currentTimeMillis());
+            s.setString(3, afterConversationId);
+        });
     }
 
     @Override

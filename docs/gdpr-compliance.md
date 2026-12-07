@@ -602,12 +602,26 @@ consequence of a deployment condition the guarantee states it relies on:
    A store the older release does not know is a gap of its own: an erasure or
    permanent delete coordinated by a release without Agent Health session outcomes
    (`agentHealthOutcomes`) does not run their participant, so the outcome rows the
-   new nodes wrote stay and are not counted — and that erasure can still report
-   complete. The same holds after a rollback to such a release with the new data
-   left in place.
-   **Upgrade every node before relying on the guarantee**, re-run erasures made
-   during the rollout (or after such a rollback) on an upgraded node, and keep
-   erasure handling on upgraded nodes while their records exist.
+   new nodes wrote are not deleted or counted by it — and that erasure can still
+   report complete. The same holds after a rollback to such a release with the new
+   data left in place. **Upgraded nodes complete it on their own:** the erasure
+   and the permanent delete both delete the conversations, and the daily Agent
+   Health orphan sweep's full scan walks every conversation that has session
+   outcomes, from a position kept in the database and shared by the cluster, and
+   removes the rows (sessions, turn rows, pending rating marks) of every
+   conversation that no longer exists — idempotently, at most
+   `eddi.health.orphan-sweep-max` per run, and never on an unanswered existence
+   check (see [Agent Health → Retention](agent-health.md#retention)). It needs no
+   record from the older node: the erased-subject record keeps one-way tokens and
+   cannot be listed, and a returning user's newer conversations still exist, so
+   they are never touched. What remains is the delay: the rows stay until the scan
+   reaches them — at most about (conversations with sessions ÷
+   `eddi.health.orphan-sweep-max`) days, never past `eddi.health.facts-retention`
+   — and the older node's "complete" was premature for that long. Re-running such
+   an erasure on an upgraded node removes them at once.
+   **Upgrade every node before relying on the guarantee**, and re-run erasures
+   made during the rollout (or after such a rollback) on an upgraded node where
+   they must complete immediately.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
 are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
