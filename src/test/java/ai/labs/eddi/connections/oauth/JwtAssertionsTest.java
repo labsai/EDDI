@@ -6,6 +6,7 @@ package ai.labs.eddi.connections.oauth;
 
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.ClientAssertionAlgorithm;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.connections.ConnectionException;
@@ -21,7 +22,10 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.Signature;
+import java.security.spec.MGF1ParameterSpec;
+import java.security.spec.PSSParameterSpec;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -334,6 +338,145 @@ class JwtAssertionsTest {
             JsonNode header = verify(JwtAssertions.clientAssertion(connection, SigningKey.parse(pem, "x"), Instant.now()), keyPair)[0];
             assertEquals(Base64.getUrlEncoder().withoutPadding().encodeToString(digest), header.get("x5t").asText());
             assertNull(header.get("x5t#S256"));
+        }
+    }
+
+    /**
+     * A PS256 verifier built from RFC 7518 §3.5 itself — SHA-256, MGF1 with
+     * SHA-256, a 32-byte salt, trailer 1 — and not from the production constant, so
+     * a wrong salt length or MGF digest in production fails here.
+     */
+    static boolean verifiesAsPs256(String jwt, KeyPair pair) throws Exception {
+        String[] parts = jwt.split("\\.");
+        Signature verifier = Signature.getInstance("RSASSA-PSS");
+        verifier.setParameter(new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1));
+        verifier.initVerify(pair.getPublic());
+        verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
+        return verifier.verify(Base64.getUrlDecoder().decode(parts[2]));
+    }
+
+    static boolean verifiesAsRs256(String jwt, KeyPair pair) throws Exception {
+        String[] parts = jwt.split("\\.");
+        Signature verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(pair.getPublic());
+        verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
+        return verifier.verify(Base64.getUrlDecoder().decode(parts[2]));
+    }
+
+    static JsonNode header(String jwt) throws Exception {
+        return MAPPER.readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[0]));
+    }
+
+    @Nested
+    @DisplayName("client assertion signing algorithm (RS256 default, PS256 opt-in)")
+    class AssertionAlgorithm {
+
+        @Test
+        @DisplayName("a new connection signs RS256 — PKCS#1 v1.5, which a PS256 verifier rejects")
+        void defaultIsRs256() throws Exception {
+            var connection = privateKeyJwtConnection();
+            assertEquals(ClientAssertionAlgorithm.RS256.jwsName(), connection.getOauth().getClientAssertionAlgorithm());
+            String jwt = JwtAssertions.clientAssertion(connection, SigningKey.parse(pem, "x"), Instant.now());
+            assertEquals("RS256", header(jwt).get("alg").asText());
+            assertTrue(verifiesAsRs256(jwt, keyPair));
+            assertFalse(verifiesAsPs256(jwt, keyPair));
+        }
+
+        @Test
+        @DisplayName("null — a connection stored before the field existed — still signs RS256")
+        void nullIsRs256() throws Exception {
+            var connection = privateKeyJwtConnection();
+            connection.getOauth().setClientAssertionAlgorithm(null);
+            String jwt = JwtAssertions.clientAssertion(connection, SigningKey.parse(pem, "x"), Instant.now());
+            assertEquals("RS256", header(jwt).get("alg").asText());
+            assertTrue(verifiesAsRs256(jwt, keyPair));
+        }
+
+        @Test
+        @DisplayName("a stored document without the field reads back as RS256")
+        void absentFieldDeserializesToRs256() throws Exception {
+            OAuthConfig oauth = MAPPER.readValue("{\"tokenUrl\":\"https://login.microsoftonline.com/t/oauth2/v2.0/token\"}", OAuthConfig.class);
+            assertEquals(ClientAssertionAlgorithm.RS256.jwsName(), oauth.getClientAssertionAlgorithm());
+            OAuthConfig ps = MAPPER.readValue("{\"clientAssertionAlgorithm\":\"PS256\"}", OAuthConfig.class);
+            assertEquals(ClientAssertionAlgorithm.PS256.jwsName(), ps.getClientAssertionAlgorithm());
+            assertEquals("PS256", MAPPER.readTree(MAPPER.writeValueAsString(ps)).get("clientAssertionAlgorithm").asText());
+        }
+
+        @Test
+        @DisplayName("PS256 verifies with the public key under RFC 7518 §3.5 parameters, and an RS256 verifier rejects it")
+        void ps256() throws Exception {
+            var connection = privateKeyJwtConnection();
+            connection.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest("certificate-der".getBytes(StandardCharsets.UTF_8));
+            connection.getOauth().setCertificateThumbprint(HexFormat.of().formatHex(digest));
+            String jwt = JwtAssertions.clientAssertion(connection, SigningKey.parse(pem, "x"), Instant.now());
+            JsonNode header = header(jwt);
+            assertEquals("PS256", header.get("alg").asText());
+            assertEquals(Base64.getUrlEncoder().withoutPadding().encodeToString(digest), header.get("x5t#S256").asText());
+            assertTrue(verifiesAsPs256(jwt, keyPair), "the PS256 signature must verify with the public key");
+            assertFalse(verifiesAsRs256(jwt, keyPair), "a PKCS#1 v1.5 verifier must reject a PSS signature");
+            assertEquals(256, Base64.getUrlDecoder().decode(jwt.split("\\.")[2]).length, "one modulus-length signature for 2048 bits");
+        }
+
+        @Test
+        @DisplayName("PS256 is salted: two assertions over the same input differ, and both verify")
+        void ps256IsProbabilistic() throws Exception {
+            SigningKey key = SigningKey.parse(pem, "x");
+            Signature a = JwtAssertions.signer(ClientAssertionAlgorithm.PS256);
+            Signature b = JwtAssertions.signer(ClientAssertionAlgorithm.PS256);
+            byte[] input = "header.claims".getBytes(StandardCharsets.US_ASCII);
+            a.initSign(key.privateKey());
+            a.update(input);
+            b.initSign(key.privateKey());
+            b.update(input);
+            assertFalse(Arrays.equals(a.sign(), b.sign()));
+        }
+
+        @Test
+        @DisplayName("the grant assertion stays RS256 whatever the field says")
+        void grantAssertionIsAlwaysRs256() throws Exception {
+            var connection = jwtBearerConnection();
+            connection.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+            String jwt = JwtAssertions.jwtBearerGrant(connection, SigningKey.parse(pem, "x"), Instant.now());
+            assertEquals("RS256", header(jwt).get("alg").asText());
+            assertTrue(verifiesAsRs256(jwt, keyPair));
+        }
+
+        @Test
+        @DisplayName("an unknown algorithm in a stored document is refused at use, and nothing is signed")
+        void unknownRefusedAtUse() throws Exception {
+            var connection = privateKeyJwtConnection();
+            connection.getOauth().setClientAssertionAlgorithm("ps256");
+            SigningKey key = SigningKey.parse(pem, "x");
+            var e = assertThrows(ConnectionException.class, () -> JwtAssertions.clientAssertion(connection, key, Instant.now()));
+            assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, e.getReason());
+            assertTrue(e.getMessage().contains("clientAssertionAlgorithm"));
+        }
+
+        @Test
+        @DisplayName("PS256 needs an RSA key: an EC key is refused before anything is signed")
+        void ps256WithEcKeyIsRefused() throws Exception {
+            KeyPairGenerator ec = KeyPairGenerator.getInstance("EC");
+            ec.initialize(256);
+            String ecPem = pkcs8Pem(ec.generateKeyPair());
+            var e = assertThrows(ConnectionException.class, () -> SigningKey.parse(ecPem, "c"));
+            assertTrue(e.getMessage().contains("PS256"));
+        }
+
+        @Test
+        @DisplayName("every algorithm member has a working signer, and its JWS name round-trips")
+        void everyMemberSigns() throws Exception {
+            SigningKey key = SigningKey.parse(pem, "x");
+            for (ClientAssertionAlgorithm algorithm : ClientAssertionAlgorithm.values()) {
+                assertEquals(algorithm, ClientAssertionAlgorithm.fromJwsName(algorithm.jwsName()).orElseThrow());
+                var connection = privateKeyJwtConnection();
+                connection.getOauth().setClientAssertionAlgorithm(algorithm.jwsName());
+                String jwt = JwtAssertions.clientAssertion(connection, key, Instant.now());
+                assertEquals(algorithm.jwsName(), header(jwt).get("alg").asText());
+            }
+            assertEquals(ClientAssertionAlgorithm.RS256, ClientAssertionAlgorithm.fromJwsName(null).orElseThrow());
+            assertTrue(ClientAssertionAlgorithm.fromJwsName("rs256").isEmpty(), "alg values are case-sensitive");
+            assertTrue(ClientAssertionAlgorithm.fromJwsName("ML-DSA-65").isEmpty(), "no identity provider accepts it yet");
         }
     }
 }

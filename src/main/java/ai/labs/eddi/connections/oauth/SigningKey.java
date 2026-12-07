@@ -129,7 +129,7 @@ public final class SigningKey {
         try {
             key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(der));
         } catch (Exception e) {
-            throw invalid(connectionName, "the private key is not an RSA key in PKCS#8 form. Only RS256 signing is supported");
+            throw invalid(connectionName, "the private key is not an RSA key in PKCS#8 form. Only RSA signing (RS256, PS256) is supported");
         }
         if (key instanceof RSAPrivateKey rsa && rsa.getModulus().bitLength() < MIN_RSA_BITS) {
             throw invalid(connectionName, "the RSA key is " + rsa.getModulus().bitLength() + " bits; at least " + MIN_RSA_BITS + " are required");

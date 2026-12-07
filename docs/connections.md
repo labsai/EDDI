@@ -173,6 +173,7 @@ leak.
     "privateKey": "${vault:graph-app-key}",
     "certificateThumbprint": "AB:CD:…",
     "certificateThumbprintHeader": "x5t#S256",
+    "clientAssertionAlgorithm": "RS256",
     "scopes": ["https://graph.microsoft.com/.default"]
   },
   "baseUrlAllowlist": ["https://graph.microsoft.com"]
@@ -196,11 +197,26 @@ header and no `client_secret` are sent.
   show it) or base64url. It is public. Name the digest when you compute it, because
   `openssl` defaults to SHA-1: `openssl x509 -in cert.pem -noout -fingerprint -sha256` for
   `x5t#S256`, `-sha1` for `x5t`. **`certificateThumbprintHeader`** picks the JOSE
-  header: `x5t#S256` (SHA-256, the default and what Entra documents today) or `x5t`
-  (SHA-1, still accepted by Entra and AD FS). The digest length must match the header —
-  a SHA-1 thumbprint under `x5t#S256` is refused at save time with a message saying so.
-  Leave the thumbprint out for a provider that identifies the key by `privateKeyId`
-  (`kid`) instead.
+  header: `x5t#S256` (SHA-256, the default and the header Entra's certificate-credentials
+  page documents) or `x5t` (SHA-1, still accepted by Entra and AD FS). The digest length
+  must match the header — a SHA-1 thumbprint under `x5t#S256` is refused at save time with
+  a message saying so. Leave the thumbprint out for a provider that identifies the key by
+  `privateKeyId` (`kid`) instead.
+* **`clientAssertionAlgorithm`** picks how the assertion is signed: `RS256`
+  (RSASSA-PKCS1-v1_5 with SHA-256, the default) or `PS256` (RSASSA-PSS with SHA-256,
+  MGF1 with SHA-256 and a 32-byte salt, as RFC 7518 §3.5 defines it). Both use the same
+  RSA key of at least 2048 bits, so switching needs no new certificate. Leaving the field
+  out, or `null`, means `RS256`, so existing connections sign as before. Any other value
+  is refused at save time, and so is `PS256` on a connection that signs no client
+  assertion (a client-secret flow, or `OAUTH2_JWT_BEARER`, whose grant assertion is
+  always `RS256`). Microsoft Entra's
+  [certificate-credentials page](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials)
+  (updated 2026-12-05) names `PS256` with PSS padding for the client assertion, while its
+  client-credentials page still shows an `RS256` sample; choose `PS256` if a tenant
+  answers an `RS256` assertion with an error naming the algorithm. Both are RSA, so
+  neither is post-quantum safe; no identity provider we know of accepts an ML-DSA
+  assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
+  has the threat model.
 
 The Manager's **New connection** dialog offers both shapes as templates
 ("Google service account (JSON key)", "Microsoft Entra app with a certificate"). They
