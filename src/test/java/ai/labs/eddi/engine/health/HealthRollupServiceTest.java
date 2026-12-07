@@ -13,12 +13,14 @@ import ai.labs.eddi.engine.health.model.HealthDirtyDay;
 import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
+import java.time.ZoneId;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -266,6 +268,74 @@ class HealthRollupServiceTest {
         when(dirty.oldest(1)).thenReturn(List.of(new HealthDirtyDay("agent", TODAY, "t", NOW.minusSeconds(90))));
         assertEquals(3.0, registry.get("eddi.health.rollup.pending").gauge().value());
         assertEquals(90.0, registry.get("eddi.health.rollup.lag.seconds").gauge().value());
+    }
+
+    /** A clock a test moves forward. */
+    private static final class MovingClock extends Clock {
+        private Instant now;
+
+        MovingClock(Instant now) {
+            this.now = now;
+        }
+
+        void advance(Duration by) {
+            now = now.plus(by);
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("an outcome evaluation that overran the whole pass budget does not starve the drain: the dirty days are still rolled")
+    void drainKeepsItsBudget() {
+        MovingClock clock = new MovingClock(NOW);
+        HealthRollupService slow = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry), clock);
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        // One store call that blocked past the 45 s outcome budget and the 90 s pass
+        // budget.
+        when(evaluator.run(any())).thenAnswer(inv -> {
+            clock.advance(Duration.ofSeconds(100));
+            return new HealthOutcomeEvaluator.Result(1, 1, 0);
+        });
+        Instance<HealthOutcomeEvaluator> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(evaluator);
+        slow.outcomeEvaluator = instance;
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(dirty.clear(entry)).thenReturn(true);
+
+        HealthRollupService.Result result = slow.run();
+
+        verify(evaluator).run(NOW.plus(HealthRollupService.OUTCOME_BUDGET));
+        assertEquals(1, result.days());
+        assertEquals(1, result.sessions());
+        verify(dirty).clear(entry);
+    }
+
+    @Test
+    @DisplayName("the drain stops at the pass budget, or after its reserved slice when it started late")
+    void drainDeadline() {
+        Duration reserved = HealthRollupService.DRAIN_MIN_BUDGET;
+        assertEquals(Duration.ofSeconds(45), reserved);
+        // On time: the pass budget.
+        assertEquals(NOW.plus(HealthRollupService.TIME_BUDGET), HealthRollupService.drainDeadline(NOW, NOW.plusSeconds(10)));
+        // Started late: its reserved slice from then.
+        assertEquals(NOW.plusSeconds(100).plus(reserved), HealthRollupService.drainDeadline(NOW, NOW.plusSeconds(100)));
     }
 
     @Test

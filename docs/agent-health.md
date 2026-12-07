@@ -253,7 +253,10 @@ They are recomputed, never incremented:
    daily rows with the result, and clears the entry **only if it was not marked
    again meanwhile** (a token per mark). A turn written while its day was being
    recomputed therefore keeps the day dirty for the next pass. A pass stops after
-   90 seconds and leaves the rest for the next. A day whose rollup fails moves
+   90 seconds and leaves the rest for the next — but the drain always gets at
+   least 45 seconds of its own, so an outcome evaluation that overran its share
+   (a store call that blocked) delays the pass's end rather than starving the
+   drain. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
    retried every pass, with a WARN once it has failed five times.
