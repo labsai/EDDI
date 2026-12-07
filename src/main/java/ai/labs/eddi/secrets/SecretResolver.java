@@ -103,9 +103,10 @@ public class SecretResolver {
 
     /**
      * A cached plaintext and the revision it was read from: the stored row's
-     * checksum, read on both sides of the value by {@link #resolveBound}.
-     * {@code bound} is {@code false} for a value read without that binding (warn or
-     * off mode, or an access the grant does not govern), whose revision is unknown.
+     * checksum, read on both sides of the value by {@link #resolveBound}. Values
+     * read outside that path record the checksum read on both sides of the value
+     * too ({@code resolveOnce}). {@code bound} is {@code false} when the two reads
+     * differed or failed, and the revision is then unknown.
      */
     private record CachedValue(String value, boolean bound, String revision) {
     }
@@ -786,7 +787,8 @@ public class SecretResolver {
      * grant it is checked against carries the same revision; otherwise it is
      * dropped and read again from the vault, bound to its grant. A grant-only edit
      * keeps the checksum, so it costs no read of the value. A value cached without
-     * a revision (by a resolution the grant does not govern) is read again too.
+     * a known revision (its two metadata reads differed or failed) is read again
+     * too.
      */
     private String resolveHit(SecretReference ref, String fullMatch, SecretAccess access, CachedValue cached) {
         CachedGrant grant;
@@ -1167,13 +1169,15 @@ public class SecretResolver {
      */
     public BoundValue resolveWithBinding(String reference, SecretAccess access, Consumer<SecretMetadata> revisionCheck) {
         if (reference == null || !secretProvider.isAvailable()) {
-            return new BoundValue(resolveValue(reference, access), null);
+            return new BoundValue(revisionCheck == null ? resolveValue(reference, access) : reference, null);
         }
         SecretReference ref;
         try {
             ref = SecretReference.parse(reference.strip());
         } catch (IllegalArgumentException e) {
-            return new BoundValue(resolveValue(reference, access), null);
+            // With a revision check there is no revision to check it on: left
+            // unresolved rather than resolved past it.
+            return new BoundValue(revisionCheck == null ? resolveValue(reference, access) : reference, null);
         }
         if (SecretReference.isReservedKeyName(ref.keyName())) {
             // Refused and left in place by resolveValue, with its log line.

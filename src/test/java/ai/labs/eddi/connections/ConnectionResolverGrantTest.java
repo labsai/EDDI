@@ -372,7 +372,7 @@ class ConnectionResolverGrantTest {
 
         var refused = assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
                 () -> repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
-        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason(), "transient: the next request renews it");
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason(), "transient: the next request renews it");
         verify(tokens, times(2)).boundAccessToken(any(), any());
         assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
                 () -> repointing.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
@@ -387,6 +387,26 @@ class ConnectionResolverGrantTest {
                 .boundAccessToken(any(), any());
 
         assertEquals("Bearer renewed", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+    }
+
+    @Test
+    @DisplayName("a token bound to a newer state than this node's cached grant is checked against that newer grant")
+    void tokenOfANewerStateIsCheckedAgainstItsGrant() throws Exception {
+        register(oauthService());
+        assertEquals("Bearer cached-access-token", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+        // Rotated and re-granted to AGENT_B only, on another node: this node's grant
+        // cache still says AGENT_A, and a token was minted under the new state.
+        var ref = new SecretReference("default", "client-secret");
+        when(provider.getMetadata(ref))
+                .thenReturn(new SecretMetadata("default", "client-secret", Instant.now(), null, null, "c2", null, List.of(AGENT_B)));
+        var elsewhere = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        elsewhere.init();
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-under-the-new-state", elsewhere.credentialBinding("${vault:client-secret}", true)))
+                .when(tokens).boundAccessToken(any(), any());
+
+        var refused = assertThrows(ConnectionException.class,
+                () -> resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, refused.getReason());
     }
 
     @Test

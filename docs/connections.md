@@ -1058,7 +1058,9 @@ a `${vars:…}` client secret repointed to a secret the agent is not granted whi
 token was minted, and pointed back before the check, would pass it with a token
 minted from the other secret. A token whose fingerprint differs is withheld and
 obtained once more (the token service renews a token whose credential is no longer
-the current one); a credential that keeps changing fails with `503`. This applies
+the current one); a credential that keeps changing fails with `503`
+(`SECRET_CHANGING`). A token bound to a state newer than this node's cached one has
+its grant checked again on that state. This applies
 under `eddi.vault.grant-enforcement=enforce`, for an access the grant governs.
 
 The binding is stored tied to the access token it was written with (the fingerprint

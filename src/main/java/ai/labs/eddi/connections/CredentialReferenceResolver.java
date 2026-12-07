@@ -321,16 +321,21 @@ public class CredentialReferenceResolver {
      *            unknown, is refused
      * @throws CredentialNotTheTokens
      *             when the token was not obtained with the checked credential, a
-     *             transient {@code TOKEN_ENDPOINT_UNAVAILABLE}: the next
-     *             acquisition renews the token under the current credential
+     *             transient {@code SECRET_CHANGING}: the next acquisition renews
+     *             the token under the current credential
      */
     public void requireGrantedVaultBackedFor(String template, SecretAccess access, String connectionName, String what, String tokenBinding) {
         String effective = checkGrantedVaultBacked(template, access, connectionName, what);
         if (!checksShape(access) || secretResolver.grantEnforcement() != VaultGrantGate.Mode.ENFORCE) {
             return;
         }
-        if (tokenBinding != null && (tokenBinding.equals(credentialBindingOf(effective, connectionName, what, false))
-                || tokenBinding.equals(credentialBindingOf(effective, connectionName, what, true)))) {
+        if (tokenBinding != null && tokenBinding.equals(credentialBindingOf(effective, connectionName, what, false))) {
+            return; // the same cached state the grant check above read
+        }
+        if (tokenBinding != null && tokenBinding.equals(credentialBindingOf(effective, connectionName, what, true))) {
+            // The token is bound to a newer state than the cached one the grant check
+            // read; the fresh read cached that state's grant, so check it again there.
+            requireGrantedExpanded(effective, access, connectionName, what);
             return;
         }
         throw new CredentialNotTheTokens("The access token of connection '" + connectionName + "' was not obtained with the " + what
@@ -345,7 +350,7 @@ public class CredentialReferenceResolver {
      */
     public static final class CredentialNotTheTokens extends ConnectionException {
         public CredentialNotTheTokens(String message) {
-            super(Reason.TOKEN_ENDPOINT_UNAVAILABLE, message);
+            super(Reason.SECRET_CHANGING, message);
         }
     }
 
