@@ -225,10 +225,16 @@ the grant was narrowed after discovery is a **failed** call: in an `mcpcalls` ru
 not retried, its `<responseObjectName>Error` entry is written, `postResponse` runs with
 status `500`, and the turn fails unless `continueOnError` is set; in an LLM tool loop the
 model is told the server cannot be used and the loop goes on. Neither caches the refusal.
+When tool discovery for an `mcpcalls` server fails (credential refused, invalid
+configuration, unreachable server, open circuit breaker) and so lists no tools, each call
+the turn triggers takes that same failure path; a server that answers with no tools is
+still skipped.
 For a `${connection:…}` key the cached client and tool list are keyed on the connection's
 binding at the time of that check: a connection rebound to another credential gets a new
 session and a fresh tool list, and a handshake that finds the connection rebound since
-the check is refused rather than sent with the new credential.
+the check is refused rather than sent with the new credential. The connection's
+`${vars:…}` are read once for the grant check, the binding and the credential sent, so a
+variable repointed and pointed back meanwhile cannot put an unchecked secret behind the key.
 
 Clients run no background health-check ping. The `discover-tools` probe builds its
 client for the one listing and closes it — its client never enters the client

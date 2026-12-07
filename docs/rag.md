@@ -1016,8 +1016,24 @@ run, so its chunks stayed retrievable with nothing left to list or delete them. 
 removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
 is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
 upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
-update or ingestion run, and at startup, until it succeeds. A source added back under the same id and
-type takes its documents over instead, and the recorded removal is dropped.
+update or ingestion run, and at startup, until it succeeds.
+
+- **What the record keeps:** only the vector store's type, parameters, name and layout, and the
+  source's id, name and type: no embedding settings and no other sources. Literal credentials inside
+  `storeParameters` are kept, because the removal needs them; put them in the vault.
+- **Where it is owed:** the record is pinned to a digest of the physical store the vectors were in,
+  with `${vars:…}` expanded. If the parameters later resolve to another store, the removal is held
+  rather than performed there. A vault secret whose value changes behind the same reference is not
+  detected by this pin.
+- **Retries run under the source's run claim** and re-read the stored configuration. A source added
+  back under the same id and type at the same store takes its documents over, and the record is
+  dropped. Added back at another store, only the old store's vectors are removed. Added back with
+  the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
+  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed.
+- **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
+  record until the files are gone too.
+- **The startup sweep** handles up to 500 records per boot, least recently attempted first, so
+  records that stay refused do not block the rest.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on
