@@ -41,7 +41,7 @@ Changes touching the following areas require **extra scrutiny** and explicit sec
 
 - **Squash and merge** is the default merge strategy for feature branches.
 - **Merge commits** are used only for long-lived branches or release merges.
-- Branch protection on `main` requires two status checks: **CodeQL Analysis** and **Build & Test** (both from `ci.yml`). The branch does not have to be up to date with `main` first; the [merge queue](#merge-queue) is what tests a PR against the `main` it will actually land on. The other checks (integration and E2E tests, secret scanning, Trivy, changelog discipline, review bots) are not merge-blocking, but a red one is expected to be fixed or explained before merging.
+- Branch protection on `main` requires three status checks: **CodeQL Analysis**, **Build & Test** and **CI Gate** (all from `ci.yml`). **CI Gate** aggregates the rest of the pipeline: it fails if any job it `needs` failed (integration tests, the coverage gate, Trivy, CodeQL for the UI, secret scanning, the image build, the E2E tiers, the UI jobs, the lints), or if a job the change required did not pass. The branch does not have to be up to date with `main` first; the [merge queue](#merge-queue) is what tests a PR against the `main` it will actually land on. The checks outside CI Gate (changelog discipline, review bots) are not merge-blocking, but a red one is expected to be fixed or explained before merging.
 - Force-push to `main` is prohibited (enforced by branch protection and `.githooks/pre-push`).
 - **At least one approval must come from a human.** `.github/workflows/auto-approve-copilot.yml` turns a clean Copilot review plus a green CI run into a bot approval, but that approval is *additional*: it only ever satisfies the second of two required approvals, never the first. Whether `main` requires two approvals is a repository setting (Settings → Branches → `main` → *Require approvals*), not something the workflow can read or enforce, so an admin who lowers it to one must disable the workflow (unset the `AUTO_APPROVE_BOT_LOGIN` variable) in the same change. The workflow also never approves a PR from a `COLLABORATOR` (only `OWNER`/`MEMBER` authors) or one that touches CI, build, deploy or the security-critical code (`engine/security/**`, `secrets/**`, `engine/httpclient/**`, `connections/**`, `application.properties`, any `*Guard*.java`); those always wait for a human.
 
@@ -49,23 +49,23 @@ Changes touching the following areas require **extra scrutiny** and explicit sec
 
 Two PRs can each be green and still break `main` together. On 2026-11-12 #1352 renamed `ResourceAccessGuard.callerIsAdmin()` to `isAdmin()` while #1345 added a test that called `callerIsAdmin()`. Both passed their checks against an older `main`, they were merged minutes apart, and `main`'s test sources stopped compiling. Requiring branches to be up to date would catch that too, but it makes every author rebase and rerun the whole pipeline each time anything else lands. A merge queue does that work for them.
 
-With the queue on, **Merge when ready** adds the PR to the queue instead of merging it. GitHub builds a temporary branch, `gh-readonly-queue/main/pr-<n>-<sha>`, holding `main` plus every PR ahead in the queue plus this one, and fires the `merge_group` event at it. `ci.yml` runs on that event, and the PR merges once the two required checks pass there. If they fail, the PR leaves the queue and the entries behind it are rebuilt without it.
+With the queue on, **Merge when ready** adds the PR to the queue instead of merging it. GitHub builds a temporary branch, `gh-readonly-queue/main/pr-<n>-<sha>`, holding `main` plus every PR ahead in the queue plus this one, and fires the `merge_group` event at it. `ci.yml` runs on that event, and the PR merges once the three required checks pass there. Because **CI Gate** is one of them, the queue waits for the whole pipeline, not just the build and CodeQL. If they fail, the PR leaves the queue and the entries behind it are rebuilt without it.
 
 What `ci.yml` does on `merge_group`:
 
 | Job | On a queue entry |
 | --- | --- |
 | Detect Changes | Runs, but skips the path filter and forces every filter true, exactly as for a release tag. A queue entry runs every test path; it does not trust a diff to say what could have broken. |
-| Maven Cache, **Build & Test**, **CodeQL Analysis** | Run and report. These are the checks the queue waits for today. |
-| Integration Tests, Coverage Gate, Deployment Manifests, Shell Lint, Release Pointers, Trivy, CodeQL (UI), the UI jobs and UI Gate, Build Image, OpenAPI Snapshot, Auth E2E, Operator Activation E2E, E2E Gate | Run as on a push to `main`. They are not required, so the queue does not wait for them, but a red one is visible on the run. |
-| **CI Gate** | Runs and fails if any job it needs failed or, on a queue entry, was skipped (Preflight Dry-Run excepted). Once it is made a required check, it is the one the queue waits for (AGENTS.md §2 rule 4). |
+| Maven Cache, **Build & Test**, **CodeQL Analysis** | Run and report. Both are required checks, and CI Gate needs them too. |
+| Integration Tests, Coverage Gate, Deployment Manifests, Shell Lint, Release Pointers, Trivy, CodeQL (UI), the UI jobs and UI Gate, Build Image, OpenAPI Snapshot, Auth E2E, Operator Activation E2E, E2E Gate | Run as on a push to `main`. None is a required check by itself, but CI Gate needs them all, so the queue waits for every one of them. |
+| **CI Gate** | Runs and fails if any job it needs failed or, on a queue entry, was skipped (Preflight Dry-Run excepted). It is a required check, so through it the queue waits for the whole pipeline (AGENTS.md §2 rule 4). |
 | Backend E2E | Both legs, MongoDB and PostgreSQL, as on a push to `main`. Only a pull request runs the MongoDB leg alone. |
 | Secret Scanning | Scans `merge_group.base_sha..merge_group.head_sha`, every commit the queue stacked on `main`, with `.gitleaksignore` and `.gitleaks.toml` taken from the base, as for a pull request. |
 | Changelog Discipline, Preflight Dry-Run (PR) | Do not run: they are pull-request checks and already ran on the PR. |
 | Generate SBOM, Docker Build & Push, Smoke Test, Preflight Verify, GitHub Release, Red Hat Catalog Publish, Post-Release Version Bump | Do not run. Nothing is published from a queue entry; publishing stays on `push` and tags. |
 | Slack Notification | Does not run. A failing entry is reported on its PR, and the push to `main` that a passing entry produces notifies as before. |
 
-Queue runs are never cancelled in progress; only pull-request runs are. Each entry has a ref of its own in any case, so entries building side by side never share a concurrency group. `BuildQualityGatesTest` checks this contract: the trigger is present, the required checks and everything they `need` can run on `merge_group`, and every publishing job is unreachable from it.
+Queue runs are never cancelled in progress; only pull-request runs are. Each entry has a ref of its own in any case, so entries building side by side never share a concurrency group. `BuildQualityGatesTest` checks this contract: the trigger is present, **Build & Test**, **CodeQL Analysis** and everything they `need` can run on `merge_group`, and every publishing job is unreachable from it. **CI Gate** has a test of its own: it must run `always()` and, on a queue entry, treat a skipped job as a failure (Preflight Dry-Run excepted).
 
 **Turning it on (repository admin).** A workflow cannot switch this on itself. Settings → Branches → the `main` rule (or, if `main` moves to rulesets, Settings → Rules → Rulesets → the `main` ruleset) → **Require merge queue**, then:
 
@@ -75,9 +75,11 @@ Queue runs are never cancelled in progress; only pull-request runs are. Each ent
 - **Maximum pull requests to merge**: about 5. Larger groups use fewer runs, but a failure in a large group costs a rebuild of every entry behind it.
 - **Only merge non-failing pull requests**: on. Each PR then needs its own entry to pass, not just a later group that contains it.
 - **Status check timeout**: about 90 minutes. A run takes 30 to 70 minutes in total when runners are busy.
-- **Require status checks to pass**: keep **Build & Test** and **CodeQL Analysis** as the required checks until **CI Gate** replaces them as the check the queue waits for. "Require branches to be up to date" can stay off: the queue does that job.
+- **Require status checks to pass**: **Build & Test**, **CodeQL Analysis** and **CI Gate**, the three checks `main` requires today. "Require branches to be up to date" can stay off: the queue does that job.
 
-The names above are from GitHub's [merge queue documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue), which describes the branch-protection path. The ruleset path is assumed to offer the same settings and has not been checked. A required check that a workflow skips with an `if:` counts as passing, so a queue only protects `main` while `ci.yml` keeps running both required checks on `merge_group`.
+The names above are from GitHub's [merge queue documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue), which describes the branch-protection path. The ruleset path is assumed to offer the same settings and has not been checked. A required check that a workflow skips with an `if:` counts as passing, so a queue only protects `main` while `ci.yml` keeps running all three required checks on `merge_group`.
+
+**While CI Gate is not a required check.** Before **CI Gate** became required, the queue waited only for **Build & Test** and **CodeQL Analysis**, so it could merge an entry while the rest of the pipeline was still running or already red. For that interim the rule was: check that the `CI/CD` run for `main`'s current commit is finished and green before queueing, and keep only one PR queued or merging at a time. The same applies again if CI Gate is ever dropped from the required checks (AGENTS.md §2 rule 4).
 
 ## AI-Assisted Code
 

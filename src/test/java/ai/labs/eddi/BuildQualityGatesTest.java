@@ -1220,9 +1220,11 @@ class BuildQualityGatesTest {
     }
 
     /**
-     * The checks branch protection requires on {@code main}. A merge queue merges
-     * an entry only once every one of them has reported on the queue's temporary
-     * {@code gh-readonly-queue/main/...} ref.
+     * The required checks on {@code main} that are ordinary jobs. A merge queue
+     * merges an entry only once every required check has reported on the queue's
+     * temporary {@code gh-readonly-queue/main/...} ref. The third required check,
+     * CI Gate, runs {@code always()} and deliberately tolerates the PR-only
+     * Preflight Dry-Run being skipped; it is graded by its own test below.
      */
     private static final List<String> REQUIRED_CHECKS = List.of("Build & Test", "CodeQL Analysis");
 

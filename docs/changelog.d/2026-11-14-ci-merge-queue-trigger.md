@@ -47,7 +47,15 @@ skips `merge_group` at the job level (`main` exited early inside the script), th
 "Merge queue" section. Two earlier choices were dropped in favour of `main`'s design: queue entries run both
 Backend E2E legs and are not cancelled in progress. The doc section now names CI Gate and Coverage Gate.
 
+### CI Gate is a required check (2026-12-07)
+
+Branch protection on `main` now requires three checks: `Build & Test`, `CodeQL Analysis` and `CI Gate`. The
+"Merge queue" section and the Merge Policy bullet said two, and that the queue waits only for those. They now name
+all three and say that, because `CI Gate` aggregates the rest of the pipeline, the queue waits for every job. The
+interim procedure (`main` green, one PR queued or merging at a time) is kept as what applied before `CI Gate` was
+required, matching AGENTS.md §2 rule 4. The `REQUIRED_CHECKS` Javadoc in `BuildQualityGatesTest` now says it lists
+the two required checks that are ordinary jobs; `CI Gate` keeps its own test.
+
 ### What's next
 
-- An admin turns on "Require merge queue" for `main`. The `merge_group` path can only be fully exercised once
-  the queue is live, so the first few queue runs should be watched.
+- The merge queue on `main` is live; the first few queue runs should be watched.
