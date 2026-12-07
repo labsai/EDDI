@@ -390,8 +390,8 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
         // ... and the sweep goes on with what it read; its compensating delete fails.
         assertEquals(ConversationContinuations.Recovery.SUPERSEDED, continuations.recover(stale), backend);
 
-        assertEquals(ConversationContinuations.DISABLED_WITHDRAWN, schedules.readSchedule(rowId).getDisabledReason(),
-                backend + ": the row the failed delete left behind was withdrawn first, from the arming reason");
+        assertEquals(ConversationContinuations.DISABLED_ABANDONED, schedules.readSchedule(rowId).getDisabledReason(),
+                backend + ": the row the failed delete left behind was taken back first, from the arming reason");
         assertFalse(fireable(schedules, rowId), backend + ": the poller neither selects nor claims it");
     }
 

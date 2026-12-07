@@ -159,30 +159,47 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
     }
 
+    /**
+     * Runs {@link #buildPendingContinuationIndex} with its retries. Every way out
+     * but a finished build — the retries used up, an interrupt, a
+     * {@link RuntimeException} — clears {@code indexBuildStarted}, so the next
+     * sweep that finds no index starts another round instead of waiting on a build
+     * nobody runs any more.
+     */
     private void buildPendingContinuationIndexWithRetries() {
-        for (int attempt = 0;; attempt++) {
-            try {
-                buildPendingContinuationIndex();
-                return;
-            } catch (SQLException e) {
-                if (attempt >= INDEX_RETRY_DELAYS_MILLIS.length) {
-                    LOGGER.warnf("Could not build the index %s (%s). Continuation crash recovery waits for it: the next sweep "
-                            + "starts another round of attempts, or build it by hand (docs/long-jobs.md#crash-recovery).",
-                            PENDING_CONTINUATION_INDEX, e.getMessage());
-                    // Not for good: a sweep that finds no index starts the next round, so
-                    // recovery comes back without a restart once the cause is gone.
-                    indexBuildStarted.set(false);
-                    return;
-                }
-                LOGGER.infof("Index %s build failed (%s); retrying in %d s", PENDING_CONTINUATION_INDEX, e.getMessage(),
-                        INDEX_RETRY_DELAYS_MILLIS[attempt] / 1000);
+        boolean built = false;
+        try {
+            for (int attempt = 0;; attempt++) {
                 try {
-                    Thread.sleep(INDEX_RETRY_DELAYS_MILLIS[attempt]);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    indexBuildStarted.set(false);
+                    buildPendingContinuationIndex();
+                    built = true;
                     return;
+                } catch (SQLException e) {
+                    if (attempt >= INDEX_RETRY_DELAYS_MILLIS.length) {
+                        LOGGER.warnf("Could not build the index %s (%s). Continuation crash recovery waits for it: the next sweep "
+                                + "starts another round of attempts, or build it by hand (docs/long-jobs.md#crash-recovery).",
+                                PENDING_CONTINUATION_INDEX, e.getMessage());
+                        // Not for good: a sweep that finds no index starts the next round, so
+                        // recovery comes back without a restart once the cause is gone.
+                        return;
+                    }
+                    LOGGER.infof("Index %s build failed (%s); retrying in %d s", PENDING_CONTINUATION_INDEX, e.getMessage(),
+                            INDEX_RETRY_DELAYS_MILLIS[attempt] / 1000);
+                    try {
+                        Thread.sleep(INDEX_RETRY_DELAYS_MILLIS[attempt]);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
+            }
+        } catch (RuntimeException e) {
+            // Not an SQLException (a pool that refused the connection, a driver fault):
+            // not retried here; the next sweep that finds no index starts another round.
+            LOGGER.warnf("Could not build the index %s (%s); the next sweep tries again", PENDING_CONTINUATION_INDEX, e.toString());
+        } finally {
+            if (!built) {
+                indexBuildStarted.set(false);
             }
         }
     }

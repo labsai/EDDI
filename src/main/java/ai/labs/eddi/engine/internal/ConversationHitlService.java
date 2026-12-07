@@ -408,9 +408,10 @@ class ConversationHitlService {
         if (!pausedOnly) {
             int withdrawn = conversationService.disarmContinuations(conversationId);
             if (withdrawn == ConversationContinuations.WITHDRAWAL_FAILED) {
-                // The schedules are gone, but the stored decision is not, and the
-                // conversation stays READY: the recovery sweep could arm the job again.
-                // Not a cancel to confirm — the caller retries.
+                // The stored decision is still there (the conversation stays READY, so
+                // the recovery sweep could arm the job again), or a schedule that can
+                // still fire could not be deleted. Not a cancel to confirm — the caller
+                // retries.
                 throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
             }
             if (withdrawn > 0) {

@@ -328,6 +328,47 @@ into main's shorter wording; operator revision 94.
   `ConversationHitlServiceCancelTest.interruptedTurnWithAFailedWithdrawalIsNotConfirmed`,
   `PostgresConversationMemoryStoreUnitTest.indexBuild_lockAcquisitionThatThrowsDiscardsTheSessionAndRethrows`.
 
+### Review follow-up on 761697311e (2026-12-07)
+
+- **The supersession fence reads the stored decision from the primary** (`ContinuationFireHandler`,
+  through `readPendingContinuation`). It used the snapshot, which on MongoDB may come from a lagging
+  member: a stale record naming decision A let A's fire run past a committed decision B, and retired
+  B's own fire. The snapshot still serves the other checks. A schedule without a decision id, which is
+  never fenced, costs no extra read.
+- **A recovery's own takeback is no cancel** (`ConversationContinuations.DISABLED_ABANDONED`,
+  `continuation-abandoned`). A recovery that finds the record moved on moves its never-enabled row to
+  this reason before it deletes it, instead of to `continuation-withdrawn`. An older fire waiting
+  behind that decision read the withdrawn reason as a cancel and retired, so neither decision ran.
+  It now reads the abandoned row as never armed: it waits inside the bound and runs past it. A cancel's
+  fence still writes `continuation-withdrawn` and still retires it. The arm and a second recovery read
+  an abandoned row as not fireable, like a withdrawn one. During a rolling update, a node without this
+  change reads the (short-lived) abandoned row as armed.
+- **A cancel whose final delete fails reports a failed withdrawal** (`disarm`) when the count found a row
+  that can still fire, or could not be taken. It used to answer `0`, which the cancel endpoint turned into
+  "nothing to cancel". A count that confirmed nothing can fire still reports `0`, or `1` for a lost arm's
+  withdrawn decision, as on the success path.
+- **A failed schedule write is announced as `job.finished` only when no row exists** (`armIfDecided`, sweep
+  off). A write that committed and then reported a failure on every attempt left an enabled row the arm
+  never saw. The arm now reads the row from the primary first. When the row exists, or its state cannot
+  be read, the decision is neither retired nor announced.
+- **The PostgreSQL index worker releases its flag on every unsuccessful exit** (`PostgresConversationMemoryStore`).
+  An unchecked exception escaped the retry loop with `indexBuildStarted` still set, so no later sweep
+  started another build. A `finally` block now clears it, keeping the retry delays and interrupt handling.
+- **Docs** (`long-jobs.md`): the `superseded` paragraph names the outcomes where the older continuation
+  runs. The "sweeps only mark" rule names the descriptor-less READY conversation the sweep removes.
+  A cancel whose delete fails answers `500`. The abandoned reason is documented.
+- Left open: a stale recovery can enable a row that a second, overlapping recovery inserted after a cancel
+  completed. Fixing it needs a per-attempt identity on the arming row, or #1580's per-conversation epoch.
+- Tests: `ContinuationFireHandlerTest` (`newerDecisionIsReadFromThePrimary`,
+  `currentDecisionRunsDespiteALaggingSnapshot`, `noPrimaryReadWithoutADecisionId`,
+  `aRecoveryAbandonedNewerRowIsNoCancel`), `ConversationContinuationsTest` (`disarm`,
+  `disarmWithAFailedDelete`, `storeFailureWithALandedRowIsNotAnnounced`,
+  `storeFailureWithAnUnreadableRowIsNotAnnounced`, `abandonedByAnotherRecoveryBetweenCheckAndEnable`, the
+  recovery takeback tests now expect `continuation-abandoned`), `PendingContinuationStoreParityTest`
+  (`cancelBeforeRecoveryInsertNeverFires`), `PostgresConversationMemoryStoreUnitTest`
+  (`indexBuild_aRuntimeFailureLetsTheNextSweepStartAnotherBuild`, and the lock probe's statement and
+  answer are verified closed).
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record

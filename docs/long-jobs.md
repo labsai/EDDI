@@ -176,11 +176,15 @@ any number of sweeping nodes write one schedule between them. A *later* decision
 — a turn that decided again before the continuation ran, say after its fire found the conversation
 paused — gets a schedule of its own instead of taking the earlier one's row for its own; the guards
 under [Once only](#once-only) still run the number once, and the earlier decision's schedule,
-should it fire after the later decision was stored, waits for the later one to be armed and then
-runs nothing (`superseded`). For a READY conversation, sweeps only ever
-*mark* a record handled, matching its decision id; only a cancel, an end or a newer turn removes or
-replaces it — so a sweep that finds its decision gone knows the job was stopped or moved on, not
-that another sweep was faster.
+should it fire after the later decision was stored, waits until the later one is settled: once that
+one is confirmed armed it runs nothing (`superseded`), and if a turn removes the later decision
+before it was armed, or it is never armed, it runs after all — see the `superseded` row under
+[When a continuation does not run](#when-a-continuation-does-not-run). For a READY conversation
+that has its descriptor, sweeps only ever *mark* a record handled, matching its decision id; only a
+cancel, an end or a newer turn removes or replaces it — so a sweep that finds its decision gone
+knows the job was stopped or moved on, not that another sweep was faster. The one record a sweep
+removes from a READY conversation is that of a conversation without a descriptor (see the table
+above): cleanup of a conversation whose start never finished, not a withdrawal of its job.
 
 **A cancelled job is never recovered.** The sweep writes its schedule *disabled* (disabled reason
 `continuation-arming`), then reads the record again, and enables the schedule only from that reason,
@@ -194,10 +198,15 @@ delete or a stopped node leaves behind stays disabled and never fires; a sweep t
 its enable leaves a disabled schedule the next sweep enables. Only a continuation that was already
 enabled before the cancel's fence can still be claimed by the poller before the cancel's delete
 reaches it, as for any armed continuation. You may see either reason in the schedule list for a
-moment. Cancelling a job whose arm was lost therefore answers
+moment. A schedule the sweep takes back itself — the record moved on before it could enable it —
+is moved to a third reason, `continuation-abandoned`, before it is deleted: not
+`continuation-withdrawn`, which an older continuation waiting behind that decision reads as a
+cancel. Cancelling a job whose arm was lost therefore answers
 `200 CANCELLED`, as for any job between two turns; if the record itself cannot be removed, or its
 schedule cannot be taken, the cancel answers `500` instead — the conversation is still READY and the sweep could arm the job
-again — and is safe to repeat.
+again — and is safe to repeat. The same holds when the final delete of the schedules fails while
+a schedule that can still fire was found, or could not be ruled out: that is a failed withdrawal,
+not "nothing to cancel".
 
 **Known limit.** The cancel removes the record without moving the conversation's revision, so a write that re-stores a copy loaded before the cancel (the carry-over of a schedule fire's new conversation, or the re-store that clears a turn's owed long-term markers) can put the withdrawn record back, and the sweep may then arm it; tracked in [#1580](https://github.com/labsai/EDDI/issues/1580).
 
@@ -284,7 +293,7 @@ recorded leaves a claim that another node steals. Two guards make a re-delivery 
 | is paused for a human (`AWAITING_HUMAN`) | Not run (`awaiting_human`). A turn resumed from the pause may ask to continue again. |
 | was deleted or its user erased (GDPR) | Not run (`gone`). The schedule carries the owner's `userId`, so an erasure deletes it with the user's other schedules. |
 | is restricted (GDPR Art. 18) | Not run (`restricted`). |
-| decided again since the schedule was armed | The stored `pendingContinuation` names a different decision than the schedule. Once the newer decision is confirmed armed — the recovery sweep marked its record handled, or, with the sweep off, past the bound below its schedule exists — the older one is not run (`superseded`) and the newer one carries the job on. Until then the older one is *deferred*: the fire is recorded `SKIPPED`, counted in `eddi_continuation_deferred_total`, and the schedule fires again 30 seconds later with no failure counted. If a later turn removes the newer decision without arming it (a user message after a node died between that decision's commit and its arm), the older one finds no newer decision and runs. The wait is bounded by the newer decision's age: `eddi.continuation.recovery.grace-period` plus two `eddi.continuation.recovery.interval`s (3 minutes by default), the grace period alone with the sweep off. Past it the older one runs if the newer decision was never armed: it has no schedule, or only a recovery's unfinished `continuation-arming` row. Otherwise, with the sweep off, it is `superseded`, because nothing but a cancel takes an armed schedule back. With the sweep on, an enabled schedule whose record is not marked handled keeps the older one waiting at any age, until the sweep confirms it; the wait ends when the sweep marks the record (its next pass does), when the newer schedule fires (the older one is then a `duplicate`), or when a turn removes the newer record (the older one then runs, and whichever of the two fires second is a `duplicate`). A newer schedule the poller dead-lettered retires the older one at any age, inside the bound too: it was armed and will not fire again. While the PostgreSQL sweep index is still being built the sweep marks nothing, so the wait lasts until the newer schedule fires. A cancel wins throughout: it deletes the waiting schedule, and a fire that finds the newer decision's schedule withdrawn is `superseded` at once; an ended or paused conversation stops it as usual. A newer turn that decided nothing (a user message between two continuations) leaves the armed continuation to run. The check reads the stored conversation before the turn is queued, so a newer decision committed in the moment between that read and the turn starting is not caught by it. |
+| decided again since the schedule was armed | The stored `pendingContinuation` names a different decision than the schedule. Once the newer decision is confirmed armed — the recovery sweep marked its record handled, or, with the sweep off, past the bound below its schedule exists — the older one is not run (`superseded`) and the newer one carries the job on. Until then the older one is *deferred*: the fire is recorded `SKIPPED`, counted in `eddi_continuation_deferred_total`, and the schedule fires again 30 seconds later with no failure counted. If a later turn removes the newer decision without arming it (a user message after a node died between that decision's commit and its arm), the older one finds no newer decision and runs. The wait is bounded by the newer decision's age: `eddi.continuation.recovery.grace-period` plus two `eddi.continuation.recovery.interval`s (3 minutes by default), the grace period alone with the sweep off. Past it the older one runs if the newer decision was never armed: it has no schedule, or only a recovery's unfinished `continuation-arming` row, or one a recovery took back unarmed (`continuation-abandoned`). Otherwise, with the sweep off, it is `superseded`, because nothing but a cancel takes an armed schedule back. With the sweep on, an enabled schedule whose record is not marked handled keeps the older one waiting at any age, until the sweep confirms it; the wait ends when the sweep marks the record (its next pass does), when the newer schedule fires (the older one is then a `duplicate`), or when a turn removes the newer record (the older one then runs, and whichever of the two fires second is a `duplicate`). A newer schedule the poller dead-lettered retires the older one at any age, inside the bound too: it was armed and will not fire again. While the PostgreSQL sweep index is still being built the sweep marks nothing, so the wait lasts until the newer schedule fires. A cancel wins throughout: it deletes the waiting schedule, and a fire that finds the newer decision's schedule withdrawn by a cancel (`continuation-withdrawn`) is `superseded` at once; an ended or paused conversation stops it as usual. A newer turn that decided nothing (a user message between two continuations) leaves the armed continuation to run. The check reads the stored record from the primary (a replica that has not applied the newer decision yet cannot hide it) before the turn is queued, so a newer decision committed in the moment between that read and the turn starting is not caught by it. |
 | belongs to an undeployed agent | Never run on it. Undeploy disables the agent's schedules, this one included, and a redeploy re-enables it; a fire in between fails (`undeployed`) and is retried, then dead-lettered. |
 | is a group member's private conversation | A member's turn cannot continue itself (`group_member`): the group orchestrates its members' turns. |
 

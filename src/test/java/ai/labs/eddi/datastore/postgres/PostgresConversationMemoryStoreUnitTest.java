@@ -24,6 +24,7 @@ import java.sql.*;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -94,6 +95,32 @@ class PostgresConversationMemoryStoreUnitTest {
         assertEquals("connection reset", thrown.getMessage(), "the acquisition's own failure reaches the caller");
         verify(connection).abort(any());
         verify(statement, never()).execute(startsWith("CREATE INDEX"));
+        // The probe's statement and answer are closed on the failure path too.
+        verify(lockResult).close();
+        verify(lockStatement).close();
+    }
+
+    @Test
+    void indexBuild_aRuntimeFailureLetsTheNextSweepStartAnotherBuild() throws Exception {
+        // No index yet: the validity probe finds no row.
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+        // Reading the lock's answer fails with an unchecked exception, not an
+        // SQLException.
+        when(connection.prepareStatement("SELECT pg_try_advisory_lock(?, 0)")).thenReturn(lockStatement);
+        when(lockStatement.executeQuery()).thenReturn(lockResult);
+        when(lockResult.next()).thenThrow(new IllegalStateException("driver fault"));
+        var launched = new AtomicInteger();
+        store.indexBuildLauncher = task -> {
+            launched.incrementAndGet();
+            task.run();
+        };
+
+        assertTrue(store.findPendingContinuations(0L, 10).isEmpty(), "the failed build does not fail the sweep");
+        assertTrue(store.findPendingContinuations(0L, 10).isEmpty());
+
+        assertEquals(2, launched.get(), "the failed build released its flag, so the next sweep started another");
+        verify(connection, times(2)).abort(any());
     }
 
     @Test
@@ -107,6 +134,8 @@ class PostgresConversationMemoryStoreUnitTest {
 
         verify(connection, never()).abort(any());
         verify(connection).close();
+        verify(lockResult).close();
+        verify(lockStatement).close();
     }
 
     @Test

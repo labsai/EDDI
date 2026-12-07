@@ -58,12 +58,22 @@ class ContinuationFireHandlerTest {
     private ContinuationFireHandler handler;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         memoryStore = mock(IConversationMemoryStore.class);
         meters = new SimpleMeterRegistry();
         handler = new ContinuationFireHandler(conversationService, memoryStore,
                 new ConversationContinuations(mock(IScheduleStore.class), meters));
+        // The primary's record is the one the stored snapshot carries, unless a test
+        // models a lagging replica by stubbing it on its own.
+        doAnswer(inv -> {
+            String id = inv.getArgument(0);
+            ConversationMemorySnapshot snapshot = memoryStore.loadConversationMemorySnapshot(id);
+            PendingContinuation pending = snapshot != null ? snapshot.getPendingContinuation() : null;
+            return pending != null
+                    ? new PendingContinuationCandidate(id, null, snapshot.getUserId(), snapshot.getConversationState(), pending)
+                    : null;
+        }).when(memoryStore).readPendingContinuation(anyString());
     }
 
     private static Map<String, Object> metadata(int number) {
@@ -681,6 +691,46 @@ class ContinuationFireHandlerTest {
             assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
 
+        private PendingContinuationCandidate onThePrimary(Integer pendingNumber, String pendingDecisionId) {
+            return new PendingContinuationCandidate(CONVERSATION_ID, null, null, ConversationState.READY,
+                    new PendingContinuation(pendingNumber, 5, "", "production", null, pendingDecisionId));
+        }
+
+        @Test
+        @DisplayName("the newer decision is read from the primary: a lagging snapshot still naming this decision does not let it run")
+        void newerDecisionIsReadFromThePrimary() throws Exception {
+            // The member the snapshot came from has not applied decision B yet.
+            doReturn(storedWithDecision(2, "decision-A")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doReturn(onThePrimary(2, "decision-B")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            verifyNoInteractions(conversationService);
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+            assertEquals(0.0, run());
+        }
+
+        @Test
+        @DisplayName("a lagging snapshot still naming the older decision does not retire the current decision's fire")
+        void currentDecisionRunsDespiteALaggingSnapshot() throws Exception {
+            doReturn(storedWithDecision(2, "decision-A")).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doReturn(onThePrimary(2, "decision-B")).when(memoryStore).readPendingContinuation(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-B"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
+        }
+
+        @Test
+        @DisplayName("a schedule without a decision id costs no primary read")
+        void noPrimaryReadWithoutADecisionId() throws Exception {
+            doReturn(stored(ConversationState.READY)).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(2), null, "", TIMEOUT).status());
+            verify(memoryStore, never()).readPendingContinuation(anyString());
+        }
+
         @Test
         @DisplayName("a re-delivery after the turn ran is a duplicate, not superseded, though the record names the next decision")
         void ranThenRedeliveredIsDuplicate() throws Exception {
@@ -876,6 +926,24 @@ class ContinuationFireHandlerTest {
 
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
             assertEquals(1.0, run());
+        }
+
+        @Test
+        @DisplayName("a newer row a recovery took back unarmed is no cancel: inside the bound A waits, past it A runs")
+        void aRecoveryAbandonedNewerRowIsNoCancel() throws Exception {
+            // A recovery found B's record gone (an ordinary turn removed it after A read
+            // it) and took B's never-enabled row back; its delete has not landed yet.
+            newerRow(false, ConversationContinuations.DISABLED_ABANDONED);
+            newerDecisionPending(ConversationState.READY, 10);
+            assertDeferred(handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT));
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED), "not retired as if B had been cancelled");
+
+            newerDecisionPending(ConversationState.READY, continuations.deferBound().toSeconds() + 1);
+            turnSettles(ConversationState.READY, false);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(armedFor(2, "decision-A"), null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SUPERSEDED));
         }
 
         @Test

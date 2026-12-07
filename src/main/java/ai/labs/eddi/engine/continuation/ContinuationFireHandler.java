@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
+import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
@@ -219,7 +220,7 @@ public class ContinuationFireHandler {
             return stop(ConversationContinuations.REASON_DUPLICATE, conversationId, "continuation " + number + " already ran");
         }
         boolean deferred = false;
-        PendingContinuation newer = snapshot.getPendingContinuation();
+        PendingContinuation newer = storedDecision(conversationId, decisionId);
         if (superseded(newer, number, decisionId)) {
             switch (continuations.supersession(conversationId, newer)) {
                 case RETIRE -> {
@@ -245,6 +246,22 @@ public class ContinuationFireHandler {
         return Result
                 .deferred("continuation " + number + "'s decision was replaced by a newer turn's that is not confirmed armed yet; looked at again in "
                         + ConversationContinuations.DEFER_INTERVAL);
+    }
+
+    /**
+     * The stored outbox record this fire is compared with, read from the primary
+     * ({@link IConversationMemoryStore#readPendingContinuation}) and not taken from
+     * the snapshot, which may come from a lagging member: a stale record naming the
+     * older decision would let that decision's fire run, and retire the newer
+     * decision's own fire. Not read for a schedule without a decision id, which is
+     * never fenced ({@link #superseded}).
+     */
+    private PendingContinuation storedDecision(String conversationId, String decisionId) throws IResourceStore.ResourceStoreException {
+        if (decisionId == null) {
+            return null;
+        }
+        PendingContinuationCandidate stored = conversationMemoryStore.readPendingContinuation(conversationId);
+        return stored != null ? stored.pending() : null;
     }
 
     /**

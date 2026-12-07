@@ -167,9 +167,11 @@ public class ConversationContinuations {
     public static final String METADATA_DECISION_KEY = "continuationDecision";
 
     /**
-     * What {@link #disarm} returns when the stored outbox record could not be
-     * removed: the schedules are deleted, but the recovery sweep could still arm
-     * the decision while the conversation stays READY.
+     * What {@link #disarm} returns when the withdrawal cannot be confirmed: the
+     * stored outbox record could not be removed (the schedules are deleted, but the
+     * recovery sweep could still arm the decision while the conversation stays
+     * READY), the decision's row could not be fenced, or the delete failed while a
+     * row that can still fire was found, or could not be ruled out.
      */
     public static final int WITHDRAWAL_FAILED = -1;
 
@@ -185,6 +187,16 @@ public class ConversationContinuations {
      * row afterwards finds it taken.
      */
     public static final String DISABLED_WITHDRAWN = "continuation-withdrawn";
+    /**
+     * {@code disabledReason} of a row {@link #recover} wrote and takes back without
+     * ever enabling it — the record no longer named its decision, or the
+     * conversation left READY — just before it deletes the row. Not a cancel's
+     * fence: an older fire that finds the newer decision's row in this state reads
+     * that decision as never armed ({@link #supersession}), where
+     * {@link #DISABLED_WITHDRAWN} retires it. Like that reason, it never fires and
+     * is never enabled again; a delete that fails leaves it behind harmlessly.
+     */
+    public static final String DISABLED_ABANDONED = "continuation-abandoned";
 
     /**
      * How many of a conversation's continuation rows {@link #disarm} reads to fence
@@ -635,6 +647,13 @@ public class ConversationContinuations {
                 // and the recovery sweep arms the next turn from it. Announcing
                 // job.finished now would be followed by the job carrying on.
                 LOGGER.infof("Continuation %d of conversation %s is left to the recovery sweep", number.intValue(), sanitize(conversationId));
+            } else if (!confirmedNoRow(scheduleId(conversationId, number.intValue(), decisionId))) {
+                // An attempt of the write may have committed before it reported a failure:
+                // the row is there (and can fire), or whether it is cannot be read. The job
+                // is then neither retired nor announced as ended — the owner must not hear
+                // it finished and then see it run.
+                LOGGER.warnf("Continuation %d of conversation %s may have been scheduled by a write that reported a failure; its end "
+                        + "is not announced", number.intValue(), sanitize(conversationId));
             } else {
                 // Nothing will fire the next turn: the job stops here as surely as at its
                 // limit, so its owner hears that it ended, and why. The decision is
@@ -649,6 +668,19 @@ public class ConversationContinuations {
                             + "since a recovery sweep could still arm it", number.intValue(), sanitize(conversationId));
                 }
             }
+            return false;
+        }
+    }
+
+    /**
+     * Whether a read from the primary confirms that the decision's row does not
+     * exist; {@code false} when it exists or the read fails.
+     */
+    private boolean confirmedNoRow(String scheduleId) {
+        try {
+            return readRow(scheduleId) == null;
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the continuation schedule %s: %s", sanitize(scheduleId), e.toString());
             return false;
         }
     }
@@ -841,7 +873,8 @@ public class ConversationContinuations {
      *
      * @return {@code true} when the row can fire (or has fired) — enabled here,
      *         enabled already, or an earlier attempt of this arm wrote it;
-     *         {@code false} when a cancel withdrew it (fenced or deleted);
+     *         {@code false} when a cancel withdrew it (fenced or deleted) or a
+     *         recovery took it back unarmed ({@link #DISABLED_ABANDONED});
      *         {@code null} when it is a recovery's row still disabled and the
      *         record no longer names this decision — the sweep settles it
      */
@@ -869,15 +902,15 @@ public class ConversationContinuations {
 
     /**
      * {@link #armExistingRow}'s reading of a row: {@code false} when a cancel took
-     * it (deleted or {@link #DISABLED_WITHDRAWN}), {@code null} while it is a
-     * recovery's {@link #DISABLED_ARMING} row, {@code true} otherwise (enabled, or
-     * spent).
+     * it (deleted or {@link #DISABLED_WITHDRAWN}) or a recovery took it back
+     * ({@link #DISABLED_ABANDONED}), {@code null} while it is a recovery's
+     * {@link #DISABLED_ARMING} row, {@code true} otherwise (enabled, or spent).
      */
     private static Boolean armedState(ScheduleConfiguration row) {
         if (row == null) {
             return Boolean.FALSE;
         }
-        if (!row.isEnabled() && DISABLED_WITHDRAWN.equals(row.getDisabledReason())) {
+        if (!row.isEnabled() && (DISABLED_WITHDRAWN.equals(row.getDisabledReason()) || DISABLED_ABANDONED.equals(row.getDisabledReason()))) {
             return Boolean.FALSE;
         }
         if (!row.isEnabled() && DISABLED_ARMING.equals(row.getDisabledReason())) {
@@ -1050,8 +1083,8 @@ public class ConversationContinuations {
         String name = scheduleName(conversationId);
         // The count is only for the report; if it fails the delete must still run, or a
         // cancelled job stays armed. An unknown count reports 0 withdrawn, never the
-        // deleted-row count, which includes spent one-shots.
-        int pending = 0;
+        // deleted-row count, which includes spent one-shots. Null while unknown.
+        Integer pending = null;
         try {
             pending = scheduleStore.countPendingSchedulesByName(name);
         } catch (Exception e) {
@@ -1059,7 +1092,7 @@ public class ConversationContinuations {
         }
         try {
             int deleted = scheduleStore.deleteSchedulesByName(name);
-            int withdrawn = Math.min(pending, deleted);
+            int withdrawn = Math.min(pending != null ? pending : 0, deleted);
             if (recordCleared == null || !fenced) {
                 return WITHDRAWAL_FAILED;
             }
@@ -1076,9 +1109,18 @@ public class ConversationContinuations {
             return withdrawn;
         } catch (Exception e) {
             LOGGER.warnf("Could not withdraw the pending continuation of conversation %s: %s", sanitize(conversationId), e.getMessage());
-            // The record is still there too: the sweep could arm it, so not "nothing to
-            // cancel".
-            return recordCleared == null || !fenced ? WITHDRAWAL_FAILED : 0;
+            if (recordCleared == null || !fenced) {
+                // The record is still there too: the sweep could arm it.
+                return WITHDRAWAL_FAILED;
+            }
+            if (pending == null || pending > 0) {
+                // A row that can still fire was found, or could not be ruled out, and it is
+                // still there: neither "cancelled" nor "nothing to cancel".
+                return WITHDRAWAL_FAILED;
+            }
+            // Nothing left that can fire. A decided continuation whose arm was lost was
+            // withdrawn all the same, as on the path above.
+            return recordCleared || Boolean.TRUE.equals(fencedUnhandled) ? 1 : 0;
         }
     }
 
@@ -1235,11 +1277,11 @@ public class ConversationContinuations {
      * another node already wrote it, nothing is written.</li>
      * <li>The record is read again. When it no longer names this decision (a
      * cancel, an end or a newer turn removed or replaced it), or the conversation
-     * is no longer READY, the row is never enabled: it is withdrawn and deleted
-     * while it is still {@link #DISABLED_ARMING} — a row the turn's own arm enabled
-     * meanwhile is armed and stays — and a delete that fails leaves a row that
-     * cannot fire. A conversation that left READY also loses the record, as in step
-     * 1.</li>
+     * is no longer READY, the row is never enabled: it is moved to
+     * {@link #DISABLED_ABANDONED} and deleted while it is still
+     * {@link #DISABLED_ARMING} — a row the turn's own arm enabled meanwhile is
+     * armed and stays — and a delete that fails leaves a row that cannot fire. A
+     * conversation that left READY also loses the record, as in step 1.</li>
      * <li>The row is enabled, from {@link #DISABLED_ARMING} only
      * ({@link IScheduleStore#transitionDisabledSchedule}). A cancel takes the row
      * of the decision it withdraws, and every other row still
@@ -1433,6 +1475,12 @@ public class ConversationContinuations {
             return Supersession.RETIRE;
         }
         ScheduleConfiguration row = readRow(scheduleId(conversationId, newer.getNumber(), newer.getDecisionId()));
+        if (row != null && !row.isEnabled() && DISABLED_ABANDONED.equals(row.getDisabledReason())) {
+            // A recovery took the newer decision's row back without ever enabling it (the
+            // record had moved on): never armed, and no cancel. Read as no row, so the
+            // older fire waits and then runs; a cancel's own fence still retires it.
+            row = null;
+        }
         if (row != null && !row.isEnabled() && DISABLED_WITHDRAWN.equals(row.getDisabledReason())) {
             return Supersession.RETIRE;
         }
@@ -1514,12 +1562,13 @@ public class ConversationContinuations {
 
     /**
      * Whether a row that could not be enabled was withdrawn by a cancel — fenced
-     * ({@link #DISABLED_WITHDRAWN}) or already deleted — rather than enabled by
-     * someone else.
+     * ({@link #DISABLED_WITHDRAWN}) or already deleted — or taken back by another
+     * recovery ({@link #DISABLED_ABANDONED}), rather than enabled by someone else.
      */
     private boolean withdrawnOrGone(String scheduleId) throws Exception {
         try {
-            return DISABLED_WITHDRAWN.equals(scheduleStore.readScheduleFromPrimary(scheduleId).getDisabledReason());
+            String reason = scheduleStore.readScheduleFromPrimary(scheduleId).getDisabledReason();
+            return DISABLED_WITHDRAWN.equals(reason) || DISABLED_ABANDONED.equals(reason);
         } catch (IResourceStore.ResourceNotFoundException e) {
             return true;
         }
@@ -1527,16 +1576,17 @@ public class ConversationContinuations {
 
     /**
      * Takes back a row this recovery wrote and must not enable: moved from
-     * {@link #DISABLED_ARMING} to {@link #DISABLED_WITHDRAWN}, then deleted — only
-     * when that move went through, in one conditional write. The turn's own arm may
-     * have enabled the row meanwhile ({@link #armExistingRow}, while the record
-     * still named the decision); that row is armed and stays, as an armed
-     * continuation does when a later turn takes the record. A failure only leaves a
-     * row that cannot fire.
+     * {@link #DISABLED_ARMING} to {@link #DISABLED_ABANDONED} — not
+     * {@link #DISABLED_WITHDRAWN}, which an older fire reads as a cancel — then
+     * deleted — only when that move went through, in one conditional write. The
+     * turn's own arm may have enabled the row meanwhile ({@link #armExistingRow},
+     * while the record still named the decision); that row is armed and stays, as
+     * an armed continuation does when a later turn takes the record. A failure only
+     * leaves a row that cannot fire.
      */
     private void withdrawUnenabled(String scheduleId) {
         try {
-            if (scheduleStore.transitionDisabledSchedule(scheduleId, DISABLED_ARMING, DISABLED_WITHDRAWN)) {
+            if (scheduleStore.transitionDisabledSchedule(scheduleId, DISABLED_ARMING, DISABLED_ABANDONED)) {
                 deleteQuietly(scheduleId);
             }
         } catch (Exception e) {
