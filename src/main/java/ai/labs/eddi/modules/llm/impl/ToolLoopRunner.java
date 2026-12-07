@@ -2257,24 +2257,6 @@ class ToolLoopRunner {
     static final int DEFAULT_TOOL_TIMEOUT_MS = 120_000;
 
     /**
-     * Resolves the per-minute rate limit for one call: an entry keyed on the
-     * dispatch name wins, then the canonical slug, then the task default.
-     *
-     * <p>
-     * Dispatch-name-first keeps a config that pins a single method
-     * ({@code {"searchNews": 5}}) more specific than one that covers the whole tool
-     * ({@code {"websearch": 30}}), and is what makes the documented slug form bind
-     * at all — a built-in's dispatch name never equals its slug.
-     * </p>
-     *
-     * <p>
-     * Note that only the LIMIT is slug-resolved; the bucket itself lives in
-     * {@code ToolRateLimiter} under the dispatch name. {@code {"websearch": 30}}
-     * therefore grants {@code searchWeb}, {@code searchNews} and
-     * {@code searchWikipedia} 30 calls/min <em>each</em>, not 30 between them.
-     * </p>
-     */
-    /**
      * Whether the cache may answer a call to {@code executor} as far as its
      * credential is concerned: always, unless it is a
      * {@link GrantCheckedToolExecutor} whose agent is no longer granted the secret
@@ -2295,6 +2277,24 @@ class ToolLoopRunner {
         }
     }
 
+    /**
+     * Resolves the per-minute rate limit for one call: an entry keyed on the
+     * dispatch name wins, then the canonical slug, then the task default.
+     *
+     * <p>
+     * Dispatch-name-first keeps a config that pins a single method
+     * ({@code {"searchNews": 5}}) more specific than one that covers the whole tool
+     * ({@code {"websearch": 30}}), and is what makes the documented slug form bind
+     * at all — a built-in's dispatch name never equals its slug.
+     * </p>
+     *
+     * <p>
+     * Note that only the LIMIT is slug-resolved; the bucket itself lives in
+     * {@code ToolRateLimiter} under the dispatch name. {@code {"websearch": 30}}
+     * therefore grants {@code searchWeb}, {@code searchNews} and
+     * {@code searchWikipedia} 30 calls/min <em>each</em>, not 30 between them.
+     * </p>
+     */
     static int resolveRateLimit(Map<String, Integer> toolRateLimits, String dispatchName, String canonicalName,
                                 int defaultRateLimit) {
         if (toolRateLimits == null) {

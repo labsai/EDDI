@@ -1017,17 +1017,16 @@ public class IngestionPipeline {
      * the caller will act with.
      *
      * <p>
-     * The digest has three parts — {@code sha256:<name>:
-     * <table>
-     * :<q|u>} — so that {@link #compareDestinations} can tell "the same table" from
-     * "possibly the same table". A pgvector table named without a schema lands in
-     * whichever schema the connection's {@code search_path} gives first;
-     * {@code docs} is {@code public.docs} only for a login whose own schema has no
-     * {@code docs}. The schema is therefore kept as written, not dropped as
-     * {@link KnowledgeBaseStorage#vectorSpaceLocation} drops {@code public.} — and
-     * the live connection is not asked, because the destination is decided before
-     * any store is opened, and opening one needs the very grant a removal waits
-     * for.
+     * The digest has three parts — {@code sha256:NAME:TABLE:q} or
+     * {@code sha256:NAME:TABLE:u} — so that {@link #compareDestinations} can tell
+     * "the same table" from "possibly the same table". A pgvector table named
+     * without a schema lands in whichever schema the connection's
+     * {@code search_path} gives first; {@code docs} is {@code public.docs} only for
+     * a login whose own schema has no {@code docs}. The schema is therefore kept as
+     * written, not dropped as {@link KnowledgeBaseStorage#vectorSpaceLocation}
+     * drops {@code public.} — and the live connection is not asked, because the
+     * destination is decided before any store is opened, and opening one needs the
+     * very grant a removal waits for.
      */
     public String destinationOf(String ragConfigId, RagConfiguration knowledgeBase, Map<String, String> binding) {
         // Empty for in-memory, whose location does not depend on parameters.

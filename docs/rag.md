@@ -1023,15 +1023,24 @@ update or ingestion run, and at startup, until it succeeds.
   `storeParameters` are kept, because the removal needs them; put them in the vault.
 - **Where it is owed:** the record is pinned to a digest of the physical store the vectors were in,
   with `${vars:…}` expanded. If the parameters later resolve to another store, the removal is held
-  rather than performed there. A vault secret whose value changes behind the same reference is not
-  detected by this pin.
+  rather than performed there, and the store is opened from the very expansion that was checked, so
+  a variable repointed during the retry cannot move the delete. A vault secret whose value changes
+  behind the same reference is not detected by this pin. A pgvector table named with a schema in one
+  place and without one in the other (`public.docs` and `docs`) may or may not be the same table, so
+  the removal stays held until both name it the same way, or its chunks are removed by hand.
 - **Retries run under the source's run claim** and re-read the stored configuration. A source added
   back under the same id and type at the same store takes its documents over, and the record is
   dropped. Added back at another store, only the old store's vectors are removed. Added back with
   the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
   `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed.
 - **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
-  record until the files are gone too.
+  record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves
+  the store at all: a store variable repointed or removed since does not keep the files.
+- **Only the state the removed vectors belonged to is forgotten.** The record remembers the generation
+  of the source's ingestion state; a source re-added under the same id and run since keeps its own
+  document state and run history. Ingestion state also records the destination it was written for:
+  a run at another destination (a repointed `${vars:…}` included) embeds every document again instead
+  of trusting hashes and validators written for the old store.
 - **The startup sweep** handles up to 500 records per boot, least recently attempted first, so
   records that stay refused do not block the rest.
 
