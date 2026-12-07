@@ -22,6 +22,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -54,6 +55,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -733,6 +736,36 @@ class HealthOutcomeEvaluatorTest {
             assertEquals(HealthOutcomes.ABANDONED, s.outcome());
             assertEquals(Set.of(4), deleted());
             verify(policy, atLeastOnce()).windowOf(eq("email"), any());
+        }
+
+        @Test
+        @DisplayName("a re-keyed session whose old row could not be deleted is made due first, so the due pass deletes it while the new key "
+                + "stays — the feed's retry, starting from the new key, never would")
+        void failedStaleDeleteIsLeftToTheDuePass() {
+            Instant at = NOW.minus(Duration.ofDays(2));
+            serve(List.of(discarded("c1", 10, at.minusSeconds(60)), turn("c1", 11, at, true, true, "user")));
+            HealthOutcome old = stored("c1", 10, at.minusSeconds(60));
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(old));
+            when(outcomes.deleteSessions(eq("c1"), eq(Set.of(10)))).thenThrow(new HealthStoreException("down", null));
+
+            assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
+
+            InOrder order = inOrder(outcomes);
+            order.verify(outcomes).scheduleDue("c1", Set.of(10), NOW);
+            order.verify(outcomes).upsert(any());
+            order.verify(outcomes).deleteSessions("c1", Set.of(10));
+            HealthOutcome rekeyed = upserted().get(0);
+            assertEquals(11, rekeyed.sessionNo());
+
+            // The due pass judges session 10's own range, up to 11: only the undone turn.
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(old, rekeyed));
+            doReturn(1L).when(outcomes).deleteSessions(eq("c1"), any());
+            evaluator.evaluate("c1", 10);
+
+            verify(turns).findByConversationSteps("c1", 10, 11, LIMIT);
+            verify(outcomes, times(2)).deleteSessions("c1", Set.of(10));
+            assertEquals(Set.of(10), deleted(), "session 11 stays");
+            verify(outcomes, times(1)).upsert(any());
         }
 
         @Test

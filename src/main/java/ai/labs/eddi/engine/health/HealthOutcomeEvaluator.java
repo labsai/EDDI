@@ -759,6 +759,14 @@ public class HealthOutcomeEvaluator {
             HealthOutcome partial = sessions.remove(sessions.size() - 1);
             deleteBefore = partial.sessionNo();
         }
+        Set<Integer> stale = stale(inRange, deleteBefore, undone, sessions);
+        if (!stale.isEmpty()) {
+            // Made due before anything is written: if the write lands and the delete
+            // below fails, a retry of the feed starts from the newest key just written
+            // and would never reach a stale row behind it — the due pass judges the
+            // stale row's own range, finds it empty and deletes it.
+            outcomeStore.scheduleDue(conversationId, stale, evaluatedAt);
+        }
         try {
             outcomeStore.upsert(sessions);
         } catch (RuntimeException e) {
@@ -771,7 +779,7 @@ public class HealthOutcomeEvaluator {
             return 0;
         }
         recheckRatings(conversationId, stored.keySet(), sessions, ratings);
-        outcomeStore.deleteSessions(conversationId, stale(inRange, deleteBefore, undone, sessions));
+        outcomeStore.deleteSessions(conversationId, stale);
         return sessions.size();
     }
 
