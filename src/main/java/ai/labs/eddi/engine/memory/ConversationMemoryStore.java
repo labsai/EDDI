@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -54,6 +55,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1151,6 +1153,37 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                     stepCount instanceof Number number ? number.intValue() : 0));
         }
         return summaries;
+    }
+
+    /**
+     * One {@code $in} query projected to {@code _id}, sent to the primary with the
+     * default read concern whatever the client's read preference: the orphan sweep
+     * deletes what this does not return, so a secondary that lags behind a new
+     * conversation must not answer. Ids are resolved as
+     * {@link #loadListingSummaries} resolves them — a malformed one cannot be
+     * stored, so it is not returned.
+     */
+    @Override
+    public Set<String> existingConversationIds(Collection<String> conversationIds) {
+        Set<String> existing = new HashSet<>();
+        Map<ObjectId, String> requested = new HashMap<>();
+        for (String conversationId : conversationIds) {
+            if (conversationId != null && ObjectId.isValid(conversationId)) {
+                requested.put(new ObjectId(conversationId), conversationId);
+            }
+        }
+        if (requested.isEmpty()) {
+            return existing;
+        }
+        MongoCollection<Document> primary = conversationCollectionDocument.withReadPreference(ReadPreference.primary())
+                .withReadConcern(ReadConcern.DEFAULT);
+        for (Document document : primary.find(Filters.in(OBJECT_ID, requested.keySet())).projection(Projections.include(OBJECT_ID))) {
+            String conversationId = requested.get(document.getObjectId(OBJECT_ID));
+            if (conversationId != null) {
+                existing.add(conversationId);
+            }
+        }
+        return existing;
     }
 
     private static ConversationState conversationStateOrNull(Object storedState) {

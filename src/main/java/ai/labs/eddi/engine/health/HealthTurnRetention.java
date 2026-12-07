@@ -6,7 +6,6 @@ package ai.labs.eddi.engine.health;
 
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
-import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -53,8 +52,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * this reads the distinct conversations of rows written within
  * {@code eddi.health.orphan-sweep-window} (48 hours by default: such a write is
  * recent by construction, and the slack covers a missed day), asks the
- * conversation store which of them still exist — one projected batch read per
- * {@value #BATCH} ids ({@link IConversationMemoryStore#loadListingSummaries}) —
+ * conversation store which of them still exist — one batch read of the ids per
+ * {@value #BATCH}, from the authoritative copy
+ * ({@link IConversationMemoryStore#existingConversationIds}: on MongoDB the
+ * primary, never a secondary that may not have seen a new conversation yet) —
  * and deletes the rows of the ones that do not, counting them as
  * {@code eddi_health_dropped_total{reason="orphaned"}}. Only a definite "does
  * not exist" deletes: a batch the conversation store cannot answer keeps its
@@ -292,17 +293,19 @@ public class HealthTurnRetention {
     }
 
     /**
-     * Checks one batch of conversations against the conversation store and removes
-     * the rows (turns, then sessions) of those that no longer exist.
+     * Checks one batch of conversations against the conversation store's
+     * authoritative copy ({@link IConversationMemoryStore#existingConversationIds})
+     * and removes the rows (turns, then sessions) of those that no longer exist.
+     * Both the window sweep and the full scan come through here.
      *
      * @return the rows removed, or {@code -1} when the conversation store could not
      *         answer — then nothing was deleted: never delete on uncertainty
      */
     private long removeOrphansOf(List<String> batch, Map<String, Set<String>> agentsOf, IHealthOutcomeStore sessions,
                                  IConversationMemoryStore conversationStore, int[] counts) {
-        Map<String, ConversationListingSummary> existing;
+        Set<String> existing;
         try {
-            existing = conversationStore.loadListingSummaries(batch);
+            existing = conversationStore.existingConversationIds(batch);
         } catch (Exception e) {
             return -1L;
         }
@@ -311,7 +314,7 @@ public class HealthTurnRetention {
         }
         long removed = 0;
         for (String conversationId : batch) {
-            if (existing.containsKey(conversationId)) {
+            if (existing.contains(conversationId)) {
                 continue;
             }
             // A conversation found only by its sessions has no recent turn rows, but
