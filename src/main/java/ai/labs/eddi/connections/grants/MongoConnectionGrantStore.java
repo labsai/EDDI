@@ -232,14 +232,15 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     public boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
         // No version bump and no lease field in the update: a re-seal must be
         // invisible to a refresh that is mid-flight, or it turns a rotation into a
-        // lost token. Nor the credential binding: a re-seal changes the DEK the
-        // tokens are sealed under, not the credential they were obtained with.
+        // lost token. The credential binding is written because it is tied to the
+        // access token's IV, which a re-seal changes; the credential it names does
+        // not change (see ConnectionGrantResealer).
         var result = grants.updateOne(
                 Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
                         Filters.eq(FIELD_VERSION, expectedVersion)),
                 Updates.combine(Updates.set(FIELD_ACCESS, grant.getEncryptedAccessToken()), Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()),
                         Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()), Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()),
-                        Updates.set(FIELD_DEK, grant.getDekId())));
+                        Updates.set(FIELD_DEK, grant.getDekId()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding())));
         // matchedCount for the same reason as the claim and the CAS above.
         return result.getMatchedCount() == 1;
     }

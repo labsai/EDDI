@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -572,8 +573,10 @@ class SecretResolverGrantTest {
 
         @Test
         void outsideAgentGrantsDoesNotReadTheGrant() throws Exception {
+            // The row's metadata is read only to record the revision of the value
+            // cached; a grant that cannot be read refuses nothing outside agent grants.
+            doThrow(new ISecretProvider.SecretProviderException("grant unreadable")).when(provider).getMetadata(KEY);
             assertEquals("sk-plaintext", resolver.resolveValue(REF, SecretAccess.outsideAgentGrants("outbound proxy")));
-            verify(provider, never()).getMetadata(KEY);
         }
 
         @Test
@@ -612,9 +615,12 @@ class SecretResolverGrantTest {
         @Test
         void offModeReadsNoGrant() throws Exception {
             var off = resolver("off");
-            assertEquals("sk-plaintext", off.resolveValue(REF, SecretAccess.agent(AGENT_B)));
             off.requireGranted(List.of(REF), SecretAccess.agent(AGENT_B), "test");
             verify(provider, never()).getMetadata(KEY);
+            // A resolution reads the row only to record the revision of the value it
+            // caches: a grant that cannot be read refuses nothing when grants are off.
+            doThrow(new ISecretProvider.SecretProviderException("grant unreadable")).when(provider).getMetadata(KEY);
+            assertEquals("sk-plaintext", off.resolveValue(REF, SecretAccess.agent(AGENT_B)));
         }
 
         @Test

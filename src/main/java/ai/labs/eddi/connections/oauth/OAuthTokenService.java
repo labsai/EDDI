@@ -20,6 +20,7 @@ import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -85,6 +86,13 @@ import java.util.function.Supplier;
  * consent is not thrown away for something a refresh can carry over. A row
  * written before the binding existed has none, and is renewed once on its next
  * use (#1179).
+ * <p>
+ * The fingerprint a token is stored under comes from the same resolution as the
+ * credential sent to the provider
+ * ({@link CredentialReferenceResolver#resolveVaultBackedWithBindingFor}), which
+ * reads the value from the vault rather than from a plaintext cache, so it
+ * names the revision actually used. It is read once more after the provider's
+ * answer, and a credential that changed in between stores the grant unbound.
  */
 @ApplicationScoped
 public class OAuthTokenService implements AccessTokenSupplier {
@@ -125,7 +133,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
     private final IConnectionStore connectionStore;
 
     /** Per-JVM single-flight, keyed by grant. */
-    private final ConcurrentHashMap<String, CompletableFuture<String>> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CompletableFuture<BoundAccessToken>> inFlight = new ConcurrentHashMap<>();
 
     /**
      * Connections already warned about a sub-margin token lifetime. The condition
@@ -169,6 +177,17 @@ public class OAuthTokenService implements AccessTokenSupplier {
 
     @Override
     public String accessToken(ConnectionConfiguration connection, String principal) {
+        return boundAccessToken(connection, principal).value();
+    }
+
+    /**
+     * The token {@link #accessToken} hands out, with the fingerprint of the client
+     * credential it was obtained with: the binding of the stored grant it came
+     * from, or the one a mint or refresh confirmed. Never {@code null} for a token
+     * this service hands out, since it hands out bound tokens only.
+     */
+    @Override
+    public BoundAccessToken boundAccessToken(ConnectionConfiguration connection, String principal) {
         String tenantId = tenantOf(connection);
         Optional<ConnectionGrant> existing = grantStore.find(tenantId, connection.getName(), principal);
         boolean serviceAccount = connection.getAuthType() != null && connection.getAuthType().isServiceAccount();
@@ -203,7 +222,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
                     + "' is REFRESH_FAILED. The user must reconnect the account.");
         }
         if (servable(connection, grant)) {
-            return unsealAccessToken(tenantId, grant, connection);
+            return servedFrom(tenantId, grant, connection);
         }
         return refreshSingleFlight(connection, tenantId, principal, grant);
     }
@@ -231,7 +250,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * or under a credential that changed while it was obtained, and is renewed.
      */
     private boolean boundToCurrentCredential(ConnectionConfiguration connection, ConnectionGrant grant) {
-        String stored = grant.getCredentialBinding();
+        String stored = grant.boundFingerprint();
         if (stored == null) {
             return false;
         }
@@ -277,10 +296,24 @@ public class OAuthTokenService implements AccessTokenSupplier {
     }
 
     /**
+     * The credential binding could not be read after the provider answered a
+     * refresh. The provider may already have rotated the refresh token away, so the
+     * grant was written unbound with the new tokens rather than left as it was: the
+     * next use renews it. Transient, and its own type for the same reason as
+     * {@link CredentialChanged}: the grant is not unchanged, which is what the
+     * failure classification would report.
+     */
+    static final class BindingUnconfirmed extends ConnectionException {
+        BindingUnconfirmed(String message, Throwable cause) {
+            super(Reason.TOKEN_ENDPOINT_UNAVAILABLE, message, cause);
+        }
+    }
+
+    /**
      * Collapses concurrent callers on this replica, then defers to the
      * cross-replica claim.
      */
-    private String refreshSingleFlight(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant) {
+    private BoundAccessToken refreshSingleFlight(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant) {
         return singleFlight(flightKey(tenantId, connection, principal), () -> refreshOrAwait(connection, tenantId, principal, grant));
     }
 
@@ -295,7 +328,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * logged-out user, while the fan-out worth removing is the one inside a single
      * replica.
      */
-    private String mintSingleFlight(ConnectionConfiguration connection, String tenantId, String principal) {
+    private BoundAccessToken mintSingleFlight(ConnectionConfiguration connection, String tenantId, String principal) {
         return singleFlight(flightKey(tenantId, connection, principal), () -> mintServiceGrant(connection, tenantId, principal));
     }
 
@@ -317,14 +350,14 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * it — a wrapped exception silently turns "reconnect required" into an
      * unclassified failure.
      */
-    private String singleFlight(String key, Supplier<String> acquire) {
-        var flight = new CompletableFuture<String>();
-        CompletableFuture<String> existing = inFlight.putIfAbsent(key, flight);
+    private BoundAccessToken singleFlight(String key, Supplier<BoundAccessToken> acquire) {
+        var flight = new CompletableFuture<BoundAccessToken>();
+        CompletableFuture<BoundAccessToken> existing = inFlight.putIfAbsent(key, flight);
         if (existing != null) {
             return join(existing);
         }
         try {
-            String token = acquire.get();
+            BoundAccessToken token = acquire.get();
             flight.complete(token);
             return token;
         } catch (RuntimeException e) {
@@ -341,7 +374,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
     }
 
     /** Joins a flight another caller owns, unwrapping its completion exception. */
-    private static String join(CompletableFuture<String> flight) {
+    private static BoundAccessToken join(CompletableFuture<BoundAccessToken> flight) {
         try {
             return flight.join();
         } catch (CompletionException e) {
@@ -351,7 +384,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
         }
     }
 
-    private String refreshOrAwait(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant) {
+    private BoundAccessToken refreshOrAwait(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant) {
         Instant deadline = Instant.now().plus(awaitTimeout);
         while (true) {
             if (grantStore.claimRefresh(tenantId, connection.getName(), principal, claimantId, REFRESH_LEASE)) {
@@ -421,8 +454,8 @@ public class OAuthTokenService implements AccessTokenSupplier {
      *            ready yet", because waiting for a refresh nobody is performing
      *            costs the full timeout and ends in the wrong reason
      */
-    private record AwaitOutcome(String token, boolean grantGone, boolean leaseFree) {
-        static AwaitOutcome adopted(String token) {
+    private record AwaitOutcome(BoundAccessToken token, boolean grantGone, boolean leaseFree) {
+        static AwaitOutcome adopted(BoundAccessToken token) {
             return new AwaitOutcome(token, false, false);
         }
 
@@ -461,7 +494,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
             if (current.getRefreshInProgress() == null) {
                 if (servable(connection, current)) {
                     return AwaitOutcome
-                            .adopted(unsealAccessToken(tenantId, current, connection));
+                            .adopted(servedFrom(tenantId, current, connection));
                 }
                 return AwaitOutcome.leaseReleased();
             }
@@ -469,7 +502,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
         return AwaitOutcome.timedOut();
     }
 
-    private String refreshAsClaimant(ConnectionConfiguration connection, String tenantId, String principal) {
+    private BoundAccessToken refreshAsClaimant(ConnectionConfiguration connection, String tenantId, String principal) {
         // Everything after a successful claim runs inside the cleanup scope — the
         // re-read included. It used to sit in front of the try, so a grant that had
         // gone (NOT_CONNECTED) or a store that threw on the read skipped the release
@@ -486,17 +519,32 @@ public class OAuthTokenService implements AccessTokenSupplier {
             grant = grantStore.find(tenantId, connection.getName(), principal).orElseThrow(() -> new ConnectionException(
                     ConnectionException.Reason.NOT_CONNECTED, "The grant for connection '" + connection.getName() + "' disappeared mid-refresh."));
             if (servable(connection, grant)) {
-                return unsealAccessToken(tenantId, grant, connection);
+                return servedFrom(tenantId, grant, connection);
             }
-            // Read before the credential is resolved for the request, and again after
-            // the answer: the token is bound only when the credential did not change in
-            // between, so a binding never names a state newer than the credential used.
-            String binding = credentialBinding(connection, true);
+            // The binding comes with the credential sent, from one resolution, and is
+            // read again after the answer: the token is bound only when the credential
+            // did not change in between, so a binding never names a state other than
+            // the credential used.
             RefreshResult refreshed = requestNewToken(connection, tenantId, grant);
+            String binding = refreshed.binding();
             if (connection.getBinding() == Binding.MAILBOX) {
-                recheckMailboxAccount(connection, tenantId, principal, grant, refreshed, binding);
+                recheckMailboxAccount(connection, tenantId, principal, grant, refreshed);
             }
-            boolean settled = binding != null && binding.equals(credentialBinding(connection, true));
+            boolean settled;
+            try {
+                settled = binding != null && binding.equals(credentialBinding(connection, true));
+            } catch (RuntimeException e) {
+                // The provider has answered, and may have rotated the refresh token we
+                // sent away: keep the new pair, unbound so its token is renewed on its
+                // next use, rather than leave the retired one stored. A write that fails
+                // here reaches the transient handler below, and the grant is unchanged.
+                persist(connection, tenantId, principal, refreshed.token(), refreshed.refreshToken(), null, grant.getVersion());
+                increment("eddi.connection.token.refresh.count", "outcome", "transient");
+                LOGGER.warnf("The client credential of connection '%s' could not be read after a refresh; the new tokens are stored unbound "
+                        + "and renewed on their next use", sanitize(connection.getName()));
+                throw new BindingUnconfirmed("The client credential of connection '" + connection.getName() + "' could not be read to "
+                        + "confirm the refreshed token. The new token is kept and renewed on the next request.", e);
+            }
             // Persisted either way: a provider that rotates refresh tokens has already
             // invalidated the one we sent. Unbound, the token is renewed on its next use.
             persist(connection, tenantId, principal, refreshed.token(), refreshed.refreshToken(), settled ? binding : null, grant.getVersion());
@@ -505,11 +553,12 @@ public class OAuthTokenService implements AccessTokenSupplier {
                 throw credentialChanged(connection);
             }
             increment("eddi.connection.token.refresh.count", "outcome", "success");
-            return refreshed.token().accessToken();
-        } catch (MailboxAccountMismatch | CredentialChanged e) {
-            // A mismatch has already deleted the grant, and a changed credential has
-            // already stored it unbound; neither is transient nor a provider rejection
-            // to mark, so handleRefreshFailure must not see them.
+            return new BoundAccessToken(refreshed.token().accessToken(), binding);
+        } catch (MailboxAccountMismatch | CredentialChanged | BindingUnconfirmed e) {
+            // A mismatch has already deleted the grant, and a changed or unconfirmed
+            // credential has already stored it unbound; none is a provider rejection to
+            // mark or a failure that left the grant unchanged, so handleRefreshFailure
+            // must not see them.
             throw e;
         } catch (ConnectionException e) {
             if (grant != null) {
@@ -581,13 +630,13 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * <li><b>Could not tell</b> — never a reason to delete: a Gmail API hiccup must
      * not unlink a mailbox. But the new access token must not be served unverified
      * either, and the refresh token the provider may just have rotated must not be
-     * lost. So the grant is written with an access token that is already expired —
-     * the next request refreshes and checks again — and this request fails
-     * transiently.</li>
+     * lost. So the grant is written unbound, with an access token that is already
+     * expired — the next request refreshes and checks again — and this request
+     * fails transiently.</li>
      * </ul>
      */
     private void recheckMailboxAccount(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant,
-                                       RefreshResult refreshed, String binding) {
+                                       RefreshResult refreshed) {
         String address = MailboxGrants.addressOf(principal).orElse(null);
         MailboxAccountCheck.Outcome outcome;
         ConnectionException unverifiable = null;
@@ -603,6 +652,12 @@ public class OAuthTokenService implements AccessTokenSupplier {
             } catch (ConnectionException e) {
                 outcome = MailboxAccountCheck.Outcome.UNAVAILABLE;
                 unverifiable = e;
+            } catch (RuntimeException e) {
+                // Could not tell, as above: escaping here would skip the write below and
+                // leave a refresh token the provider may just have rotated away stored.
+                outcome = MailboxAccountCheck.Outcome.UNAVAILABLE;
+                LOGGER.warnf("The account check of a refreshed mailbox grant on connection '%s' failed unexpectedly (%s)",
+                        sanitize(connection.getName()), e.getClass().getSimpleName());
             }
         }
         if (outcome == MailboxAccountCheck.Outcome.MATCH) {
@@ -631,9 +686,13 @@ public class OAuthTokenService implements AccessTokenSupplier {
             LOGGER.errorf("The mailbox grant of connection '%s' cannot be verified because the connection is misconfigured: %s",
                     sanitize(connection.getName()), unverifiable.getMessage());
         }
+        // Expired AND unbound. Expiry alone is judged by each reader's clock, and a
+        // replica running behind the writer by more than the expiry margin would
+        // still serve the unverified token; an unbound grant is renewed, and checked
+        // again, on its next use whatever the clock says.
         TokenResponse token = refreshed.token();
         persist(connection, tenantId, principal, new TokenResponse(token.accessToken(), token.refreshToken(), Duration.ZERO, token.scopes()),
-                refreshed.refreshToken(), binding, grant.getVersion());
+                refreshed.refreshToken(), null, grant.getVersion());
         throw new ConnectionException(unverifiable != null ? unverifiable.getReason() : ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE,
                 "The refreshed token of a mailbox grant on connection '" + connection.getName() + "' could not be checked against the "
                         + "mailbox's account"
@@ -647,21 +706,29 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * rotate. They travel as a pair so the second value is never recovered by
      * unsealing the stored ciphertext again; see {@link #carryForward}.
      */
-    private record RefreshResult(TokenResponse token, String refreshToken) {
+    private record RefreshResult(TokenResponse token, String refreshToken, String binding) {
+    }
+
+    /**
+     * A token and the fingerprint of the client credential it was obtained with,
+     * taken in the same resolution as the credential.
+     */
+    private record MintedToken(TokenResponse token, String binding) {
     }
 
     private RefreshResult requestNewToken(ConnectionConfiguration connection, String tenantId, ConnectionGrant grant) {
         String stored = storedRefreshToken(connection, tenantId, grant);
         if (connection.getAuthType().isServiceAccount()) {
             // A service account has no refresh token by design — it re-authenticates.
-            return carryForward(mintServiceToken(connection), stored);
+            MintedToken minted = mintServiceToken(connection);
+            return carryForward(minted.token(), stored, minted.binding());
         }
-        String clientCredential = resolveClientCredential(connection);
+        SecretResolver.BoundValue clientCredential = resolveClientCredential(connection);
         if (stored == null) {
             throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
                     + "' has no refresh token, so its expired access token cannot be renewed. The user must reconnect.");
         }
-        return carryForward(tokenClient.refresh(connection, clientCredential, stored), stored);
+        return carryForward(tokenClient.refresh(connection, clientCredential.value(), stored), stored, clientCredential.binding());
     }
 
     /**
@@ -675,8 +742,8 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * no refresh token at all, and the next refresh failed terminally — a reconnect
      * demanded for a transient error, with nothing left to retry with.
      */
-    private static RefreshResult carryForward(TokenResponse response, String previousRefreshToken) {
-        return new RefreshResult(response, response.refreshToken() != null ? response.refreshToken() : previousRefreshToken);
+    private static RefreshResult carryForward(TokenResponse response, String previousRefreshToken, String binding) {
+        return new RefreshResult(response, response.refreshToken() != null ? response.refreshToken() : previousRefreshToken, binding);
     }
 
     /**
@@ -755,17 +822,18 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * authorization-code callback makes the same check
      * ({@code RestConnectionAuthorization.connectionStillTakesTheGrant}).
      */
-    private String mintServiceGrant(ConnectionConfiguration connection, String tenantId, String principal) {
+    private BoundAccessToken mintServiceGrant(ConnectionConfiguration connection, String tenantId, String principal) {
         String connectionId = currentIdOf(tenantId, connection);
         if (connectionId == null) {
             throw new ConnectionException(ConnectionException.Reason.NOT_FOUND,
                     "Connection '" + connection.getName() + "' no longer exists; no token was requested for it.");
         }
-        // Read on both sides of the mint, as a refresh does; a service token minted
-        // while the credential changed is simply not kept, since minting again costs
-        // nothing a user did.
-        String binding = credentialBinding(connection, true);
-        TokenResponse token = mintServiceToken(connection);
+        // The binding comes with the credential sent and is read again after the
+        // mint, as a refresh does; a service token minted while the credential
+        // changed is simply not kept, since minting again costs nothing a user did.
+        MintedToken minted = mintServiceToken(connection);
+        TokenResponse token = minted.token();
+        String binding = minted.binding();
         if (binding == null || !binding.equals(credentialBinding(connection, true))) {
             increment("eddi.connection.token.refresh.count", "outcome", "credential_changed");
             throw credentialChanged(connection);
@@ -785,7 +853,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
                     "Connection '" + connection.getName() + "' was deleted or replaced while its token was being requested.");
         }
         increment("eddi.connection.token.refresh.count", "outcome", "minted");
-        return token.accessToken();
+        return new BoundAccessToken(token.accessToken(), binding);
     }
 
     /** The id the connection's name resolves to now, uncached; null when absent. */
@@ -858,7 +926,8 @@ public class OAuthTokenService implements AccessTokenSupplier {
         grant.setScopes(token.scopes() == null || token.scopes().isEmpty() ? connection.getOauth().getScopes() : token.scopes());
         grant.setStatus(ConnectionGrant.Status.ACTIVE);
         grant.setLastRefreshAt(Instant.now());
-        grant.setCredentialBinding(credentialBinding);
+        // After the tokens are sealed: the binding is tied to this access token's IV.
+        grant.bindTo(credentialBinding);
         return grant;
     }
 
@@ -872,7 +941,10 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * connection names now; the stored token is tied to the same one by its
      * credential binding (see the class comment), so a token obtained with a
      * credential since rotated, repointed or re-granted is renewed rather than
-     * served.
+     * served. The credential is resolved with that binding, from the vault and not
+     * from the plaintext cache, which this access would otherwise read without
+     * comparing revisions: a value cached before a replacement on another node
+     * would be sent while the binding named the new revision.
      */
     private static final SecretAccess TOKEN_ENDPOINT = SecretAccess.outsideAgentGrants("OAuth token endpoint of a connection");
 
@@ -880,12 +952,12 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * A fresh token for a service account: {@code client_credentials}, or the RFC
      * 7523 JWT bearer grant signed with the connection's private key.
      */
-    private TokenResponse mintServiceToken(ConnectionConfiguration connection) {
-        String clientCredential = resolveClientCredential(connection);
-        if (connection.getAuthType() == AuthType.OAUTH2_JWT_BEARER) {
-            return tokenClient.jwtBearer(connection, clientCredential);
-        }
-        return tokenClient.clientCredentials(connection, clientCredential);
+    private MintedToken mintServiceToken(ConnectionConfiguration connection) {
+        SecretResolver.BoundValue clientCredential = resolveClientCredential(connection);
+        TokenResponse token = connection.getAuthType() == AuthType.OAUTH2_JWT_BEARER
+                ? tokenClient.jwtBearer(connection, clientCredential.value())
+                : tokenClient.clientCredentials(connection, clientCredential.value());
+        return new MintedToken(token, clientCredential.binding());
     }
 
     /**
@@ -893,9 +965,9 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * from the vault. Checked against the token endpoint: a secret goes there, and
      * an assertion signed by a key goes there too.
      */
-    private String resolveClientCredential(ConnectionConfiguration connection) {
+    private SecretResolver.BoundValue resolveClientCredential(ConnectionConfiguration connection) {
         AuthType authType = connection.getAuthType();
-        return credentialReferenceResolver.resolveVaultBackedFor(connection.getOauth().clientCredentialReference(authType),
+        return credentialReferenceResolver.resolveVaultBackedWithBindingFor(connection.getOauth().clientCredentialReference(authType),
                 connection.getOauth().getTokenUrl(), connection.getName(), connection.getOauth().clientCredentialDescription(authType),
                 TOKEN_ENDPOINT);
     }
@@ -928,6 +1000,14 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * distinction ({@link #storedRefreshToken}); the access-token path now does
      * too.
      */
+    /**
+     * A stored grant's access token, with the fingerprint it is bound to. Only for
+     * a grant {@link #servable} admitted, which is bound.
+     */
+    private BoundAccessToken servedFrom(String tenantId, ConnectionGrant grant, ConnectionConfiguration connection) {
+        return new BoundAccessToken(unsealAccessToken(tenantId, grant, connection), grant.boundFingerprint());
+    }
+
     private String unsealAccessToken(String tenantId, ConnectionGrant grant, ConnectionConfiguration connection) {
         String plaintext = unsealOrNull(tenantId, grant.getEncryptedAccessToken(), grant.getAccessTokenIv(), grant.getDekId(),
                 ConnectionGrant.accessTokenContext(grant.getConnectionName(), grant.getPrincipal()));

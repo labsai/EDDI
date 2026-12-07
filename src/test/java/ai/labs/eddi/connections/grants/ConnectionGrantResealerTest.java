@@ -113,6 +113,22 @@ class ConnectionGrantResealerTest {
     }
 
     @Test
+    @DisplayName("a re-seal keeps a grant bound: the binding is tied to the new access-token IV, and an unbound grant stays unbound")
+    void keepsTheCredentialBinding() {
+        ConnectionGrant bound = grant("jira", "alice", GEN_1, true);
+        bound.bindTo("v1:fingerprint");
+        store.upsert(bound);
+        store.upsert(grant("drive", "bob", GEN_1, true));
+
+        assertEquals(0, resealer.resealAll(TENANT, GEN_2, rekeyTo(GEN_2)));
+
+        var alice = stored("jira", "alice");
+        assertEquals("iv-" + GEN_2, alice.getAccessTokenIv());
+        assertEquals("v1:fingerprint", alice.boundFingerprint(), "a DEK rotation must not renew every bound token");
+        assertNull(stored("drive", "bob").boundFingerprint());
+    }
+
+    @Test
     @DisplayName("a tenant holding both generations has only its older rows swept")
     void leavesRowsAlreadyOnTheActiveGeneration() {
         // The normal state after an interrupted rotation, and the case where

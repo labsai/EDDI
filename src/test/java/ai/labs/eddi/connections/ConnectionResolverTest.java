@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -70,7 +71,7 @@ class ConnectionResolverTest {
         secretResolver = mock(SecretResolver.class);
         globalVariableResolver = mock(GlobalVariableResolver.class);
         callerIdentityContext = mock(CallerIdentityContext.class);
-        accessTokenSupplier = mock(AccessTokenSupplier.class);
+        accessTokenSupplier = mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS);
         resolutionPrincipalContext = new ResolutionPrincipalContext();
 
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));

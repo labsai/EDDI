@@ -10,11 +10,13 @@ import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.net.URI;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Expands {@code ${vars:…}} then {@code ${vault:…}} inside one credential
@@ -151,6 +153,15 @@ public class CredentialReferenceResolver {
             throw new ConnectionException(reasonOf(e),
                     "The " + what + " for connection '" + connectionName + "': " + e.getMessage(), e);
         }
+        requireUsable(resolved, connectionName, what);
+        return resolved;
+    }
+
+    /**
+     * Refuses a resolved value that is empty or still carries a reference; see
+     * {@link #resolveRequired(String, String, String, SecretAccess)}.
+     */
+    private static void requireUsable(String resolved, String connectionName, String what) {
         if (resolved == null || resolved.isBlank()) {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' resolved to an empty value. Check that the referenced vault key "
@@ -162,7 +173,6 @@ public class CredentialReferenceResolver {
                             + "variable is missing, or the vault is inactive. Refusing rather than sending the literal text, which the "
                             + "provider would reject as a bad credential and which is indistinguishable from a revoked grant.");
         }
-        return resolved;
     }
 
     /**
@@ -203,6 +213,47 @@ public class CredentialReferenceResolver {
      */
     public String resolveVaultBackedFor(String template, String destination, String connectionName, String what, SecretAccess access) {
         return resolveVaultBacked(template, connectionName, what, destination == null ? null : URI.create(destination), access);
+    }
+
+    /**
+     * {@link #resolveVaultBackedFor}, returning with the value the fingerprint
+     * ({@link #credentialBinding}) of the revision it was read from: see
+     * {@link SecretResolver#resolveWithBinding}. For an OAuth client credential,
+     * whose tokens are stored under that fingerprint (#1179); the value never comes
+     * from the plaintext cache, so it cannot be an older revision than the
+     * fingerprint names. {@code ${vars:…}} is expanded once, for both.
+     *
+     * @throws ConnectionException
+     *             as {@link #resolveVaultBackedFor}, except that the secret's
+     *             {@code allowedHosts} is checked on the revision the value is read
+     *             from, and {@code TOKEN_ENDPOINT_UNAVAILABLE} when the secret's
+     *             metadata could not be read, its {@code allowedHosts} included
+     */
+    public SecretResolver.BoundValue resolveVaultBackedWithBindingFor(String template, String destination, String connectionName, String what,
+                                                                      SecretAccess access) {
+        String expanded = vaultBackedExpansion(template, connectionName, what);
+        // The secret's allowedHosts is checked on the metadata the binding read takes,
+        // before the value is read and again after it, rather than once beforehand:
+        // the checksum does not cover the list, so a list narrowed in between would
+        // otherwise let the value go to a host the revision it came from refuses. A
+        // list that cannot be read is a vault outage there, retried, not a refusal.
+        Consumer<SecretMetadata> hostCheck = destination == null || vaultHostAllowlist == null
+                ? null
+                : metadata -> vaultHostAllowlist.requireAllowed(expanded, metadata, destination,
+                        "The " + what + " for connection '" + connectionName + "'");
+        SecretResolver.BoundValue bound;
+        try {
+            bound = secretResolver.resolveWithBinding(expanded, access, hostCheck);
+        } catch (VaultHostAllowlist.HostNotAllowedException e) {
+            throw new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED, e.getMessage(), e);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new ConnectionException(reasonOf(e), "The " + what + " for connection '" + connectionName + "': " + e.getMessage(), e);
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The " + what + " for connection '"
+                    + connectionName + "' could not be read from the vault. The next request will retry.", e);
+        }
+        requireUsable(bound.value(), connectionName, what);
+        return bound;
     }
 
     /**
@@ -282,6 +333,61 @@ public class CredentialReferenceResolver {
     }
 
     /**
+     * {@link #requireGrantedVaultBacked}, and refuses a token obtained with another
+     * credential than the one this check read: {@code tokenBinding} must be the
+     * fingerprint ({@link #credentialBinding}) of the very expansion whose grant
+     * was just checked.
+     * <p>
+     * For the check made after a token was acquired. A grant check on its own reads
+     * the credential the field names now, which need not be the one the token came
+     * from: a {@code ${vars:…}} repointed to a secret the agent is not granted
+     * while the token was minted, and pointed back before this check, would pass
+     * the check with a token minted from the other secret (#1179). The variable is
+     * expanded once, for the grant check and the fingerprint both. Only under
+     * {@code enforce}, for an access the grant governs: elsewhere the grant check
+     * refuses nothing, and neither does this.
+     *
+     * @param tokenBinding
+     *            the fingerprint the token was obtained under; {@code null},
+     *            unknown, is refused
+     * @throws CredentialNotTheTokens
+     *             when the token was not obtained with the checked credential, a
+     *             transient {@code SECRET_CHANGING}: the next acquisition renews
+     *             the token under the current credential
+     */
+    public void requireGrantedVaultBackedFor(String template, SecretAccess access, String connectionName, String what, String tokenBinding) {
+        // One expansion for the grant check and the fingerprints compared below.
+        String effective = expandVariables(template);
+        requireGrantedVaultBackedExpanded(template, effective, access, connectionName, what);
+        if (!checksShape(access) || secretResolver.grantEnforcement() != VaultGrantGate.Mode.ENFORCE) {
+            return;
+        }
+        if (tokenBinding != null && tokenBinding.equals(credentialBindingOf(effective, connectionName, what, false))) {
+            return; // the same cached state the grant check above read
+        }
+        if (tokenBinding != null && tokenBinding.equals(credentialBindingOf(effective, connectionName, what, true))) {
+            // The token is bound to a newer state than the cached one the grant check
+            // read; the fresh read cached that state's grant, so check it again there.
+            requireGrantedExpanded(effective, effective, access, connectionName, what);
+            return;
+        }
+        throw new CredentialNotTheTokens("The access token of connection '" + connectionName + "' was not obtained with the " + what
+                + " whose grant was just checked: the credential changed while the token was being obtained. It is not handed out; "
+                + "the next request obtains one under the current credential.");
+    }
+
+    /**
+     * A token was acquired under another client credential than the one whose agent
+     * grant was checked after it. Transient: the credential changed during the
+     * acquisition, and the next one is made under the current credential.
+     */
+    public static final class CredentialNotTheTokens extends ConnectionException {
+        public CredentialNotTheTokens(String message) {
+            super(Reason.SECRET_CHANGING, message);
+        }
+    }
+
+    /**
      * {@link #requireGrantedVaultBacked} for a {@code template} already expanded
      * into {@code expanded} ({@link #expandVariables}); see
      * {@link #resolveRequiredExpanded}.
@@ -337,7 +443,11 @@ public class CredentialReferenceResolver {
      *             nor refuted)
      */
     public String credentialBinding(String template, String connectionName, String what, boolean fresh) {
-        String expanded = expandVariables(template);
+        return credentialBindingOf(expandVariables(template), connectionName, what, fresh);
+    }
+
+    /** {@link #credentialBinding} of a field already expanded. */
+    private String credentialBindingOf(String expanded, String connectionName, String what, boolean fresh) {
         if (expanded == null || expanded.isBlank() || !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
             return null;
         }
@@ -461,6 +571,23 @@ public class CredentialReferenceResolver {
                     "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded));
         }
         return resolveRequiredExpanded(expanded, expanded, connectionName, what, destination, access);
+    }
+
+    /**
+     * {@code template} with its {@code ${vars:…}} expanded, refused unless that is
+     * exactly one vault reference.
+     */
+    private String vaultBackedExpansion(String template, String connectionName, String what) {
+        if (template == null || template.isBlank()) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "The " + what + " for connection '" + connectionName + "' is empty. Re-save the connection with a ${vault:…} reference.");
+        }
+        String expanded = globalVariableResolver.resolveValue(template);
+        if (!ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded));
+        }
+        return expanded;
     }
 
     /**

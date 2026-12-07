@@ -919,7 +919,7 @@ class PostgresConnectionGrantStoreUnitTest {
     }
 
     @Test
-    @DisplayName("updateSealedTokens reports success and rewrites only the ciphertext columns")
+    @DisplayName("updateSealedTokens reports success and rewrites only the ciphertext columns and the binding tied to them")
     void updateSealedTokensReturnsTrueWhenTheGuardHeld() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
@@ -930,10 +930,11 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(3, "cipher-refresh");
         verify(preparedStatement).setString(4, "iv-refresh");
         verify(preparedStatement).setString(5, "dek-7");
-        verify(preparedStatement).setString(6, TENANT);
-        verify(preparedStatement).setString(7, CONNECTION);
-        verify(preparedStatement).setString(8, PRINCIPAL);
-        verify(preparedStatement).setLong(9, 4L);
+        verify(preparedStatement).setString(6, BINDING);
+        verify(preparedStatement).setString(7, TENANT);
+        verify(preparedStatement).setString(8, CONNECTION);
+        verify(preparedStatement).setString(9, PRINCIPAL);
+        verify(preparedStatement).setLong(10, 4L);
 
         String sql = capturedSql();
         assertTrue(sql.contains("AND version = ?"), "without the version predicate a re-seal overwrites a token a refresh has just written");

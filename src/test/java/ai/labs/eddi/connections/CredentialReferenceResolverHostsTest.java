@@ -6,13 +6,18 @@ package ai.labs.eddi.connections;
 
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -104,5 +109,39 @@ class CredentialReferenceResolverHostsTest {
     void noReferenceNoCheck() {
         assertDoesNotThrow(() -> resolver.requireHostsAllowed("alice", "https://jira.example.com", "jira", "username"));
         verify(allowlist, never()).requireAllowed(any(Iterable.class), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an OAuth client secret is host-checked on the revision it is read from: a list narrowed during the read refuses")
+    void boundResolutionChecksTheRevisionRead() {
+        var checking = new CredentialReferenceResolver(secretResolver, globalVariableResolver, new VaultHostAllowlist(mock(ISecretProvider.class)));
+        when(secretResolver.resolveWithBinding(eq("${vault:client-secret}"), any(), any())).thenAnswer(i -> {
+            Consumer<SecretMetadata> check = i.getArgument(2);
+            check.accept(withHosts(List.of("idp.example.com"))); // before the value is read
+            check.accept(withHosts(List.of("other.example.com"))); // narrowed while it was read
+            return new SecretResolver.BoundValue("plaintext", "v1:binding");
+        });
+
+        var error = assertThrows(ConnectionException.class, () -> checking.resolveVaultBackedWithBindingFor("${vault:client-secret}",
+                "https://idp.example.com/token", "crm", "client secret", SecretAccess.outsideAgentGrants("test")));
+
+        assertEquals(ConnectionException.Reason.TARGET_NOT_ALLOWED, error.getReason());
+    }
+
+    @Test
+    @DisplayName("metadata that cannot be read, allowedHosts included, is a retryable outage at the token endpoint, not a refusal")
+    void unreadableHostsAreTransientForTheBoundResolution() {
+        when(secretResolver.resolveWithBinding(anyString(), any(), any()))
+                .thenThrow(new SecretResolver.CredentialBindingUnavailableException("vault sealed", null));
+
+        var error = assertThrows(ConnectionException.class, () -> resolver.resolveVaultBackedWithBindingFor("${vault:client-secret}",
+                "https://idp.example.com/token", "crm", "client secret", SecretAccess.outsideAgentGrants("test")));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, error.getReason());
+        verify(allowlist, never()).requireAllowed(any(Iterable.class), anyString(), anyString());
+    }
+
+    private static SecretMetadata withHosts(List<String> allowedHosts) {
+        return new SecretMetadata("default", "client-secret", Instant.now(), null, null, "h1:checksum", null, List.of(), allowedHosts);
     }
 }
