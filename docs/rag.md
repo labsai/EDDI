@@ -519,6 +519,7 @@ The whole contract, for a client (the RAG screens of the Manager read this table
 | `409` `STORE_PROBE_FAILED` | The collection rejected a search with a vector of the new size, does not exist, or could not be reached | Unchanged |
 | `409` `TABLE_BUSY` | pgvector, size change: the table stayed in use past the lock timeout | Vectors and record unchanged; content hashes forgotten |
 | `409` (no `code`, `sourceId`) | A run is in flight for that source | Unchanged |
+| `403` (no `code`) | The vault grant of a secret the vector store uses is not open to knowledge-base work. Checked before the knowledge base is marked; the error names the secret. `503` instead while that secret is being changed, `400` when it does not exist | Unchanged (content hashes forgotten when the grant changed while the re-embed ran) |
 | `501` | The store cannot delete by metadata | Vectors and record unchanged; content hashes forgotten |
 | `503` `KNOWLEDGE_BASE_SCAN_INCOMPLETE` | Another knowledge base could not be read or resolved, so sharers cannot be ruled out. The log names it | Unchanged |
 | `503` `REEMBED_NOT_STARTED` | The re-embed could not be prepared (the state store or the vector store failed before anything was removed); retry | Vectors unchanged |

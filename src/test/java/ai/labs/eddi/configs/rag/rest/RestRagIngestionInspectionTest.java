@@ -279,6 +279,22 @@ class RestRagIngestionInspectionTest {
     }
 
     @Test
+    @DisplayName("a re-embed the store's vault grant refuses answers with the grant's reason and status, not \"try again\" (#1179)")
+    void reembedRefusedByAGrantKeepsItsStatus() {
+        KnowledgeBaseReembedService service = mock(KnowledgeBaseReembedService.class);
+        rest.reembedService = service;
+        when(service.reembed(eq(KB_ID), any()))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                .thenThrow(new SecretResolver.SecretChangingException("Vault secret ${vault:store-key} is changing"));
+
+        Response refused = rest.reembed(KB_ID, 1);
+        assertEquals(403, refused.getStatus());
+        assertTrue(String.valueOf(((Map<?, ?>) refused.getEntity()).get("error")).contains("is not resolved for"));
+
+        assertEquals(503, rest.reembed(KB_ID, 1).getStatus(), "a secret that is changing is worth retrying");
+    }
+
+    @Test
     @DisplayName("an older version is refused: agents use the latest, and the record would describe the wrong model")
     void reembedOfAnOlderVersionIsRefused() throws Exception {
         KnowledgeBaseReembedService service = mock(KnowledgeBaseReembedService.class);
