@@ -50,3 +50,9 @@ Every finding was checked against `src/main/java` before it was changed.
 - **Tests and wrapping.** The vector-space test asserts the read_write scope too. Prompt lines this branch added that ran past the template's width were re-wrapped.
 
 Operator revision stays 94 (`main` is at 93); the fingerprint was refreshed, and the lineage regenerated and unioned with this branch's list as before.
+
+### Second review round (same branch, 2026-12-07)
+
+- **`retryable` is not "safe to resend".** The prompt said `retryable` tells whether resending a `TURN_NOT_STORED` turn is safe. Every kind is answered after the turn ran (`TurnNotStored`: "a turn that ran but whose conversation write failed"), so any tool call it made already happened and a resend repeats it. `retryable` is true only for `conflict` and `fenced` (409), and only means the turn is certainly not stored. The operator is now told to resend only when repeating the turn's tool calls is harmless, and otherwise to check their effects first; the 503 kinds keep "read the conversation first". The body grows by 261 characters in both scopes, well inside the 125,000 cost budget.
+
+Operator revision stays 94; the fingerprint was refreshed and the lineage regenerated and unioned with this branch's list.

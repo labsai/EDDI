@@ -408,10 +408,14 @@ const BODY_CAPACITY = `Turn capacity — "why was my turn refused?", "why do my 
   \`errorType\`; a stream instead ends with an \`error\` event, code
   turn_not_stored, the kind in \`reason\`) means the turn RAN but is not, or not
   verifiably, in the conversation: its answer was withheld, and other surfaces
-  see the turn as ERROR. \`retryable\` says whether resending is safe — except
+  see the turn as ERROR. Every kind RAN the turn, so any tool call it made (a
+  message sent, a record created) already happened, and resending repeats it.
+  \`retryable\` (only conflict / fenced, 409) says just that the turn is
+  certainly not stored, so a resend cannot store it twice; resend only if
+  repeating its tool calls is harmless, otherwise check their effects first.
   store_failure / outcome_unknown (503): the turn MAY have been stored, so read
-  the conversation before anyone sends the message again (a tool call may
-  already have happened). conversation_too_large (507): storing the turn would
+  the conversation before anyone sends the message again.
+  conversation_too_large (507): storing the turn would
   exceed eddi.conversations.max-document-bytes; nothing changed. Not the same
   as \`CONVERSATION_TOO_LARGE\` (also 507): the stored conversation is already
   over that limit, so the turn was refused at admission and never ran — start
