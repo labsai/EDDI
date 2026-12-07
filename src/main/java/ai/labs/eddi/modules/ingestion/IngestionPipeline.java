@@ -869,9 +869,11 @@ public class IngestionPipeline {
 
     /**
      * Where a knowledge base's vectors are, as an opaque digest: the store type,
-     * the layout and table or collection name, and the server, database or tenant —
-     * with global variables expanded, the defaults the factory applies filled in,
-     * and vault references left as references, exactly as the store is built.
+     * the server, database or tenant, and the table or collection — with global
+     * variables expanded, the defaults the factory applies filled in, and vault
+     * references left as references, exactly as the store is built. Not the
+     * knowledge base's name or layout as such: two configurations that resolve to
+     * one table are one destination.
      *
      * <p>
      * Two configurations with the same digest address the same vectors. Used to pin
@@ -899,8 +901,11 @@ public class IngestionPipeline {
         probe.setStoreType(knowledgeBase.getStoreType());
         probe.setStoreNamespace(knowledgeBase.getStoreNamespace());
         probe.setStoreParameters(expanded == null ? null : new HashMap<>(expanded));
-        String identity = KnowledgeBaseStorage.locationKey(ragConfigId, probe) + "\n"
-                + KnowledgeBaseStorage.vectorSpaceLocation(ragConfigId, probe);
+        // The physical place where there is one — server, database or tenant, and the
+        // table or collection — so two names or layouts that resolve to one table are
+        // one destination. The layout key only for a store without one (in-memory).
+        String physical = KnowledgeBaseStorage.vectorSpaceLocation(ragConfigId, probe);
+        String identity = physical != null ? "space:" + physical : "location:" + KnowledgeBaseStorage.locationKey(ragConfigId, probe);
         try {
             return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(identity.getBytes(StandardCharsets.UTF_8)));

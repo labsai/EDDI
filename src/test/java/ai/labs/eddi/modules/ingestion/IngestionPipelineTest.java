@@ -2006,6 +2006,29 @@ class IngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("two names that resolve to one table are one destination; a name that picks the table is not (#1179)")
+        void destinationIsThePhysicalPlace() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            var named = knowledgeBase();
+            named.setStoreType("qdrant");
+            named.setStoreParameters(Map.of("host", "qdrant.internal", "collectionName", "shared_docs"));
+            var renamed = knowledgeBase();
+            renamed.setName("product-docs-2024");
+            renamed.setStoreType("qdrant");
+            renamed.setStoreParameters(Map.of("host", "qdrant.internal", "collectionName", "shared_docs"));
+
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, named), pipeline.destinationOf(KB_RESOURCE_ID, renamed),
+                    "an explicit collection is where the vectors are, whatever the knowledge base is called");
+
+            named.setStoreParameters(Map.of("host", "qdrant.internal"));
+            renamed.setStoreParameters(Map.of("host", "qdrant.internal"));
+            assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, named), pipeline.destinationOf(KB_RESOURCE_ID, renamed),
+                    "in the name layout the name picks the collection");
+        }
+
+        @Test
         @DisplayName("forgetting a document whose store cannot be opened reports FAILED and tombstones nothing")
         void forgetDocumentWithAnUnreachableStoreFails() {
             var stored = fileStore.store(SOURCE_KEY, "secret.md", "text/markdown",

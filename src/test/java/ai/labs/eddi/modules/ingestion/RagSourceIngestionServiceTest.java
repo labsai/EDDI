@@ -1279,6 +1279,52 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a source handed back after its vectors went loses its stale state, so its runs embed again")
+        void aHandoffAfterTheVectorsWentForgetsTheState() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore = new InMemoryIngestedFileStore() {
+                @Override
+                public boolean delete(String sourceKey, String fileId) {
+                    throw new IllegalStateException("file store unwell");
+                }
+            };
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            var stored = fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            String runId = stateStore.startRun(keyOf(source)).orElseThrow();
+            stateStore.recordIngested(keyOf(source), stored.fileId(), "hash", null, null, runId);
+            stateStore.finishRun(new IIngestionStateStore.IngestionRun(runId, keyOf(source), IIngestionStateStore.IngestionRun.Status.COMPLETED,
+                    null, Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null));
+            refusedOnce();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any())).thenReturn(true);
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            assertTrue(owed().vectorsRemoved());
+
+            // Re-added under the same id, kind and location: handed over.
+            currentIs(knowledgeBase(uploadSource("src-files")));
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")));
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(stateStore.lookup(keyOf(source), stored.fileId()).isEmpty(),
+                    "its state vouched for vectors that are gone, and would have read 'unchanged' over an empty store");
+        }
+
+        @Test
+        @DisplayName("a removal the grant still refuses takes no claim on the removed source")
+        void aStillRefusedRemovalTakesNoClaim() throws Exception {
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-web")), knowledgeBase());
+            doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(pipeline).requireCanForget(any());
+            currentIs(knowledgeBase());
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            verify(pipeline, never()).claimForMaintenance(anyString(), any());
+            assertEquals(1, owed().attempts());
+        }
+
+        @Test
         @DisplayName("files a removal could not delete are recorded, though the vectors went")
         void undeletedFilesOfASettledRemovalAreRecorded() throws Exception {
             var source = uploadSource("src-files");

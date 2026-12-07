@@ -1319,6 +1319,20 @@ public class RagSourceIngestionService {
         // either was rewritten at its first retry. (A record that was never pinned is
         // pinned to where its parameters point now — the best that is left to know.)
         PendingCleanup cleanup = minimised(recorded, target, source, destination);
+        if (!cleanup.vectorsRemoved()) {
+            // Asked before the claim: a removal the grant still refuses — the usual case
+            // on every update, run and boot until the grant changes — takes no claim and
+            // leaves no maintenance row behind for a source that no longer exists.
+            try {
+                pipeline.requireCanForget(target);
+            } catch (SecretResolver.SecretNotGrantedException e) {
+                LOGGER.warnf("The owed removal of what source %s put into knowledge base %s is still refused: %s. It stays "
+                        + "owed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                        LogSanitizer.sanitize(e.getMessage()));
+                noteAttempt(cleanup);
+                return;
+            }
+        }
 
         Optional<String> claim;
         try {
@@ -1390,6 +1404,13 @@ public class RagSourceIngestionService {
             return removeOwed(cleanup, target, source, now.isUpload() ? List.of() : files, false);
         }
         if (now.isUpload() == source.isUpload()) {
+            if (cleanup.vectorsRemoved()) {
+                // The vectors went and the files did not. The state still vouches for
+                // the removed vectors, and handed over as it is it would have the
+                // re-added source's runs report every document "unchanged" over an empty
+                // store: forgotten, its runs embed whatever it lists again.
+                stateStore.purgeSource(IngestionPipeline.stateKey(ragConfigId, source));
+            }
             LOGGER.infof("Source %s is part of knowledge base %s again; its runs own its documents, so the removal "
                     + "owed from before is dropped", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
             clearPendingCleanup(cleanup);
