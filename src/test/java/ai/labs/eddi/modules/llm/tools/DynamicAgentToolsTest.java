@@ -1526,6 +1526,12 @@ class DynamicAgentToolsTest {
 
         private static final String TEARDOWN_CONVERSATION_ID = "conv-teardown";
 
+        private static DynamicOrigin originHere(boolean retained) {
+            var origin = new DynamicOrigin("parent", TEARDOWN_CONVERSATION_ID, null, "user");
+            origin.setRetained(retained);
+            return origin;
+        }
+
         private void stubOrigin(String agentId, DynamicOrigin origin) throws Exception {
             IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
             when(current.getVersion()).thenReturn(1);
@@ -1743,6 +1749,52 @@ class DynamicAgentToolsTest {
             String result = tool.retainAgent("created-1");
 
             assertTrue(result.contains("already"));
+        }
+
+        @Test
+        @DisplayName("retain on a stale retained set writes the agent's own flag when it says un-retained, so cleanup does not delete the agent")
+        void retainAgent_staleRetainedSetRewritesTheStoredFlag() throws Exception {
+            // An unretain_agent stored retained=false, but its turn was never saved: the
+            // next turn restored the set that still names the agent.
+            stubOrigin("created-1", originHere(false));
+            retainedAgentIds.add("created-1");
+            List<Boolean> writtenFlags = new ArrayList<>();
+            doAnswer(invocation -> {
+                writtenFlags.add(invocation.<AgentConfiguration>getArgument(2).getDynamicOrigin().getRetained());
+                return 2;
+            }).when(agentStore).update(eq("created-1"), eq(1), any(AgentConfiguration.class), eq(true));
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("already"), result);
+            assertEquals(List.of(true), writtenFlags);
+            assertTrue(retainedAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("retain on a retained set whose agent already says retained writes nothing")
+        void retainAgent_alreadyRetainedOnTheAgentWritesNothing() throws Exception {
+            stubOrigin("created-1", originHere(true));
+            retainedAgentIds.add("created-1");
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("already"), result);
+            verify(agentStore, never()).update(anyString(), anyInt(), any(AgentConfiguration.class), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("retain on a stale retained set whose flag cannot be stored reports the failure instead of claiming retention")
+        void retainAgent_staleRetainedSetFlagWriteFailure() throws Exception {
+            stubOrigin("created-1", originHere(false));
+            retainedAgentIds.add("created-1");
+            when(agentStore.update(eq("created-1"), eq(1), any(AgentConfiguration.class), eq(true)))
+                    .thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+            String result = tool.retainAgent("created-1");
+
+            assertTrue(result.contains("could not be stored"), result);
+            assertFalse(result.contains("already"), result);
         }
 
         @Test

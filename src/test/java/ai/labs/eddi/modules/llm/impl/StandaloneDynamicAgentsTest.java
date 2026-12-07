@@ -980,6 +980,36 @@ class StandaloneDynamicAgentsTest {
     }
 
     @Test
+    @DisplayName("a reread that cannot read an agent an earlier load found keeps that agent's entry: alternating read failures lose no origin")
+    void originIndexRereadKeepsAnEarlierReadOrigin() throws Exception {
+        String other = "fedcba9876543210fedcba98";
+        String third = "abcdefabcdefabcdefabcdef";
+        for (String conversationId : List.of(CONVERSATION, other, third)) {
+            when(memoryStore.loadConversationMemorySnapshot(conversationId)).thenReturn(
+                    ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(conversationId, "parent", 1, "user-1")));
+        }
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("a"), deployed("b")));
+        agent("a", new DynamicOrigin("parent", other, null, "user-1"));
+        agent("b", new DynamicOrigin("parent", third, null, "user-1"));
+        var configurationA = agentStore.read("a", 1);
+        var configurationB = agentStore.read("b", 1);
+        // First load: a read, b not. Second load: b read, a not. Third load: a still
+        // not — its entry from the first load must survive both rereads.
+        when(agentStore.read("a", 1)).thenReturn(configurationA).thenThrow(new IResourceStore.ResourceStoreException("blip"))
+                .thenThrow(new IResourceStore.ResourceStoreException("blip")).thenReturn(configurationA);
+        when(agentStore.read("b", 1)).thenThrow(new IResourceStore.ResourceStoreException("blip")).thenReturn(configurationB);
+        var service = service(20);
+        var index = service.newOriginIndex();
+
+        service.cleanupInSweep(CONVERSATION, index);
+        service.cleanupInSweep(third, index);
+        service.cleanupInSweep(other, index);
+
+        verify(agentStore).deleteAllPermanently("b");
+        verify(agentStore).deleteAllPermanently("a");
+    }
+
+    @Test
     @DisplayName("an agent that stays unreadable does not cost the others: the index still serves every agent it could read, within the bounded reads")
     void persistentlyUnreadableAgentLeavesTheRestOfTheIndex() throws Exception {
         String other = "fedcba9876543210fedcba98";

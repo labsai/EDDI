@@ -45,23 +45,33 @@ public final class ProviderTypes {
      * provider.
      */
     static String resolve(GlobalVariableResolver resolver, String raw) {
+        return resolveChecked(resolver, raw).type();
+    }
+
+    /**
+     * {@link #resolve}, also saying whether it refused {@code raw} — it reaches a
+     * restricted provider only through a variable. For a caller that must tell this
+     * refusal apart from an ordinary build failure: the cascade judge, which
+     * otherwise degrades quietly. One read of the variable decides both, so a
+     * variable written in between cannot make the decision and the build see
+     * different values.
+     */
+    static Resolution resolveChecked(GlobalVariableResolver resolver, String raw) {
         String resolved = resolver.resolveValue(raw);
         if (refuses(raw, resolved)) {
             LOGGER.warnf("LLM provider type '%s' resolves through a variable to the restricted provider '%s' — refused; "
                     + "name the provider literally", sanitize(raw), sanitize(resolved));
-            return raw;
+            return new Resolution(raw, true);
         }
-        return resolved;
+        return new Resolution(resolved, false);
     }
 
     /**
-     * Whether {@link #resolve} refuses {@code raw}: it reaches a restricted
-     * provider only through a variable. For a caller that must tell this refusal
-     * apart from an ordinary build failure — the cascade judge, which otherwise
-     * degrades quietly.
+     * A resolved provider type: {@code type} is what to build with — the unresolved
+     * reference when {@code refused}, which the registry rejects as an unsupported
+     * type.
      */
-    static boolean refusedThroughVariable(GlobalVariableResolver resolver, String raw) {
-        return refuses(raw, resolver.resolveValue(raw));
+    record Resolution(String type, boolean refused) {
     }
 
     private static boolean refuses(String raw, String resolved) {

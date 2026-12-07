@@ -1364,8 +1364,11 @@ class CascadingModelExecutor {
             LOGGER.warn("judge_model configured without a type; falling back to heuristic");
             return null;
         }
-        if (ProviderTypes.refusedThroughVariable(globalVariableResolver, judgeConfig.getType())
-                && !(heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable()))) {
+        // Resolved once: the refusal decision and the build below use the same value,
+        // so a variable written in between cannot pass the check and then fail the
+        // build into a heuristic fallback the author did not opt into.
+        ProviderTypes.Resolution judgeType = ProviderTypes.resolveChecked(globalVariableResolver, judgeConfig.getType());
+        if (judgeType.refused() && !(heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable()))) {
             throw new LifecycleException("The cascade judge's type '" + sanitize(judgeConfig.getType())
                     + "' reaches a restricted provider only through a global variable and is refused, so no answer could be judged. "
                     + "Write the judge's provider type literally, or set heuristic.fallbackWhenJudgeUnavailable=true.");
@@ -1375,8 +1378,7 @@ class CascadingModelExecutor {
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
-            String type = ProviderTypes.resolve(globalVariableResolver, judgeConfig.getType());
-            return registry.getOrCreate(type, params != null ? params : new HashMap<>());
+            return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>());
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; falling back to heuristic", e.getMessage());
             return null;

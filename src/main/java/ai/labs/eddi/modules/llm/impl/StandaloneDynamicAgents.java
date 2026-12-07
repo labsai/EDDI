@@ -493,6 +493,14 @@ public class StandaloneDynamicAgents {
          * of the sweep, even after the store recovered.
          */
         private boolean incomplete;
+        /**
+         * The indexed origin of every agent an earlier load of this sweep read, by
+         * agent id. A reread that cannot read an agent keeps its entry from here, so a
+         * retry never loses an agent an earlier load found; an entry is replaced or
+         * dropped only on a successful read, or when the agent is no longer listed as
+         * deployed.
+         */
+        private final Map<String, DynamicOrigin> indexedOrigins = new HashMap<>();
 
         private OriginIndex() {
         }
@@ -520,26 +528,31 @@ public class StandaloneDynamicAgents {
 
         private void load() {
             Map<String, List<Map.Entry<String, DynamicOrigin>>> index = new HashMap<>();
+            Map<String, DynamicOrigin> origins = new HashMap<>();
             try {
                 int unreadable = 0;
                 for (String agentId : deployedAgentIds()) {
                     // Not originOf: its null would make an unreadable agent look like one
                     // without an origin, and the index would leave it out for the whole sweep.
                     // A gone agent (originForCount's null) is left out; a read failure marks
-                    // the index incomplete.
+                    // the index incomplete and keeps what an earlier load read for it.
                     DynamicOrigin origin;
                     try {
                         origin = originForCount(agentId);
                     } catch (Exception e) {
                         unreadable++;
                         LOGGER.debugf("[DYNAMIC] Could not read agent '%s' for its origin: %s", sanitize(agentId), sanitize(e.getMessage()));
-                        continue;
+                        origin = indexedOrigins.get(agentId);
                     }
                     if (origin != null && origin.getCreatedInConversationId() != null && origin.getCreatedInGroupConversationId() == null) {
-                        index.computeIfAbsent(origin.getCreatedInConversationId(), k -> new ArrayList<>()).add(Map.entry(agentId, origin));
+                        DynamicOrigin indexed = origin;
+                        origins.put(agentId, indexed);
+                        index.computeIfAbsent(indexed.getCreatedInConversationId(), k -> new ArrayList<>()).add(Map.entry(agentId, indexed));
                     }
                 }
                 byConversation = index;
+                indexedOrigins.clear();
+                indexedOrigins.putAll(origins);
                 incomplete = unreadable > 0;
                 if (incomplete) {
                     failedLoads++;

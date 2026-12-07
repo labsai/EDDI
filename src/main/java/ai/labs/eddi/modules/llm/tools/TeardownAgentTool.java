@@ -411,6 +411,14 @@ public class TeardownAgentTool {
 
             // --- Check if already retained ---
             if (retainedAgentIds.contains(agentId)) {
+                // The set may be stale: an unretain_agent whose turn was never stored
+                // left retained=false on the agent while the restored set still names
+                // it, and cleanup goes by the agent's own flag. Written again here (a
+                // read only, when it already says retained).
+                String refusal = writeRetainedFlag(agentId, true);
+                if (refusal != null) {
+                    return refusal;
+                }
                 return "ℹ️ Agent '%s' is already marked as retained.".formatted(agentId);
             }
 
