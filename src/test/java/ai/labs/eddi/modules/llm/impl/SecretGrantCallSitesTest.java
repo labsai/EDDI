@@ -55,6 +55,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -321,6 +322,30 @@ class SecretGrantCallSitesTest {
             // one the LLM tool loop hands the model.
             assertTrue(refused.getMessage().startsWith("Error: the MCP server 'weather' cannot be used by this agent"), refused.getMessage());
             assertEquals(1, calls.get(), "the shared executor never ran for the agent the grant leaves out");
+        }
+
+        @Test
+        @DisplayName("an MCP tool tells the result cache whether the calling agent is still granted, without calling the server")
+        void mcpToolReportsTheGrantToTheCache() {
+            var manager = new McpToolProviderManager(variables, secretResolver);
+            var config = new McpServerConfig();
+            config.setName("weather");
+            config.setUrl("https://mcp.example.com/mcp");
+            config.setApiKey(REF);
+            var calls = new AtomicInteger();
+            Map<String, ToolExecutor> executors = Map.of("weather_now", (request, memoryId) -> {
+                calls.incrementAndGet();
+                return "sunny";
+            });
+
+            var forA = assertInstanceOf(GrantCheckedToolExecutor.class,
+                    manager.grantChecked(executors, config, SecretAccess.agent(AGENT_A)).get("weather_now"));
+            var forB = assertInstanceOf(GrantCheckedToolExecutor.class,
+                    manager.grantChecked(executors, config, SecretAccess.agent(AGENT_B)).get("weather_now"));
+
+            assertDoesNotThrow(forA::requireGrant);
+            assertThrows(IllegalArgumentException.class, forB::requireGrant);
+            assertEquals(0, calls.get(), "the grant check never reaches the server");
         }
 
         @Test

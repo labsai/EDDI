@@ -1944,7 +1944,8 @@ class ToolLoopRunner {
             // and costs nothing.
             boolean cacheThisCall = enableCaching && mockingExecutor == null
                     && !ToolCacheService.isConversationBound(executor)
-                    && ToolCacheService.mayCache(toolSource, toolRequest.name(), canonicalName, task.getToolCacheScopes());
+                    && ToolCacheService.mayCache(toolSource, toolRequest.name(), canonicalName, task.getToolCacheScopes())
+                    && grantStillHolds(executor, toolRequest.name());
             String cacheScopeTag = cacheThisCall
                     ? ToolCacheService.namespacedScopeTag(
                             ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
@@ -2273,6 +2274,27 @@ class ToolLoopRunner {
      * {@code searchWikipedia} 30 calls/min <em>each</em>, not 30 between them.
      * </p>
      */
+    /**
+     * Whether the cache may answer a call to {@code executor} as far as its
+     * credential is concerned: always, unless it is a
+     * {@link GrantCheckedToolExecutor} whose agent is no longer granted the secret
+     * it sends. A cached success must not outlive the grant it was obtained under;
+     * a refused call bypasses the cache, and the executor then refuses it itself,
+     * uncached (#1179).
+     */
+    static boolean grantStillHolds(ToolExecutor executor, String toolName) {
+        if (!(executor instanceof GrantCheckedToolExecutor gated)) {
+            return true;
+        }
+        try {
+            gated.requireGrant();
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Tool '%s' is not answered from the cache: its credential's grant no longer admits the agent", toolName);
+            return false;
+        }
+    }
+
     static int resolveRateLimit(Map<String, Integer> toolRateLimits, String dispatchName, String canonicalName,
                                 int defaultRateLimit) {
         if (toolRateLimits == null) {

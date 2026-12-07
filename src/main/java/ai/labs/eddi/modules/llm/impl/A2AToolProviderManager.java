@@ -1178,7 +1178,28 @@ public class A2AToolProviderManager {
     }
 
     private ToolExecutor createA2AToolExecutor(RemoteEndpoint endpoint, A2AAgentConfig config, SecretAccess access) {
-        return (request, memoryId) -> {
+        return new A2AToolExecutor(endpoint, config, access);
+    }
+
+    /**
+     * One A2A tool's executor. A {@link GrantCheckedToolExecutor}: the result cache
+     * asks for the calling agent's grant before it answers a call, as the call
+     * itself does in {@link #applyCredential} (#1179).
+     */
+    final class A2AToolExecutor implements GrantCheckedToolExecutor {
+
+        private final RemoteEndpoint endpoint;
+        private final A2AAgentConfig config;
+        private final SecretAccess access;
+
+        A2AToolExecutor(RemoteEndpoint endpoint, A2AAgentConfig config, SecretAccess access) {
+            this.endpoint = endpoint;
+            this.config = config;
+            this.access = access;
+        }
+
+        @Override
+        public String execute(ToolExecutionRequest request, Object memoryId) {
             try {
                 return executeA2ATask(endpoint, config, request, access);
             } catch (A2ACredentialRefusedException e) {
@@ -1191,7 +1212,14 @@ public class A2AToolProviderManager {
                 // and whatever it quotes lands in the transcript.
                 return "Error calling A2A agent: the request could not be completed. See the server log for details.";
             }
-        };
+        }
+
+        @Override
+        public void requireGrant() {
+            if (access != null && !isNullOrEmpty(config.getApiKey())) {
+                requireSecretGranted(config, access);
+            }
+        }
     }
 
     /**

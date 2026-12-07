@@ -1965,7 +1965,39 @@ public class McpToolProviderManager {
         }
         String serverName = config.getName() != null ? config.getName() : config.getUrl();
         Map<String, ToolExecutor> checked = new HashMap<>();
-        executors.forEach((name, executor) -> checked.put(name, (request, memoryId) -> {
+        executors.forEach((name, executor) -> checked.put(name, new GrantCheckedExecutor(name, serverName, executor, config, access)));
+        return Map.copyOf(checked);
+    }
+
+    /**
+     * An MCP tool's executor, handed to one agent, that reads that agent's grant
+     * again before each call: see {@link #grantChecked}. A
+     * {@link GrantCheckedToolExecutor}, so the result cache asks the same question
+     * before it answers a call (#1179).
+     */
+    final class GrantCheckedExecutor implements GrantCheckedToolExecutor {
+
+        private final String name;
+        private final String serverName;
+        private final ToolExecutor executor;
+        private final McpServerConfig config;
+        private final SecretAccess access;
+
+        GrantCheckedExecutor(String name, String serverName, ToolExecutor executor, McpServerConfig config, SecretAccess access) {
+            this.name = name;
+            this.serverName = serverName;
+            this.executor = executor;
+            this.config = config;
+            this.access = access;
+        }
+
+        @Override
+        public void requireGrant() {
+            validateSecretGrant(config, access);
+        }
+
+        @Override
+        public String execute(ToolExecutionRequest request, Object memoryId) {
             try {
                 validateSecretGrant(config, access);
             } catch (IllegalArgumentException e) {
@@ -1983,8 +2015,7 @@ public class McpToolProviderManager {
             InvocationContext context = InvocationContext.builder().chatMemoryId(memoryId)
                     .invocationParameters(InvocationParameters.from(SECRET_ACCESS_PARAMETER, access)).build();
             return executor.executeWithContext(request, context).resultText();
-        }));
-        return Map.copyOf(checked);
+        }
     }
 
     /**

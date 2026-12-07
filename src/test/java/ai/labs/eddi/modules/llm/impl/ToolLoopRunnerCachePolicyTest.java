@@ -11,6 +11,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.service.tool.ToolExecutor;
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -131,6 +133,62 @@ class ToolLoopRunnerCachePolicyTest {
     void explicitOptInCachesHttpTool() {
         task.setToolCacheScopes(Map.of("lookupCustomer", "user"));
         assertEquals(1, executions("lookupCustomer", "http", memory("agent-a"), memory("agent-a")));
+    }
+
+    /**
+     * A credential-backed tool whose agent grant can be revoked: refuses the call
+     * itself, as the MCP and A2A executors do, once it is.
+     */
+    private static final class RevocableTool implements GrantCheckedToolExecutor {
+        final AtomicBoolean granted = new AtomicBoolean(true);
+        final AtomicInteger ran = new AtomicInteger();
+
+        @Override
+        public void requireGrant() {
+            if (!granted.get()) {
+                throw new IllegalStateException("revoked");
+            }
+        }
+
+        @Override
+        public String execute(ToolExecutionRequest request, Object memoryId) {
+            if (!granted.get()) {
+                throw new ToolFailureException("Error: the credential cannot be used for this agent.");
+            }
+            return "result " + ran.incrementAndGet();
+        }
+    }
+
+    private String call(String toolName, String source, ToolExecutor executor) {
+        ToolExecutionRequest request = ToolExecutionRequest.builder().id("c1").name(toolName).arguments("{\"q\":\"x\"}").build();
+        return runner.executeSingleToolCallResult(request, memory("agent-a"), new ArrayList<>(), Map.of(toolName, executor), Map.of(), Map.of(),
+                Map.of(toolName, source), 100, null, "conv-1", false, true, false, task, false, List.of(), new ArrayList<>());
+    }
+
+    @Test
+    @DisplayName("an opted-in credential-backed tool: a cached success is not served once the agent's grant is revoked")
+    void cachedSuccessIsNotServedAfterTheGrantIsRevoked() {
+        for (String source : List.of("mcp", "a2a")) {
+            task.setToolCacheScopes(Map.of("lookup_" + source, "user"));
+            var tool = new RevocableTool();
+
+            // A remote tool's answer reaches the model wrapped as data; the text inside
+            // is what the tool returned.
+            assertTrue(call("lookup_" + source, source, tool).contains("result 1"));
+            assertTrue(call("lookup_" + source, source, tool).contains("result 1"), "while granted, the opt-in caches as before");
+            assertEquals(1, tool.ran.get());
+
+            tool.granted.set(false);
+            String afterRevocation = call("lookup_" + source, source, tool);
+
+            assertFalse(afterRevocation.contains("result 1"), source + ": the cached success outlived the grant: " + afterRevocation);
+            assertTrue(afterRevocation.contains("cannot be used for this agent"), afterRevocation);
+            assertEquals(1, tool.ran.get(), "the refused call did not run");
+
+            tool.granted.set(true);
+            assertTrue(call("lookup_" + source, source, tool).contains("result 1"), "a refusal is never cached; the success still is");
+            assertEquals(1, tool.ran.get());
+        }
     }
 
     @Test
