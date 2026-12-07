@@ -683,13 +683,13 @@ class CascadingModelExecutor {
                 StreamingChatModel streamingModel = streamLiveCandidate
                         ? registry.getOrCreateStreaming(modelType, mergedParams, LlmTask.secretAccessOf(memory))
                         : null;
-                stepStreamedLive = streamingModel != null;
-                if (stepStreamedLive && liveAnswer != null) {
+                // stepStreamedLive stays false until the buffered model below is in hand too.
+                if (streamingModel != null && liveAnswer != null) {
                     liveAnswer.startRound(false);
                 }
                 // Wraps the live answer's filtered sink when there is one, so the fence also
                 // cuts off a provider that keeps writing after the step was given up on.
-                liveSink = stepStreamedLive && eventSink != null ? new TextObservingEventSink(answerSink) : null;
+                liveSink = streamingModel != null && eventSink != null ? new TextObservingEventSink(answerSink) : null;
                 ConversationEventSink stepSink = liveSink != null ? liveSink : answerSink;
 
                 // A live stream is terminal and MUST NOT be cancelled mid-flight: cancelling
