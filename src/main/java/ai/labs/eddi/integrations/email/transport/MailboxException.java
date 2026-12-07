@@ -25,7 +25,13 @@ public class MailboxException extends Exception {
         /** A single message could not be fetched. */
         FETCH,
         /** A message turned out larger than the limit while it was fetched. */
-        TOO_LARGE
+        TOO_LARGE,
+        /**
+         * The message was listed but no longer exists when it was fetched (deleted in
+         * between). Retrying cannot succeed, so it is settled, not left for the next
+         * poll.
+         */
+        GONE
     }
 
     private final Category category;

@@ -74,10 +74,17 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
      * (the page is then listed again in full, deduplicated by the ledger); a link
      * alone over it cannot be kept and fails.
      */
-    MailboxCursor toMailboxCursor() {
+    MailboxCursor toMailboxCursor() throws MailboxException {
         String position = position(settled);
         if (position.length() > MailboxCursor.MAX_POSITION_LENGTH && !settled.isEmpty()) {
             position = position(Set.of());
+        }
+        if (position.length() > MailboxCursor.MAX_POSITION_LENGTH) {
+            // Not seen with real delta links (a few hundred characters); named rather than
+            // an
+            // IllegalArgumentException, so the poll's failure says why.
+            throw new MailboxException(MailboxException.Category.CONNECTION,
+                    "Graph returned a delta link longer than " + MailboxCursor.MAX_POSITION_LENGTH + " characters, which cannot be stored.", null);
         }
         return new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH, position);
     }

@@ -243,6 +243,11 @@ public class EmailInboundProcessor {
             if (e.getCategory() == MailboxException.Category.TOO_LARGE) {
                 return refuseUnread(ctx, envelopeId != null ? envelopeId : uidKey(message), message, "too_large", EmailMetrics.TOO_LARGE, now);
             }
+            if (e.getCategory() == MailboxException.Category.GONE) {
+                // Deleted between listing and fetching: no later poll can fetch it either, and
+                // leaving it unsettled would hold the cursor (a Graph delta page) forever.
+                return refuseUnread(ctx, envelopeId != null ? envelopeId : uidKey(message), message, "gone", EmailMetrics.GONE, now);
+            }
             LOGGER.warnf("Email integration %s: fetching a message failed (%s) — left for the next poll", sanitize(id), e.getCategory());
             count(ctx, EmailMetrics.DEFERRED);
             return Disposition.DEFERRED;

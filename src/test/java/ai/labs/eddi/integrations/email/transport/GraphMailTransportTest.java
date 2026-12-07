@@ -202,7 +202,7 @@ class GraphMailTransportTest {
         }
 
         @Test
-        void aCursorRoundTripsItsSettledKeys() {
+        void aCursorRoundTripsItsSettledKeys() throws Exception {
             GraphCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$skiptoken=x|y",
                     Set.of(GraphCursor.key("a"), GraphCursor.key("b")));
             assertEquals(cursor, GraphCursor.parse(cursor.toMailboxCursor()).orElseThrow());
@@ -282,11 +282,57 @@ class GraphMailTransportTest {
         }
 
         @Test
-        void aMissingFolderFailsTheOpen() throws Exception {
+        void aForbiddenFolderFailsTheOpenAsAuthentication() throws Exception {
             when(graph.getJson(any(), eq("/users/support%40example.com/mailFolders/inbox?$select=id")))
                     .thenThrow(new GraphException(GraphException.Kind.FORBIDDEN, 403, "ErrorAccessDenied", null, "denied", null));
             MailboxException e = assertThrows(MailboxException.class, () -> open());
             assertEquals(MailboxException.Category.AUTHENTICATION, e.getCategory());
+        }
+
+        @Test
+        void aMissingFolderFailsTheOpenAsFolder() throws Exception {
+            EmailChannelSettings nested = settings(Map.of("folder", "Support/Queue"));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?$filter="))).thenReturn(json("{\"value\":[]}"));
+            MailboxException e = assertThrows(MailboxException.class, () -> transport.open("int-1", nested));
+            assertEquals(MailboxException.Category.FOLDER, e.getCategory());
+            verify(graph, never()).postJson(any(), anyString(), any());
+        }
+
+        @Test
+        void anotherMailboxDoesNotInheritTheFloor() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d"));
+            MailboxCursor old = GraphCursor.start("other@example.com", FOLDER, Instant.parse("2026-01-01T00:00:00Z"))
+                    .at(BASE + "/delta?$deltatoken=theirs", Set.of())
+                    .toMailboxCursor();
+            Batch batch = session.messagesAfter(old, 10);
+            assertTrue(batch.cursorReset());
+            // The rescan covers the last day before NOW, not the other mailbox's chain
+            // since January.
+            assertEquals(NOW.minusSeconds(86_400).getEpochSecond(), GraphCursor.parse(batch.start()).orElseThrow().floor());
+        }
+
+        @Test
+        void aBadRequestOnALaterPageOfOneListingIsAnErrorNotAReset() throws Exception {
+            MailboxSession session = open();
+            MailboxCursor stored = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$skiptoken=p1", Set.of())
+                    .toMailboxCursor();
+            when(graph.getJson(any(), eq(BASE + "/delta?$skiptoken=p1")))
+                    .thenReturn(page(BASE + "/delta?$skiptoken=p2", null, item("a", "2026-12-03T10:01:00Z")));
+            when(graph.getJson(any(), eq(BASE + "/delta?$skiptoken=p2")))
+                    .thenThrow(new GraphException(GraphException.Kind.BAD_REQUEST, 400, "BadRequest", null, "bad", null));
+            assertThrows(MailboxException.class, () -> session.messagesAfter(stored, 100));
+            verify(graph, never()).getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?"));
+        }
+
+        @Test
+        void aDeltaLinkTooLongToStoreFailsWithAReason() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=" + "x".repeat(MailboxCursor.MAX_POSITION_LENGTH)));
+            MailboxException e = assertThrows(MailboxException.class, () -> session.messagesAfter(session.startCursor(), 10));
+            assertTrue(e.getMessage().contains("cannot be stored"), e.getMessage());
         }
     }
 
@@ -379,6 +425,29 @@ class GraphMailTransportTest {
         }
 
         @Test
+        void aMessageDeletedAfterListingIsGone() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d", item("deleted", "2026-12-03T10:01:00Z")));
+            when(graph.getBytes(any(), anyString(), anyLong()))
+                    .thenThrow(new GraphException(GraphException.Kind.NOT_FOUND, 404, null, null, "gone", null));
+            var message = session.messagesAfter(session.startCursor(), 1).entries().getFirst().message();
+            assertEquals(MailboxException.Category.GONE, assertThrows(MailboxException.class, () -> message.fetchRaw(10)).getCategory());
+        }
+
+        @Test
+        void aMessageDeletedBetweenSearchAndFetchIsNotFound() throws Exception {
+            MailboxSession session = open();
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages?$filter=")))
+                    .thenReturn(json("{\"value\":[" + item("exact", "2026-12-03T10:01:00Z") + "]}"));
+            when(graph.getBytes(any(), anyString(), anyLong()))
+                    .thenThrow(new GraphException(GraphException.Kind.NOT_FOUND, 404, null, null, "gone", null));
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders?$filter=displayName")))
+                    .thenReturn(json("{\"value\":[]}"));
+            assertEquals(Optional.empty(), session.findByMessageId("<exact@example.com>", settings, 5000));
+        }
+
+        @Test
         void aTooLargeMessageIsReportedAsSuch() throws Exception {
             MailboxSession session = open();
             when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
@@ -441,6 +510,17 @@ class GraphMailTransportTest {
                     () -> transport.send("int-1", trigger, mime("To: alice@example.org\r\n"), "alice@example.org"));
             assertEquals(MailSendException.Category.NOT_CONFIGURED, e.getCategory());
             verify(graph, never()).postText(any(), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        void aPolicyRefusalOnSendIsRetried() throws Exception {
+            // OutboundHttp reports a Graph host that does not resolve (a DNS blip) as a
+            // policy refusal.
+            when(graph.postText(any(), anyString(), anyString(), anyString()))
+                    .thenThrow(new GraphException(GraphException.Kind.POLICY, "graph.microsoft.com does not resolve", null));
+            MailSendException e = assertThrows(MailSendException.class,
+                    () -> transport.send("int-1", settings, mime("To: alice@example.org\r\n"), "alice@example.org"));
+            assertFalse(e.isPermanent());
         }
 
         @Test

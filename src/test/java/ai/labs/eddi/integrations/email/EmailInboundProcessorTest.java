@@ -32,6 +32,7 @@ import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
@@ -435,6 +436,21 @@ class EmailInboundProcessorTest {
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of("maxMessageBytes", "5000")), polled, Instant.now()));
             assertEquals(0, polled.fetches.get());
             assertEquals("too_large", row(mail).lastError());
+        }
+
+        @Test
+        @DisplayName("a mail deleted between listing and fetching is settled as gone; any other fetch failure is deferred")
+        void goneIsSettledFetchIsDeferred() {
+            EmailTestMail gone = EmailTestMail.mail();
+            EmailTestMail.Polled deleted = gone.polled(1);
+            deleted.failFetch = MailboxException.Category.GONE;
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), deleted, Instant.now()));
+            assertEquals("gone", row(gone).lastError());
+
+            EmailTestMail flaky = EmailTestMail.mail();
+            EmailTestMail.Polled failing = flaky.polled(2);
+            failing.failFetch = MailboxException.Category.FETCH;
+            assertEquals(Disposition.DEFERRED, processor.process(context(Map.of()), failing, Instant.now()));
         }
     }
 

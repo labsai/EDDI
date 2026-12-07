@@ -292,7 +292,11 @@ public class GraphMailTransport implements MailTransport {
         return switch (e.kind()) {
             case CREDENTIAL, UNAUTHORIZED, FORBIDDEN -> new MailSendException(MailSendException.Category.AUTHENTICATION, false,
                     "Graph refused to send: " + e.getMessage(), e);
-            case POLICY -> new MailSendException(MailSendException.Category.SOCKET_POLICY, true, e.getMessage(), e);
+            // Retried, not permanent: OutboundHttp reports a host that does not resolve (a
+            // DNS blip) as a
+            // policy refusal too, and the Graph host is the operator's configuration, not
+            // the author's.
+            case POLICY -> new MailSendException(MailSendException.Category.SOCKET_POLICY, false, e.getMessage(), e);
             case BAD_REQUEST, NOT_FOUND, TOO_LARGE -> new MailSendException(MailSendException.Category.REJECTED, true,
                     "Graph rejected the reply: " + e.getMessage(), e);
             case TRANSPORT -> new MailSendException(MailSendException.Category.CONNECT, false, e.getMessage(), e);
@@ -342,7 +346,7 @@ public class GraphMailTransport implements MailTransport {
         }
 
         @Override
-        public MailboxCursor startCursor() {
+        public MailboxCursor startCursor() throws MailboxException {
             return GraphCursor.start(settings.graphMailbox(), folderId, clock.get().truncatedTo(ChronoUnit.SECONDS)).toMailboxCursor();
         }
 
@@ -355,9 +359,13 @@ public class GraphMailTransport implements MailTransport {
                 current = parsed.get();
             } else {
                 // Another transport's cursor, another mailbox or a rebuilt folder: start over.
-                // A foreign cursor carries no floor, so the rescan covers the last day; the
-                // poller's "older than the integration" rule and the ledger keep it safe.
-                long floor = parsed.map(GraphCursor::floor).orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
+                // Only this mailbox's own floor is kept (a rebuilt folder); anything else
+                // rescans
+                // the last day, which the poller's "older than the integration" rule and the
+                // ledger keep safe.
+                long floor = parsed.filter(p -> p.mailbox().equals(settings.graphMailbox()))
+                        .map(GraphCursor::floor)
+                        .orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
                 current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null);
                 reset = true;
             }
@@ -392,9 +400,18 @@ public class GraphMailTransport implements MailTransport {
             MailboxCursor end = start;
             for (int page = 0; page < MAX_PAGES_PER_LISTING && entries.size() < max; page++) {
                 String request = position.link() != null ? position.link() : initialRequest(position);
-                JsonNode body = graph.getJson(
-                        call(settings, "mail.delta").withHeader("Prefer", PREFER_IMMUTABLE_ID + ", odata.maxpagesize=" + PAGE_SIZE),
-                        request);
+                JsonNode body;
+                try {
+                    body = graph.getJson(
+                            call(settings, "mail.delta").withHeader("Prefer", PREFER_IMMUTABLE_ID + ", odata.maxpagesize=" + PAGE_SIZE),
+                            request);
+                } catch (GraphException e) {
+                    if (page > 0 && e.kind() == GraphException.Kind.BAD_REQUEST) {
+                        // A link Graph handed back in this very listing, not a stored one: not stale.
+                        throw mailboxFailure(e, MailboxException.Category.FOLDER, "Listing the folder");
+                    }
+                    throw e;
+                }
                 String nextLink = text(body, "@odata.nextLink");
                 String deltaLink = text(body, "@odata.deltaLink");
                 String following = nextLink != null ? nextLink : deltaLink;
@@ -501,7 +518,14 @@ public class GraphMailTransport implements MailTransport {
                 }
                 GraphMessage message = new GraphMessage(settings,
                         new Listed(text(item, "id"), candidate, instant(text(item, "receivedDateTime"))));
-                return Optional.of(new FoundMessage(message.fetchRaw(maxBytes), message.internalDate(), message.sourceRef()));
+                try {
+                    return Optional.of(new FoundMessage(message.fetchRaw(maxBytes), message.internalDate(), message.sourceRef()));
+                } catch (MailboxException e) {
+                    if (e.getCategory() != MailboxException.Category.GONE) {
+                        throw e;
+                    }
+                    // Deleted between the search and the fetch: as if not found.
+                }
             }
             return Optional.empty();
         }
@@ -567,7 +591,9 @@ public class GraphMailTransport implements MailTransport {
                         mailboxPath(settings) + "/messages/" + GraphClient.segment(listed.id()) + "/$value",
                         maxBytes);
             } catch (GraphException e) {
-                throw mailboxFailure(e, MailboxException.Category.FETCH, "Fetching the message");
+                // 404: deleted (hard) after it was listed. No later poll can fetch it, and a
+                // deferred entry would hold the delta page, so it is settled as gone.
+                throw mailboxFailure(e, MailboxException.Category.GONE, "Fetching the message");
             }
         }
     }

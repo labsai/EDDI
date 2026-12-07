@@ -55,6 +55,30 @@ starting at a well-known folder (`Inbox/Support`) now resolves on a non-English 
 needs send-as or every reply fails with 403; a timed-out `sendMail` can deliver twice; `THROTTLED` maps to a poll
 failure with the poller's own back-off, not Graph's `Retry-After`.
 
+### Docs re-check and second review (2026-12-07)
+
+The code was checked against the Microsoft Learn pages current on 2026-12-07 (dates and URLs in
+[`email-providers.md` → Sources](../email-providers.md#sources), M9-M19): everything is Graph v1.0; message delta,
+`changeType`, the `receivedDateTime` filter, `$select`, `odata.maxpagesize` and `Prefer: IdType="ImmutableId"` are as
+used; client credentials with `https://graph.microsoft.com/.default`; RBAC for Applications still replaces
+Application Access Policies, still forms a union with Entra consent and still takes 30 minutes to 2 hours. Newly
+documented since the first check: a delta reset is `410 Gone`, an expired token "a 40X-series error" with a code such
+as `syncStateNotFound` — both handled. Not confirmed by the pages: a 4 MB limit on MIME `sendMail` (EDDI keeps its cap;
+replies are plain text). Docs now name the national-cloud hosts, the end-December-2026 default-off of Basic SMTP AUTH
+and the EWS shutdown (1 April 2027), which EDDI does not use. Outside this branch: the certificate-credentials page now
+shows `alg: PS256` (and `x5t#S256`, which EDDI sends); EDDI's connections sign client assertions RS256, which another
+Microsoft page's sample still uses — reported to the coordinator, not changed here.
+
+A second, independent subagent review found no lost mail, wrong recipient or token leak. Fixed: a policy refusal on
+`sendMail` (also how `OutboundHttp` reports a host that does not resolve) is retried, not permanent; a listed message
+deleted before its `$value` fetch is a new `MailboxException.Category.GONE`, settled by the processor as `gone`
+(`eddi_email_inbound_total{outcome="gone"}`) instead of deferred, which could hold the delta page forever; a cursor of
+another mailbox no longer passes its floor on; a `400` counts as a stale link only on the listing's first request (the
+stored link), not on a link Graph returned moments before; a delta link too long to store fails with a reason; a test
+name that did not match its body; GraphClient's Javadoc on throttling. Refuted: "save needs Graph to answer" — the
+live read is the plan's save-time check (an IMAP save resolves its hosts the same way), and it is what turns a wrong
+RBAC scope into a refusal the author sees.
+
 ### Not verified (no Exchange Online tenant was available)
 
 Designed defensively and covered by unit tests over response shapes written from the Microsoft Learn pages, **not**
