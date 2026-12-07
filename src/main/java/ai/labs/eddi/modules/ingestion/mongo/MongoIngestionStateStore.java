@@ -406,7 +406,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             documents.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, claimId)));
             // A row from before claims were numbered has no sequence, and counts as 0 —
             // as PostgreSQL's column default makes it there.
-            runs.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+            runs.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.ne(FIELD_RUN_ID, claimId),
                     Filters.or(Filters.exists(FIELD_GENERATION, false),
                             Filters.lt(FIELD_GENERATION, claimSequence == null ? 0L : claimSequence.longValue()))));
             if (runningClaim(sourceId, claimId) == null) {
