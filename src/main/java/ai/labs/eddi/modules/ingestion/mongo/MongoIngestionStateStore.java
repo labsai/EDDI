@@ -358,7 +358,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public List<PendingCleanup> listPendingCleanups(int limit) {
-        return translating("list pending cleanups", () -> readPendingCleanups(new Document(), Math.max(1, limit)));
+        if (limit <= 0) {
+            // Not clamped: MongoDB reads a limit of 0 as "no limit".
+            return List.of();
+        }
+        return translating("list pending cleanups", () -> readPendingCleanups(new Document(), limit));
     }
 
     private List<PendingCleanup> readPendingCleanups(Bson filter, int limit) {

@@ -265,9 +265,12 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         return pendingCleanups.values().stream()
                 .sorted(PENDING_CLEANUP_ORDER)
-                .limit(Math.max(1, limit))
+                .limit(limit)
                 .toList();
     }
 

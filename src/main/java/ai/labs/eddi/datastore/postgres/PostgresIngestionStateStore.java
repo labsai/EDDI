@@ -470,9 +470,12 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public List<PendingCleanup> listPendingCleanups(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
         String sql = "SELECT * FROM rag_ingestion_pending_cleanups ORDER BY recorded_at, cleanup_key LIMIT ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setInt(1, Math.max(1, limit));
+            statement.setInt(1, limit);
             return readPendingCleanups(statement);
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to list pending cleanups", e);

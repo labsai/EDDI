@@ -1017,6 +1017,8 @@ public interface IngestionStateStoreContract {
         assertEquals("{\"kb\":\"again\"}", forKb1.get(1).knowledgeBase());
         assertEquals(3, store().listPendingCleanups(10).size());
         assertEquals(1, store().listPendingCleanups(1).size());
+        assertTrue(store().listPendingCleanups(0).isEmpty(), "a limit of zero asks for nothing");
+        assertTrue(store().listPendingCleanups(-1).isEmpty());
     }
 
     @Test

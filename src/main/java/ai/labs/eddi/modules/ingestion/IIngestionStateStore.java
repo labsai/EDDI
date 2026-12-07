@@ -401,8 +401,8 @@ public interface IIngestionStateStore {
 
     /**
      * Cleanups still owed for any knowledge base, oldest first, at most
-     * {@code limit} — for the sweep that retries those whose knowledge base was
-     * deleted and so sees no later update or run.
+     * {@code limit} (none for a limit of zero or less) — for the sweep that retries
+     * those whose knowledge base was deleted and so sees no later update or run.
      */
     List<PendingCleanup> listPendingCleanups(int limit);
 
