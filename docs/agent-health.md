@@ -253,12 +253,22 @@ They are recomputed, never incremented:
    daily rows with the result, and clears the entry **only if it was not marked
    again meanwhile** (a token per mark). A turn written while its day was being
    recomputed therefore keeps the day dirty for the next pass. A pass stops after
-   90 seconds and leaves the rest for the next — but the drain gets at least
-   45 seconds from its own start. The outcome evaluation runs on its own thread,
-   and the pass stops waiting for it 5 seconds after its deadline, so one blocked
-   store call cannot starve the drain; no new evaluation starts on that node
-   until it has returned. The whole pass ends 30 seconds (at most a quarter of
-   the timeout) before `eddi.schedule.fire-timeout`. A day whose rollup fails moves
+   90 seconds and leaves the rest for the next — but the drain gets 45 seconds
+   from its own start, as far as the pass's deadline below leaves room. The
+   outcome evaluation runs on its own thread, and the pass stops waiting for it
+   5 seconds after its deadline, and never later than 45 seconds before the
+   pass's deadline, so one blocked store call cannot starve the drain; no new
+   evaluation starts on that node until it has returned. **The exception is a
+   short fire timeout**: when the pass is shorter than 90 seconds
+   (`eddi.schedule.fire-timeout` under two minutes) the drain keeps half of the
+   pass instead of 45 seconds, the evaluation gets the other half, and the wait
+   for it loses its 5 seconds of slack. Only the self-heal, which runs just
+   before the drain, takes from the drain's share. The pass's deadline is
+   30 seconds (at most a quarter of the timeout) before
+   `eddi.schedule.fire-timeout` — a deadline the drain checks **between store
+   calls, not a guaranteed end**: a daily-row store call (or the self-heal) that
+   blocks runs past it, up to the scheduler's own timeout. The evaluation's
+   separate thread bounds only the wait for the outcome evaluation. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
    retried every pass, with a WARN once it has failed five times.
