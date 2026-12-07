@@ -10421,7 +10421,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_subagents_standalone_cleanup_total` by `outcome`: sub-agents `create_sub_agent` deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted. `deleted` and `retained` are normal; a steady `skipped` (lease unavailable or degraded, agent changed meanwhile) or `failed` rate means sub-agents stay deployed and count against their user's cap.",
+"description":"`eddi_subagents_standalone_cleanup_total` by `outcome`: sub-agents `create_sub_agent` deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted. `deleted` and `retained` are normal; a steady `skipped` (lease unavailable or degraded, agent changed meanwhile) or `failed` rate means sub-agents stay deployed and count against their user's cap. `pending`: the delete failed with its outcome unreadable; the agent stays undeployed until the pending-delete sweep decides.",
 "gridPos":{
 "h":7,
 "w":8,
@@ -10497,7 +10497,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_subagents_pending_delete_total` by `outcome`: permanent deletes of dynamic sub-agents that removed the configuration but left the version history or deployment records behind. `recorded` opens a pending-delete marker and `cleared` closes one; a steady `retry_failed` means the store keeps refusing the cleanup, and any `exhausted` or `record_failed` leaves data an administrator has to remove by hand (the ERROR log names the agent). `abandoned`: the id has a configuration again, nothing deleted.",
+"description":"`eddi_subagents_pending_delete_total` by `outcome`: permanent deletes of dynamic sub-agents that removed the configuration but left the version history or deployment records behind. `recorded` opens a pending-delete marker and `cleared` closes one; a steady `retry_failed` means the store keeps refusing the cleanup, and any `exhausted` or `record_failed` leaves data an administrator has to remove by hand (the ERROR log names the agent). `abandoned`: the id has a configuration again, nothing deleted. `recorded_unconfirmed` opens a marker for a delete whose outcome could not be read; `survived` closes it when the configuration was still there and its deployment records were put back.",
 "gridPos":{
 "h":7,
 "w":8,

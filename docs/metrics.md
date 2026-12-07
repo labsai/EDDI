@@ -344,7 +344,7 @@ with an `outcome` (`ANSWERED`, `NO_ANSWER` or `FAILED`) and a `reason`; see
 ### Standalone Sub-agent Metrics
 
 ```text
-eddi_subagents_standalone_cleanup_total{outcome}  # Sub-agents create_sub_agent deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted: deleted, retained, skipped, failed
+eddi_subagents_standalone_cleanup_total{outcome}  # Sub-agents create_sub_agent deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted: deleted, retained, skipped, failed, pending
 ```
 
 `deleted` is a sub-agent undeployed and permanently deleted. `retained` is one kept by its retain
@@ -359,11 +359,13 @@ redeploys it; if putting them back fails too, it stays undeployed (logged as an 
 longer counts against the cap until it is redeployed by hand. A skipped sub-agent, and a failed one
 that is still or again deployed, counts against its user's
 `eddi.dynamic-agents.standalone.max-live-per-user` cap, so a steady rate of either means
-sub-agents are accumulating. The log names each one; the counter carries no conversation or user
-label.
+sub-agents are accumulating. `pending` is one whose permanent delete failed while the primary
+could not say whether it had removed the configuration: its records stay undeployed and an
+unconfirmed pending-delete marker (below) decides later, so until then it does not count against
+the cap. The log names each one; the counter carries no conversation or user label.
 
 ```text
-eddi_subagents_pending_delete_total{outcome}  # Permanent deletes of dynamic sub-agents that removed the configuration but left the version history or deployment records behind: recorded, record_failed, cleared, retry_failed, exhausted, abandoned
+eddi_subagents_pending_delete_total{outcome}  # Permanent deletes of dynamic sub-agents that removed the configuration but left the version history or deployment records behind, or failed with that unknown: recorded, recorded_unconfirmed, record_failed, cleared, retry_failed, exhausted, abandoned, survived
 ```
 
 The automatic teardown and `teardown_agent(delete=true)` count such a delete as deleted and write a
@@ -375,7 +377,12 @@ the marker is tried again after a backoff. `exhausted` is a marker given up on a
 be written at all: both leave data for an administrator to remove by hand, and the ERROR log names
 the agent; after a `record_failed`, no sweep retries the leftovers. `abandoned` is a marker dropped
 because its agent id has a configuration again (read from the primary); nothing more is deleted for
-it. No agent, conversation or user label.
+it. `recorded_unconfirmed` is a marker for a delete that failed while the primary could not say
+whether it had removed the configuration: the sweep reads the primary again and either finishes the
+cleanup or, when the configuration survived, puts back the deployment records the teardown had
+marked undeployed and drops the marker (`survived`). An unconfirmed marker that ends `exhausted`
+may name an agent that survived undeployed rather than leftovers: check whether its configuration
+exists and redeploy it, or remove what is left. No agent, conversation or user label.
 
 ### Standing Team (Cadence) Metrics
 

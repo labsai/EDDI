@@ -632,7 +632,9 @@ public class StandaloneDynamicAgents {
         /**
          * The conversation ended, but the teardown was skipped (the agent's cluster
          * lease was unavailable or degraded, or it changed meanwhile) and the agent is
-         * still there: the caller must track it so a later cleanup finds it.
+         * still there: the caller must track it so a later cleanup finds it. Also a
+         * delete that failed with its outcome unreadable: the agent is undeployed and
+         * may be gone, and an unconfirmed pending-delete marker decides later.
          */
         LEFT_DEPLOYED,
         /**
@@ -829,6 +831,9 @@ public class StandaloneDynamicAgents {
         // Set just before the permanent delete: on MongoDB it removes the current
         // version, then the history, with no transaction between them.
         boolean deleteStarted = false;
+        // Set when the delete failed and the primary could not say whether it removed
+        // the current version: the records then stay undeployed for the sweep.
+        boolean leftToSweep = false;
         // Counted against its user's cap until the delete is final: from here the
         // records stop counting it, and a failed teardown puts them back.
         AtomicInteger tearing = tearingDownByUser.computeIfAbsent(
@@ -894,7 +899,8 @@ public class StandaloneDynamicAgents {
         } catch (Exception e) {
             LOGGER.warnf("[DYNAMIC] Could not tear down sub-agent '%s' of conversation %s: %s", sanitize(agentId), sanitize(conversationId),
                     sanitize(e.getMessage()));
-            if (!deleted && deleteStarted && currentVersionGone(agentId)) {
+            CurrentVersion current = deleted || !deleteStarted ? CurrentVersion.EXISTS : currentVersion(agentId);
+            if (current == CurrentVersion.GONE) {
                 // A partial delete: the current version is gone, so the agent can no
                 // longer run, but its history may remain. Its records stay undeployed —
                 // put back, they would name an agent without a configuration, and no
@@ -906,10 +912,28 @@ public class StandaloneDynamicAgents {
                 countCleanup("deleted");
                 return true;
             }
+            if (current == CurrentVersion.UNREADABLE && pendingDeletes != null) {
+                // Not known to have survived: the current version may be gone and only the
+                // history left (MongoDB removes them in two steps). Putting the records back
+                // would then name a missing configuration, with nothing left to finish the
+                // delete. They stay undeployed, and the sweep decides from the primary:
+                // gone, it finishes the cleanup; still there, it puts these records back.
+                List<String> restore = flipped.stream()
+                        .map(record -> PendingSubAgentDeletes.deploymentRecord(record.environment(), record.version())).toList();
+                leftToSweep = pendingDeletes.recordUnconfirmed(agentId, restore);
+                if (leftToSweep) {
+                    dropFromRuntime(agentId);
+                    countCleanup("pending");
+                    return false;
+                }
+                // Not recorded: nothing would re-check it. Treated as kept (below), the
+                // records go back — if the configuration is in fact gone, the deployment
+                // sweep retires a record whose configuration it cannot read.
+            }
             countCleanup(deleted ? "deleted" : "failed");
             return false;
         } finally {
-            if (!deleted) {
+            if (!deleted && !leftToSweep) {
                 // Kept (lease lost, retained or changed, a failure): no agent is left
                 // with a record saying undeployed.
                 restoreRecords(agentId, flipped);
@@ -941,16 +965,21 @@ public class StandaloneDynamicAgents {
         }
     }
 
+    private enum CurrentVersion {
+        GONE, EXISTS, UNREADABLE
+    }
+
     /**
-     * Whether the agent's current version is confirmed gone — not merely
-     * unreadable. Read from the primary: a lagging secondary that still shows the
-     * configuration would make a partial delete look like a failed one.
+     * Whether the agent still has a current version after a failed delete — gone,
+     * there, or unreadable, which is neither. Read from the primary: a lagging
+     * secondary that still shows the configuration would make a partial delete look
+     * like a failed one.
      */
-    private boolean currentVersionGone(String agentId) {
+    private CurrentVersion currentVersion(String agentId) {
         try {
-            return !agentStore.hasCurrentVersionOnPrimary(agentId);
+            return agentStore.hasCurrentVersionOnPrimary(agentId) ? CurrentVersion.EXISTS : CurrentVersion.GONE;
         } catch (Exception unreadable) {
-            return false;
+            return CurrentVersion.UNREADABLE;
         }
     }
 

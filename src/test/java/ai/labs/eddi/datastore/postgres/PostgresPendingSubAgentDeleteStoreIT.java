@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.modules.llm.impl.pendingdelete.IPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDelete;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeleteStoreContract;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PostgresPendingSubAgentDeleteStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +19,8 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -56,5 +59,17 @@ class PostgresPendingSubAgentDeleteStoreIT extends PostgresTestBase implements P
             }
         }
         assertTrue(indexes.containsAll(List.of("subagent_pending_deletes_pkey", "idx_subagent_pending_due")), indexes.toString());
+    }
+
+    @Test
+    void aRowWrittenBeforeTheUnconfirmedColumnsReadsAsConfirmed() throws Exception {
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("INSERT INTO subagent_pending_deletes (agent_id, history_left, records_left, attempts, next_attempt_at_ms, exhausted, "
+                    + "claim_id, recorded_at_ms) VALUES ('legacy', TRUE, FALSE, 2, 1000, FALSE, NULL, 1000)");
+        }
+        PendingSubAgentDelete marker = store.find("legacy");
+        assertFalse(marker.unconfirmed());
+        assertEquals(List.of(), marker.restoreRecords());
+        assertEquals(2, marker.attempts());
     }
 }

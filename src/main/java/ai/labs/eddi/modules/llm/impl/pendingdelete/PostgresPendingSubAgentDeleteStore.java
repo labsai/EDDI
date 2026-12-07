@@ -12,12 +12,14 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import javax.sql.DataSource;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -25,9 +27,11 @@ import java.util.List;
  * agent in {@code subagent_pending_deletes}.
  * <p>
  * {@link #record} is an {@code INSERT ... ON CONFLICT DO UPDATE} that OR-s the
- * leftover flags with the stored ones. {@link #claimDue} is one {@code UPDATE}
- * over a {@code SELECT ... FOR UPDATE SKIP LOCKED}: concurrent sweeps on other
- * nodes skip the rows one of them is claiming instead of claiming them twice.
+ * leftover flags with the stored ones; {@link #recordUnconfirmed} also keeps
+ * {@code unconfirmed} set and unions {@code restore_records}. {@link #claimDue}
+ * is one {@code UPDATE} over a {@code SELECT ... FOR UPDATE SKIP LOCKED}:
+ * concurrent sweeps on other nodes skip the rows one of them is claiming
+ * instead of claiming them twice.
  */
 @ApplicationScoped
 @DefaultBean
@@ -44,9 +48,15 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
                 next_attempt_at_ms BIGINT NOT NULL,
                 exhausted BOOLEAN NOT NULL,
                 claim_id VARCHAR(64),
-                recorded_at_ms BIGINT NOT NULL
+                recorded_at_ms BIGINT NOT NULL,
+                unconfirmed BOOLEAN NOT NULL DEFAULT FALSE,
+                restore_records TEXT[] NOT NULL DEFAULT '{}'
             )
             """;
+
+    /** For a table created before the two columns existed. */
+    private static final String ADD_UNCONFIRMED = "ALTER TABLE subagent_pending_deletes ADD COLUMN IF NOT EXISTS unconfirmed BOOLEAN NOT NULL DEFAULT FALSE";
+    private static final String ADD_RESTORE_RECORDS = "ALTER TABLE subagent_pending_deletes ADD COLUMN IF NOT EXISTS restore_records TEXT[] NOT NULL DEFAULT '{}'";
 
     private static final String CREATE_DUE_INDEX = "CREATE INDEX IF NOT EXISTS idx_subagent_pending_due ON subagent_pending_deletes "
             + "(exhausted, next_attempt_at_ms)";
@@ -64,6 +74,21 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
                 claim_id = NULL
             """;
 
+    private static final String RECORD_UNCONFIRMED = """
+            INSERT INTO subagent_pending_deletes (agent_id, history_left, records_left, attempts, next_attempt_at_ms, exhausted, claim_id,
+                recorded_at_ms, unconfirmed, restore_records)
+            VALUES (?, TRUE, TRUE, 0, ?, FALSE, NULL, ?, TRUE, ?)
+            ON CONFLICT (agent_id) DO UPDATE SET
+                history_left = TRUE,
+                records_left = TRUE,
+                attempts = 0,
+                next_attempt_at_ms = EXCLUDED.next_attempt_at_ms,
+                exhausted = FALSE,
+                claim_id = NULL,
+                unconfirmed = TRUE,
+                restore_records = ARRAY(SELECT DISTINCT unnest(subagent_pending_deletes.restore_records || EXCLUDED.restore_records))
+            """;
+
     private static final String CLAIM = """
             UPDATE subagent_pending_deletes SET next_attempt_at_ms = ?, claim_id = ?
             WHERE agent_id IN (
@@ -72,18 +97,21 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
                 ORDER BY next_attempt_at_ms
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED)
-            RETURNING agent_id, history_left, records_left, attempts, next_attempt_at_ms, exhausted, claim_id
+            RETURNING agent_id, history_left, records_left, attempts, next_attempt_at_ms, exhausted, claim_id, unconfirmed, restore_records
             """;
 
     private static final String COMPLETE = "DELETE FROM subagent_pending_deletes WHERE agent_id = ? AND claim_id = ?";
 
     private static final String RESCHEDULE = """
             UPDATE subagent_pending_deletes
-            SET history_left = ?, records_left = ?, attempts = ?, next_attempt_at_ms = ?, exhausted = ?, claim_id = NULL
+            SET history_left = ?, records_left = ?, attempts = ?, next_attempt_at_ms = ?, exhausted = ?, claim_id = NULL,
+                unconfirmed = unconfirmed AND ?,
+                restore_records = CASE WHEN ? THEN restore_records ELSE '{}' END
             WHERE agent_id = ? AND claim_id = ?
             """;
 
-    private static final String FIND = "SELECT agent_id, history_left, records_left, attempts, next_attempt_at_ms, exhausted, claim_id "
+    private static final String FIND = "SELECT agent_id, history_left, records_left, attempts, next_attempt_at_ms, exhausted, claim_id, unconfirmed, "
+            + "restore_records "
             + "FROM subagent_pending_deletes WHERE agent_id = ?";
 
     /**
@@ -106,6 +134,8 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresPendingSubAgentDeleteStore", statement -> {
                 statement.execute(CREATE_TABLE);
+                statement.execute(ADD_UNCONFIRMED);
+                statement.execute(ADD_RESTORE_RECORDS);
                 statement.execute(CREATE_DUE_INDEX);
             });
             schemaInitialized = true;
@@ -124,6 +154,21 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
             statement.setBoolean(3, recordsLeft);
             statement.setLong(4, firstAttemptAt.toEpochMilli());
             statement.setLong(5, Instant.now().toEpochMilli());
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new StoreException("Could not record a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public void recordUnconfirmed(String agentId, List<String> restoreRecords, Instant firstAttemptAt) {
+        createSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(RECORD_UNCONFIRMED)) {
+            statement.setString(1, agentId);
+            statement.setLong(2, firstAttemptAt.toEpochMilli());
+            statement.setLong(3, Instant.now().toEpochMilli());
+            statement.setArray(4, connection.createArrayOf("text", (restoreRecords == null ? List.<String>of() : restoreRecords).toArray()));
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new StoreException("Could not record a pending sub-agent delete", e);
@@ -164,7 +209,7 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
 
     @Override
     public boolean reschedule(String agentId, String claimId, boolean historyLeft, boolean recordsLeft, int attempts, Instant nextAttemptAt,
-                              boolean exhausted) {
+                              boolean exhausted, boolean unconfirmed) {
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(RESCHEDULE)) {
@@ -173,8 +218,10 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
             statement.setInt(3, attempts);
             statement.setLong(4, nextAttemptAt.toEpochMilli());
             statement.setBoolean(5, exhausted);
-            statement.setString(6, agentId);
-            statement.setString(7, claimId);
+            statement.setBoolean(6, unconfirmed);
+            statement.setBoolean(7, unconfirmed);
+            statement.setString(8, agentId);
+            statement.setString(9, claimId);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new StoreException("Could not reschedule a pending sub-agent delete", e);
@@ -195,7 +242,10 @@ public class PostgresPendingSubAgentDeleteStore implements IPendingSubAgentDelet
     }
 
     private static PendingSubAgentDelete toMarker(ResultSet rows) throws SQLException {
+        Array restore = rows.getArray("restore_records");
+        List<String> restoreRecords = restore == null ? List.of() : Arrays.asList((String[]) restore.getArray());
         return new PendingSubAgentDelete(rows.getString("agent_id"), rows.getBoolean("history_left"), rows.getBoolean("records_left"),
-                rows.getInt("attempts"), rows.getLong("next_attempt_at_ms"), rows.getBoolean("exhausted"), rows.getString("claim_id"));
+                rows.getInt("attempts"), rows.getLong("next_attempt_at_ms"), rows.getBoolean("exhausted"), rows.getString("claim_id"),
+                rows.getBoolean("unconfirmed"), restoreRecords);
     }
 }

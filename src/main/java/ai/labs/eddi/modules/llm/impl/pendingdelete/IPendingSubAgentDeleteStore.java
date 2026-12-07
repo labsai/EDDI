@@ -33,6 +33,15 @@ public interface IPendingSubAgentDeleteStore {
     void record(String agentId, boolean historyLeft, boolean recordsLeft, Instant firstAttemptAt);
 
     /**
+     * Records a delete whose effect on the current version is unknown: like
+     * {@link #record} with both leftovers set, and the marker becomes
+     * {@link PendingSubAgentDelete#unconfirmed() unconfirmed} (sticky: a later
+     * {@link #record} keeps it) with {@code restoreRecords} added to the ones it
+     * already names.
+     */
+    void recordUnconfirmed(String agentId, List<String> restoreRecords, Instant firstAttemptAt);
+
+    /**
      * Claims up to {@code max} markers that are due at {@code now} and not
      * exhausted, oldest due first: each claimed marker gets {@code claimId} and is
      * not due again until {@code claimUntil}, so a sweep that dies mid-way leaves
@@ -54,10 +63,14 @@ public interface IPendingSubAgentDeleteStore {
      * retrying stopped), and drops the claim — only while {@code claimId} still
      * holds the marker.
      *
+     * @param unconfirmed
+     *            {@code true} keeps the marker's {@code unconfirmed} flag and
+     *            {@code restoreRecords} as they are; {@code false} (the retry
+     *            confirmed the current version gone) clears both
      * @return whether the marker was updated
      */
     boolean reschedule(String agentId, String claimId, boolean historyLeft, boolean recordsLeft, int attempts, Instant nextAttemptAt,
-                       boolean exhausted);
+                       boolean exhausted, boolean unconfirmed);
 
     /** The marker of {@code agentId}, or {@code null}. */
     PendingSubAgentDelete find(String agentId);

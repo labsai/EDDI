@@ -1603,8 +1603,29 @@ agent id has one, removes only the version history and only while there is none
 deployment records. An id that has a configuration again is left alone and its
 marker dropped with a warning. No path writes a permanently deleted agent id
 again today — an import or a new agent gets a fresh id — so this guards against
-a future one; on MongoDB, a write of the id from another node between a check
-and the removal it guards is not excluded.
+a future one. Only the history removal is one statement with its check, and only
+on PostgreSQL: on MongoDB the history removal, and on both databases the removal
+of the deployment records, follow their check as a separate step, so a write of
+the id from another node in between is not excluded.
+
+A delete can also fail without saying what it did: it throws, and the read from
+the primary that would tell whether the current version is gone fails as well.
+The teardown then does not assume the agent survived. It neither reports the
+agent deleted nor puts its deployment records back (they could name a
+configuration that no longer exists), and writes an **unconfirmed** marker
+instead: the agent stays undeployed, and the sweep reads the primary again. If
+the configuration is gone, it finishes the cleanup as above; if it is still
+there, the delete never removed it, and the sweep puts back the deployment
+records the automatic teardown had marked undeployed — so the agent is served
+again and its conversation's cleanup can find it — and drops the marker
+(`outcome="survived"`). `teardown_agent(delete=true)` writes no records to put
+back (its undeploy was asked for), keeps the agent tracked like a failed delete,
+and answers that the delete could not be confirmed. Until the sweep decides, the
+agent does not count against its user's
+`eddi.dynamic-agents.standalone.max-live-per-user` cap. If even the unconfirmed
+marker cannot be written, the teardown falls back to treating the agent as kept
+and puts its records back; a record whose configuration turns out to be gone is
+retired by the deployment sweep.
 
 Recording the marker can fail too. The teardown then still reports the agent
 deleted (the automatic one logs an ERROR naming the agent and what was left;
@@ -1612,8 +1633,10 @@ deleted (the automatic one logs an ERROR naming the agent and what was left;
 retry those leftovers, and `eddi_subagents_pending_delete_total{outcome="record_failed"}`
 counts it: remove them by hand. Outcomes are counted on
 `eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)). A process
-that stops between the two steps of the delete writes no marker; that history
-stays until an administrator removes it.
+that stops between the steps of the delete — after it removed the current
+version, before the history, the deployment records or the marker — writes no
+marker, so no sweep retries what it left; that history and those records stay
+until an administrator removes them.
 
 ### Tenant Quota Enforcement
 

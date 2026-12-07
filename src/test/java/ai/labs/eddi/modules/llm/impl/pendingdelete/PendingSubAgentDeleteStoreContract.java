@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,7 +45,7 @@ public interface PendingSubAgentDeleteStoreContract {
         store().record(agent, true, false, EPOCH);
         PendingSubAgentDelete claimed = claimOne(agent, EPOCH, "c1");
         assertNotNull(claimed);
-        assertTrue(store().reschedule(agent, "c1", true, false, 3, EPOCH, false));
+        assertTrue(store().reschedule(agent, "c1", true, false, 3, EPOCH, false, false));
 
         store().record(agent, false, true, EPOCH.plusSeconds(1));
 
@@ -88,7 +89,7 @@ public interface PendingSubAgentDeleteStoreContract {
         assertNotNull(claimOne(agent, EPOCH, "mine"));
 
         assertFalse(store().complete(agent, "other"));
-        assertFalse(store().reschedule(agent, "other", false, false, 1, EPOCH, false));
+        assertFalse(store().reschedule(agent, "other", false, false, 1, EPOCH, false, false));
         assertTrue(store().complete(agent, "mine"));
         assertNull(store().find(agent));
     }
@@ -110,12 +111,65 @@ public interface PendingSubAgentDeleteStoreContract {
         String agent = freshAgent();
         store().record(agent, true, false, EPOCH);
         assertNotNull(claimOne(agent, EPOCH, "c1"));
-        assertTrue(store().reschedule(agent, "c1", true, false, 10, EPOCH, true));
+        assertTrue(store().reschedule(agent, "c1", true, false, 10, EPOCH, true, false));
 
         assertNull(claimOne(agent, Instant.now(), "c2"));
         PendingSubAgentDelete marker = store().find(agent);
         assertTrue(marker.exhausted());
         assertEquals(10, marker.attempts());
         assertNull(marker.claimId());
+    }
+
+    @Test
+    default void anUnconfirmedRecordIsStickyAndUnionsItsRestoreRecords() {
+        String agent = freshAgent();
+        store().record(agent, false, true, EPOCH);
+        PendingSubAgentDelete plain = store().find(agent);
+        assertFalse(plain.unconfirmed(), "a plain marker is confirmed");
+        assertEquals(List.of(), plain.restoreRecords());
+
+        store().recordUnconfirmed(agent, List.of("production:1", "test:1"), EPOCH);
+        store().recordUnconfirmed(agent, List.of("production:1", "production:2"), EPOCH);
+        store().record(agent, false, true, EPOCH);
+
+        PendingSubAgentDelete marker = store().find(agent);
+        assertTrue(marker.unconfirmed(), "a later plain record keeps it unconfirmed");
+        assertTrue(marker.historyLeft() && marker.recordsLeft(), "either may be left");
+        assertEquals(Set.of("production:1", "test:1", "production:2"), Set.copyOf(marker.restoreRecords()));
+        assertEquals(3, marker.restoreRecords().size(), "no duplicates");
+    }
+
+    @Test
+    default void rescheduleKeepsOrClearsTheUnconfirmedState() {
+        String kept = freshAgent();
+        store().recordUnconfirmed(kept, List.of("production:1"), EPOCH);
+        PendingSubAgentDelete claimed = claimOne(kept, EPOCH, "c1");
+        assertNotNull(claimed);
+        assertTrue(claimed.unconfirmed(), "a claim carries the state");
+        assertEquals(List.of("production:1"), claimed.restoreRecords());
+        assertTrue(store().reschedule(kept, "c1", true, true, 1, EPOCH, false, true));
+        assertTrue(store().find(kept).unconfirmed());
+        assertEquals(List.of("production:1"), store().find(kept).restoreRecords());
+
+        String confirmed = freshAgent();
+        store().recordUnconfirmed(confirmed, List.of("production:1"), EPOCH);
+        assertNotNull(claimOne(confirmed, EPOCH, "c2"));
+        assertTrue(store().reschedule(confirmed, "c2", true, false, 1, EPOCH, false, false));
+        PendingSubAgentDelete marker = store().find(confirmed);
+        assertFalse(marker.unconfirmed(), "a confirmed retry clears it");
+        assertEquals(List.of(), marker.restoreRecords());
+        assertTrue(marker.historyLeft());
+        assertFalse(marker.recordsLeft());
+    }
+
+    @Test
+    default void anUnconfirmedRecordWithNothingToRestore() {
+        String agent = freshAgent();
+        store().recordUnconfirmed(agent, List.of(), EPOCH);
+
+        PendingSubAgentDelete marker = store().find(agent);
+        assertTrue(marker.unconfirmed());
+        assertTrue(marker.historyLeft() && marker.recordsLeft());
+        assertEquals(List.of(), marker.restoreRecords());
     }
 }

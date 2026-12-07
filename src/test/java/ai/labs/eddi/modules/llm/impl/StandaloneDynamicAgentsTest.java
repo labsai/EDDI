@@ -1285,4 +1285,60 @@ class StandaloneDynamicAgentsTest {
         verify(pending, never()).record(anyString(), eq(true), anyBoolean());
         verify(pending, never()).record(anyString(), anyBoolean(), eq(true));
     }
+
+    private void deleteFailsWithItsOutcomeUnreadable(String agentId) throws Exception {
+        doAnswer(invocation -> {
+            when(agentStore.hasCurrentVersionOnPrimary(agentId)).thenThrow(new IllegalStateException("primary unreachable"));
+            throw new IllegalStateException("delete failed");
+        }).when(agentStore).deleteAllPermanently(agentId);
+    }
+
+    @Test
+    @DisplayName("a failed delete whose outcome cannot be read leaves the records undeployed and an unconfirmed marker for the sweep")
+    void unreadableOutcomeIsLeftToTheSweep() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordUnconfirmed(anyString(), any())).thenReturn(true);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        deleteFailsWithItsOutcomeUnreadable("sub-1");
+        var registry = new SimpleMeterRegistry();
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+        service.meterRegistry = registry;
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(pending).recordUnconfirmed("sub-1", List.of("production:1"));
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(deploymentStore, never()).deleteDeploymentInfos("sub-1");
+        verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "pending").count());
+        assertEquals(0.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "deleted").count());
+    }
+
+    @Test
+    @DisplayName("a failed delete whose outcome cannot be read, and whose marker cannot be written, puts the records back")
+    void unreadableOutcomeWithoutAMarkerRestoresTheRecords() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordUnconfirmed(anyString(), any())).thenReturn(false);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        deleteFailsWithItsOutcomeUnreadable("sub-1");
+
+        serviceWithPendingDeletes(pending).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(pending).recordUnconfirmed("sub-1", List.of("production:1"));
+        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+    }
+
+    @Test
+    @DisplayName("without a pending-delete recorder, a failed delete whose outcome cannot be read puts the records back")
+    void unreadableOutcomeWithoutARecorderRestoresTheRecords() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        deleteFailsWithItsOutcomeUnreadable("sub-1");
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+    }
 }

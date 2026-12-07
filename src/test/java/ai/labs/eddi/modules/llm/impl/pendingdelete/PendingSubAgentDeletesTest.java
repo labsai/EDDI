@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus;
+import ai.labs.eddi.engine.model.Deployment.Environment;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -280,5 +283,131 @@ class PendingSubAgentDeletesTest {
         when(broken.claimDue(any(), any(), anyString(), anyInt()))
                 .thenThrow(new IPendingSubAgentDeleteStore.StoreException("down", null));
         new PendingSubAgentDeletes(broken, agentStore, deploymentStore, registry, 50, 10).sweep();
+    }
+
+    @Test
+    @DisplayName("unconfirmed: a configuration that survived the failed delete gets its deployment records back; nothing is deleted")
+    void unconfirmedSurvivorIsRestored() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        var service = service(50, 10);
+        assertTrue(service.recordUnconfirmed("a1", List.of(PendingSubAgentDeletes.deploymentRecord(Environment.production, 2),
+                PendingSubAgentDeletes.deploymentRecord(Environment.test, 1))));
+        assertEquals(1.0, count("recorded_unconfirmed"));
+
+        service.retryDue(due());
+
+        verify(deploymentStore).setDeploymentInfo("production", "a1", 2, DeploymentStatus.deployed);
+        verify(deploymentStore).setDeploymentInfo("test", "a1", 1, DeploymentStatus.deployed);
+        verify(agentStore, never()).deleteHistoryIfNoCurrentVersion(anyString());
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("survived"));
+        assertEquals(0.0, count("abandoned"));
+    }
+
+    @Test
+    @DisplayName("unconfirmed: a configuration confirmed gone is cleaned up like any partial delete")
+    void unconfirmedGoneIsCleanedUp() throws Exception {
+        var service = service(50, 10);
+        service.recordUnconfirmed("a1", List.of("production:1"));
+
+        service.retryDue(due());
+
+        verify(agentStore).deleteHistoryIfNoCurrentVersion("a1");
+        verify(deploymentStore).deleteDeploymentInfos("a1");
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("cleared"));
+    }
+
+    @Test
+    @DisplayName("unconfirmed: still unreadable keeps the marker and what to restore")
+    void unconfirmedUnreadableKeepsTheMarker() throws Exception {
+        doThrow(new IllegalStateException("store down")).when(agentStore).hasCurrentVersionOnPrimary("a1");
+        var service = service(50, 10);
+        service.recordUnconfirmed("a1", List.of("production:1"));
+
+        service.retryDue(due());
+
+        PendingSubAgentDelete marker = store.find("a1");
+        assertTrue(marker.unconfirmed());
+        assertEquals(List.of("production:1"), marker.restoreRecords());
+        assertEquals(1, marker.attempts());
+        assertEquals(1.0, count("retry_failed"));
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("unconfirmed: confirmed gone but the history removal fails, the marker is no longer unconfirmed")
+    void unconfirmedBecomesConfirmedOnceGone() throws Exception {
+        doThrow(new IllegalStateException("down")).when(agentStore).deleteHistoryIfNoCurrentVersion("a1");
+        var service = service(50, 10);
+        service.recordUnconfirmed("a1", List.of("production:1"));
+
+        service.retryDue(due());
+
+        PendingSubAgentDelete marker = store.find("a1");
+        assertFalse(marker.unconfirmed(), "a later current version is a new write, not the survivor");
+        assertEquals(List.of(), marker.restoreRecords());
+        assertTrue(marker.historyLeft());
+        assertFalse(marker.recordsLeft());
+    }
+
+    @Test
+    @DisplayName("unconfirmed: a restore that fails keeps the marker for another try")
+    void unconfirmedRestoreFailureIsRetried() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        doThrow(new IllegalStateException("down")).when(deploymentStore).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        var service = service(50, 10);
+        service.recordUnconfirmed("a1", List.of("production:1"));
+
+        service.retryDue(due());
+
+        PendingSubAgentDelete marker = store.find("a1");
+        assertTrue(marker.unconfirmed());
+        assertEquals(List.of("production:1"), marker.restoreRecords());
+        assertEquals(1, marker.attempts());
+        assertEquals(0.0, count("survived"));
+        assertEquals(1.0, count("retry_failed"));
+    }
+
+    @Test
+    @DisplayName("unconfirmed: a marker that cannot be written is reported")
+    void unconfirmedRecordFailureIsReported() {
+        IPendingSubAgentDeleteStore failing = mock(IPendingSubAgentDeleteStore.class);
+        doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(failing).recordUnconfirmed(anyString(), any(), any());
+        var service = new PendingSubAgentDeletes(failing, agentStore, deploymentStore, registry, 50, 10);
+
+        assertFalse(service.recordUnconfirmed("a1", List.of()));
+        assertEquals(1.0, count("record_failed"));
+    }
+
+    @Test
+    @DisplayName("unconfirmed: any store failure while restoring keeps the marker, an IllegalArgumentException too")
+    void unconfirmedRestoreFailureOfAnyKindIsRetried() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        doThrow(new IllegalArgumentException("bad write")).when(deploymentStore).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        var service = service(50, 10);
+        service.recordUnconfirmed("a1", List.of("production:1", "nonsense"));
+
+        service.retryDue(due());
+
+        assertNotNull(store.find("a1"), "not restored, so not dropped");
+        assertEquals(0.0, count("survived"));
+    }
+
+    @Test
+    @DisplayName("unconfirmed: once read gone, a configuration written later is a new write and is left alone")
+    void unconfirmedGoneThenWrittenAgainIsAbandoned() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(false, true);
+        var service = service(50, 10);
+        service.recordUnconfirmed("a1", List.of("production:1"));
+
+        service.retryDue(due());
+
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("abandoned"));
     }
 }

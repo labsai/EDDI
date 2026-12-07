@@ -185,6 +185,12 @@ public class TeardownAgentTool {
             // --- Security: the agent itself must say it was created here ---
             String originRefusal = refuseUnlessCreatedHere(agentId);
             if (originRefusal != null) {
+                if (originRefusal.equals(noSuchAgent(agentId)) && currentVersion(agentId) == CurrentVersion.GONE) {
+                    // Confirmed gone on the primary — e.g. an earlier delete whose outcome was
+                    // unknown, finished since by the pending-delete sweep. Tracked, it would
+                    // hold one of the discussion's creation slots for good.
+                    forget(agentId);
+                }
                 return originRefusal;
             }
 
@@ -210,7 +216,20 @@ public class TeardownAgentTool {
                 try {
                     agentStore.deleteAllPermanently(agentId);
                 } catch (Exception e) {
-                    if (!currentVersionGone(agentId)) {
+                    CurrentVersion current = currentVersion(agentId);
+                    if (current == CurrentVersion.UNREADABLE && pendingDeletes != null
+                            && pendingDeletes.recordUnconfirmed(agentId, List.of())) {
+                        // Not known to have survived: on MongoDB the current version may be gone
+                        // and only the history left. The sweep decides from the primary and
+                        // finishes the delete if it was removed; nothing to restore if not (the
+                        // undeploy was asked for). Still tracked, as for a failed delete.
+                        LOGGER.warnf("[TEARDOWN] Delete of agent '%s' failed and its outcome could not be read: %s", sanitize(agentId),
+                                sanitize(e.getMessage()));
+                        dropFromRuntimeAfterDelete(agentId);
+                        return ("⚠️ Agent '%s' was undeployed, but whether its configuration was deleted could not be confirmed: %s. "
+                                + "A background check finishes the delete if it was removed.").formatted(agentId, e.getMessage());
+                    }
+                    if (current != CurrentVersion.GONE) {
                         // Deliberately BEFORE forgetting the agent: an agent whose config
                         // survives must stay tracked, or the ephemeral cleanup at the end of
                         // the discussion will never retry it and the config plus its
@@ -336,6 +355,10 @@ public class TeardownAgentTool {
         }
     }
 
+    private static String noSuchAgent(String agentId) {
+        return "⚠️ Cannot tear down agent '%s' — no such agent exists.".formatted(agentId);
+    }
+
     private String refuseUnlessCreatedHere(String agentId) {
         DynamicOrigin origin;
         try {
@@ -343,7 +366,7 @@ public class TeardownAgentTool {
             AgentConfiguration configuration = current != null ? agentStore.read(agentId, current.getVersion()) : null;
             origin = configuration != null ? configuration.getDynamicOrigin() : null;
         } catch (IResourceStore.ResourceNotFoundException e) {
-            return "⚠️ Cannot tear down agent '%s' — no such agent exists.".formatted(agentId);
+            return noSuchAgent(agentId);
         } catch (Exception e) {
             LOGGER.warnf("[TEARDOWN] Could not read agent '%s' to verify its origin — refusing: %s", sanitize(agentId), e.getMessage());
             return "⚠️ Cannot tear down agent '%s' — its origin could not be verified. Try again later.".formatted(agentId);
@@ -439,16 +462,20 @@ public class TeardownAgentTool {
         }
     }
 
+    private enum CurrentVersion {
+        GONE, EXISTS, UNREADABLE
+    }
+
     /**
-     * Whether the agent's current version is confirmed gone — not merely
-     * unreadable. Read from the primary: a lagging secondary that still shows the
-     * configuration would make a partial delete look like a failed one.
+     * Whether the agent still has a current version — gone, there, or unreadable,
+     * which is neither. Read from the primary: a lagging secondary that still shows
+     * the configuration would make a partial delete look like a failed one.
      */
-    private boolean currentVersionGone(String agentId) {
+    private CurrentVersion currentVersion(String agentId) {
         try {
-            return !agentStore.hasCurrentVersionOnPrimary(agentId);
+            return agentStore.hasCurrentVersionOnPrimary(agentId) ? CurrentVersion.EXISTS : CurrentVersion.GONE;
         } catch (Exception unreadable) {
-            return false;
+            return CurrentVersion.UNREADABLE;
         }
     }
 

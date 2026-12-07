@@ -1675,6 +1675,66 @@ class DynamicAgentToolsTest {
         }
 
         @Test
+        @DisplayName("a failed delete whose outcome cannot be read leaves an unconfirmed marker, keeps the agent tracked and reports it")
+        void teardownAgent_unreadableOutcomeLeavesAnUnconfirmedMarker() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            when(pending.recordUnconfirmed(anyString(), any())).thenReturn(true);
+            doAnswer(invocation -> {
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenThrow(new IllegalStateException("primary unreachable"));
+                throw new IllegalStateException("delete failed");
+            }).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("could not be confirmed"), result);
+            // The undeploy was asked for: nothing to put back if the agent survived.
+            verify(pending).recordUnconfirmed("created-1", List.of());
+            verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+            verify(deploymentStore, never()).deleteDeploymentInfos(any());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), eq("created-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+            assertTrue(createdAgentIds.contains("created-1"), "still tracked, so the end-of-discussion cleanup retries it");
+        }
+
+        @Test
+        @DisplayName("a failed delete whose outcome cannot be read and whose marker cannot be written is reported as a failed delete")
+        void teardownAgent_unreadableOutcomeWithoutAMarker() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            when(pending.recordUnconfirmed(anyString(), any())).thenReturn(false);
+            doAnswer(invocation -> {
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenThrow(new IllegalStateException("primary unreachable"));
+                throw new IllegalStateException("delete failed");
+            }).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deletion failed"), result);
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a tracked agent confirmed gone on the primary is no longer tracked, so it frees its creation slot")
+        void teardownAgent_goneAgentIsForgotten() throws Exception {
+            when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("no such agent"), result);
+            assertFalse(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a tracked agent not found on a lagging member but present on the primary stays tracked")
+        void teardownAgent_notFoundOnlyOnASecondaryStaysTracked() throws Exception {
+            when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("lagging"));
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("no such agent"), result);
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
         void teardownAgent_undeployOnlyLeavesDeploymentRecordsAlone() throws Exception {
             // Undeploy without delete: the Agent still exists, so its records must survive.
             tool.teardownAgent("created-1", false);
