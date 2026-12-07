@@ -676,6 +676,9 @@ export function GroupDetailPage() {
     if (live) {
       if (streamingThis) abortStream();
       try {
+        // Not waited for beyond the answer: a 202 means the run is only stopping
+        // (it ends before its next turn), and the delete goes ahead regardless —
+        // the run's next write finds the document gone and stops there.
         await cancelDiscussionMutation.mutateAsync({ groupId, gcId: convId });
       } catch {
         // It may have ended in the meantime — the delete below is what matters.

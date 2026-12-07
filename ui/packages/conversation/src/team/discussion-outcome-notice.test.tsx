@@ -46,6 +46,19 @@ describe("DiscussionOutcomeNotice", () => {
     expect(screen.queryByText(/you can continue the discussion/)).not.toBeInTheDocument();
   });
 
+  it("calls a failed round of a CLOSED discussion that answered before a round failure, without a continue line", () => {
+    wrap(
+      <DiscussionOutcomeNotice state="CLOSED" outcome="FAILED" outcomeReason="NO_MEMBER_ANSWERED" answeredRounds={2} />,
+    );
+    expect(screen.getByTestId("discussion-outcome-title")).toHaveTextContent("This round failed");
+    expect(screen.queryByText(/you can continue the discussion/)).not.toBeInTheDocument();
+  });
+
+  it("goes by answeredRounds over the state: none answered is a failed discussion", () => {
+    wrap(<DiscussionOutcomeNotice state="COMPLETED" outcome="FAILED" outcomeReason="NO_MEMBER_ANSWERED" answeredRounds={0} />);
+    expect(screen.getByTestId("discussion-outcome-title")).toHaveTextContent("The discussion failed");
+  });
+
   it("notes an answer the turn limit cut short", () => {
     wrap(<DiscussionOutcomeNotice state="COMPLETED" outcome="ANSWERED" outcomeReason="TURN_LIMIT_REACHED" />);
     expect(screen.getByTestId("discussion-outcome-notice")).toHaveAttribute("data-verdict", "answeredCutShort");

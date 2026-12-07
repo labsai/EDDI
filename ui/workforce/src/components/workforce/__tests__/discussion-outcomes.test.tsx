@@ -180,9 +180,57 @@ describe("generateMarkdown — outcomes", () => {
         transcript: [entry({ outcome: "TIMED_OUT", content: "leftover", errorReason: "Timeout after 60s" })],
       }),
     );
-    expect(md).toContain("No answer — The synthesis phase never ran, so there is no final answer.");
+    expect(md).toContain("**Round result:** No answer — The synthesis phase never ran, so there is no final answer.");
     expect(md).toContain("Analyst (Timed out)");
     expect(md).toContain("> Timeout after 60s");
     expect(md).not.toContain("leftover");
   });
+
+  it("exports a failed synthesis as a failure with its reason, not as an empty Synthesis", () => {
+    const md = generateMarkdown(
+      conversation({
+        transcript: [entry({ type: "SYNTHESIS", outcome: "FAILED", content: null, errorReason: "Agent execution failed" })],
+      }),
+    );
+    expect(md).not.toContain("## Synthesis");
+    expect(md).toContain("Analyst (Failed)");
+    expect(md).toContain("> Agent execution failed");
+  });
+
+  it("titles a failed round of a discussion that answered before as a round failure", () => {
+    const md = generateMarkdown(
+      conversation({ state: "CLOSED", outcome: "FAILED", outcomeReason: "NO_MEMBER_ANSWERED", answeredRounds: 2 }),
+    );
+    expect(md).toContain("**Round result:** This round failed — No member answered.");
+  });
 });
+
+describe("BoardTranscript — decision card per round", () => {
+  it("does not attach this round's decision to an earlier round's synthesis", () => {
+    const decision = {
+      type: "VERDICT",
+      outcome: "Ship",
+      winner: "Pro",
+      tally: {},
+      dissents: [],
+      decidedAt: "2026-11-20T10:05:00Z",
+    } as unknown as DecisionRecord;
+    const { container } = renderWithProviders(
+      <BoardTranscript
+        boardId="g-1"
+        decision={decision}
+        transcript={[
+          entry({ type: "QUESTION", content: "Round 1?", speakerAgentId: "user", phaseIndex: -1 }),
+          entry({ type: "SYNTHESIS", content: "Round 1 answer." }),
+          entry({ type: "QUESTION", content: "Round 2?", speakerAgentId: "user", phaseIndex: -1 }),
+          entry({ content: "Round 2 opinion." }),
+        ]}
+      />,
+    );
+    const card = screen.getByTestId("decision-record");
+    const text = container.textContent ?? "";
+    // The card trails the current round instead of sitting above round 1's synthesis.
+    expect(text.indexOf("Round 2 opinion.")).toBeLessThan(text.indexOf(card.textContent ?? "\u0000"));
+  });
+});
+

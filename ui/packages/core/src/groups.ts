@@ -1334,7 +1334,11 @@ export type SpeakerCompleteOutcome = "TIMEOUT" | "SKIPPED" | "ERROR";
 export interface SpeakerCompletePayload {
   agentId: string;
   displayName: string;
-  /** Backend field name is 'response'. Null when `outcome` is set. */
+  /**
+   * Backend field name is 'response'. Null when `outcome` is set — and also for
+   * an abstention, which has no content and no outcome (the member answered by
+   * declining; the stored entry is ABSTAINED).
+   */
   response: string | null;
   /** Fallback alias */
   content?: string;
@@ -1344,7 +1348,7 @@ export interface SpeakerCompletePayload {
   targetAgentId?: string;
   targetDisplayName?: string;
   /**
-   * Set when the turn produced nothing — then `response` is null, so a failure
+   * Set when the turn did not answer — then `response` is null, so a failure
    * is never rendered as something the member said. The raw error text stays in
    * the server log and the persisted transcript's `errorReason`.
    */
@@ -1372,19 +1376,7 @@ export interface GroupCompletePayload {
 export type DiscussionOutcome = "ANSWERED" | "NO_ANSWER" | "FAILED";
 
 /** Backend `DiscussionOutcomes.Reason`: every `outcomeReason` the engine writes. */
-export type DiscussionOutcomeReason =
-  | "NO_MEMBER_ANSWERED"
-  | "NO_DECISION"
-  | "SYNTHESIS_FAILED"
-  | "SYNTHESIS_NOT_RUN"
-  | "TURN_LIMIT_REACHED"
-  | "COST_CEILING_REACHED"
-  | "DISCUSSION_ERROR"
-  | "REJECTED_BY_HUMAN"
-  | "APPROVAL_TIMED_OUT"
-  | "NO_PROGRESS";
-
-export const DISCUSSION_OUTCOME_REASONS: readonly DiscussionOutcomeReason[] = [
+export const DISCUSSION_OUTCOME_REASONS = [
   "NO_MEMBER_ANSWERED",
   "NO_DECISION",
   "SYNTHESIS_FAILED",
@@ -1395,7 +1387,35 @@ export const DISCUSSION_OUTCOME_REASONS: readonly DiscussionOutcomeReason[] = [
   "REJECTED_BY_HUMAN",
   "APPROVAL_TIMED_OUT",
   "NO_PROGRESS",
-];
+] as const;
+
+/** One of {@link DISCUSSION_OUTCOME_REASONS}. */
+export type DiscussionOutcomeReason = (typeof DISCUSSION_OUTCOME_REASONS)[number];
+
+/**
+ * States in which a discussion runs no further: the backend's terminal set. A
+ * paused discussion (AWAITING_APPROVAL, AWAITING_HUMAN_INPUT) is not terminal.
+ */
+export function isTerminalGroupState(state: string | null | undefined): boolean {
+  return (
+    state === "COMPLETED" ||
+    state === "FAILED" ||
+    state === "REJECTED" ||
+    state === "CLOSED" ||
+    state === "CANCELLED"
+  );
+}
+
+/**
+ * Whether any round of the discussion produced an answer — the backend's
+ * `hasAnsweredRound`, which decides whether a FAILED round fails the whole
+ * discussion. `answeredRounds` is counted on documents written since the field
+ * existed; without it (a legacy document, or a live stream that does not carry
+ * it) a COMPLETED state is the best evidence that an earlier round answered.
+ */
+export function hasAnsweredRound(answeredRounds: number | null | undefined, state: string | null | undefined): boolean {
+  return answeredRounds != null ? answeredRounds > 0 : state === "COMPLETED";
+}
 
 /**
  * What a finished round amounts to, for a UI that must not show an unanswered

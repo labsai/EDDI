@@ -39,6 +39,7 @@ import type {
   MemberToolCallPayload,
   StanceUpdatedPayload,
 } from "@eddi/core/groups";
+import { isTerminalGroupState } from "@eddi/core/groups";
 
 
 // ─── Streaming State ────────────────────────────────────────────
@@ -303,12 +304,13 @@ export const freshGroupStreamState = freshState;
  * - `alreadyEnded` — the server answered 409: the discussion reached a terminal
  *   state on its own before the cancel landed. Nothing is running any more, so
  *   this is not an error; the persisted document says how it ended.
- *   Also a 200 whose body names a state other than CANCELLED: the discussion
- *   finished (COMPLETED, FAILED) before the cancel landed.
+ *   Also a 200 whose body names another terminal state (COMPLETED, FAILED,
+ *   REJECTED, CLOSED): the discussion finished before the cancel landed.
  * - `stopping` — the server accepted the Stop (HTTP 202) while the discussion
  *   was running: it stops before its next member or engine turn. Not cancelled
  *   yet; a live stream stays open and receives how it ended, otherwise the
- *   persisted document will say so.
+ *   persisted document will say so. A 200 naming a state that is not terminal
+ *   (a run caught committing a pause) is read the same way.
  * - `pending` — the backend has not named the conversation yet; the cancel is
  *   sent as soon as `group_start` arrives.
  * - `nothingToCancel` — no stream for this group.
@@ -754,7 +756,11 @@ export class GroupDiscussion<A = unknown> {
     let ended: GroupCancelAnswer["data"] = null;
     try {
       const answer = readCancelAnswer(await this.transport.cancel(this.groupId, gcId));
-      if (answer?.status === 202) {
+      const state = answer?.data?.state;
+      // A 200 naming a state that is not terminal is a run the cancel reached
+      // while it was committing a pause: not over either, so it is read like a
+      // 202 and its transient state is never written into the stream.
+      if (answer?.status === 202 || (state && !isTerminalGroupState(state))) {
         // Signalled, not stopped: the run ends before its next turn and the live
         // stream (if this is it) carries the released turns and the terminal
         // event. Closing it now would lose both, and claiming CANCELLED would be
@@ -767,7 +773,6 @@ export class GroupDiscussion<A = unknown> {
         }
         return "stopping";
       }
-      const state = answer?.data?.state;
       if (state && state !== "CANCELLED") {
         outcome = "alreadyEnded";
         ended = answer!.data;
@@ -1062,15 +1067,18 @@ export function applyGroupStreamEvent(
           const newSpeakers = new Set(s.activeSpeakers);
           newSpeakers.delete(payload.agentId);
 
-          // A turn that produced nothing. Newer backends say why in `outcome`
-          // (and send no content, so a failure is never shown as something the
-          // member said); older ones just send no content. Either way the
-          // placeholder must close — left at `content: null` it rendered as a
-          // member typing for ever.
+          // A turn that produced no content. The backend says why in `outcome`
+          // (TIMEOUT, SKIPPED, ERROR) and then sends no content, so a failure is
+          // never shown as something the member said. No content and NO outcome
+          // is an abstention: the backend stores it as an ABSTAINED entry that
+          // answered (`TurnOutcome.derivedFrom`), and the live row must read the
+          // same, not as a skipped turn. Either way the placeholder closes — left
+          // open at `content: null` it rendered as a member typing for ever.
           const outcome = noContentOutcome(payload.outcome);
           const content = outcome ? null : (payload.response ?? payload.content ?? null);
+          const abstained = !outcome && content === null;
           const closedType: TranscriptEntryType | null =
-            outcome === "ERROR" ? "ERROR" : outcome || content === null ? "SKIPPED" : null;
+            outcome === "ERROR" ? "ERROR" : outcome ? "SKIPPED" : abstained ? "ABSTAINED" : null;
           // The entry's own outcome, as the persisted transcript will carry it, so
           // a timed-out turn reads as timed out (not merely skipped) until the
           // stored document replaces the live one.
@@ -1079,7 +1087,7 @@ export function applyGroupStreamEvent(
               ? "TIMED_OUT"
               : outcome === "ERROR"
                 ? "FAILED"
-                : outcome === "SKIPPED" || content === null
+                : outcome === "SKIPPED"
                   ? "SKIPPED"
                   : "ANSWERED";
 
@@ -1588,7 +1596,7 @@ function withoutToolCall(calls: Map<string, string> | undefined, agentId: string
  * `speaker_complete.outcome` as one of the three reasons a turn can produce
  * nothing, or null for an ordinary contribution. Anything else — an absent
  * field from an older backend, or a value a newer one adds — reads as a
- * contribution, which then closes as SKIPPED if it carried no content.
+ * contribution — an abstention when it carried no content.
  */
 function noContentOutcome(outcome: unknown): SpeakerCompleteOutcome | null {
   return outcome === "TIMEOUT" || outcome === "SKIPPED" || outcome === "ERROR" ? outcome : null;

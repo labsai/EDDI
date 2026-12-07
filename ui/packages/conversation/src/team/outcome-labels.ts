@@ -56,8 +56,12 @@ export function outcomeReasonText(t: OutcomeT, reason: string | null | undefined
   }
 }
 
-/** The headline of a verdict that is not a plain answer. `null` for a plain answer. */
-export function verdictTitle(t: OutcomeT, verdict: DiscussionVerdict, continuable: boolean): string | null {
+/**
+ * The headline of a verdict that is not a plain answer. `null` for a plain answer.
+ * `answeredBefore` (`hasAnsweredRound` in `@eddi/core/groups`) tells a failed round of a discussion
+ * that did answer earlier from a discussion that never answered.
+ */
+export function verdictTitle(t: OutcomeT, verdict: DiscussionVerdict, answeredBefore: boolean): string | null {
   switch (verdict.kind) {
     case "answered":
       return null;
@@ -66,7 +70,7 @@ export function verdictTitle(t: OutcomeT, verdict: DiscussionVerdict, continuabl
     case "noAnswer":
       return t("groups.outcome.title.noAnswer", "No answer");
     case "failed":
-      return continuable
+      return answeredBefore
         ? t("groups.outcome.title.roundFailed", "This round failed")
         : t("groups.outcome.title.failed", "The discussion failed");
   }

@@ -65,6 +65,8 @@ interface BoardTranscriptProps {
   outcome?: string | null;
   outcomeReason?: string | null;
   state?: string | null;
+  /** The stored document's `answeredRounds`; absent while streaming. */
+  answeredRounds?: number | null;
 
   className?: string;
 }
@@ -522,6 +524,7 @@ function BoardTranscript({
   outcome,
   outcomeReason,
   state,
+  answeredRounds,
   className,
 }: BoardTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -565,11 +568,16 @@ function BoardTranscript({
   // finding comes first). With no synthesis on screen yet — mid-stream, or a
   // style that never synthesizes — it trails the entries instead.
   const showDecision = hasDisplayableDecision(decision);
+  // Only the CURRENT round's synthesis: a continuation appends a QUESTION, and
+  // the decision is the latest round's, so an earlier round's synthesis is not
+  // where it goes — without an answered synthesis in this round it trails.
   // No findLastIndex — the build targets ES2022.
   let lastSynthesisIdx = -1;
   if (showDecision) {
     for (let i = transcript.length - 1; i >= 0; i--) {
-      if (isAnsweredSynthesis(transcript[i]!)) {
+      const e = transcript[i]!;
+      if (e.type === "QUESTION") break;
+      if (isAnsweredSynthesis(e)) {
         lastSynthesisIdx = i;
         break;
       }
@@ -709,7 +717,14 @@ function BoardTranscript({
         </>
       )}
 
-      {!isLive && <DiscussionOutcomeNotice state={state} outcome={outcome} outcomeReason={outcomeReason} />}
+      {!isLive && (
+        <DiscussionOutcomeNotice
+          state={state}
+          outcome={outcome}
+          outcomeReason={outcomeReason}
+          answeredRounds={answeredRounds}
+        />
+      )}
 
       {isLive && <LiveRow />}
     </div>

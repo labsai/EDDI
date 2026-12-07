@@ -2,7 +2,7 @@ import type { GroupConversation, TranscriptEntry } from "@eddi/app-kit/lib/api/g
 import { entryTypeInfo } from "@eddi/app-kit/lib/api/groups";
 import { hasDisplayableDecision } from "@eddi/app-kit/lib/group-config";
 import { describeDecision, outcomeReasonText, turnOutcomeLabel, verdictTitle } from "@eddi/conversation/team";
-import { discussionVerdict, entryTurnOutcome, isUnansweredEntry } from "@eddi/core/groups";
+import { discussionVerdict, entryTurnOutcome, hasAnsweredRound, isUnansweredEntry } from "@eddi/core/groups";
 import {
   entryBodyToMarkdown,
   interpolateFallback,
@@ -73,9 +73,10 @@ export function generateMarkdown(
   // latest round ended when it did not simply answer.
   const verdict = discussionVerdict(conversation.outcome, conversation.outcomeReason);
   if (verdict && verdict.kind !== "answered" && conversation.state !== "REJECTED") {
-    const title = verdictTitle(t, verdict, conversation.state === "COMPLETED");
+    const title = verdictTitle(t, verdict, hasAnsweredRound(conversation.answeredRounds, conversation.state));
     const reason = outcomeReasonText(t, verdict.reason);
-    lines.push(`**${t("groups.export.outcome", "Outcome")}:** ${[title, reason].filter(Boolean).join(" — ")}`);
+    // Its own label: "Outcome" is the decision card's headline further down.
+    lines.push(`**${t("groups.export.roundResult", "Round result")}:** ${[title, reason].filter(Boolean).join(" — ")}`);
   }
   if (conversation.originalQuestion) {
     lines.push(``);
@@ -102,7 +103,9 @@ export function generateMarkdown(
     if (entry.type === "QUESTION") {
       lines.push(`> **${t("groups.export.question", "Question")}:** ${readable(entry.content)}`);
       lines.push(``);
-    } else if (entry.type === "SYNTHESIS") {
+    } else if (entry.type === "SYNTHESIS" && !isUnansweredEntry(entry)) {
+      // A synthesis that failed or timed out falls through to the notice below:
+      // an empty "Synthesis" heading would read as an answer with no text.
       lines.push(`## ${t("groups.export.synthesis", "Synthesis")}`);
       lines.push(``);
       lines.push(entryMarkdown(entry, t, conversation.memberDisplayNames));

@@ -270,6 +270,22 @@ describe("GroupDiscussion", () => {
       expect(state).toMatchObject({ state: "COMPLETED", outcome: "NO_ANSWER", outcomeReason: "SYNTHESIS_FAILED" });
     });
 
+    it("reads a turn with no content and no outcome as an abstention, not a skip", async () => {
+      const stream = feed();
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      stream.send("phase_start", { phaseIndex: 0, phaseName: "Opinions", phaseType: "OPINION" });
+      stream.send("speaker_start", { agentId: "a1", displayName: "a1", phaseIndex: 0 });
+      stream.send("speaker_complete", { agentId: "a1", displayName: "a1", response: null, phaseIndex: 0, outcome: null });
+      stream.end();
+      await run;
+
+      const a1 = discussion.getSnapshot().transcript.find((e) => e.speakerAgentId === "a1")!;
+      expect(a1).toMatchObject({ type: "ABSTAINED", outcome: "ANSWERED", content: null });
+      expect(discussion.getSnapshot().activeSpeakers.size).toBe(0);
+    });
+
     it("reads an older backend's group_complete without an outcome as none", async () => {
       const stream = feed();
       const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events }) });
@@ -386,6 +402,22 @@ describe("GroupDiscussion", () => {
       await run;
       // It finished before the Stop took effect: that is what the stream says.
       expect(discussion.getSnapshot()).toMatchObject({ state: "COMPLETED", stopping: false, outcome: "ANSWERED" });
+    });
+
+    it("on 200 with a paused (non-terminal) state reads it as stopping, and never writes that state", async () => {
+      const stream = feed();
+      const cancel = vi.fn().mockResolvedValue({ status: 200, data: { state: "AWAITING_HUMAN_INPUT" } });
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      await expect(discussion.cancel()).resolves.toBe("stopping");
+      expect(discussion.getSnapshot()).toMatchObject({ state: "IN_PROGRESS", isStreaming: true, stopping: true });
+
+      stream.send("cancelled", { reason: "user" });
+      await run;
+      expect(discussion.getSnapshot()).toMatchObject({ state: "CANCELLED", stopping: false });
     });
 
     it("on 200 with CANCELLED closes the stream as cancelled", async () => {

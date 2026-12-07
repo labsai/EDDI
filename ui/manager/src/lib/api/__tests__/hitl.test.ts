@@ -261,6 +261,10 @@ describe("HITL API", () => {
       expect(groupCancelResult({ status: 200, data: { state: "CANCELLED" } })).toBe("cancelled");
       expect(groupCancelResult({ status: 200, data: { state: "COMPLETED" } })).toBe("ended");
       expect(groupCancelResult({ status: 200, data: { state: "FAILED" } })).toBe("ended");
+      expect(groupCancelResult({ status: 200, data: { state: "CLOSED" } })).toBe("ended");
+      // A run the cancel caught committing a pause is not over either.
+      expect(groupCancelResult({ status: 200, data: { state: "AWAITING_HUMAN_INPUT" } })).toBe("stopping");
+      expect(groupCancelResult({ status: 200, data: { state: "AWAITING_APPROVAL" } })).toBe("stopping");
       // An older backend answered 200 without a body.
       expect(groupCancelResult({ status: 200, data: undefined })).toBe("cancelled");
     });

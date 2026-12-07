@@ -744,6 +744,9 @@ export function DiscussionTranscript({
           state={effectiveState}
           outcome={effectiveOutcome}
           outcomeReason={effectiveOutcomeReason}
+          // Stored documents only: the stream does not carry it, and the state
+          // stands in for it there.
+          answeredRounds={isStreaming ? undefined : conversation?.answeredRounds}
         />
 
         {/* In-progress indicator — style-aware */}

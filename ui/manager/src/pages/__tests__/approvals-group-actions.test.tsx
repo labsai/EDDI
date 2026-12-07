@@ -109,7 +109,7 @@ describe("ApprovalsPage — group pauses", () => {
     await waitFor(() => expect(cancelled).toBe("gc-paused"));
   });
 
-  it("does not claim a cancel that the discussion beat: 202 is stopping, 200 + COMPLETED already finished", async () => {
+  it("does not claim a cancel that the discussion beat: 200 + COMPLETED already finished", async () => {
     const info = vi.spyOn(toast, "info");
     const success = vi.spyOn(toast, "success");
     serveGroupPendings([PAUSED]);
@@ -124,6 +124,28 @@ describe("ApprovalsPage — group pauses", () => {
     await userEvent.click(await screen.findByRole("button", { name: /cancel discussion|^cancel$/i }));
 
     await waitFor(() => expect(info).toHaveBeenCalledWith("The discussion had already finished"));
+    expect(success).not.toHaveBeenCalledWith("Cancelled");
+    info.mockRestore();
+    success.mockRestore();
+  });
+
+  it("reports a 202 from the queue's cancel as stopping, not cancelled", async () => {
+    const info = vi.spyOn(toast, "info");
+    const success = vi.spyOn(toast, "success");
+    serveGroupPendings([PAUSED]);
+    server.use(
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json({ id: String(params.gcId), state: "IN_PROGRESS" }, { status: 202 }),
+      ),
+    );
+
+    render();
+    await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
+    await userEvent.click(await screen.findByRole("button", { name: /cancel discussion|^cancel$/i }));
+
+    await waitFor(() =>
+      expect(info).toHaveBeenCalledWith("Stopping the discussion — it ends before its next turn"),
+    );
     expect(success).not.toHaveBeenCalledWith("Cancelled");
     info.mockRestore();
     success.mockRestore();

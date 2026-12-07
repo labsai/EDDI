@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { discussionVerdict, entryTurnOutcome, isUnansweredEntry, isUnansweredOutcome } from "./groups";
+import {
+  discussionVerdict,
+  entryTurnOutcome,
+  hasAnsweredRound,
+  isTerminalGroupState,
+  isUnansweredEntry,
+  isUnansweredOutcome,
+} from "./groups";
 
 describe("entryTurnOutcome", () => {
   it("takes the entry's own outcome first — a timed-out OPINION turn is not an answer", () => {
@@ -44,5 +51,21 @@ describe("discussionVerdict", () => {
     expect(isUnansweredOutcome("FAILED")).toBe(true);
     expect(isUnansweredOutcome("ANSWERED")).toBe(false);
     expect(isUnansweredOutcome(null)).toBe(false);
+  });
+});
+
+describe("hasAnsweredRound and isTerminalGroupState", () => {
+  it("follows the backend: answeredRounds when counted, otherwise a COMPLETED state", () => {
+    expect(hasAnsweredRound(2, "CLOSED")).toBe(true);
+    expect(hasAnsweredRound(0, "COMPLETED")).toBe(false);
+    expect(hasAnsweredRound(null, "COMPLETED")).toBe(true);
+    expect(hasAnsweredRound(undefined, "FAILED")).toBe(false);
+  });
+
+  it("treats paused and running states as not terminal", () => {
+    for (const s of ["COMPLETED", "FAILED", "REJECTED", "CLOSED", "CANCELLED"]) expect(isTerminalGroupState(s)).toBe(true);
+    for (const s of ["CREATED", "IN_PROGRESS", "SYNTHESIZING", "AWAITING_APPROVAL", "AWAITING_HUMAN_INPUT", null]) {
+      expect(isTerminalGroupState(s)).toBe(false);
+    }
   });
 });

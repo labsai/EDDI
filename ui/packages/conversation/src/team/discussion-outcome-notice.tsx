@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, CircleSlash, Scissors } from "lucide-react";
 import { cn } from "@eddi/ui";
-import { discussionVerdict, type GroupConversationState } from "@eddi/core/groups";
+import { discussionVerdict, hasAnsweredRound, type GroupConversationState } from "@eddi/core/groups";
 import { outcomeReasonText, verdictTitle } from "./outcome-labels";
 
 interface DiscussionOutcomeNoticeProps {
@@ -10,6 +10,12 @@ interface DiscussionOutcomeNoticeProps {
   /** The latest round's `outcome` (stored document or `group_complete`). */
   outcome: string | null | undefined;
   outcomeReason: string | null | undefined;
+  /**
+   * The stored document's `answeredRounds` — whether a failed round failed the
+   * whole discussion. Absent while streaming and on legacy documents, where the
+   * state stands in for it ({@link hasAnsweredRound}).
+   */
+  answeredRounds?: number | null;
   className?: string;
 }
 
@@ -23,13 +29,21 @@ interface DiscussionOutcomeNoticeProps {
  * discussion with no outcome (running, paused, cancelled, or stored by an older
  * backend — the state chip says enough there) and for a rejection.
  */
-export function DiscussionOutcomeNotice({ state, outcome, outcomeReason, className }: DiscussionOutcomeNoticeProps) {
+export function DiscussionOutcomeNotice({
+  state,
+  outcome,
+  outcomeReason,
+  answeredRounds,
+  className,
+}: DiscussionOutcomeNoticeProps) {
   const { t } = useTranslation();
   const verdict = discussionVerdict(outcome, outcomeReason);
   if (!verdict || verdict.kind === "answered" || state === "REJECTED") return null;
-  // FAILED next to COMPLETED: an earlier round answered, and it can be continued.
+  // A failed round fails the whole discussion only when no round ever answered
+  // (the backend's rule). Continuing is offered only while it is COMPLETED — a
+  // CLOSED discussion that answered earlier cannot be continued.
   const continuable = state === "COMPLETED";
-  const title = verdictTitle(t, verdict, continuable);
+  const title = verdictTitle(t, verdict, hasAnsweredRound(answeredRounds, state));
   const reason = outcomeReasonText(t, verdict.reason);
   const severe = verdict.kind === "failed";
   const Icon = verdict.kind === "answeredCutShort" ? Scissors : severe ? AlertTriangle : CircleSlash;

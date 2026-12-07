@@ -268,6 +268,7 @@ function ConversationViewer({
             outcome={conversation.outcome}
             outcomeReason={conversation.outcomeReason}
             state={conversation.state}
+            answeredRounds={conversation.answeredRounds}
             memberDisplayNames={conversation.memberDisplayNames}
             preConfiguredTasks={preConfiguredTasks}
             follow={false}

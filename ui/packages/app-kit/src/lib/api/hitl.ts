@@ -1,7 +1,7 @@
 import { api, type ApiResponse } from "../api-client";
 import { seg } from "./path-segment";
 import type { ApprovalContextView, HitlGranularity, HitlTimeoutPolicy } from "@eddi/core";
-import type { GroupConversation } from "@eddi/core/groups";
+import { isTerminalGroupState, type GroupConversation } from "@eddi/core/groups";
 
 // In @eddi/core because a stored group discussion carries them too.
 export type { ApprovalContextItem, ApprovalContextView, HitlGranularity, HitlTimeoutPolicy } from "@eddi/core";
@@ -550,10 +550,12 @@ export function listAllGroupPendingApprovals(
  *
  * Resolves with the status, because the endpoint answers two different things
  * with a 2xx: **202** while a running discussion is stopping (the body is the
- * still-running conversation — not cancelled yet), and **200** once it is no
- * longer running, with its final state in the body (`CANCELLED`, or `COMPLETED`
- * / `FAILED` when it finished before the cancel landed; an approver gets only a
- * `{state}` receipt). A 409 (already terminal) is thrown as usual.
+ * still-running conversation — not cancelled yet), and **200** otherwise, with
+ * the state in the body: `CANCELLED`; `COMPLETED` / `FAILED` when it finished
+ * before the cancel landed; or a paused state when the cancel reached a run
+ * that was committing a pause, which is still stopping. An approver gets only a
+ * `{state}` receipt. A 409 (already terminal) is thrown as usual. Read it with
+ * {@link groupCancelResult}.
  */
 export function cancelGroupDiscussion(
   groupId: string,
@@ -566,17 +568,21 @@ export function cancelGroupDiscussion(
 
 /**
  * What a cancel answer means for the person who pressed Stop:
- * - `stopping` — 202: the running discussion stops before its next turn;
+ * - `stopping` — 202: the running discussion stops before its next turn. Also a
+ *   200 naming a state that is not terminal: the cancel was signalled to a run
+ *   that was committing a pause (AWAITING_APPROVAL, AWAITING_HUMAN_INPUT), and
+ *   it is not over yet either;
  * - `cancelled` — 200 with state CANCELLED (or no body, from an older backend);
- * - `ended` — 200 with another state: it finished before the cancel landed, so
- *   saying "cancelled" would be false.
+ * - `ended` — 200 with another terminal state: it finished before the cancel
+ *   landed, so saying "cancelled" would be false.
  */
 export function groupCancelResult(
   answer: Pick<ApiResponse<GroupCancelBody | undefined>, "status" | "data"> | null | undefined,
 ): "stopping" | "cancelled" | "ended" {
   if (answer?.status === 202) return "stopping";
   const state = answer?.data?.state;
-  return state && state !== "CANCELLED" ? "ended" : "cancelled";
+  if (!state || state === "CANCELLED") return "cancelled";
+  return isTerminalGroupState(state) ? "ended" : "stopping";
 }
 
 /** The cancel endpoint's body: the conversation, or a `{state}` receipt. */

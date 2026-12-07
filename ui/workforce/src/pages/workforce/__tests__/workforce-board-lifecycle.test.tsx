@@ -238,6 +238,43 @@ describe("WorkforceBoard — lifecycle", () => {
     await waitFor(() => expect(screen.getByText("Ready for discussion")).toBeInTheDocument());
   });
 
+  it("'Stop and start new' answered 202 waits for the stopping run to end, then starts fresh", async () => {
+    let push: ((type: string, data: unknown) => void) | undefined;
+    server.use(
+      http.post("*/groups/:groupId/conversations/stream", () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(frame("group_start", { groupConversationId: "gc-live", question: "Ship it?" }));
+            push = (type, data) => {
+              controller.enqueue(frame(type, data));
+              if (type === "cancelled") controller.close();
+            };
+          },
+        });
+        return new HttpResponse(body, { headers: { "Content-Type": "text/event-stream" } });
+      }),
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: "IN_PROGRESS" }), { status: 202 }),
+      ),
+      http.get("*/groups/:groupId/conversations/:gcId", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId))),
+      ),
+    );
+    renderPage("/workforce/grp1?version=1", <WorkforceBoard />, "/workforce/:boardId");
+    await startDiscussion();
+    await screen.findByTestId("board-stop-btn");
+
+    await userEvent.click(screen.getByTestId("new-discussion-btn"));
+    await userEvent.click(await screen.findByRole("button", { name: /stop and start new/i }));
+
+    // Still stopping: the board has not been cleared under the running discussion.
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.stopping).toBe(true));
+    expect(screen.queryByText("Ready for discussion")).not.toBeInTheDocument();
+
+    act(() => push!("cancelled", { reason: "user" }));
+    await waitFor(() => expect(screen.getByText("Ready for discussion")).toBeInTheDocument());
+  });
+
   /**
    * After a stream settles its transcript is frozen, while the stored document
    * keeps moving (a follow-up is appended to it over REST). The board used to

@@ -1195,6 +1195,8 @@ function WorkforceBoard() {
                   outcome={displayOutcome}
                   outcomeReason={displayOutcomeReason}
                   state={viewingStream ? streamState.state : selectedConversation?.state}
+                  // Not on the stream: the state stands in for it there.
+                  answeredRounds={viewingStream ? undefined : selectedConversation?.answeredRounds}
                   className="flex-1 min-h-0 ps-4 pe-4 pt-4 pb-4"
                   // Debate verdict / vote tally / agreement, with minority report.
                   decision={displayDecision}

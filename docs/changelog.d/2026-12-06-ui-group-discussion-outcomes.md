@@ -21,16 +21,22 @@ without an answer showed a green "Completed", and a failed turn could be shown a
   `isUnansweredOutcome`.
 - **Stream controller**
   ([`group-discussion.ts`](../../ui/packages/conversation/src/controller/group-discussion.ts)):
-  live entries carry their turn outcome (TIMEOUT becomes TIMED_OUT, not merely SKIPPED);
+  live entries carry their turn outcome (TIMEOUT becomes TIMED_OUT, not merely SKIPPED, and a
+  turn with neither content nor outcome is an abstention: ABSTAINED, answered, as the backend
+  stores it);
   `group_complete` stores `outcome` / `outcomeReason`, cleared when a round starts, continues
   or resumes; the cancel reads the HTTP status. On a 202 the live stream stays open with a new
   `stopping` flag (cleared by every terminal path), so the released turns and the terminal
-  `cancelled` / `group_complete` still arrive; a 200 whose body names a state other than
-  CANCELLED is `alreadyEnded` and takes that state and outcome. A Stop pressed before
+  `cancelled` / `group_complete` still arrive. A 200 is read by the state in its body:
+  CANCELLED (or no body) is `cancelled`; another terminal state (COMPLETED, FAILED, REJECTED,
+  CLOSED) is `alreadyEnded` and takes that state and outcome; a state that is not terminal
+  (AWAITING_APPROVAL or AWAITING_HUMAN_INPUT, a run the cancel caught committing a pause) is
+  `stopping` like a 202, and that transient state is never written into the stream. A Stop pressed before
   `group_start` keeps reading the stream after a 202 instead of returning.
 - **Cancel call** ([`hitl.ts`](../../ui/packages/app-kit/src/lib/api/hitl.ts)):
   `cancelGroupDiscussion` now resolves with the status and body (`postWithResponse`);
-  `groupCancelResult` turns that into stopping / cancelled / ended for the Manager's toasts.
+  `groupCancelResult` turns that into stopping / cancelled / ended for the Manager's toasts,
+  by the same rule (`isTerminalGroupState` in `@eddi/core/groups`).
   The shared MSW handler answers 200 with a CANCELLED document.
 - **Shared rendering** in `@eddi/conversation/team`: `DiscussionOutcomeNotice` (says in words
   that a round has no answer, failed, or was cut short by the turn limit or cost ceiling; nothing
@@ -48,6 +54,15 @@ without an answer showed a green "Completed", and a failed turn could be shown a
   the outcome. Stop on a 202 shows "Stopping…" until the stream ends, and "Stop and start new"
   waits for it.
 - The overview digest counts a turn as failed by its outcome too.
+- "The discussion failed" versus "This round failed" follows the backend's rule: a FAILED round
+  fails the discussion only when no round ever answered (`hasAnsweredRound`: `answeredRounds`
+  when the document counts it, otherwise a COMPLETED state). "You can continue" stays tied to
+  COMPLETED, so a CLOSED discussion that answered earlier reads as a round failure without it.
+  The Manager transcript, `BoardTranscript` and the export pass the stored `answeredRounds`.
+- The export no longer writes a failed or timed-out synthesis as an empty "Synthesis" heading,
+  and its round line has its own label (`groups.export.roundResult`, "Round result") instead of
+  sharing "Outcome" with the decision. The Workforce board attaches the decision card only to
+  the current round's synthesis.
 - An entry that carries an outcome is never an open live placeholder (`isOpenPlaceholder`), so a
   stored timed-out turn is not overwritten by the next round's `speaker_complete` for the same
   member and phase, nor shown as "responding…". A failed synthesis turn no longer takes the
