@@ -21,6 +21,7 @@ import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,11 +32,15 @@ import org.bson.types.ObjectId;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -74,6 +79,10 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     private static final Logger LOGGER = Logger.getLogger(MongoDocumentJobStore.class);
 
     static final String COLLECTION = "document_jobs";
+    static final String PAGES_COLLECTION = "document_job_pages";
+    static final String F_PAGES_USER = "_id.user";
+    static final String F_PAGES_DAY = "_id.day";
+    static final String F_PAGES = "pages";
     static final long INDEX_TIMEOUT_SECONDS = 10;
     static final long INDEX_RETRY_MILLIS = 60 * 1000L;
 
@@ -105,12 +114,14 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     private static final List<String> REOPENABLE = DocumentJob.names(State.FAILED, State.CANCELLED);
 
     private final MongoCollection<Document> jobs;
+    private final MongoCollection<Document> pageCounts;
     private volatile boolean indexesReady;
     private volatile long nextIndexAttemptAtMillis;
 
     @Inject
     public MongoDocumentJobStore(MongoDatabase database) {
         this.jobs = database.getCollection(COLLECTION);
+        this.pageCounts = database.getCollection(PAGES_COLLECTION);
     }
 
     /**
@@ -136,6 +147,9 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 index(deadline, Indexes.ascending(F_ROOT), new IndexOptions().name("idx_document_jobs_root"));
                 index(deadline, Indexes.ascending(F_USER, F_STATE), new IndexOptions().name("idx_document_jobs_user"));
                 index(deadline, Indexes.ascending(F_REQUESTED_BY), new IndexOptions().name("idx_document_jobs_requester"));
+                long remaining = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+                pageCounts.withTimeout(remaining, TimeUnit.MILLISECONDS).createIndex(Indexes.ascending(F_PAGES_USER),
+                        new IndexOptions().name("idx_document_job_pages_user"));
                 indexesReady = true;
             } catch (RuntimeException e) {
                 nextIndexAttemptAtMillis = System.currentTimeMillis() + INDEX_RETRY_MILLIS;
@@ -283,7 +297,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
             return 0L;
         }
         try {
-            return jobs.deleteMany(ofUser(userId)).getDeletedCount();
+            return jobs.deleteMany(ofUser(userId)).getDeletedCount() + pageCounts.deleteMany(eq(F_PAGES_USER, userId)).getDeletedCount();
         } catch (MongoException e) {
             throw new DocumentJobStoreException("Could not delete a user's document jobs", e);
         }
@@ -348,6 +362,87 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         return teamOwnerKey == null
                 ? 0L
                 : count(and(eq(F_OWNER_KEY, teamOwnerKey), eq(F_OWNER_SCOPE, OwnerScope.TEAM.name()), eq(F_STATE, state.name())));
+    }
+
+    // --- WP-4.3b ---
+
+    @Override
+    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt) {
+        List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
+                progressUpdate(progress), Updates.set(F_UPDATED, date(Instant.now()))));
+        if (!countsAsAttempt) {
+            updates.add(Updates.inc(F_ATTEMPTS, -1));
+        }
+        return updateOne(claimHeld(jobId, instanceId, claim), Updates.combine(updates));
+    }
+
+    /** The key of one user's count for one day. */
+    private static Document pageKey(String userId, LocalDate day) {
+        return new Document("user", userId).append("day", day.toString());
+    }
+
+    @Override
+    public boolean chargePages(String userId, LocalDate day, int pages, long limit) {
+        if (userId == null || day == null || pages <= 0) {
+            return true;
+        }
+        try {
+            // Matches only a count below the limit; when the day's count is full the
+            // upsert tries to insert a second document with the same key and fails.
+            pageCounts.updateOne(and(eq(F_ID, pageKey(userId, day)), lt(F_PAGES, limit)), Updates.inc(F_PAGES, (long) pages),
+                    new UpdateOptions().upsert(true));
+            return true;
+        } catch (MongoException e) {
+            if (ErrorCategory.fromErrorCode(e.getCode()) == ErrorCategory.DUPLICATE_KEY) {
+                return false;
+            }
+            throw new DocumentJobStoreException("Could not count a user's document pages", e);
+        }
+    }
+
+    @Override
+    public long pagesCharged(String userId, LocalDate day) {
+        if (userId == null || day == null) {
+            return 0L;
+        }
+        try {
+            Document count = pageCounts.find(eq(F_ID, pageKey(userId, day))).first();
+            return count != null && count.get(F_PAGES) instanceof Number n ? n.longValue() : 0L;
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not read a user's document page count", e);
+        }
+    }
+
+    @Override
+    public long prunePageCounts(LocalDate before) {
+        if (before == null) {
+            return 0L;
+        }
+        try {
+            // ISO dates order as strings do.
+            return pageCounts.deleteMany(lt(F_PAGES_DAY, before.toString())).getDeletedCount();
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not delete old document page counts", e);
+        }
+    }
+
+    @Override
+    public Map<LocalDate, Long> pageCountsOfUser(String userId) {
+        if (userId == null) {
+            return Map.of();
+        }
+        try {
+            Map<LocalDate, Long> counts = new TreeMap<>();
+            for (Document count : pageCounts.find(eq(F_PAGES_USER, userId))) {
+                Document key = count.get(F_ID, Document.class);
+                if (key != null && key.getString("day") != null && count.get(F_PAGES) instanceof Number n) {
+                    counts.put(LocalDate.parse(key.getString("day")), n.longValue());
+                }
+            }
+            return new LinkedHashMap<>(counts);
+        } catch (RuntimeException e) {
+            throw new DocumentJobStoreException("Could not read a user's document page counts", e);
+        }
     }
 
     // ------------------------------------------------------------------ helpers

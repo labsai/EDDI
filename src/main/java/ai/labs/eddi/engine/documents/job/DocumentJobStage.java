@@ -4,8 +4,12 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
+
+import java.nio.file.Path;
 
 /**
  * One background stage of a {@link DocumentJob} (outline, structure, index,
@@ -21,6 +25,11 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
  * <p>
  * A job is claimed only when every one of its stages has an implementation on
  * the claiming instance; a job whose stage no bean implements stays queued.
+ * <p>
+ * Besides returning or throwing, a stage ends its job in two named ways:
+ * {@link Postponed} puts it back in the queue (a limit that frees up by itself,
+ * such as the user's pages for the day), and {@link Refused} ends it FAILED
+ * with a reason that names what refused it.
  *
  * @since 6.8.0
  */
@@ -57,5 +66,106 @@ public interface DocumentJobStage {
 
         /** Whether a heartbeat already said to stop. */
         boolean stopped();
+
+        /** The limits this run is held to. */
+        DocumentJobRunLimits runLimits();
+
+        /** The attachment store the stage reads and writes the root's views through. */
+        IAttachmentStore attachments();
+
+        /**
+         * The conversation the stage reads the root and writes its views as: the owning
+         * conversation of a conversation-owned root.
+         *
+         * @throws Refused
+         *             for a root owned by a library, which a job cannot read in this
+         *             version
+         */
+        String readingConversation();
+
+        /**
+         * The root as a file in this instance's work directory, copied once per run on
+         * first use and deleted when the run ends. Never the root's bytes on the heap.
+         *
+         * @throws Postponed
+         *             when the work directory has no room now
+         * @throws Refused
+         *             when the file could never fit in it
+         */
+        Path pdf() throws Exception;
+
+        /**
+         * The window reader's bounds: scratch space in the work directory, a window's
+         * decode budget and deadline.
+         */
+        PdfWindowReader.Options reading();
+
+        /** Pages per window ({@code eddi.documents.structure.window-pages}). */
+        int windowPages();
+
+        /**
+         * Throws {@link Refused} once this run has taken longer than
+         * {@link DocumentJobRunLimits#maxJobDuration()}. Called before each window.
+         */
+        void checkTime();
+
+        /**
+         * Counts {@code pages} against the user's pages for today, unless the count has
+         * reached {@link DocumentJobRunLimits#maxPagesPerUserPerDay()} already. A job
+         * that acts for no user is not counted.
+         *
+         * @return false when the user has none left today: the stage throws
+         *         {@link Postponed}
+         */
+        boolean chargePages(int pages);
+
+        /**
+         * The largest derived file the attachment store accepts
+         * ({@code eddi.attachments.max-size-bytes}): a part larger than this cannot be
+         * stored.
+         */
+        long maxPartBytes();
+    }
+
+    /**
+     * Thrown by a stage to put its job back in the queue, to continue where it
+     * stopped once the limit named in the message frees up. Its progress is kept.
+     */
+    final class Postponed extends RuntimeException {
+
+        private final boolean countsAsAttempt;
+
+        /** A postponement that does not use up one of the job's attempts. */
+        public Postponed(String message) {
+            this(message, false);
+        }
+
+        /**
+         * @param countsAsAttempt
+         *            whether the claim counts toward
+         *            {@code eddi.documents.processing.max-attempts} (a store that could
+         *            not be reached), so that a cause that never goes away does not
+         *            postpone forever
+         */
+        public Postponed(String message, boolean countsAsAttempt) {
+            super(message, null, false, false);
+            this.countsAsAttempt = countsAsAttempt;
+        }
+
+        public boolean countsAsAttempt() {
+            return countsAsAttempt;
+        }
+    }
+
+    /**
+     * Thrown by a stage to end its job FAILED, with the message — one sentence
+     * without personal data or document content, naming the limit or the reason —
+     * as the job's reason.
+     */
+    final class Refused extends RuntimeException {
+
+        public Refused(String message) {
+            super(message, null, false, false);
+        }
     }
 }

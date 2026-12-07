@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.job.DocumentJobRunLimits;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -522,6 +523,55 @@ public class DocumentSettings {
                     .filter(calls -> calls > 0).orElse(DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN);
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
+        }
+    }
+
+    // --- WP-4.3b: what one document job may do ---
+
+    /**
+     * The limits on one running document job
+     * ({@code eddi.documents.processing.max-pages},
+     * {@code .max-pages-per-user-per-day}, {@code .max-job-minutes}). A CDI
+     * instance reads the deployment's configuration on every call; explicit
+     * settings ({@link #of}, {@link #none}) return the built-in defaults. A value
+     * below a limit's minimum reads as the minimum; a value that is not a number
+     * makes every limit fall back to its default, as for {@link #jobLimits()}.
+     */
+    public DocumentJobRunLimits jobRunLimits() {
+        if (bounds != null) {
+            return DocumentJobRunLimits.defaults();
+        }
+        try {
+            Config config = ConfigProvider.getConfig();
+            return new DocumentJobRunLimits(
+                    config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES, Integer.class).orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES),
+                    config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES_PER_USER_PER_DAY, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES_PER_USER_PER_DAY),
+                    Duration.ofMinutes(config.getOptionalValue(DocumentJobRunLimits.MAX_JOB_MINUTES, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_JOB_MINUTES)));
+        } catch (IllegalArgumentException notANumber) {
+            return DocumentJobRunLimits.defaults();
+        }
+    }
+
+    /** {@code eddi.attachments.max-size-bytes} unless set: 20 MB, as the stores. */
+    public static final long DEFAULT_ATTACHMENT_MAX_SIZE_BYTES = 20_971_520L;
+
+    /**
+     * {@code eddi.attachments.max-size-bytes} (WP-4.3b reads it): the largest blob
+     * the attachment stores hold in memory, and so the largest derived file they
+     * accept. A background job keeps each part it stores below it. Explicit
+     * settings return the default.
+     */
+    public long attachmentMaxSizeBytes() {
+        if (bounds != null) {
+            return DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue("eddi.attachments.max-size-bytes", Long.class).filter(bytes -> bytes > 0)
+                    .orElse(DEFAULT_ATTACHMENT_MAX_SIZE_BYTES);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
         }
     }
 }
