@@ -37,7 +37,7 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase implements Ingest
 
     @BeforeEach
     void clean() throws Exception {
-        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources");
+        truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups");
     }
 
     @Override

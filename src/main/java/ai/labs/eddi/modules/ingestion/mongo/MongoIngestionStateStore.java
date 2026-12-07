@@ -73,6 +73,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     static final String RUNS_COLLECTION = "rag_ingestion_runs";
     /** One row per source, for what is about the source rather than a document. */
     static final String SOURCES_COLLECTION = "rag_ingestion_sources";
+    /**
+     * Removals of a removed source's content that were refused and are owed a retry
+     * — see {@link IIngestionStateStore#recordPendingCleanup}.
+     */
+    static final String PENDING_CLEANUPS_COLLECTION = "rag_ingestion_pending_cleanups";
+
+    private static final String FIELD_CLEANUP_KEY = "cleanupKey";
+    private static final String FIELD_RAG_CONFIG_ID = "ragConfigId";
+    private static final String FIELD_KNOWLEDGE_BASE = "knowledgeBase";
+    private static final String FIELD_SOURCE = "source";
+    private static final String FIELD_RECORDED_AT = "recordedAt";
 
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
@@ -112,13 +123,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private final MongoCollection<Document> documents;
     private final MongoCollection<Document> runs;
     private final MongoCollection<Document> sources;
+    private final MongoCollection<Document> pendingCleanups;
 
     @Inject
     public MongoIngestionStateStore(MongoDatabase database) {
         this.documents = database.getCollection(DOCUMENTS_COLLECTION);
         this.runs = database.getCollection(RUNS_COLLECTION);
         this.sources = database.getCollection(SOURCES_COLLECTION);
+        this.pendingCleanups = database.getCollection(PENDING_CLEANUPS_COLLECTION);
 
+        this.pendingCleanups.createIndex(Indexes.ascending(FIELD_CLEANUP_KEY),
+                new IndexOptions().name("idx_ingestion_pending_cleanup").unique(true).background(true));
+        this.pendingCleanups.createIndex(Indexes.ascending(FIELD_RAG_CONFIG_ID, FIELD_RECORDED_AT),
+                new IndexOptions().name("idx_ingestion_pending_cleanup_kb").background(true));
         this.sources.createIndex(Indexes.ascending(FIELD_SOURCE_ID),
                 new IndexOptions().name("idx_ingestion_source").unique(true).background(true));
 
@@ -319,6 +336,46 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public void recordPendingCleanup(PendingCleanup cleanup) {
+        translating("record a pending cleanup", () -> pendingCleanups.updateOne(
+                Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()),
+                Updates.combine(
+                        Updates.set(FIELD_RAG_CONFIG_ID, cleanup.ragConfigId()),
+                        Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
+                        Updates.set(FIELD_SOURCE, cleanup.source()),
+                        Updates.set(FIELD_RECORDED_AT, Date.from(cleanup.recordedAt()))),
+                new UpdateOptions().upsert(true)));
+    }
+
+    @Override
+    public List<PendingCleanup> pendingCleanups(String ragConfigId) {
+        return translating("list a knowledge base's pending cleanups",
+                () -> readPendingCleanups(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId), Integer.MAX_VALUE));
+    }
+
+    @Override
+    public List<PendingCleanup> listPendingCleanups(int limit) {
+        return translating("list pending cleanups", () -> readPendingCleanups(new Document(), Math.max(1, limit)));
+    }
+
+    private List<PendingCleanup> readPendingCleanups(Bson filter, int limit) {
+        List<PendingCleanup> found = new ArrayList<>();
+        for (Document row : pendingCleanups.find(filter)
+                .sort(Sorts.ascending(FIELD_RECORDED_AT, FIELD_CLEANUP_KEY)).limit(limit)) {
+            Date recordedAt = row.getDate(FIELD_RECORDED_AT);
+            found.add(new PendingCleanup(row.getString(FIELD_CLEANUP_KEY), row.getString(FIELD_RAG_CONFIG_ID),
+                    row.getString(FIELD_KNOWLEDGE_BASE), row.getString(FIELD_SOURCE),
+                    recordedAt != null ? recordedAt.toInstant() : null));
+        }
+        return found;
+    }
+
+    @Override
+    public void clearPendingCleanup(String cleanupKey) {
+        translating("clear a pending cleanup", () -> pendingCleanups.deleteOne(Filters.eq(FIELD_CLEANUP_KEY, cleanupKey)));
     }
 
     @Override

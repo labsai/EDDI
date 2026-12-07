@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -990,6 +991,49 @@ public interface IngestionStateStoreContract {
 
         assertTrue(store().storeFingerprint(SOURCE).isEmpty());
         assertEquals(Optional.of("store-epoch=x"), store().storeFingerprint(OTHER_SOURCE));
+    }
+
+    // === pending cleanups ===
+
+    @Test
+    @DisplayName("a pending cleanup is listed per knowledge base, oldest first, and replaced when recorded again")
+    default void pendingCleanupsAreListedPerKnowledgeBase() {
+        Instant first = Instant.parse("2026-01-01T00:00:00Z");
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@loc", "kb-1", "{\"kb\":1}", "{\"src\":\"a\"}", first.plusSeconds(60)));
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-b@loc", "kb-1", "{\"kb\":1}", "{\"src\":\"b\"}", first));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:src-a@loc", "kb-2", "{\"kb\":2}", "{\"src\":\"a\"}", first));
+
+        List<PendingCleanup> forKb1 = store().pendingCleanups("kb-1");
+        assertEquals(List.of("kb-1:src-b@loc", "kb-1:src-a@loc"), forKb1.stream().map(PendingCleanup::cleanupKey).toList());
+        assertEquals("{\"src\":\"b\"}", forKb1.get(0).source());
+        assertEquals("{\"kb\":1}", forKb1.get(0).knowledgeBase());
+        assertEquals(first, forKb1.get(0).recordedAt().truncatedTo(ChronoUnit.SECONDS));
+
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-b@loc", "kb-1", "{\"kb\":\"again\"}", "{\"src\":\"b\"}",
+                first.plusSeconds(120)));
+
+        forKb1 = store().pendingCleanups("kb-1");
+        assertEquals(List.of("kb-1:src-a@loc", "kb-1:src-b@loc"), forKb1.stream().map(PendingCleanup::cleanupKey).toList());
+        assertEquals("{\"kb\":\"again\"}", forKb1.get(1).knowledgeBase());
+        assertEquals(3, store().listPendingCleanups(10).size());
+        assertEquals(1, store().listPendingCleanups(1).size());
+    }
+
+    @Test
+    @DisplayName("a pending cleanup survives a purge of its source and goes only when cleared")
+    default void pendingCleanupOutlivesAPurge() {
+        String key = IngestionPipeline.stateKeyForSourceId("kb-1", SOURCE);
+        store().recordPendingCleanup(new PendingCleanup(key + "@loc", "kb-1", "{}", "{}", Instant.now()));
+
+        // A purge forgets state on paths that remove no vectors: the record must not go
+        // with it.
+        store().purgeSource(key);
+        assertEquals(1, store().pendingCleanups("kb-1").size());
+
+        store().clearPendingCleanup(key + "@loc");
+        store().clearPendingCleanup("never-recorded");
+        assertTrue(store().pendingCleanups("kb-1").isEmpty());
+        assertTrue(store().listPendingCleanups(10).isEmpty());
     }
 
     // === purge ===

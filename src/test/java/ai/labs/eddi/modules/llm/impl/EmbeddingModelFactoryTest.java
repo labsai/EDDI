@@ -24,6 +24,11 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -126,6 +131,53 @@ class EmbeddingModelFactoryTest {
         EmbeddingModel model2 = factory.getOrCreate(config2, EmbeddingInputType.DOCUMENT, SecretAccess.outsideAgentGrants("test"));
 
         assertNotSame(model1, model2);
+    }
+
+    @Test
+    @DisplayName("a model keeps the binding it was built with after its cache entry is gone and its ${vars:...} names something else (#1179)")
+    void aModelKeepsItsBindingPastInvalidation() {
+        // Bedrock: its client is built without opening a socket. What the variable
+        // names is what the binding has to remember, whichever parameter it is.
+        var config = createConfig("bedrock", Map.of("model", "${vars:embedding-model}", "region", "eu-west-1"));
+        var current = new String[]{"emb-a"};
+        when(globalVariableResolver.resolveAll(any())).thenAnswer(inv -> {
+            Map<String, String> resolved = new HashMap<>(inv.<Map<String, String>>getArgument(0));
+            resolved.replaceAll((key, value) -> "${vars:embedding-model}".equals(value) ? current[0] : value);
+            return resolved;
+        });
+        var access = SecretAccess.outsideAgentGrants("test");
+
+        EmbeddingModel model = factory.getOrCreate(config, EmbeddingInputType.DOCUMENT, access);
+        // A variable edit invalidates the entry; the variable now names another model.
+        factory.clearCache();
+        current[0] = "emb-b";
+
+        Map<String, String> binding = factory.bindingOf(model);
+        assertNotNull(binding, "the binding goes with the model, not with its cache entry");
+        assertEquals("emb-a", binding.get("model"));
+
+        clearInvocations(secretResolver);
+        factory.requireGranted(config, binding, access);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> checked = ArgumentCaptor.forClass(Map.class);
+        verify(secretResolver).requireGranted(checked.capture(), eq(access), anyString());
+        assertEquals("emb-a", checked.getValue().get("model"), "checked against what the model was built with");
+    }
+
+    @Test
+    @DisplayName("no binding refuses the grant check instead of checking the current parameters (#1179)")
+    void aMissingBindingIsRefused() {
+        var config = createConfig("openai", Map.of("model", "text-embedding-3-small", "apiKey", "${vars:embedding-key}"));
+        var access = SecretAccess.outsideAgentGrants("test");
+        assertNull(factory.bindingOf(mock(EmbeddingModel.class)), "a model this factory did not build");
+        assertNull(factory.bindingOf(null));
+        clearInvocations(secretResolver, globalVariableResolver);
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> factory.requireGranted(config, null, access));
+
+        verify(globalVariableResolver, never()).resolveAll(any());
+        verify(secretResolver, never()).requireGranted(anyMap(), any(), anyString());
     }
 
     @Test

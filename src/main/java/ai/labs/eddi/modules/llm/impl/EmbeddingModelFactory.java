@@ -82,6 +82,16 @@ public class EmbeddingModelFactory {
      * the model.
      */
     private final Cache<EmbeddingModel, VectorSpace> spaces = Caffeine.newBuilder().weakKeys().build();
+    /**
+     * The binding — expanded parameters, what the model was cached under — each
+     * model this factory built holds its credential by. Kept beside the model, not
+     * read back from {@link #cache}: an entry invalidated (a rotation, a variable
+     * edit) while a caller still holds its model would otherwise leave that model
+     * with no binding to re-check, and the current expansion may name another
+     * secret than the one the model carries (#1179). Weak keys, so compared by
+     * identity and gone with the model.
+     */
+    private final Cache<EmbeddingModel, Map<String, String>> bindings = Caffeine.newBuilder().weakKeys().build();
     private final GlobalVariableResolver globalVariableResolver;
     private final SecretResolver secretResolver;
     /**
@@ -231,7 +241,11 @@ public class EmbeddingModelFactory {
         // no unambiguous entry boundaries ({a='x, b=y'} looks like {a='x', b='y'}), so
         // two configurations could share one client — and its endpoint.
         var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), params, inputType);
-        return cache.get(cacheKey, k -> build(config, params, inputType, access));
+        return cache.get(cacheKey, k -> {
+            EmbeddingModel built = build(config, params, inputType, access);
+            bindings.put(built, k.parameters() != null ? k.parameters() : Map.of());
+            return built;
+        });
     }
 
     /**
@@ -282,28 +296,34 @@ public class EmbeddingModelFactory {
     }
 
     /**
-     * The binding {@code model} was built with, read from the key of the cache
-     * entry that holds it; {@code null} when this factory does not hold it. See
+     * The binding {@code model} was built with — the expanded parameters it was
+     * cached under — for as long as the model is alive, whether or not its cache
+     * entry still is; {@code null} for a model this factory did not build. See
      * {@link EmbeddingStoreFactory#bindingOf}.
      */
     public Map<String, String> bindingOf(EmbeddingModel model) {
-        for (var entry : cache.asMap().entrySet()) {
-            if (entry.getValue() == model) {
-                return entry.getKey().parameters();
-            }
-        }
-        return null;
+        return model == null ? null : bindings.getIfPresent(model);
     }
 
     /**
      * The grant check against a binding recorded earlier; see
      * {@link #credentialBinding}.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}, or
+     *             when {@code binding} is {@code null}
      */
     public void requireGranted(RagConfiguration config, Map<String, String> binding, SecretAccess access) {
-        // No recorded binding (the cache entry was invalidated before it could be read
-        // back) is never "nothing to check": the current expansion is checked instead.
-        secretResolver.requireGranted(binding != null ? binding : credentialBinding(config), access,
-                "embedding model '" + config.getEmbeddingProvider() + "'");
+        if (binding == null) {
+            // Never the current expansion instead: a ${vars:...} repointed since the
+            // model was built names another secret than the one it carries, and its
+            // grant says nothing about the credential the caller is about to use
+            // (#1179). Every model this factory builds keeps its binding, so this is a
+            // model it did not build.
+            throw new SecretResolver.SecretNotGrantedException("The credential the embedding model '" + config.getEmbeddingProvider()
+                    + "' was built with could not be verified (no binding is recorded for it). Retry the ingestion.");
+        }
+        secretResolver.requireGranted(binding, access, "embedding model '" + config.getEmbeddingProvider() + "'");
     }
 
     private EmbeddingModel build(RagConfiguration config, Map<String, String> expandedParams, EmbeddingInputType inputType, SecretAccess access) {

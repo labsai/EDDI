@@ -9,11 +9,13 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler;
@@ -28,11 +30,13 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -70,11 +74,22 @@ public class RagSourceIngestionService {
 
     static final int REPAIR_MAX_PAGES = 40;
 
+    /**
+     * How many owed cleanups the startup sweep retries — see
+     * {@link #retryAllPendingCleanups()}.
+     */
+    static final int PENDING_CLEANUP_SWEEP_LIMIT = 500;
+
     private final IngestionPipeline pipeline;
     private final IIngestionStateStore stateStore;
     private final IScheduleStore scheduleStore;
     private final IRagStore ragStore;
     private final IIngestedFileStore fileStore;
+    /**
+     * Serializes the knowledge base and source of a refused cleanup, so it can be
+     * retried after the configuration no longer lists the source.
+     */
+    private final IJsonSerialization jsonSerialization;
 
     /**
      * Whether the startup repair below runs. There to be turned off, not tuned —
@@ -102,12 +117,14 @@ public class RagSourceIngestionService {
 
     @Inject
     public RagSourceIngestionService(IngestionPipeline pipeline, IIngestionStateStore stateStore,
-            IScheduleStore scheduleStore, IRagStore ragStore, IIngestedFileStore fileStore) {
+            IScheduleStore scheduleStore, IRagStore ragStore, IIngestedFileStore fileStore,
+            IJsonSerialization jsonSerialization) {
         this.pipeline = pipeline;
         this.stateStore = stateStore;
         this.scheduleStore = scheduleStore;
         this.ragStore = ragStore;
         this.fileStore = fileStore;
+        this.jsonSerialization = jsonSerialization;
     }
 
     /**
@@ -298,6 +315,8 @@ public class RagSourceIngestionService {
                     LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(source.getName()));
             return;
         }
+        // A run is one of the moments a refused cleanup gets another try.
+        retryPendingCleanups(ragConfigId, current);
         IngestionSource now = current == null ? null : current.findSource(sourceIdOf(source));
         if (now == null || now.isUpload() != source.isUpload()) {
             LOGGER.warnf("Source '%s' of knowledge base %s was removed while it was running; removing what the "
@@ -758,6 +777,51 @@ public class RagSourceIngestionService {
 
     void onStartup(@Observes StartupEvent event) {
         repairUnarmedSchedules();
+        // Off the startup thread: a retry talks to the vector store, which must not
+        // hold up the boot. Its failures are logged by the sweep itself.
+        Thread.ofVirtual().name("rag-pending-cleanups").start(() -> {
+            try {
+                retryAllPendingCleanups();
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not retry the owed cleanups of removed ingestion sources at startup");
+            }
+        });
+    }
+
+    /**
+     * Retries every owed cleanup, knowledge base by knowledge base — what reaches
+     * one whose knowledge base was deleted, which sees no later update or run.
+     * Bounded by {@link #PENDING_CLEANUP_SWEEP_LIMIT}; what it does not reach is
+     * retried on the next update or run of its knowledge base, or the next boot.
+     *
+     * @return how many owed cleanups were looked at
+     */
+    int retryAllPendingCleanups() {
+        List<PendingCleanup> owed;
+        try {
+            owed = stateStore.listPendingCleanups(PENDING_CLEANUP_SWEEP_LIMIT);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not list the owed cleanups of removed ingestion sources");
+            return 0;
+        }
+        Map<String, List<PendingCleanup>> byKnowledgeBase = new LinkedHashMap<>();
+        for (PendingCleanup cleanup : owed) {
+            byKnowledgeBase.computeIfAbsent(cleanup.ragConfigId(), id -> new ArrayList<>()).add(cleanup);
+        }
+        for (var entry : byKnowledgeBase.entrySet()) {
+            RagConfiguration current;
+            try {
+                current = currentKnowledgeBase(entry.getKey()).orElse(null);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not read knowledge base %s to retry the cleanups it is owed; they stay owed",
+                        LogSanitizer.sanitize(entry.getKey()));
+                continue;
+            }
+            for (PendingCleanup cleanup : entry.getValue()) {
+                retryPendingCleanup(cleanup, current);
+            }
+        }
+        return owed.size();
     }
 
     /**
@@ -954,6 +1018,9 @@ public class RagSourceIngestionService {
         if (knowledgeBase == null || knowledgeBase.getSources() == null) {
             return;
         }
+        // The knowledge base is gone: nothing re-adds a source, so every owed cleanup
+        // is due.
+        retryPendingCleanups(ragConfigId, null);
         for (IngestionSource source : knowledgeBase.getSources()) {
             deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
             discardSourceContent(ragConfigId, knowledgeBase, source);
@@ -1023,6 +1090,9 @@ public class RagSourceIngestionService {
      * {@link #cleanUpAfterRun}.
      */
     public void discardRemovedSources(String ragConfigId, RagConfiguration previous, RagConfiguration updated) {
+        // Before this update's own removals, so one refused just now is not retried in
+        // the same breath.
+        retryPendingCleanups(ragConfigId, updated);
         for (IngestionSource source : sourcesToDiscard(previous, updated)) {
             IngestionSource now = updated == null ? null : updated.findSource(sourceIdOf(source));
             LOGGER.warnf("Source '%s' of knowledge base %s %s. Everything the knowledge base learned from it%s "
@@ -1045,16 +1115,144 @@ public class RagSourceIngestionService {
             // The grant was narrowed between the check before the save and this cleanup.
             // The chunks are still in the store, so the files that produced them are kept
             // too: deleting them would leave content retrievable that nothing lists, while
-            // kept they are evidence, and the chunks can be removed once the grant allows.
-            LOGGER.errorf("Could not remove what source %s put into knowledge base %s: %s. Its chunks stay retrievable; "
-                    + "its uploaded files (state key %s) are kept so they can be cleaned up once the grant allows.",
+            // kept they are evidence. The removal is recorded, because the saved
+            // configuration no longer lists the source and nothing else would ever ask
+            // for it again.
+            boolean owed = recordPendingCleanup(ragConfigId, knowledgeBase, source);
+            LOGGER.errorf("Could not remove what source %s put into knowledge base %s: %s. Its chunks stay retrievable "
+                    + "and its uploaded files (state key %s) are kept %s",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(e.getMessage()),
-                    LogSanitizer.sanitize(IngestionPipeline.stateKey(ragConfigId, source)));
+                    LogSanitizer.sanitize(IngestionPipeline.stateKey(ragConfigId, source)),
+                    owed
+                            ? "until the removal succeeds: it is retried on the knowledge base's next update or ingestion "
+                                    + "run, and at startup, once the grant allows it."
+                            : "— and the removal could not be recorded for a retry, so it has to be repeated by hand.");
             return;
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
+        deleteUploadedFiles(ragConfigId, source);
+    }
+
+    /**
+     * Records a removal the vault grant refused, so that it is retried — see
+     * {@link #retryPendingCleanups}.
+     *
+     * @return whether it was recorded
+     */
+    private boolean recordPendingCleanup(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        try {
+            stateStore.recordPendingCleanup(new PendingCleanup(pendingCleanupKey(ragConfigId, knowledgeBase, source),
+                    ragConfigId, jsonSerialization.serialize(knowledgeBase), jsonSerialization.serialize(source),
+                    Instant.now()));
+            return true;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.errorf(e, "Could not record the refused removal of source %s of knowledge base %s for a retry",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return false;
+        }
+    }
+
+    /**
+     * The source's state key and where its vectors are: a source removed from one
+     * location and, after a rename, from another is owed two removals.
+     */
+    static String pendingCleanupKey(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return IngestionPipeline.stateKey(ragConfigId, source) + "@" + KnowledgeBaseStorage.locationKey(ragConfigId, knowledgeBase);
+    }
+
+    /**
+     * Retries the removals this knowledge base is owed. Logged, never thrown: the
+     * callers are an update that has already saved, a run that is over, and a
+     * deletion.
+     *
+     * @param current
+     *            the knowledge base as it is now, or {@code null} when it has been
+     *            deleted
+     */
+    private void retryPendingCleanups(String ragConfigId, RagConfiguration current) {
+        List<PendingCleanup> owed;
+        try {
+            owed = stateStore.pendingCleanups(ragConfigId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the cleanups knowledge base %s is owed; they are retried later",
+                    LogSanitizer.sanitize(ragConfigId));
+            return;
+        }
+        for (PendingCleanup cleanup : owed) {
+            retryPendingCleanup(cleanup, current);
+        }
+    }
+
+    /**
+     * One owed removal, cleared only once the content is gone.
+     *
+     * <p>
+     * Not when the knowledge base lists a source of that id and kind again: it owns
+     * the same state key, so the removal would take what the re-added source holds
+     * now. Its own runs reconcile the documents from then on, and the record is
+     * dropped.
+     */
+    private void retryPendingCleanup(PendingCleanup cleanup, RagConfiguration current) {
+        RagConfiguration knowledgeBase;
+        IngestionSource source;
+        try {
+            knowledgeBase = jsonSerialization.deserialize(cleanup.knowledgeBase(), RagConfiguration.class);
+            source = jsonSerialization.deserialize(cleanup.source(), IngestionSource.class);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.errorf(e, "Could not read the owed cleanup %s of knowledge base %s; it stays owed",
+                    LogSanitizer.sanitize(cleanup.cleanupKey()), LogSanitizer.sanitize(cleanup.ragConfigId()));
+            return;
+        }
+        if (knowledgeBase == null || source == null) {
+            LOGGER.errorf("The owed cleanup %s of knowledge base %s is incomplete; it stays owed",
+                    LogSanitizer.sanitize(cleanup.cleanupKey()), LogSanitizer.sanitize(cleanup.ragConfigId()));
+            return;
+        }
+        String ragConfigId = cleanup.ragConfigId();
+        IngestionSource now = current == null ? null : current.findSource(sourceIdOf(source));
+        if (now != null && now.isUpload() == source.isUpload()) {
+            LOGGER.infof("Source %s is part of knowledge base %s again; its runs own its documents, so the removal "
+                    + "owed from before is dropped", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            clearPendingCleanup(cleanup);
+            return;
+        }
+        boolean removed;
+        try {
+            removed = pipeline.forgetSource(ragConfigId, knowledgeBase, source);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            LOGGER.warnf("The owed removal of what source %s put into knowledge base %s is still refused: %s. It stays "
+                    + "owed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return;
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "The owed removal of what source %s put into knowledge base %s failed; it stays owed",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return;
+        }
+        if (!removed) {
+            // The pipeline has logged why; nothing says the chunks are gone.
+            return;
+        }
+        LOGGER.infof("Removed what source %s had put into knowledge base %s, a removal owed since %s",
+                LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId), cleanup.recordedAt());
+        deleteUploadedFiles(ragConfigId, source);
+        clearPendingCleanup(cleanup);
+    }
+
+    private void clearPendingCleanup(PendingCleanup cleanup) {
+        try {
+            stateStore.clearPendingCleanup(cleanup.cleanupKey());
+        } catch (RuntimeException e) {
+            // Retried again later: the removal is idempotent.
+            LOGGER.warnf(e, "Could not clear the owed cleanup %s of knowledge base %s",
+                    LogSanitizer.sanitize(cleanup.cleanupKey()), LogSanitizer.sanitize(cleanup.ragConfigId()));
+        }
+    }
+
+    /** The files of a file source whose chunks have been removed. */
+    private void deleteUploadedFiles(String ragConfigId, IngestionSource source) {
         if (!source.isUpload()) {
             return;
         }

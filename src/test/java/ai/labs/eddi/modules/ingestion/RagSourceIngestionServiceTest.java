@@ -10,6 +10,9 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
@@ -64,6 +67,7 @@ class RagSourceIngestionServiceTest {
 
     private static final String KB_ID = "5a8b1c2d3e4f5a6b7c8d9e0f";
     private static final String SOURCE_ID = "src-1";
+    private static final IJsonSerialization JSON = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
 
     private IngestionPipeline pipeline;
     private InMemoryIngestionStateStore stateStore;
@@ -79,7 +83,7 @@ class RagSourceIngestionServiceTest {
         scheduleStore = mock(IScheduleStore.class);
         ragStore = mock(IRagStore.class);
         fileStore = new InMemoryIngestedFileStore();
-        service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore);
+        service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
         // The reservation is the real one, against the real store: with a bare mock it
         // returns an empty Optional and every runAsync assertion below passes for the
         // wrong reason.
@@ -191,7 +195,7 @@ class RagSourceIngestionServiceTest {
                     throw new IngestionStateStoreException("store unavailable", new RuntimeException());
                 }
             };
-            var withFailingStore = new RagSourceIngestionService(pipeline, failing, scheduleStore, ragStore, fileStore);
+            var withFailingStore = new RagSourceIngestionService(pipeline, failing, scheduleStore, ragStore, fileStore, JSON);
             failing.startRun(IngestionPipeline.stateKey(KB_ID, source(null)));
 
             assertEquals(1, assertDoesNotThrow(() -> withFailingStore.listRuns(KB_ID, source(null), 20)).size());
@@ -1049,6 +1053,114 @@ class RagSourceIngestionServiceTest {
             service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
 
             assertEquals(1, fileStore.list(keyOf(source)).size(), "deleting them would strand chunks nothing lists");
+        }
+
+        @Test
+        @DisplayName("a refused cleanup is recorded and retried on the next update, once the grant allows (#1179)")
+        void refusedCleanupIsRetriedOnTheNextUpdate() {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                    .thenReturn(true);
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "the saved configuration no longer lists the source");
+
+            // A later update that removes nothing: the configuration it reads as
+            // "previous" does not list the source either, so only the record asks again.
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            verify(pipeline, times(2)).forgetSource(eq(KB_ID),
+                    argThat(kb -> kb != null && "product-docs".equals(kb.getName())),
+                    argThat(s -> "src-files".equals(s.getId()) && s.isUpload()));
+            assertTrue(fileStore.list(keyOf(source)).isEmpty(), "the files go once their chunks have");
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a retry the grant still refuses keeps the record and the files")
+        void stillRefusedRetryStaysOwed() {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            verify(pipeline, times(2)).forgetSource(eq(KB_ID), any(), any());
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+            assertEquals(1, fileStore.list(keyOf(source)).size());
+        }
+
+        @Test
+        @DisplayName("a retry that does not confirm the removal keeps the record")
+        void unconfirmedRetryStaysOwed() {
+            var crawl = crawlSource("src-web");
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("refused"))
+                    .thenReturn(false);
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+        }
+
+        @Test
+        @DisplayName("a source added back under the same id drops the owed removal without taking its documents")
+        void reAddedSourceDropsTheOwedRemoval() {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("refused"));
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            // Same id, same kind: it owns the same state key, and the removal would take
+            // what it holds now.
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")));
+
+            verify(pipeline, times(1)).forgetSource(anyString(), any(), any());
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertEquals(1, fileStore.list(keyOf(source)).size());
+        }
+
+        @Test
+        @DisplayName("an owed removal is retried after a run of the knowledge base")
+        void owedRemovalIsRetriedAfterARun() throws Exception {
+            var removed = crawlSource("src-web");
+            var remaining = uploadSource("src-files");
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("refused"))
+                    .thenReturn(true);
+            service.discardRemovedSources(KB_ID, knowledgeBase(removed, remaining), knowledgeBase(remaining));
+
+            var current = knowledgeBase(remaining);
+            when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(2));
+            when(ragStore.read(KB_ID, 2)).thenReturn(current);
+            service.cleanUpAfterRun(KB_ID, current, remaining);
+
+            verify(pipeline, times(2)).forgetSource(eq(KB_ID), any(), argThat(s -> "src-web".equals(s.getId())));
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
+        @DisplayName("the startup sweep retries the owed removals of a knowledge base that was deleted")
+        void startupSweepReachesADeletedKnowledgeBase() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("refused"))
+                    .thenReturn(true);
+            service.removeSchedules(KB_ID, knowledgeBase(source));
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+            assertEquals(1, service.retryAllPendingCleanups());
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(fileStore.list(keyOf(source)).isEmpty());
         }
 
         @Test

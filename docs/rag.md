@@ -1012,7 +1012,12 @@ are left where they are.
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
-run, so its chunks stayed retrievable with nothing left to list or delete them.
+run, so its chunks stayed retrievable with nothing left to list or delete them. An update whose
+removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
+is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
+upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
+update or ingestion run, and at startup, until it succeeds. A source added back under the same id and
+type takes its documents over instead, and the recorded removal is dropped.
 
 **Ingestion schedules are minted by EDDI, not by clients.** A schedule whose metadata declares
 `ragIngestion` is refused by the schedule API on create and update, firing one by hand requires EDIT on
