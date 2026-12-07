@@ -174,9 +174,15 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         return List.of(new Document("$set", set));
     }
 
+    /**
+     * From what has committed ({@link #committed()}): what a rating mark targets
+     * and what an evaluation starts from. A lagging secondary could answer with no
+     * sessions — a rating then marks nothing and is not deferred either — or
+     * without the session an evaluation just wrote.
+     */
     @Override
     public List<HealthOutcome> findByConversation(String conversationId) {
-        return find(eq(FIELD_CONVERSATION, conversationId), Sorts.ascending(FIELD_SESSION), 0, Integer.MAX_VALUE,
+        return find(committed(), eq(FIELD_CONVERSATION, conversationId), Sorts.ascending(FIELD_SESSION), 0, Integer.MAX_VALUE,
                 "Could not read the health outcomes of a conversation");
     }
 
@@ -195,7 +201,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     @Override
     public List<HealthOutcome> findDue(Instant now, int limit) {
-        return find(lte(FIELD_DUE, Date.from(now)), Sorts.ascending(FIELD_DUE), 0, limit, "Could not read the due health outcomes");
+        return find(outcomes, lte(FIELD_DUE, Date.from(now)), Sorts.ascending(FIELD_DUE), 0, limit, "Could not read the due health outcomes");
     }
 
     @Override
@@ -298,7 +304,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         if (!query.evidence().isEmpty()) {
             filters.add(in(FIELD_EVIDENCE, query.evidence()));
         }
-        return find(and(filters), Sorts.orderBy(Sorts.descending(FIELD_ENDED), Sorts.ascending(FIELD_CONVERSATION, FIELD_SESSION)),
+        return find(outcomes, and(filters), Sorts.orderBy(Sorts.descending(FIELD_ENDED), Sorts.ascending(FIELD_CONVERSATION, FIELD_SESSION)),
                 Math.max(0, query.offset()), query.limit(), "Could not read the health sessions of an agent");
     }
 
@@ -361,7 +367,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     @Override
     public List<HealthOutcome> findByUserId(String userId, int limit) {
-        return find(eq(FIELD_USER, userId), Sorts.descending(FIELD_ENDED), 0, limit, "Could not read a user's health outcomes");
+        return find(outcomes, eq(FIELD_USER, userId), Sorts.descending(FIELD_ENDED), 0, limit, "Could not read a user's health outcomes");
     }
 
     @Override
@@ -404,8 +410,9 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      * The collection read from the primary at majority read concern — what has
      * committed. For the reads whose answer decides what an erasure does: its
      * verification counts (a lagging secondary could answer "0 left" while a row is
-     * still stored) and the orphan sweep's scan. The client default
-     * ({@code nearest}) may be a lagging secondary.
+     * still stored) and the orphan sweep's scan — and for a conversation's sessions
+     * ({@link #findByConversation}). The client default ({@code nearest}) may be a
+     * lagging secondary.
      */
     private MongoCollection<Document> committed() {
         return outcomes.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY);
@@ -472,10 +479,10 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
     }
 
-    private List<HealthOutcome> find(Bson filter, Bson sort, int skip, int limit, String failure) {
+    private static List<HealthOutcome> find(MongoCollection<Document> from, Bson filter, Bson sort, int skip, int limit, String failure) {
         try {
             List<HealthOutcome> found = new ArrayList<>();
-            var cursor = outcomes.find(filter).sort(sort).skip(skip);
+            var cursor = from.find(filter).sort(sort).skip(skip);
             if (limit < Integer.MAX_VALUE) {
                 cursor = cursor.limit(Math.max(1, limit));
             }
