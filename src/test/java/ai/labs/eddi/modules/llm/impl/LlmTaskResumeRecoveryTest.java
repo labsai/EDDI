@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.OnError;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ResponseValidation;
 import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
@@ -255,6 +256,27 @@ class LlmTaskResumeRecoveryTest {
 
         verify(memory, never()).setHitlPendingToolCalls(null);
         assertTrue(recoveryLines.isEmpty(), recoveryLines.toString());
+    }
+
+    @Test
+    @DisplayName("a model grant refused on resume keeps the calls completed before the pause, uncommitted, and runs no tool (#1179)")
+    void refusedModelOnResumeKeepsThePrePauseTrace() throws Exception {
+        Map<String, Object> write = new HashMap<>();
+        write.put("tool", "createTicket");
+        write.put("result", "ticket-7");
+        List<Map<String, Object>> traceSoFar = List.of(write);
+        memory.getHitlPendingToolCalls().setTraceSoFar(new ArrayList<>(traceSoFar));
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("grant narrowed"));
+        IData traceData = mock(IData.class);
+        when(dataFactory.createData(MemoryKeys.LANGCHAIN_TRACE_PREFIX + "openai:taskA", traceSoFar)).thenReturn(traceData);
+
+        run(task(onErrorFallback().andThen(validation(v -> v.setFallbackMessage("Please try again later.")))));
+
+        verify(agentOrchestrator, never()).resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any());
+        assertEquals("Please try again later.", outputItem().getText());
+        verify(dataFactory).createData(MemoryKeys.LANGCHAIN_TRACE_PREFIX + "openai:taskA", traceSoFar);
+        verify(traceData).setCommitted(false);
+        verify(currentStep).storeData(traceData);
     }
 
     @Test
