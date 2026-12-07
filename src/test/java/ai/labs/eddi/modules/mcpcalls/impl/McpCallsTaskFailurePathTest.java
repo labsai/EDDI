@@ -199,7 +199,8 @@ class McpCallsTaskFailurePathTest {
 
             var thrown = assertThrows(LifecycleException.class, () -> task.execute(memory, config));
 
-            assertTrue(thrown.getMessage().contains("not granted"), thrown.getMessage());
+            assertTrue(thrown.getMessage().contains("INVALID_CONFIGURATION"), thrown.getMessage());
+            assertFalse(thrown.getMessage().contains("not granted"), "the provider's diagnostics stay in the server log");
             assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("Tool discovery failed"));
             verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
             verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
@@ -218,6 +219,47 @@ class McpCallsTaskFailurePathTest {
             assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("INVALID_CONFIGURATION"));
             verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
             verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("an unnamed server's error entry names its host only: no userinfo, path, token query or provider text")
+        void unnamedServerErrorEntryCarriesNoCredential() throws Exception {
+            String url = "https://alice:s3cret@mcp.example.com:8443/mcp/tenant-42?access_token=tok-123";
+            var failure = new McpToolProviderManager.McpServerFailure(url, url, McpToolProviderManager.McpFailureKind.CONNECTION_FAILURE,
+                    "Connection refused: " + url);
+            when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+            var config = configWithOneCall(true, 3);
+            config.setMcpServerUrl(url);
+
+            task.execute(memory, config);
+
+            String entry = capturedMemoryEntry(ERROR_OBJECT);
+            assertTrue(entry.contains("'https://mcp.example.com:8443'"), entry);
+            assertTrue(entry.contains("CONNECTION_FAILURE"), entry);
+            for (String leaked : List.of("alice", "s3cret", "tenant-42", "tok-123", "access_token", "Connection refused")) {
+                assertFalse(entry.contains(leaked), leaked + " in " + entry);
+            }
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+        }
+
+        @Test
+        @DisplayName("a named server's error entry uses its configured name")
+        void namedServerErrorEntryUsesTheName() throws Exception {
+            String url = "https://alice:s3cret@mcp.example.com/mcp?access_token=tok-123";
+            var failure = new McpToolProviderManager.McpServerFailure("crm", url, McpToolProviderManager.McpFailureKind.CONNECTION_FAILURE,
+                    "Connection refused: " + url);
+            when(mcpToolProviderManager.discoverTools(anyList(), any()))
+                    .thenReturn(new McpToolProviderManager.McpToolsResult(List.of(), Map.of(), List.of(failure)));
+            var config = configWithOneCall(true, 3);
+            config.setMcpServerUrl(url);
+            config.setName("crm");
+
+            task.execute(memory, config);
+
+            String entry = capturedMemoryEntry(ERROR_OBJECT);
+            assertTrue(entry.contains("'crm'"), entry);
+            assertFalse(entry.contains("s3cret") || entry.contains("tok-123"), entry);
         }
 
         @Test

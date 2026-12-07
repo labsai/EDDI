@@ -45,6 +45,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.*;
 import java.util.concurrent.Callable;
 
@@ -167,6 +168,29 @@ public class McpCallsTask implements ILifecycleTask {
      */
     private static String forLog(String url) {
         return sanitize(UriRedactor.redactUri(url));
+    }
+
+    /**
+     * A name for an MCP server that is safe to store in conversation memory: the
+     * configured name, or else the scheme, host and port of its URL — no userinfo,
+     * path or query, any of which may carry a credential — or else a fixed label.
+     */
+    static String serverLabel(McpCallsConfiguration config) {
+        if (config.getName() != null && !config.getName().isBlank()) {
+            return sanitize(config.getName());
+        }
+        String url = config.getMcpServerUrl();
+        if (url != null) {
+            try {
+                URI uri = new URI(url.strip());
+                if (uri.getScheme() != null && uri.getHost() != null) {
+                    return uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getHost() + (uri.getPort() != -1 ? ":" + uri.getPort() : "");
+                }
+            } catch (URISyntaxException e) {
+                // falls through to the fixed label
+            }
+        }
+        return "unnamed MCP server";
     }
 
     /**
@@ -304,6 +328,9 @@ public class McpCallsTask implements ILifecycleTask {
     private void failTriggeredCalls(IConversationMemory memory, IWritableConversationStep currentStep, McpCallsConfiguration config,
                                     List<String> actions, McpToolProviderManager.McpServerFailure failure)
             throws LifecycleException {
+        // The provider's own diagnostics stay in the log McpToolProviderManager wrote
+        // when discovery failed: they can quote the server URL, credentials in it
+        // included, or text the server sent back.
         LOGGER.warnf("Tool discovery failed for MCP server '%s' (%s) — the calls it triggers fail", forLog(config.getMcpServerUrl()),
                 failure.kind());
         Map<String, Object> templateDataObjects = null;
@@ -314,8 +341,11 @@ public class McpCallsTask implements ILifecycleTask {
             if (templateDataObjects == null) {
                 templateDataObjects = memoryItemConverter.convert(memory);
             }
-            var discoveryFailed = new LifecycleException("Tool discovery failed for MCP server '" + failure.serverName() + "' ("
-                    + failure.kind() + "): " + failure.message());
+            // Stored in the call's error entry, and with continueOnError in the
+            // conversation's output: a label and the failure kind, never the URL (it
+            // may carry userinfo or a token) or the provider's diagnostics.
+            var discoveryFailed = new LifecycleException("Tool discovery failed for MCP server '" + serverLabel(config) + "' ("
+                    + failure.kind() + "). See the server log for details.");
             handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
         }
     }

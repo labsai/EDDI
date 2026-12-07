@@ -1902,6 +1902,27 @@ public class McpToolProviderManager {
     }
 
     /**
+     * The server name a grant refusal carries: the configured name, or else the
+     * scheme, host and port of the URL. The refusal reaches the model and an
+     * mcpcalls error entry, and a URL may carry userinfo or a token in its path or
+     * query.
+     */
+    static String refusalLabel(McpServerConfig config) {
+        if (config.getName() != null && !config.getName().isBlank()) {
+            return config.getName();
+        }
+        try {
+            URI uri = URI.create(config.getUrl().strip());
+            if (uri.getScheme() != null && uri.getHost() != null) {
+                return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() != -1 ? ":" + uri.getPort() : "");
+            }
+        } catch (RuntimeException e) {
+            // falls through to the fixed label
+        }
+        return "unnamed MCP server";
+    }
+
+    /**
      * Refuses a server whose apiKey names a vault secret, directly, through a
      * {@code ${vars:…}} or behind a {@code ${connection:…}}, that is not granted to
      * {@code access}.
@@ -1924,7 +1945,7 @@ public class McpToolProviderManager {
         if (isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)) {
             return;
         }
-        String serverName = config.getName() != null ? config.getName() : config.getUrl();
+        String serverName = refusalLabel(config);
         try {
             if (ConnectionResolver.containsReference(apiKey)) {
                 if (connectionResolver != null) {
@@ -1963,7 +1984,7 @@ public class McpToolProviderManager {
         if (executors.isEmpty() || isNullOrEmpty(config.getApiKey()) || access == null || !access.checksGrant()) {
             return executors;
         }
-        String serverName = config.getName() != null ? config.getName() : config.getUrl();
+        String serverName = refusalLabel(config);
         Map<String, ToolExecutor> checked = new HashMap<>();
         executors.forEach((name, executor) -> checked.put(name, new GrantCheckedExecutor(name, serverName, executor, config, access)));
         return Map.copyOf(checked);

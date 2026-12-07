@@ -225,6 +225,13 @@ the grant was narrowed after discovery is a **failed** call: in an `mcpcalls` ru
 not retried, its `<responseObjectName>Error` entry is written, `postResponse` runs with
 status `500`, and the turn fails unless `continueOnError` is set; in an LLM tool loop the
 model is told the server cannot be used and the loop goes on. Neither caches the refusal.
+A tool opted into result caching (`toolCacheScopes`) is answered from the cache only
+while the grant still admits the agent: the grant is read before the cache is consulted,
+so a success cached before a revocation is not served after it, and the call goes to the
+tool, which refuses it. The error entry of a failed discovery names the server by its
+configured `name`, or else by the scheme, host and port of its URL, and carries the
+failure kind only: never the URL's userinfo, path or query, nor the provider's own
+diagnostics, which stay in the server log.
 When tool discovery for an `mcpcalls` server fails (credential refused, invalid
 configuration, unreachable server, open circuit breaker) and so lists no tools, each call
 the turn triggers takes that same failure path; a server that answers with no tools is
