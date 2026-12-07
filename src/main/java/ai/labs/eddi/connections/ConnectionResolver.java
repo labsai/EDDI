@@ -813,8 +813,8 @@ public class ConnectionResolver {
      * fingerprint never holds an entry for a binding other than the one whose grant
      * was checked. For the MCP session, whose cached tool list and client are keyed
      * on it and whose handshake sends only that binding's credential
-     * ({@link #resolveForDiscovery(String, URI, SecretAccess, String)}), and for the
-     * A2A agent card, compared with the binding the card was fetched with
+     * ({@link #resolveForDiscovery(String, URI, SecretAccess, String)}), and for
+     * the A2A agent card, compared with the binding the card was fetched with
      * ({@link #resolveBoundForDiscovery}) (#1179).
      *
      * @return the fingerprint of the checked connection; key material, so digest it
