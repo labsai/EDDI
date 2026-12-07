@@ -702,6 +702,46 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a pinned discovery that joined another credential's acquisition acquires again, outside agent grants too")
+    void pinnedDiscoveryReacquiresATokenOfAnotherPinnedCredential() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        // Two discoveries, one pinned to client-secret and one to rotated-secret, join
+        // one token flight: the first answer is the other caller's token.
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-for-the-other-caller", secrets.credentialBinding(NOT_GRANTED_TO_A, true)),
+                new AccessTokenSupplier.BoundAccessToken("minted-for-this-caller", secrets.credentialBinding("${vault:client-secret}", true)))
+                .when(tokens).boundAccessToken(any(), any());
+
+        var discovered = flipping("${vault:client-secret}").resolveBoundForDiscovery("${connection:exo}", GRAPH,
+                SecretAccess.outsideAgentGrants("A2A peer session"));
+
+        assertEquals("Bearer minted-for-this-caller", discovered.credential().orElseThrow().headerValue());
+        verify(tokens, times(2)).boundAccessToken(any(), any());
+    }
+
+    @Test
+    @DisplayName("a pinned discovery keeps getting another credential's token: it fails closed rather than sending it")
+    void pinnedDiscoveryFailsClosedOnAnotherCredentialsToken() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-for-the-other-caller", secrets.credentialBinding(NOT_GRANTED_TO_A, true)))
+                .when(tokens).boundAccessToken(any(), any());
+        var pinnedToA = flipping("${vault:client-secret}");
+
+        var refused = assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class, () -> pinnedToA
+                .resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("A2A peer session")));
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        assertTrue(!refused.getMessage().contains("minted-for-the-other-caller"), refused.getMessage());
+        // The caller that pinned the credential the token was minted with gets it.
+        var pinnedToB = flipping(NOT_GRANTED_TO_A);
+        assertEquals("Bearer minted-for-the-other-caller", pinnedToB
+                .resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("A2A peer session")).credential()
+                .orElseThrow().headerValue());
+    }
+
+    @Test
     @DisplayName("a token whose credential is unknown is not handed to an agent the grant governs")
     void tokenWithoutBindingIsWithheld() {
         register(oauthService());

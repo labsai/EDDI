@@ -288,7 +288,7 @@ public class ConnectionResolver {
             // An OAuth token is checked against the grant once more as it is acquired,
             // for the connection it is minted for (see acquireToken); no other
             // credential is minted.
-            ResolvedCredential credential = resolveCredential(minting, expansion, principalOverride, targetUrl, access);
+            ResolvedCredential credential = resolveCredential(minting, expansion, pinned, principalOverride, targetUrl, access);
             record(connection, "success", sample);
             return credential;
         } catch (ConnectionException e) {
@@ -1142,9 +1142,23 @@ public class ConnectionResolver {
      * one. A credential that keeps changing is a transient failure.
      */
     private String acquireToken(ConnectionConfiguration connection, String principal, SecretAccess access) {
+        return acquireToken(connection, principal, access, false);
+    }
+
+    /**
+     * {@link #acquireToken(ConnectionConfiguration, String, SecretAccess)}, and,
+     * when {@code pinned}, a token is released only if it was minted with the
+     * client credential {@code connection} pins ({@link #pinClientCredential}),
+     * whether or not the agent grant is checked: see
+     * {@link #requireMintedWithPinnedCredential}.
+     */
+    private String acquireToken(ConnectionConfiguration connection, String principal, SecretAccess access, boolean pinned) {
         for (int attempt = 1;; attempt++) {
             AccessTokenSupplier.BoundAccessToken token = accessTokenSupplier.boundAccessToken(connection, principal);
             try {
+                if (pinned) {
+                    requireMintedWithPinnedCredential(connection, token);
+                }
                 requireMintingCredentialStillGranted(connection, access, token == null ? null : token.credentialBinding());
                 return token == null ? null : token.value();
             } catch (CredentialReferenceResolver.CredentialNotTheTokens e) {
@@ -1155,8 +1169,49 @@ public class ConnectionResolver {
         }
     }
 
-    private ResolvedCredential resolveCredential(ConnectionConfiguration connection, Expansion expansion, String principalOverride,
-                                                 URI targetUrl, SecretAccess access) {
+    /**
+     * Refuses a token that was not minted with the client credential a pinned
+     * resolution named. The token service joins concurrent acquisitions for one
+     * connection and principal into one flight, whatever client credential each
+     * caller pinned, so a joiner can be handed a token the leader minted with
+     * another credential: one a cache keyed on the joiner's fingerprint must not
+     * hold. The grant check after the acquisition compares the same binding, but
+     * only for an access the grant governs, under {@code enforce}; a pinned
+     * resolution outside agent grants (A2A and MCP discovery) is held to it here.
+     * <p>
+     * Thrown as {@link CredentialReferenceResolver.CredentialNotTheTokens}, so
+     * {@link #acquireToken} acquires again: the token service then finds the stored
+     * grant bound to another credential than the one this connection names, and
+     * renews it under this one. A credential that keeps losing to another fails
+     * closed. A credential that names no vault secret, or a vault that is not
+     * available, binds nothing on either side and is not compared.
+     */
+    private void requireMintedWithPinnedCredential(ConnectionConfiguration connection, AccessTokenSupplier.BoundAccessToken token) {
+        if (!mintsTokens(connection)) {
+            return;
+        }
+        AuthType authType = connection.getAuthType();
+        if (authType == null || !authType.isOAuth()) {
+            return;
+        }
+        String template = connection.getOauth().clientCredentialReference(authType);
+        String what = connection.getOauth().clientCredentialDescription(authType);
+        String expected = credentialReferenceResolver.credentialBinding(template, connection.getName(), what, false);
+        if (expected == null) {
+            return;
+        }
+        String minted = token == null ? null : token.credentialBinding();
+        if (expected.equals(minted)
+                || (minted != null && minted.equals(credentialReferenceResolver.credentialBinding(template, connection.getName(), what, true)))) {
+            return;
+        }
+        throw new CredentialReferenceResolver.CredentialNotTheTokens("The access token of connection '" + connection.getName()
+                + "' was not obtained with the " + what + " this request is bound to: a concurrent acquisition with another credential "
+                + "answered it. It is not used; the next request obtains one under the current credential.");
+    }
+
+    private ResolvedCredential resolveCredential(ConnectionConfiguration connection, Expansion expansion, boolean pinned,
+                                                 String principalOverride, URI targetUrl, SecretAccess access) {
         // Binding decides before authType does: CALLER_SUPPLIED is always STATIC, but
         // its value comes from the turn rather than from the document, so it must not
         // reach the STATIC branch below — that one resolves a valueTemplate this
@@ -1171,7 +1226,8 @@ public class ConnectionResolver {
             // secret; its client secret goes to the token endpoint, not here.
             case STATIC -> staticCredential(connection, expansion, targetUrl, access);
             case BASIC -> basicCredential(connection, expansion, targetUrl, access);
-            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride, access);
+            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER ->
+                oauthCredential(connection, principalOverride, access, pinned);
             // A signing key is never a header value: resolving one here would put the
             // private key into an outbound request.
             case SMIME_SIGNING -> throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
@@ -1387,9 +1443,10 @@ public class ConnectionResolver {
         return new ResolvedCredential(staticAuth.getHeaderName(), "Basic " + encoded);
     }
 
-    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride, SecretAccess access) {
+    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride, SecretAccess access,
+                                               boolean pinned) {
         String principal = resolvePrincipal(connection, principalOverride);
-        String accessToken = acquireToken(connection, principal, access);
+        String accessToken = acquireToken(connection, principal, access, pinned);
         return new ResolvedCredential("Authorization", "Bearer " + accessToken);
     }
 
