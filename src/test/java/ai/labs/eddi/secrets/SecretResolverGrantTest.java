@@ -428,6 +428,46 @@ class SecretResolverGrantTest {
             assertEquals(2, reads[0], "the first read straddled the write, so the value was read again");
         }
 
+        @Test
+        @DisplayName("a cached value is not released on a grant reloaded from a later revision: replaced on another node, then a grant-only edit here")
+        void cachedValueIsNotReleasedOnALaterRevisionsGrant() throws Exception {
+            var row = new AtomicReference<>(revision("c1", List.of(AGENT_A)));
+            when(provider.getMetadata(KEY)).thenAnswer(invocation -> row.get());
+            when(provider.resolve(KEY)).thenAnswer(invocation -> "c1".equals(row.get().checksum()) ? "sk-old" : "sk-new");
+            assertEquals("sk-old", resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
+
+            // Replaced on another node, granted to B; its invalidation has not reached
+            // this node. Then a grant-only edit here evicts the grant alone.
+            row.set(revision("c2", List.of(AGENT_B)));
+            resolver.invalidateGrant(KEY);
+
+            assertEquals("sk-new", resolver.resolveValue(REF, SecretAccess.agent(AGENT_B)),
+                    "the grant read now belongs to c2, so A's cached c1 value is read again, not handed to B");
+        }
+
+        @Test
+        @DisplayName("an older resolution caching its value after a newer revision's grant was cached does not pair the two")
+        void olderValuePublishedAfterANewerGrantIsReadAgain() throws Exception {
+            var row = new AtomicReference<>(revision("c1", List.of(AGENT_A)));
+            when(provider.getMetadata(KEY)).thenAnswer(invocation -> row.get());
+            when(provider.resolve(KEY)).thenAnswer(invocation -> "c1".equals(row.get().checksum()) ? "sk-old" : "sk-new");
+            var firstPause = new boolean[]{true};
+            resolver.valueCheckedHook = () -> {
+                if (firstPause[0]) {
+                    firstPause[0] = false;
+                    // A, checked against c1, pauses before caching. Another node replaces the
+                    // secret, granted to B, and its event is late. B misses and caches c2.
+                    row.set(revision("c2", List.of(AGENT_B)));
+                    assertEquals("sk-new", resolver.resolveValue(REF, SecretAccess.agent(AGENT_B)));
+                }
+            };
+            assertEquals("sk-old", resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)), "A was granted the revision it read");
+
+            // A's c1 value is now cached over B's, next to B's c2 grant.
+            assertEquals("sk-new", resolver.resolveValue(REF, SecretAccess.agent(AGENT_B)),
+                    "the cached c1 value does not match the c2 grant, so it is read again");
+        }
+
         private SecretMetadata revision(String checksum, List<String> allowedAgents) {
             return new SecretMetadata("default", "openai-key", Instant.now(), null, null, checksum, null, allowedAgents);
         }
