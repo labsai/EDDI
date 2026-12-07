@@ -284,6 +284,22 @@ withdrawal moves the revision, or a withdrawn-decision tombstone that full write
 maintainer decision it is tracked in [#1580](https://github.com/labsai/EDDI/issues/1580) and this
 PR merges without it. `long-jobs.md` names the limit.
 
+### Second known limit folded into #1580 (2026-12-07)
+
+The stale-recovery race left open in the follow-up below is now also tracked in
+[#1580](https://github.com/labsai/EDDI/issues/1580), by maintainer decision. Two recoveries of one
+decision overlap (a sweep running past its leader lease); the first rechecks the record and stalls;
+a cancel fences, clears the record and deletes by name; the second, which read the record before
+the cancel, inserts a fresh `continuation-arming` row under the same deterministic id; the first's
+conditional enable (`transitionDisabledSchedule` from `continuation-arming`) then enables it, and the
+second's `withdrawUnenabled` misses it. The fire finds no record, is not fenced, and runs after the
+cancel answered `CANCELLED`. No local fix was taken: taking the row back after the enable is the
+rollback 761697311e removed, and a per-attempt token on the arming row touches every reader of the
+reason and breaks rolling updates. The enable never consults the conversation, so only withdrawal
+evidence that survives the delete by name and is checked at enable, claim or fire time closes it,
+which is #1580's per-conversation epoch; the issue now lists this as an acceptance criterion.
+`long-jobs.md` names it in the **Known limit** paragraph. No code change.
+
 Merging `main` again: #1607 shortened the Operator prompt's quick-reference block, so this PR's
 self-continuation additions (the recovery sweep, and how to read a missing schedule) are folded
 into main's shorter wording; operator revision 94.
