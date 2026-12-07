@@ -49,15 +49,22 @@ class PostgresHealthOutcomeStoreIT extends PostgresTestBase implements HealthOut
     @Test
     void createsTheKeyAndQueryIndexesIdempotently() throws Exception {
         new PostgresHealthOutcomeStore(createDataSourceInstance()).findByUserId("nobody", 1);
+        List<String> indexes = indexesOf(TABLE);
+        assertTrue(indexes.containsAll(List.of("health_outcomes_pkey", "idx_health_outcomes_agent_day", "idx_health_outcomes_user",
+                "idx_health_outcomes_day", "idx_health_outcomes_due", "idx_health_outcomes_evaluated")), indexes.toString());
+        List<String> pending = indexesOf("health_pending_marks");
+        assertTrue(pending.containsAll(List.of("health_pending_marks_pkey", "idx_health_pending_marks_at")), pending.toString());
+    }
+
+    private static List<String> indexesOf(String table) throws Exception {
         List<String> indexes = new ArrayList<>();
         try (Connection conn = DATA_SOURCE.getConnection();
                 Statement stmt = conn.createStatement();
-                ResultSet rs = stmt.executeQuery("SELECT indexname FROM pg_indexes WHERE tablename = '" + TABLE + "'")) {
+                ResultSet rs = stmt.executeQuery("SELECT indexname FROM pg_indexes WHERE tablename = '" + table + "'")) {
             while (rs.next()) {
                 indexes.add(rs.getString(1));
             }
         }
-        assertTrue(indexes.containsAll(List.of("health_outcomes_pkey", "idx_health_outcomes_agent_day", "idx_health_outcomes_user",
-                "idx_health_outcomes_day", "idx_health_outcomes_due", "idx_health_outcomes_evaluated")), indexes.toString());
+        return indexes;
     }
 }

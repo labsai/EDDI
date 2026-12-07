@@ -382,12 +382,19 @@ public class HealthTurnRetention {
             removed += batchRemoved;
             reached = batch.get(batch.size() - 1);
         }
-        try {
-            // At the end of the table, start over next time.
-            sessions.setOrphanScanPosition(complete && page.size() < max ? null : reached);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("The Agent Health orphan scan could not store its position; the next daily sweep repeats this page: %s",
-                    sanitize(e.getMessage()));
+        // At the end of the table, start over next time.
+        String next = complete && page.size() < max ? null : reached;
+        if (next == null ? after != null : !next.equals(after)) {
+            try {
+                // Only from the position read: a node that read the same position and got
+                // less far must not set back another node's advance.
+                if (!sessions.advanceOrphanScanPosition(after, next)) {
+                    LOGGER.debugf("The Agent Health orphan scan position was moved by another node meanwhile; kept as it is");
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("The Agent Health orphan scan could not store its position; the next daily sweep repeats this page: %s",
+                        sanitize(e.getMessage()));
+            }
         }
         metrics.dropped(HealthMetrics.REASON_ORPHANED, removed);
         if (removed > 0) {

@@ -32,10 +32,12 @@ import java.util.function.Consumer;
 public interface IHealthOutcomeStore {
 
     /**
-     * How far after an evaluation's start a stored rating mark still counts as one
-     * made during it (see {@link #upsert}) — a bound against a node whose clock
-     * runs far ahead, whose mark would otherwise outlive every evaluation until the
-     * clocks met.
+     * How far after the <em>write</em> of an evaluation a stored rating mark still
+     * counts as one made during it (see {@link #upsert}) — a bound against a node
+     * whose clock runs far ahead, whose mark would otherwise outlive every
+     * evaluation until the clocks met. Anchored to the write, not to the
+     * evaluation's start: an evaluation that runs longer than this window must
+     * still keep a rating change that arrived while it ran.
      */
     long MARK_WINDOW_MS = 10 * 60 * 1000L;
 
@@ -46,13 +48,19 @@ public interface IHealthOutcomeStore {
      * upsert clears only a mark its evaluation observed — one older than the row's
      * {@code evaluatedAt}: the rating behind it was stored before the evaluation
      * started, so before it read the ratings. A mark at or after
-     * {@code evaluatedAt} (up to {@link #MARK_WINDOW_MS} after it) is kept, and the
-     * row is due at the earlier of the mark and its own {@code dueAt}, so a rating
-     * change is never lost to an evaluation that read the ratings before it.
-     * Without a kept mark the row's {@code dueAt} is stored as given (none when it
-     * has none).
+     * {@code evaluatedAt} and at most {@link #MARK_WINDOW_MS} after
+     * {@code writtenAt} is kept, and the row is due at the earlier of the mark and
+     * its own {@code dueAt}, so a rating change is never lost to an evaluation that
+     * read the ratings before it — however long that evaluation ran. Only a mark
+     * further ahead of the write than the window (a node whose clock runs far
+     * ahead) is cleared. Without a kept mark the row's {@code dueAt} is stored as
+     * given (none when it has none).
+     *
+     * @param writtenAt
+     *            when the writer writes the rows, by its clock — the clock that
+     *            gave their {@code evaluatedAt}
      */
-    void upsert(Collection<HealthOutcome> outcomes);
+    void upsert(Collection<HealthOutcome> outcomes, Instant writtenAt);
 
     /** A conversation's sessions, oldest first. */
     List<HealthOutcome> findByConversation(String conversationId);
@@ -140,9 +148,21 @@ public interface IHealthOutcomeStore {
      * per conversation — its id and a time, nothing else — written in one bulk
      * write. An entry already stored for a conversation keeps the later of the two
      * times. MongoDB {@code healthpendingmarks}, PostgreSQL
-     * {@code health_pending_marks}.
+     * {@code health_pending_marks}. The table is bounded across shutdowns by
+     * {@link #trimPendingMarks}, which the writer calls right after.
      */
     void savePendingMarks(Map<String, Instant> marks);
+
+    /**
+     * Keeps at most {@code max} pending rating marks: removes the oldest ones
+     * beyond it (ordered by their time, then their conversation id; the newest
+     * {@code max} stay), so repeated shutdowns cannot grow the table without bound.
+     * A trim racing another node's save or replay may leave a few more or fewer
+     * than {@code max}; the next trim corrects it.
+     *
+     * @return how many were removed
+     */
+    long trimPendingMarks(int max);
 
     /**
      * The pending rating marks, oldest first, at most {@code limit}: conversation
@@ -166,9 +186,10 @@ public interface IHealthOutcomeStore {
     long countByUserId(String userId);
 
     /**
-     * How many sessions of a conversation are stored — the verification of a
-     * permanent conversation delete. Read from what has committed, as
-     * {@link #countByUserId}.
+     * How many sessions of a conversation are stored, plus its pending rating mark
+     * ({@link #savePendingMarks}) if one is — the verification of a permanent
+     * conversation delete, which must leave neither. Read from what has committed,
+     * as {@link #countByUserId}.
      */
     long countByConversationId(String conversationId);
 
@@ -194,10 +215,16 @@ public interface IHealthOutcomeStore {
     Optional<String> orphanScanPosition();
 
     /**
-     * Records where the full scan stands; {@code null} starts the next scan from
-     * the first conversation.
+     * Moves where the full scan stands from {@code expected} to {@code next} — only
+     * while the stored position still is {@code expected} ({@code null}: none
+     * stored), so a node that read a position another node has since moved on
+     * cannot set it back. {@code next} {@code null} starts the next scan from the
+     * first conversation.
+     *
+     * @return whether the position was moved; {@code false} when another node moved
+     *         it first
      */
-    void setOrphanScanPosition(String afterConversationId);
+    boolean advanceOrphanScanPosition(String expected, String next);
 
     /** Deletes the sessions that ended before {@code day} (retention). */
     long deleteOlderThan(LocalDate day);

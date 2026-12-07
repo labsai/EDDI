@@ -18,11 +18,14 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +51,15 @@ public interface HealthOutcomeStoreContract {
         return session(conversation, sessionNo, "agent", "user", endedAt, "api", true, outcome, evidence, false, null);
     }
 
+    /**
+     * Upserts the rows as written right at the latest of their {@code evaluatedAt}
+     * ({@link #T0} without one) — an evaluation that wrote at once.
+     */
+    default void upsert(List<HealthOutcome> rows) {
+        Instant writtenAt = rows.stream().map(HealthOutcome::evaluatedAt).filter(Objects::nonNull).max(Instant::compareTo).orElse(T0);
+        store().upsert(rows, writtenAt);
+    }
+
     private static HealthUsageQuery query(LocalDate from, LocalDate to, Integer version, String... origins) {
         return new HealthUsageQuery("agent", from, to, version, List.of(origins));
     }
@@ -56,18 +68,18 @@ public interface HealthOutcomeStoreContract {
     @DisplayName("upsert inserts, then replaces by (conversation, session) — every field round-trips")
     default void upsertReplaces() {
         HealthOutcome open = session("c1", 0, "agent", "user", T0, "api", true, HealthOutcomes.OPEN, null, true, T0.plusSeconds(86_400));
-        store().upsert(List.of(open));
+        upsert(List.of(open));
         assertEquals(List.of(open), store().findByConversation("c1"));
 
         HealthOutcome resolved = closed("c1", 0, T0, HealthOutcomes.ASSUMED_RESOLVED, HealthOutcomes.EVIDENCE_SILENCE);
-        store().upsert(List.of(resolved));
+        upsert(List.of(resolved));
         assertEquals(List.of(resolved), store().findByConversation("c1"), "replaced, not added");
     }
 
     @Test
     @DisplayName("a conversation's sessions come oldest first; deleteSessions removes only the named ones")
     default void conversationSessions() {
-        store().upsert(List.of(closed("c1", 7, T0.plusSeconds(100_000), "FAILED", "structural"), closed("c1", 0, T0, "ABANDONED", "inferred"),
+        upsert(List.of(closed("c1", 7, T0.plusSeconds(100_000), "FAILED", "structural"), closed("c1", 0, T0, "ABANDONED", "inferred"),
                 closed("c2", 0, T0, "ABANDONED", "inferred")));
         assertEquals(List.of(0, 7), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
         assertEquals(1, store().deleteSessions("c1", List.of(7, 99)));
@@ -79,7 +91,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("findDue returns sessions due at or before now, earliest first; markDue makes the named sessions due at the mark")
     default void dueSessions() {
-        store().upsert(List.of(session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(60)),
+        upsert(List.of(session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(60)),
                 session("c2", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(30)),
                 session("c3", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(3_600)),
                 closed("c4", 0, T0, "FAILED", "structural")));
@@ -102,17 +114,17 @@ public interface HealthOutcomeStoreContract {
     default void markSurvivesUpsert() {
         Instant evaluatedAt = T0.plusSeconds(100);
         HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        store().upsert(List.of(open));
+        upsert(List.of(open));
         // A rating arrives while the next evaluation runs (it started at evaluatedAt).
         store().markDue("c1", null, evaluatedAt.plusSeconds(5));
         HealthOutcome closed = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
                 open.day(), null, 0, List.of(), evaluatedAt);
-        store().upsert(List.of(closed));
+        upsert(List.of(closed));
         assertEquals(evaluatedAt.plusSeconds(5), store().findByConversation("c1").get(0).dueAt(), "the mark is kept");
 
         HealthOutcome later = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
                 open.day(), null, 0, List.of(), evaluatedAt.plusSeconds(60));
-        store().upsert(List.of(later));
+        upsert(List.of(later));
         assertEquals(null, store().findByConversation("c1").get(0).dueAt(), "evaluated after the mark: cleared");
         assertTrue(store().findDue(T0.plus(Duration.ofDays(9)), 10).isEmpty());
     }
@@ -121,14 +133,14 @@ public interface HealthOutcomeStoreContract {
     @DisplayName("a rating mark on a session already overdue when its evaluation started survives that evaluation's upsert")
     default void markOnOverdueSessionSurvivesUpsert() {
         HealthOutcome overdue = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(10));
-        store().upsert(List.of(overdue));
+        upsert(List.of(overdue));
         // The evaluation of the overdue session starts at evaluatedAt; a rating
         // arrives while it runs.
         Instant evaluatedAt = T0.plusSeconds(100);
         assertEquals(1, store().markDue("c1", List.of(0), evaluatedAt.plusSeconds(5)));
         HealthOutcome closed = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
                 overdue.day(), null, 0, List.of(), evaluatedAt);
-        store().upsert(List.of(closed));
+        upsert(List.of(closed));
         assertEquals(evaluatedAt.plusSeconds(5), store().findByConversation("c1").get(0).dueAt(), "judged again with the new rating");
     }
 
@@ -137,7 +149,7 @@ public interface HealthOutcomeStoreContract {
             + "started between the two keeps")
     default void ratingMarkIsMonotonic() {
         HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        store().upsert(List.of(open));
+        upsert(List.of(open));
         Instant older = T0.plusSeconds(100);
         Instant newer = T0.plusSeconds(110);
         // The second rating's handler marks first; the first one's, slow, marks after.
@@ -146,25 +158,52 @@ public interface HealthOutcomeStoreContract {
         // An evaluation that started between the two read the ratings before the newer
         // one was stored.
         Instant evaluatedAt = T0.plusSeconds(105);
-        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
                 open.day(), null, 0, List.of(), evaluatedAt)));
         assertEquals(newer, store().findByConversation("c1").get(0).dueAt(), "the newer rating is judged again");
         assertEquals(List.of("c1"), store().findDue(newer, 10).stream().map(HealthOutcome::conversationId).toList());
 
         // An evaluation that started after the newer mark observed it: cleared.
-        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
                 open.day(), null, 0, List.of(), newer.plusSeconds(1))));
         assertNull(store().findByConversation("c1").get(0).dueAt());
+    }
+
+    @Test
+    @DisplayName("the window a rating mark is kept in runs from the write, not the evaluation's start: a slow evaluation keeps a mark set "
+            + "after its window from the start, a mark far ahead of the write is still cleared")
+    default void markWindowRunsFromTheWrite() {
+        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
+        HealthOutcome other = session("c2", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
+        upsert(List.of(open, other));
+        // An evaluation starts, reads the ratings, and writes 15 minutes later; a
+        // rating arrives 12 minutes after it started — beyond the window from the
+        // start.
+        Instant evaluatedAt = T0.plusSeconds(100);
+        Instant writtenAt = evaluatedAt.plus(Duration.ofMinutes(15));
+        Instant mark = evaluatedAt.plus(Duration.ofMinutes(12));
+        store().markDue("c1", null, mark);
+        // A node whose clock runs far ahead marks the other conversation.
+        Instant farAhead = writtenAt.plusMillis(IHealthOutcomeStore.MARK_WINDOW_MS).plusSeconds(60);
+        store().markDue("c2", null, farAhead);
+        store().upsert(List.of(
+                new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false, open.day(), null,
+                        0, List.of(), evaluatedAt),
+                new HealthOutcome("c2", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false, open.day(), null,
+                        0, List.of(), evaluatedAt)),
+                writtenAt);
+        assertEquals(mark, store().findByConversation("c1").get(0).dueAt(), "the rating that arrived during the slow evaluation is judged");
+        assertNull(store().findByConversation("c2").get(0).dueAt(), "a mark beyond the window from the write is cleared");
     }
 
     @Test
     @DisplayName("a mark at the very time the evaluation started is kept: it may postdate the ratings read")
     default void ratingMarkAtTheEvaluationStartIsKept() {
         HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        store().upsert(List.of(open));
+        upsert(List.of(open));
         Instant evaluatedAt = T0.plusSeconds(100);
         store().markDue("c1", null, evaluatedAt);
-        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "OPEN", null, true, open.day(),
+        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "OPEN", null, true, open.day(),
                 T0.plusSeconds(86_400), 0, List.of(), evaluatedAt)));
         assertEquals(evaluatedAt, store().findByConversation("c1").get(0).dueAt(), "the earlier of the mark and the window close");
     }
@@ -173,7 +212,7 @@ public interface HealthOutcomeStoreContract {
     @DisplayName("scheduleDue moves only the due time, either way — a back-off never removes a pending rating mark")
     default void scheduleDueKeepsTheRatingMark() {
         HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        store().upsert(List.of(open, closed("c1", 5, T0, "FAILED", "structural")));
+        upsert(List.of(open, closed("c1", 5, T0, "FAILED", "structural")));
         Instant mark = T0.plusSeconds(100);
         store().markDue("c1", List.of(0), mark);
         // The evaluation of the marked session failed: backed off.
@@ -186,7 +225,7 @@ public interface HealthOutcomeStoreContract {
         assertEquals(T0.plusSeconds(1), store().findByConversation("c1").get(1).dueAt());
 
         // An evaluation that started before the mark still keeps it.
-        store().upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
                 open.day(), null, 0, List.of(), mark.minusSeconds(10))));
         assertEquals(mark, store().findByConversation("c1").get(0).dueAt(), "the rating mark outlived the back-off");
     }
@@ -196,7 +235,7 @@ public interface HealthOutcomeStoreContract {
     default void counts() {
         Instant day1 = Instant.parse("2026-11-09T12:00:00Z");
         Instant day2 = Instant.parse("2026-11-10T12:00:00Z");
-        store().upsert(List.of(closed("c1", 0, day1, "ASSUMED_RESOLVED", "silence"), closed("c2", 0, day2, "ASSUMED_RESOLVED", "silence"),
+        upsert(List.of(closed("c1", 0, day1, "ASSUMED_RESOLVED", "silence"), closed("c2", 0, day2, "ASSUMED_RESOLVED", "silence"),
                 closed("c3", 0, day2, "ESCALATED", "agent_action"),
                 session("c4", 0, "agent", "u", day2, "email", false, "OPEN", null, true, day2.plusSeconds(3_600)),
                 session("c5", 0, "agent", "u", day2, "schedule", false, null, null, false, null),
@@ -232,7 +271,7 @@ public interface HealthOutcomeStoreContract {
             rows.add(closed("c" + i, 0, T0.plusSeconds(i * 60L), i % 2 == 0 ? "ASSUMED_RESOLVED" : "ABANDONED", i % 2 == 0 ? "silence" : "inferred"));
         }
         rows.add(session("e1", 0, "agent", "u", T0.plusSeconds(999), "email", true, "RESOLVED", "agent_action", false, null));
-        store().upsert(rows);
+        upsert(rows);
         LocalDate day = LocalDate.ofInstant(T0, ZoneOffset.UTC);
         List<HealthOutcome> page = store().sessions(new HealthSessionQuery("agent", day, day, Set.of(2), List.of("api"), List.of(), List.of(), 0, 2));
         assertEquals(List.of("c4", "c3"), page.stream().map(HealthOutcome::conversationId).toList());
@@ -249,7 +288,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("endingActions counts each closed, engaged, judged session's last actions once")
     default void endingActions() {
-        store().upsert(List.of(closed("c1", 0, T0, "ASSUMED_RESOLVED", "silence"), closed("c2", 0, T0, "ABANDONED", "inferred"),
+        upsert(List.of(closed("c1", 0, T0, "ASSUMED_RESOLVED", "silence"), closed("c2", 0, T0, "ABANDONED", "inferred"),
                 session("c3", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(60)),
                 session("c4", 0, "agent", "u", T0, "api", false, "ASSUMED_RESOLVED", "silence", false, null)));
         LocalDate day = LocalDate.ofInstant(T0, ZoneOffset.UTC);
@@ -260,7 +299,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("portfolioSessions splits window and baseline, interactive and all")
     default void portfolio() {
-        store().upsert(List.of(closed("c1", 0, Instant.parse("2026-11-01T10:00:00Z"), "FAILED", "structural"),
+        upsert(List.of(closed("c1", 0, Instant.parse("2026-11-01T10:00:00Z"), "FAILED", "structural"),
                 closed("c2", 0, Instant.parse("2026-11-08T10:00:00Z"), "FAILED", "structural"),
                 session("c3", 0, "agent", "u", Instant.parse("2026-11-09T10:00:00Z"), "schedule", false, null, null, false, null)));
         Map<String, HealthPortfolioSessions> sessions = store().portfolioSessions(List.of("agent", "none"), LocalDate.of(2026, 10, 31),
@@ -272,7 +311,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("GDPR: by user found newest first, counted and deleted; by conversation counted and deleted")
     default void gdpr() {
-        store().upsert(List.of(session("c1", 0, "agent", "alice", T0, "api", true, "FAILED", "structural", false, null),
+        upsert(List.of(session("c1", 0, "agent", "alice", T0, "api", true, "FAILED", "structural", false, null),
                 session("c1", 9, "agent", "alice", T0.plusSeconds(90_000), "api", true, "FAILED", "structural", false, null),
                 session("c2", 0, "agent", "bob", T0, "api", true, "FAILED", "structural", false, null)));
         assertEquals(List.of(9, 0), store().findByUserId("alice", 10).stream().map(HealthOutcome::sessionNo).toList());
@@ -292,7 +331,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("retention deletes sessions that ended before the day; the orphan sweep reads recently evaluated conversations")
     default void retentionAndSweep() {
-        store().upsert(List.of(closed("old", 0, Instant.parse("2026-08-01T10:00:00Z"), "FAILED", "structural"), closed("new", 0, T0, "FAILED",
+        upsert(List.of(closed("old", 0, Instant.parse("2026-08-01T10:00:00Z"), "FAILED", "structural"), closed("new", 0, T0, "FAILED",
                 "structural")));
         List<String> evaluated = new ArrayList<>();
         store().forEachConversationEvaluatedSince(T0.minusSeconds(1), 10, evaluated::add);
@@ -357,9 +396,48 @@ public interface HealthOutcomeStoreContract {
 
         // A permanent conversation delete removes its pending mark, with or without
         // sessions.
-        store().upsert(List.of(closed("b", 0, T0, "FAILED", "structural")));
+        upsert(List.of(closed("b", 0, T0, "FAILED", "structural")));
         assertEquals(1, store().deleteByConversationId("b"));
         assertEquals(0, store().deleteByConversationId(longId));
+        assertTrue(store().pendingMarks(10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("the verification count of a permanent conversation delete counts its pending rating mark too, so a mark left behind fails "
+            + "it")
+    default void conversationCountIncludesThePendingMark() {
+        upsert(List.of(closed("c1", 0, T0, "FAILED", "structural"), closed("c1", 1, T0, "FAILED", "structural")));
+        store().savePendingMarks(Map.of("c1", T0, "c2", T0));
+        assertEquals(3, store().countByConversationId("c1"), "two sessions and the mark");
+        assertEquals(1, store().countByConversationId("c2"), "a mark without sessions");
+        assertEquals(0, store().countByConversationId("c3"));
+        store().deleteByConversationId("c1");
+        store().deleteByConversationId("c2");
+        assertEquals(0, store().countByConversationId("c1"));
+        assertEquals(0, store().countByConversationId("c2"));
+    }
+
+    @Test
+    @DisplayName("trimPendingMarks keeps the newest marks up to the bound — by time, then by conversation id — and removes the rest")
+    default void pendingMarksAreTrimmed() {
+        assertEquals(0, store().trimPendingMarks(10), "nothing to trim");
+        Map<String, Instant> marks = new LinkedHashMap<>();
+        for (int i = 0; i < 6; i++) {
+            marks.put("c" + i, T0.plusSeconds(i));
+        }
+        // Two at the same, newest time: the larger id is the newer.
+        marks.put("d1", T0.plusSeconds(10));
+        marks.put("d2", T0.plusSeconds(10));
+        store().savePendingMarks(marks);
+        assertEquals(0, store().trimPendingMarks(8), "at the bound");
+
+        assertEquals(5, store().trimPendingMarks(3));
+        assertEquals(List.of("c5", "d1", "d2"), List.copyOf(store().pendingMarks(10).keySet()));
+        assertEquals(1, store().trimPendingMarks(2));
+        assertEquals(List.of("d1", "d2"), List.copyOf(store().pendingMarks(10).keySet()));
+        assertEquals(1, store().trimPendingMarks(1));
+        assertEquals(List.of("d2"), List.copyOf(store().pendingMarks(10).keySet()));
+        assertEquals(1, store().trimPendingMarks(0));
         assertTrue(store().pendingMarks(10).isEmpty());
     }
 
@@ -368,7 +446,7 @@ public interface HealthOutcomeStoreContract {
     default void orphanScan() {
         assertTrue(store().conversationsAfter(null, 10).isEmpty());
         String longId = "d".repeat(200);
-        store().upsert(List.of(closed("c", 0, T0, "FAILED", "structural"), closed("c", 1, T0, "FAILED", "structural"),
+        upsert(List.of(closed("c", 0, T0, "FAILED", "structural"), closed("c", 1, T0, "FAILED", "structural"),
                 closed("a", 0, T0, "FAILED", "structural"), closed("b", 0, T0, "FAILED", "structural"),
                 closed("b", 2, T0, "FAILED", "structural"), closed(longId, 0, T0, "FAILED", "structural")));
 
@@ -378,15 +456,39 @@ public interface HealthOutcomeStoreContract {
         assertTrue(store().conversationsAfter(longId, 10).isEmpty());
 
         assertTrue(store().orphanScanPosition().isEmpty());
-        store().setOrphanScanPosition(longId);
+        assertTrue(store().advanceOrphanScanPosition(null, longId));
         assertEquals(longId, store().orphanScanPosition().orElseThrow());
-        store().setOrphanScanPosition("b");
+        assertTrue(store().advanceOrphanScanPosition(longId, "b"));
         assertEquals("b", store().orphanScanPosition().orElseThrow());
         // The feed cursor shares the state table and is not touched.
         store().setFeedCursor(HealthFeedCursor.at(T0));
         assertEquals("b", store().orphanScanPosition().orElseThrow());
-        store().setOrphanScanPosition(null);
+        assertTrue(store().advanceOrphanScanPosition("b", null));
         assertTrue(store().orphanScanPosition().isEmpty());
         assertEquals(HealthFeedCursor.at(T0), store().feedCursor().orElseThrow());
+    }
+
+    @Test
+    @DisplayName("the orphan scan position moves only from the position expected: a node that read an older one cannot set it back, start "
+            + "it over or reset it")
+    default void orphanScanPositionIsCompareAndSet() {
+        assertTrue(store().advanceOrphanScanPosition(null, "m"));
+        // A second node that read "no position" too: its first write loses.
+        assertFalse(store().advanceOrphanScanPosition(null, "c"));
+        assertEquals("m", store().orphanScanPosition().orElseThrow());
+
+        // Both nodes read "m"; one advances to "t", the other's later write of "p"
+        // loses.
+        assertTrue(store().advanceOrphanScanPosition("m", "t"));
+        assertFalse(store().advanceOrphanScanPosition("m", "p"));
+        assertFalse(store().advanceOrphanScanPosition("m", null), "a stale end-of-scan reset loses too");
+        assertEquals("t", store().orphanScanPosition().orElseThrow());
+
+        assertFalse(store().advanceOrphanScanPosition("t", "t"), "nothing to move");
+        assertTrue(store().advanceOrphanScanPosition("t", null));
+        assertFalse(store().advanceOrphanScanPosition("t", null), "already reset");
+        assertTrue(store().orphanScanPosition().isEmpty());
+        assertTrue(store().advanceOrphanScanPosition(null, "a"), "a new scan starts from none stored");
+        assertEquals("a", store().orphanScanPosition().orElseThrow());
     }
 }

@@ -442,6 +442,7 @@ class HealthTurnRetentionTest {
                 when(outcomes.orphanScanPosition()).thenReturn(Optional.ofNullable(position));
                 when(outcomes.conversationsAfter(position, 4)).thenReturn(page);
                 when(outcomes.deleteByConversationId(anyString())).thenReturn(1L);
+                when(outcomes.advanceOrphanScanPosition(any(), any())).thenReturn(true);
                 return outcomes;
             }
 
@@ -469,7 +470,7 @@ class HealthTurnRetentionTest {
                 verify(outcomes, never()).deleteByConversationId("C");
                 verify(outcomes, never()).deleteByConversationId("E");
                 verify(store).deleteConversationReturningDays("B");
-                verify(outcomes).setOrphanScanPosition("E");
+                verify(outcomes).advanceOrphanScanPosition("A", "E");
                 assertEquals(6.0, orphaned());
             }
 
@@ -480,12 +481,13 @@ class HealthTurnRetentionTest {
 
                 retention(turnStore(), outcomes, existing("B"), 4).scanForOrphans();
 
-                verify(outcomes).setOrphanScanPosition(null);
+                verify(outcomes).advanceOrphanScanPosition("A", null);
                 verify(outcomes, never()).deleteByConversationId(anyString());
             }
 
             @Test
-            @DisplayName("a conversation store that cannot answer deletes nothing and keeps the position")
+            @DisplayName("a conversation store that cannot answer deletes nothing and writes no position — not even the one it read, which "
+                    + "another node may have moved on since")
             void unansweredKeepsPosition() throws Exception {
                 IHealthTurnStore store = turnStore();
                 IHealthOutcomeStore outcomes = scanning("A", List.of("B", "C"));
@@ -496,7 +498,7 @@ class HealthTurnRetentionTest {
 
                 verify(outcomes, never()).deleteByConversationId(anyString());
                 verify(store, never()).deleteConversationReturningDays(anyString());
-                verify(outcomes).setOrphanScanPosition("A");
+                verify(outcomes, never()).advanceOrphanScanPosition(any(), any());
             }
 
             @Test
@@ -515,7 +517,7 @@ class HealthTurnRetentionTest {
 
                 retention(turnStore(), outcomes, conversations, page.size()).scanForOrphans();
 
-                verify(outcomes).setOrphanScanPosition(page.get(HealthTurnRetention.BATCH - 1));
+                verify(outcomes).advanceOrphanScanPosition(null, page.get(HealthTurnRetention.BATCH - 1));
                 verify(outcomes).deleteByConversationId(page.get(0));
                 verify(outcomes, never()).deleteByConversationId(page.get(HealthTurnRetention.BATCH));
             }
@@ -531,7 +533,7 @@ class HealthTurnRetentionTest {
                 assertEquals(0L, retention(turnStore(), outcomes, conversations, 4).scanForOrphans());
 
                 verify(conversations, never()).existingConversationIds(any());
-                verify(outcomes, never()).setOrphanScanPosition(any());
+                verify(outcomes, never()).advanceOrphanScanPosition(any(), any());
             }
 
             @Test
@@ -543,7 +545,23 @@ class HealthTurnRetentionTest {
                 retention(store, outcomes, existing(), 4).sweep();
 
                 verify(outcomes).deleteByConversationId("gone");
-                verify(outcomes).setOrphanScanPosition(null);
+                // From the start to the end in one page: nothing to move.
+                verify(outcomes, never()).advanceOrphanScanPosition(any(), any());
+            }
+
+            @Test
+            @DisplayName("a position another node moved on first is kept: the lost update is no failure and sets nothing back")
+            void staleAdvanceIsDropped() throws Exception {
+                IHealthTurnStore store = turnStore();
+                IHealthOutcomeStore outcomes = scanning("A", List.of("B", "C", "D", "E"));
+                // Another node read "A" too and has stored its own advance meanwhile.
+                when(outcomes.advanceOrphanScanPosition("A", "E")).thenReturn(false);
+
+                long removed = retention(store, outcomes, existing("C", "E"), 4).scanForOrphans();
+
+                assertEquals(6L, removed, "the rows of the page are still cleaned up");
+                verify(outcomes).advanceOrphanScanPosition("A", "E");
+                verify(outcomes, never()).advanceOrphanScanPosition(eq("E"), any());
             }
         }
     }

@@ -12,7 +12,9 @@ import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
+import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
+import com.mongodb.MongoWriteException;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
@@ -46,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -79,6 +82,8 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     /** The orphan sweep's full-scan position, in the state collection. */
     static final String ORPHAN_SCAN_ID = "outcomes.orphan-scan";
     static final String PENDING_COLLECTION = "healthpendingmarks";
+    /** The most pending marks one delete of a trim removes. */
+    static final int TRIM_BATCH = 1_000;
 
     static final String FIELD_CONVERSATION = "conversationId";
     static final String FIELD_SESSION = "sessionNo";
@@ -143,14 +148,14 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public void upsert(Collection<HealthOutcome> rows) {
+    public void upsert(Collection<HealthOutcome> rows, Instant writtenAt) {
         if (rows == null || rows.isEmpty()) {
             return;
         }
         try {
             List<WriteModel<Document>> writes = new ArrayList<>(rows.size());
             for (HealthOutcome row : rows) {
-                writes.add(new UpdateOneModel<>(eq("_id", id(row.conversationId(), row.sessionNo())), replacePipeline(row),
+                writes.add(new UpdateOneModel<>(eq("_id", id(row.conversationId(), row.sessionNo())), replacePipeline(row, writtenAt),
                         new UpdateOptions().upsert(true)));
             }
             outcomes.bulkWrite(writes);
@@ -161,13 +166,14 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     /**
      * Every value {@code $set} as a literal (an action named {@code "$x"} stays a
-     * string). A rating mark at or after this evaluation's start is kept, and the
-     * row is due at the earlier of it and the row's own due time; otherwise the
-     * mark is removed and {@code dueAt} is the row's — removed, not nulled, when
-     * there is none (the index is sparse). One {@code $set} stage: every expression
-     * reads the stored document as it was before the update.
+     * string). A rating mark at or after this evaluation's start, and at most
+     * {@link IHealthOutcomeStore#MARK_WINDOW_MS} after {@code writtenAt}, is kept,
+     * and the row is due at the earlier of it and the row's own due time; otherwise
+     * the mark is removed and {@code dueAt} is the row's — removed, not nulled,
+     * when there is none (the index is sparse). One {@code $set} stage: every
+     * expression reads the stored document as it was before the update.
      */
-    static List<Bson> replacePipeline(HealthOutcome row) {
+    static List<Bson> replacePipeline(HealthOutcome row, Instant writtenAt) {
         Document set = new Document();
         toDocument(row).forEach((field, value) -> {
             if (!FIELD_DUE.equals(field)) {
@@ -179,7 +185,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         Document markKept = new Document("$and",
                 List.of(new Document("$ne", Arrays.asList(new Document("$ifNull", Arrays.asList(mark, null)), null)),
                         new Document("$gte", List.of(mark, evaluated)),
-                        new Document("$lte", List.of(mark, new Date(evaluated.getTime() + MARK_WINDOW_MS)))));
+                        new Document("$lte", List.of(mark, new Date(writtenAt.toEpochMilli() + MARK_WINDOW_MS)))));
         Object fresh = row.dueAt() == null ? "$$REMOVE" : date(row.dueAt());
         Object kept = row.dueAt() == null ? mark : new Document("$min", List.of(mark, date(row.dueAt())));
         set.put(FIELD_DUE, new Document("$cond", Arrays.asList(markKept, kept, fresh)));
@@ -420,6 +426,39 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
     }
 
+    /**
+     * Counts the marks, then removes the oldest surplus by ({@code at},
+     * {@code _id}) in batches of at most {@link #TRIM_BATCH}, each read and deleted
+     * by id.
+     */
+    @Override
+    public long trimPendingMarks(int max) {
+        try {
+            long surplus = pending.countDocuments() - Math.max(0, max);
+            long removed = 0;
+            while (surplus > 0) {
+                List<Object> oldest = new ArrayList<>();
+                for (Document d : pending.find().projection(Projections.include("_id")).sort(Sorts.ascending(FIELD_AT, "_id"))
+                        .limit((int) Math.min(surplus, TRIM_BATCH))) {
+                    oldest.add(d.get("_id"));
+                }
+                if (oldest.isEmpty()) {
+                    break;
+                }
+                long deleted = pending.deleteMany(in("_id", oldest)).getDeletedCount();
+                removed += deleted;
+                surplus -= oldest.size();
+                if (deleted == 0) {
+                    // Removed meanwhile (a replay): nothing left to trim here.
+                    break;
+                }
+            }
+            return removed;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not trim the pending health rating marks", e);
+        }
+    }
+
     @Override
     public Map<String, Instant> pendingMarks(int limit) {
         try {
@@ -457,7 +496,13 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
 
     @Override
     public long countByConversationId(String conversationId) {
-        return count(eq(FIELD_CONVERSATION, conversationId), "Could not count a conversation's health outcomes");
+        long sessions = count(eq(FIELD_CONVERSATION, conversationId), "Could not count a conversation's health outcomes");
+        try {
+            return sessions + pending.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
+                    .countDocuments(eq("_id", conversationId));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not count a conversation's pending health rating mark", e);
+        }
     }
 
     private long count(Bson filter, String failure) {
@@ -534,16 +579,31 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
     }
 
+    /**
+     * A conditional replace on the expected position; from none stored, an upsert
+     * on "no position" that loses to another node's insert with a duplicate key; a
+     * reset, a conditional delete.
+     */
     @Override
-    public void setOrphanScanPosition(String afterConversationId) {
+    public boolean advanceOrphanScanPosition(String expected, String next) {
+        if (Objects.equals(expected, next)) {
+            return false;
+        }
         try {
-            if (afterConversationId == null) {
-                state.deleteOne(eq("_id", ORPHAN_SCAN_ID));
-                return;
+            if (next == null) {
+                return state.deleteOne(and(eq("_id", ORPHAN_SCAN_ID), eq(FIELD_AFTER, expected))).getDeletedCount() > 0;
             }
-            state.replaceOne(eq("_id", ORPHAN_SCAN_ID),
-                    new Document("_id", ORPHAN_SCAN_ID).append(FIELD_AT, new Date()).append(FIELD_AFTER, afterConversationId),
-                    new ReplaceOptions().upsert(true));
+            // eq(field, null) also matches a document without the field: no position.
+            Bson current = and(eq("_id", ORPHAN_SCAN_ID), eq(FIELD_AFTER, expected));
+            Document position = new Document("_id", ORPHAN_SCAN_ID).append(FIELD_AT, new Date()).append(FIELD_AFTER, next);
+            var result = state.replaceOne(current, position, new ReplaceOptions().upsert(expected == null));
+            return result.getMatchedCount() > 0 || result.getUpsertedId() != null;
+        } catch (MongoWriteException e) {
+            if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                // Another node stored a position first.
+                return false;
+            }
+            throw new HealthStoreException("Could not store the health outcome orphan scan position", e);
         } catch (MongoException e) {
             throw new HealthStoreException("Could not store the health outcome orphan scan position", e);
         }

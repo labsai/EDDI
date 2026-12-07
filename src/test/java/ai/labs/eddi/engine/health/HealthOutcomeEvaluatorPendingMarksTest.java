@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.health;
 
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
+import ai.labs.eddi.engine.gdpr.erasure.IErasureTombstoneStore.Kind;
+import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.model.ConversationRating;
@@ -19,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -26,6 +31,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -50,18 +56,40 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     private IHealthOutcomeStore outcomes;
     private HealthOutcomeEvaluator evaluator;
     private ThreadPoolExecutor executor;
+    private SimpleMeterRegistry registry;
+    private InMemoryErasureTombstoneStore tombstones;
 
     @BeforeEach
     void setUp() {
-        IHealthTurnStore turns = mock(IHealthTurnStore.class);
         outcomes = mock(IHealthOutcomeStore.class);
-        HealthConfigPolicy policy = mock(HealthConfigPolicy.class);
         when(outcomes.feedCursor()).thenReturn(Optional.of(HealthFeedCursor.at(NOW)));
-        evaluator = new HealthOutcomeEvaluator(turns, outcomes, policy, mock(IConversationRatingStore.class), null, HealthSettings.defaults(),
-                new HealthMetrics(new SimpleMeterRegistry()), Clock.fixed(NOW, ZoneOffset.UTC));
+        evaluator = evaluator(null);
+    }
+
+    /** An evaluator over {@link #outcomes}, with the erasure guard given. */
+    private HealthOutcomeEvaluator evaluator(ErasureGuard guard) {
+        registry = new SimpleMeterRegistry();
+        HealthOutcomeEvaluator built = new HealthOutcomeEvaluator(mock(IHealthTurnStore.class), outcomes, mock(HealthConfigPolicy.class),
+                mock(IConversationRatingStore.class), guard, HealthSettings.defaults(), new HealthMetrics(registry),
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        if (executor != null) {
+            executor.shutdownNow();
+        }
         executor = HealthOutcomeEvaluator.newRatingExecutor(10);
-        evaluator.ownRatingExecutor(executor);
-        evaluator.shutdownGrace(Duration.ofMillis(100));
+        built.ownRatingExecutor(executor);
+        built.shutdownGrace(Duration.ofMillis(100));
+        return built;
+    }
+
+    /** An evaluator with an erasure guard over {@link #tombstones}. */
+    private HealthOutcomeEvaluator guarded() {
+        tombstones = new InMemoryErasureTombstoneStore();
+        return evaluator(new ErasureGuard(tombstones, List.of(), new ErasureMetrics(new SimpleMeterRegistry()), Duration.ofDays(400),
+                Duration.ofSeconds(1), Duration.ofMinutes(5), Clock.fixed(NOW, ZoneOffset.UTC)));
+    }
+
+    private double overflow(String result) {
+        return registry.get(HealthMetrics.RATING_OVERFLOW).tag("result", result).counter().count();
     }
 
     @AfterEach
@@ -114,13 +142,115 @@ class HealthOutcomeEvaluatorPendingMarksTest {
 
         evaluator.stop();
 
+        assertEquals(1.0, overflow(HealthMetrics.RESULT_DROPPED), "lost with the process: counted");
         reset(outcomes);
         evaluator.drainDeferredRatings();
         verify(outcomes).markDue(eq("c0"), isNull(), eq(NOW));
     }
 
     @Test
-    @DisplayName("a keep that hangs is given up after the shutdown grace: the shutdown goes on and the marks stay deferred")
+    @DisplayName("a drain whose store call blocks during the shutdown is given up after the grace: the shutdown returns in time and keeps "
+            + "every mark for the next pass")
+    void blockingDrainIsBounded() throws Exception {
+        deferWhileTheStoreIsDown(2);
+        CountDownLatch release = new CountDownLatch(1);
+        // The store hangs now (a socket timeout far beyond the grace).
+        doAnswer(inv -> release.await(10, TimeUnit.SECONDS) ? 1L : 0L).when(outcomes).markDue(anyString(), any(), any());
+        try {
+            long start = System.nanoTime();
+            evaluator.stop();
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(3)) < 0, "bounded by the grace");
+        } finally {
+            release.countDown();
+        }
+
+        assertEquals(Map.of("c0", NOW, "c1", NOW), kept());
+    }
+
+    @Test
+    @DisplayName("GDPR: no mark of a conversation with a tombstone is kept, and it leaves the deferred set: its conversation is gone")
+    void tombstonedConversationIsNotKept() {
+        evaluator = guarded();
+        deferWhileTheStoreIsDown(2);
+        tombstones.putTombstones(Kind.CONVERSATION, List.of("c1"), NOW, NOW.plus(Duration.ofDays(400)));
+
+        evaluator.keepDeferredRatings();
+
+        assertEquals(Map.of("c0", NOW), kept());
+        reset(outcomes);
+        evaluator.drainDeferredRatings();
+        verify(outcomes, never()).markDue(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("GDPR: tombstones that cannot be read keep nothing (fail closed); the marks stay deferred")
+    void unreadableTombstonesKeepNothing() {
+        evaluator = guarded();
+        deferWhileTheStoreIsDown(1);
+        tombstones.failReads = true;
+
+        evaluator.keepDeferredRatings();
+
+        verify(outcomes, never()).savePendingMarks(anyMap());
+        reset(outcomes);
+        evaluator.drainDeferredRatings();
+        verify(outcomes).markDue(eq("c0"), isNull(), eq(NOW));
+    }
+
+    @Test
+    @DisplayName("GDPR: the keep-write is tracked by the drain barrier, so an erasure that starts meanwhile waits for it — even once the "
+            + "shutdown stopped waiting")
+    void keepIsTrackedByTheDrainBarrier() throws Exception {
+        deferWhileTheStoreIsDown(1);
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(inv -> {
+            writing.countDown();
+            return release.await(10, TimeUnit.SECONDS);
+        }).when(outcomes).savePendingMarks(anyMap());
+        try {
+            evaluator.keepDeferredRatings();
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            assertFalse(evaluator.awaitDrained(Duration.ofMillis(50)), "the keep-write is in flight");
+        } finally {
+            release.countDown();
+        }
+        assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
+    }
+
+    @Test
+    @DisplayName("after the keep, the stored marks are trimmed to their bound across shutdowns; what is trimmed is counted")
+    void keptMarksAreTrimmed() throws Exception {
+        deferWhileTheStoreIsDown(1);
+        when(outcomes.trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL)).thenReturn(7L);
+
+        evaluator.keepDeferredRatings();
+
+        // The trim runs after the keep was reported; the barrier waits for it.
+        assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
+        verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
+        assertEquals(7.0, overflow(HealthMetrics.RESULT_TRIMMED));
+        assertEquals(Map.of("c0", NOW), kept());
+    }
+
+    @Test
+    @DisplayName("a trim that fails does not undo the keep")
+    void failedTrimKeepsTheMarks() throws Exception {
+        deferWhileTheStoreIsDown(1);
+        when(outcomes.trimPendingMarks(anyInt())).thenThrow(new HealthStoreException("down", null));
+
+        evaluator.keepDeferredRatings();
+
+        assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
+        assertEquals(Map.of("c0", NOW), kept());
+        reset(outcomes);
+        evaluator.drainDeferredRatings();
+        verify(outcomes, never()).markDue(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a keep that hangs is given up after the shutdown grace: the shutdown goes on; a write that lands later still keeps the "
+            + "marks and takes them off the deferred set")
     void hangingKeepIsBounded() throws Exception {
         deferWhileTheStoreIsDown(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -133,9 +263,12 @@ class HealthOutcomeEvaluatorPendingMarksTest {
             release.countDown();
         }
 
+        // The late write finishes (the drain barrier tracks it).
+        assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
+        assertEquals(Map.of("c0", NOW), kept());
         reset(outcomes);
         evaluator.drainDeferredRatings();
-        verify(outcomes).markDue(eq("c0"), isNull(), eq(NOW));
+        verify(outcomes, never()).markDue(anyString(), any(), any());
     }
 
     @Test
@@ -162,6 +295,36 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         verify(outcomes).markDue("a", null, NOW);
         verify(outcomes).markDue("b", null, NOW);
         verify(outcomes).deletePendingMarks(pending);
+    }
+
+    @Test
+    @DisplayName("GDPR: the replay drops the kept marks of a tombstoned conversation without marking it")
+    void replayDropsTombstonedMarks() {
+        evaluator = guarded();
+        tombstones.putTombstones(Kind.CONVERSATION, List.of("a"), NOW, NOW.plus(Duration.ofDays(400)));
+        Map<String, Instant> pending = new LinkedHashMap<>();
+        pending.put("a", NOW.minusSeconds(60));
+        pending.put("b", NOW.minusSeconds(30));
+        when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
+
+        evaluator.replayPendingMarks(null);
+
+        verify(outcomes, never()).markDue(eq("a"), any(), any());
+        verify(outcomes).markDue("b", null, NOW);
+        verify(outcomes).deletePendingMarks(pending);
+    }
+
+    @Test
+    @DisplayName("GDPR: kept marks whose tombstones cannot be read are not replayed this pass, and stay for the next")
+    void replayWaitsForReadableTombstones() {
+        evaluator = guarded();
+        tombstones.failReads = true;
+        when(outcomes.pendingMarks(anyInt())).thenReturn(Map.of("a", NOW.minusSeconds(60)));
+
+        evaluator.replayPendingMarks(null);
+
+        verify(outcomes, never()).markDue(anyString(), any(), any());
+        verify(outcomes, never()).deletePendingMarks(anyMap());
     }
 
     @Test

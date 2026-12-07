@@ -121,7 +121,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * conversation, or of an erased user's turns captured before the erasure; right
  * after the write (also a failed one) it calls {@link ErasureGuard#afterWrite}
  * for each session written, which removes it again — or records a durable
- * pending removal — when an erasure started meanwhile.
+ * pending removal — when an erasure started meanwhile. The shutdown's write of
+ * the rating marks it keeps for the next pass ({@link #keepDeferredRatings}) is
+ * fenced the same way: tracked by the barrier, and it keeps no mark of a
+ * tombstoned conversation; the replay drops such marks too.
  */
 @ApplicationScoped
 public class HealthOutcomeEvaluator {
@@ -194,6 +197,16 @@ public class HealthOutcomeEvaluator {
     static final int MAX_PENDING_MARKS = MAX_DEFERRED_RATINGS;
     /** The most kept rating marks one pass replays; the rest wait for the next. */
     static final int PENDING_MARK_PAGE = 1_000;
+    /**
+     * The most rating marks kept in the store across shutdowns: each shutdown keeps
+     * at most {@link #MAX_PENDING_MARKS}, and then trims the stored ones to this
+     * bound, the oldest first ({@link IHealthOutcomeStore#trimPendingMarks}), so
+     * repeated shutdowns while no pass replays them cannot grow the table without
+     * bound. Five shutdowns' worth; a trimmed mark is counted
+     * ({@code eddi.health.outcomes.rating.overflow{result=trimmed}}) and its
+     * session keeps its outcome until it is judged again.
+     */
+    static final int MAX_PENDING_MARKS_TOTAL = 50_000;
 
     /**
      * Where rating events are handed off: the rating request must never wait for
@@ -314,13 +327,17 @@ public class HealthOutcomeEvaluator {
      * is not in {@link #deferredRatings}, and a final session it would have marked
      * has no due time to be judged again by. The queue gets {@link #SHUTDOWN_GRACE}
      * to run out; what it could not run (and the mark interrupted, if any) is
-     * deferred, and every deferred mark is then stored — for at most another
-     * {@link #SHUTDOWN_GRACE}, stopping at the first store failure. What is still
-     * deferred then is kept in the store in one bulk write
-     * ({@link IHealthOutcomeStore#savePendingMarks}, at most
-     * {@link #MAX_PENDING_MARKS}, waited for at most another
+     * deferred, and every deferred mark is then stored — on a thread of its own,
+     * waited for at most another {@link #SHUTDOWN_GRACE}, stopping at the first
+     * store failure: one store call that blocks (a driver timeout far beyond the
+     * grace) cannot hold the shutdown up. What is still deferred then is kept in
+     * the store in one bulk write ({@link IHealthOutcomeStore#savePendingMarks}, at
+     * most {@link #MAX_PENDING_MARKS}, waited for at most another
      * {@link #SHUTDOWN_GRACE}), and the next outcome pass on any node replays it.
-     * Only a mark that this write too could not store is lost with the process (a
+     * The drain may still run while the keep writes: each removes a mark only while
+     * it holds the generation it read, and a mark both stored and kept is merely
+     * replayed once more (a mark is idempotent). Only a mark that this write too
+     * could not store is lost with the process (counted as {@code dropped}, with a
      * WARN): the session keeps its outcome until it is judged again.
      */
     @PreDestroy
@@ -328,12 +345,13 @@ public class HealthOutcomeEvaluator {
         if (ownedExecutor == null) {
             return;
         }
+        boolean interrupted = false;
         ownedExecutor.shutdown();
         boolean drained = false;
         try {
             drained = ownedExecutor.awaitTermination(shutdownGrace.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            interrupted = true;
         }
         if (!drained) {
             for (Runnable pending : ownedExecutor.shutdownNow()) {
@@ -341,17 +359,40 @@ public class HealthOutcomeEvaluator {
                     deferRating(mark.conversationId());
                 }
             }
-            String interrupted = markInFlight;
-            if (interrupted != null) {
-                deferRating(interrupted);
+            String inFlight = markInFlight;
+            if (inFlight != null) {
+                deferRating(inFlight);
             }
         }
-        drainDeferredRatings(clock.instant().plus(shutdownGrace));
-        keepDeferredRatings();
-        if (!deferredRatings.isEmpty()) {
-            LOGGER.warnf("Agent Health stopped with %d rating mark(s) it could not store; those sessions keep their outcome until they are "
-                    + "judged again", deferredRatings.size());
+        // Bounded by the wall clock, not by the deadline the drain checks between
+        // marks: a markDue that blocks never gets back to that check.
+        Thread drain = daemon("health-drain-rating-marks", () -> drainDeferredRatings(clock.instant().plus(shutdownGrace)));
+        try {
+            drain.join(shutdownGrace.toMillis());
+        } catch (InterruptedException e) {
+            interrupted = true;
         }
+        if (drain.isAlive()) {
+            LOGGER.warnf("Agent Health could not store the deferred rating marks within %s; they are kept for the next pass", shutdownGrace);
+        }
+        keepDeferredRatings();
+        int lost = deferredRatings.size();
+        if (lost > 0) {
+            metrics.ratingMarkOverflow(HealthMetrics.RESULT_DROPPED, lost);
+            LOGGER.warnf("Agent Health stopped with %d rating mark(s) it could not store; those sessions keep their outcome until they are "
+                    + "judged again", lost);
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Starts {@code task} on a new daemon thread. */
+    private static Thread daemon(String name, Runnable task) {
+        Thread thread = new Thread(task, name);
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
     }
 
     /**
@@ -360,7 +401,19 @@ public class HealthOutcomeEvaluator {
      * while it holds the generation read here). At most {@link #MAX_PENDING_MARKS};
      * more are left deferred, and lost with the process. The write gets at most the
      * shutdown grace; a store failure or a write that does not finish in time
-     * leaves them all deferred. Never throws.
+     * leaves them deferred. Never throws.
+     * <p>
+     * GDPR: the write is a task of the evaluator's {@link DrainBarrier}, so an
+     * erasure or a permanent conversation delete that starts meanwhile waits for it
+     * before it deletes (and so deletes the marks it wrote, which its verification
+     * counts). Inside that task, before writing, it reads the conversation
+     * tombstones of all the marks in one batch
+     * ({@link ErasureGuard#erasedConversations}) and keeps none of a tombstoned
+     * conversation — those leave the deferred set: their conversation is gone. A
+     * tombstone read that fails keeps nothing (fail closed, as
+     * {@link ErasureGuard#beforeWrite}). Once the marks are stored, the stored ones
+     * are trimmed to {@link #MAX_PENDING_MARKS_TOTAL}; a trim that fails or is late
+     * does not undo the keep.
      */
     void keepDeferredRatings() {
         if (deferredRatings.isEmpty()) {
@@ -374,32 +427,89 @@ public class HealthOutcomeEvaluator {
             }
             kept.put(deferred.getKey(), deferred.getValue());
         }
-        Map<String, Instant> marks = new LinkedHashMap<>();
-        kept.keySet().forEach(conversationId -> marks.put(conversationId, now));
         // Bounded like the drain: a store that hangs must not hold the shutdown up for
         // the driver's own timeout. A write that finishes after the wait still keeps
-        // its marks; they are only not taken off the (discarded) deferred set.
-        CompletableFuture<Void> write = CompletableFuture.runAsync(() -> outcomeStore.savePendingMarks(marks), runnable -> {
-            Thread thread = new Thread(runnable, "health-keep-rating-marks");
-            thread.setDaemon(true);
-            thread.start();
-        });
+        // its marks, and takes them off the deferred set.
+        CompletableFuture<Integer> saved = new CompletableFuture<>();
         try {
-            write.get(shutdownGrace.toMillis(), TimeUnit.MILLISECONDS);
+            barrier.execute(runnable -> daemon("health-keep-rating-marks", runnable), () -> keepTracked(kept, now, saved));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", kept.size(), sanitize(e.getMessage()));
+            return;
+        }
+        int written;
+        try {
+            written = saved.get(shutdownGrace.toMillis(), TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
-            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", marks.size(), sanitize(cause.getMessage()));
+            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", kept.size(), sanitize(cause.getMessage()));
             return;
         } catch (TimeoutException e) {
-            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass within %s", marks.size(), shutdownGrace);
+            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass within %s", kept.size(), shutdownGrace);
             return;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            LOGGER.warnf("Agent Health was interrupted keeping %d rating mark(s) for the next pass", marks.size());
+            LOGGER.warnf("Agent Health was interrupted keeping %d rating mark(s) for the next pass", kept.size());
             return;
         }
-        kept.forEach(deferredRatings::remove);
-        LOGGER.infof("Agent Health kept %d rating mark(s) it could not store before stopping; the next outcome pass replays them", marks.size());
+        if (written > 0) {
+            LOGGER.infof("Agent Health kept %d rating mark(s) it could not store before stopping; the next outcome pass replays them", written);
+        }
+    }
+
+    /**
+     * The body of {@link #keepDeferredRatings}, a task of the drain barrier: the
+     * tombstone check, the write, then the trim. Completes {@code saved} with the
+     * number of marks written — before the trim — or exceptionally when it kept
+     * nothing.
+     */
+    private void keepTracked(Map<String, Long> kept, Instant now, CompletableFuture<Integer> saved) {
+        try {
+            Set<String> erased;
+            try {
+                erased = erasureGuard == null ? Set.of() : erasureGuard.erasedConversations(kept.keySet());
+            } catch (RuntimeException e) {
+                // Fail closed: the mark of a conversation deleted meanwhile must not be
+                // written back after its delete.
+                throw new HealthStoreException("The erasure tombstones of the rating marks could not be read", e);
+            }
+            Map<String, Instant> marks = new LinkedHashMap<>();
+            kept.forEach((conversationId, generation) -> {
+                if (erased.contains(conversationId)) {
+                    // Erased or deleted: nothing of the conversation is kept.
+                    deferredRatings.remove(conversationId, generation);
+                } else {
+                    marks.put(conversationId, now);
+                }
+            });
+            if (!marks.isEmpty()) {
+                outcomeStore.savePendingMarks(marks);
+            }
+            marks.keySet().forEach(conversationId -> deferredRatings.remove(conversationId, kept.get(conversationId)));
+            saved.complete(marks.size());
+        } catch (RuntimeException e) {
+            saved.completeExceptionally(e);
+            return;
+        }
+        trimPendingMarks();
+    }
+
+    /**
+     * Trims the stored rating marks to {@link #MAX_PENDING_MARKS_TOTAL}, counting
+     * and logging what it removed. Never throws.
+     */
+    private void trimPendingMarks() {
+        try {
+            long trimmed = outcomeStore.trimPendingMarks(MAX_PENDING_MARKS_TOTAL);
+            if (trimmed > 0) {
+                metrics.ratingMarkOverflow(HealthMetrics.RESULT_TRIMMED, trimmed);
+                LOGGER.warnf("Agent Health removed the %d oldest rating mark(s) kept by earlier shutdowns: at most %d are kept; those sessions "
+                        + "keep their outcome until they are judged again", trimmed, MAX_PENDING_MARKS_TOTAL);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Agent Health could not trim the rating marks kept for the next pass; the next shutdown tries again: %s",
+                    sanitize(e.getMessage()));
+        }
     }
 
     /**
@@ -410,9 +520,12 @@ public class HealthOutcomeEvaluator {
      * it. At most {@link #PENDING_MARK_PAGE} per pass, oldest first; the rest wait
      * for the next pass. The replayed ones are removed — only while their kept time
      * is unchanged, so one kept again meanwhile is replayed again. A mark whose
-     * conversation is gone matches no session and is just removed. At the first
-     * store failure the replay stops; what it did not remove is replayed again (a
-     * mark is idempotent). Never throws.
+     * conversation is gone matches no session and is just removed. A mark whose
+     * conversation has a tombstone (erased or permanently deleted — read for the
+     * whole page at once) is removed without a mark; when the tombstones cannot be
+     * read the replay waits for the next pass. At the first store failure the
+     * replay stops; what it did not remove is replayed again (a mark is
+     * idempotent). Never throws.
      */
     void replayPendingMarks(Instant deadline) {
         Map<String, Instant> pending;
@@ -425,12 +538,25 @@ public class HealthOutcomeEvaluator {
         if (pending.isEmpty()) {
             return;
         }
+        Set<String> erased;
+        try {
+            erased = erasureGuard == null ? Set.of() : erasureGuard.erasedConversations(pending.keySet());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check the kept Agent Health rating marks against the erasure tombstones; the next pass retries: %s",
+                    sanitize(e.getMessage()));
+            return;
+        }
         boolean more = pending.size() > PENDING_MARK_PAGE;
         Map<String, Instant> replayed = new LinkedHashMap<>();
         for (Map.Entry<String, Instant> mark : pending.entrySet()) {
             if (replayed.size() >= PENDING_MARK_PAGE || deadline != null && !clock.instant().isBefore(deadline)) {
                 more = true;
                 break;
+            }
+            if (erased.contains(mark.getKey())) {
+                // Its conversation was erased or deleted: dropped, never marked.
+                replayed.put(mark.getKey(), mark.getValue());
+                continue;
             }
             try {
                 outcomeStore.markDue(mark.getKey(), null, clock.instant());
@@ -883,10 +1009,18 @@ public class HealthOutcomeEvaluator {
             outcomeStore.scheduleDue(conversationId, stale, evaluatedAt);
         }
         try {
-            outcomeStore.upsert(sessions);
+            outcomeStore.upsert(sessions, clock.instant());
         } catch (RuntimeException e) {
             // Part of the bulk write may have landed.
-            guardWritten(conversationId, sessions, admission);
+            boolean withheld = guardWritten(conversationId, sessions, admission);
+            if (!withheld && ratings.wasRead() && !newFinal(stored.keySet(), sessions).isEmpty()) {
+                // A new final row may have landed, judged from ratings read during this
+                // evaluation, and recheckRatings does not run: a rating changed meanwhile
+                // marked no session (the row did not exist yet), and the retry starts at the
+                // newest key stored, past an earlier new row. Deferred, so every session of
+                // the conversation is marked for another look.
+                deferRating(conversationId);
+            }
             throw e;
         }
         if (guardWritten(conversationId, sessions, admission)) {
@@ -970,12 +1104,7 @@ public class HealthOutcomeEvaluator {
         if (!ratings.wasRead()) {
             return;
         }
-        List<Integer> newFinal = new ArrayList<>();
-        for (HealthOutcome s : written) {
-            if (s.dueAt() == null && !storedBefore.contains(s.sessionNo())) {
-                newFinal.add(s.sessionNo());
-            }
-        }
+        List<Integer> newFinal = newFinal(storedBefore, written);
         if (newFinal.isEmpty()) {
             return;
         }
@@ -998,6 +1127,20 @@ public class HealthOutcomeEvaluator {
                 deferRating(conversationId);
             }
         }
+    }
+
+    /**
+     * The sessions written that did not exist before, written final (with no due
+     * time that would read the ratings again).
+     */
+    private static List<Integer> newFinal(Set<Integer> storedBefore, List<HealthOutcome> written) {
+        List<Integer> newFinal = new ArrayList<>();
+        for (HealthOutcome s : written) {
+            if (s.dueAt() == null && !storedBefore.contains(s.sessionNo())) {
+                newFinal.add(s.sessionNo());
+            }
+        }
+        return newFinal;
     }
 
     private List<ConversationRating> readRatings(String conversationId) {

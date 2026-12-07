@@ -244,6 +244,12 @@ public class HealthErasureWriter implements AsyncErasureWriter {
         }
     }
 
+    /**
+     * The conversation's turn rows and markers, its sessions and its pending rating
+     * mark ({@link IHealthOutcomeStore#countByConversationId}): a mark a shutdown
+     * kept while the delete ran fails the verification, so the delete is retried
+     * rather than reported complete with it left behind.
+     */
     @Override
     public long countForConversation(String conversationId) {
         IHealthOutcomeStore sessions = resolved(outcomes);

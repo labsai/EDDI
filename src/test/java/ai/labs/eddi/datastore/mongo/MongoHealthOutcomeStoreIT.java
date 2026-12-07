@@ -46,5 +46,8 @@ class MongoHealthOutcomeStoreIT extends MongoTestBase implements HealthOutcomeSt
                 .map(index -> index.getString("name")).toList();
         assertTrue(names.containsAll(List.of("idx_health_outcomes_agent_day", "idx_health_outcomes_conversation", "idx_health_outcomes_user",
                 "idx_health_outcomes_day", "idx_health_outcomes_due", "idx_health_outcomes_evaluated")), names.toString());
+        List<String> pending = getDatabase().getCollection("healthpendingmarks").listIndexes().into(new ArrayList<>()).stream()
+                .map(index -> index.getString("name")).toList();
+        assertTrue(pending.contains("idx_health_pending_marks_at"), pending.toString());
     }
 }
