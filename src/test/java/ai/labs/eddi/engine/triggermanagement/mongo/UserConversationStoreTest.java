@@ -18,6 +18,7 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.result.DeleteResult;
+import com.mongodb.client.result.UpdateResult;
 import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -232,6 +233,36 @@ class UserConversationStoreTest {
 
         assertThrows(IResourceStore.ResourceStoreException.class, () -> store.createOrAdopt(
                 new UserConversation("greeting", "user-1", Deployment.Environment.production, "agent-1", "conv-own")));
+    }
+
+    // ==================== confirmThreadParticipation ====================
+
+    @Test
+    @DisplayName("confirmThreadParticipation — one update that unsets the marker, only on a marked mapping")
+    void confirmThreadParticipationUnsetsTheMarker() throws Exception {
+        UpdateResult result = mock(UpdateResult.class);
+        when(result.getModifiedCount()).thenReturn(1L);
+        when(collection.updateOne(any(Document.class), any(Document.class))).thenReturn(result);
+
+        assertTrue(store.confirmThreadParticipation("channel:slack:C1:a:1.1", "user-1"));
+
+        ArgumentCaptor<Document> filter = ArgumentCaptor.forClass(Document.class);
+        ArgumentCaptor<Document> update = ArgumentCaptor.forClass(Document.class);
+        verify(collection).updateOne(filter.capture(), update.capture());
+        assertEquals(new Document("intent", "channel:slack:C1:a:1.1").append("userId", "user-1").append("silentObserver", true),
+                filter.getValue());
+        assertEquals(new Document("$unset", new Document("silentObserver", "")), update.getValue());
+        verify(collection, never()).deleteOne(any(Document.class));
+    }
+
+    @Test
+    @DisplayName("confirmThreadParticipation — reports false when no marked mapping matched")
+    void confirmThreadParticipationNoMatch() throws Exception {
+        UpdateResult result = mock(UpdateResult.class);
+        when(result.getModifiedCount()).thenReturn(0L);
+        when(collection.updateOne(any(Document.class), any(Document.class))).thenReturn(result);
+
+        assertFalse(store.confirmThreadParticipation("channel:slack:C1:a:1.1", "user-1"));
     }
 
     // ==================== deleteUserConversationIfMatches ====================

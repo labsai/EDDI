@@ -11,9 +11,13 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -37,6 +41,9 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     private static final String WORKBOOK_RELS = "xl/_rels/workbook.xml.rels";
     private static final String SHARED_STRINGS = "xl/sharedStrings.xml";
     private static final Pattern SHEET_PART = Pattern.compile("xl/worksheets/sheet\\d{1,9}\\.xml");
+    private static final Pattern SHEET_RELS_PART = Pattern.compile("xl/worksheets/_rels/sheet\\d{1,9}\\.xml\\.rels");
+    private static final Pattern TABLE_PART = Pattern.compile("xl/tables/[^/]{1,200}\\.xml");
+    private static final String TABLE_RELATIONSHIP = "/table";
     private static final Pattern CELL_REFERENCE = Pattern.compile("([A-Z]{1,3})\\d{1,9}");
 
     @Override
@@ -46,7 +53,10 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
-        OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted, limits);
+        // The table parts are only read for the filters they carry, which only
+        // visibleTextOnly asks about; they are counted apart from the sheets.
+        OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted,
+                limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : OpenXmlPackage.NO_METADATA, limits);
         if (!archive.has(WORKBOOK)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
         }
@@ -54,15 +64,21 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         List<String> sharedStrings = archive.has(SHARED_STRINGS)
                 ? readSharedStrings(archive.part(SHARED_STRINGS))
                 : List.of();
-        Map<String, String> sheets = sheetsInWorkbookOrder(archive);
+        Map<String, String> sheets = sheetsInWorkbookOrder(archive, limits.visibleTextOnly());
 
         StringBuilder markdown = new StringBuilder();
         int rendered = 0;
+        // Each table part is read once per workbook, however many relationships name
+        // it: a sheet's rels part can list one table thousands of times, and reading
+        // it again for each would stream the same XML over and over.
+        Map<String, int[]> rangeByTablePart = new HashMap<>();
         for (Map.Entry<String, String> sheet : sheets.entrySet()) {
             if (rendered >= limits.maxParts() || markdown.length() >= limits.maxCharacters()) {
                 break;
             }
-            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits);
+            List<int[]> tableFilters = limits.visibleTextOnly() ? tableFilterRanges(archive, sheet.getValue(), rangeByTablePart) : List.of();
+            List<List<String>> rows = readSheet(archive.part(sheet.getValue()), sharedStrings, limits, tableFilters,
+                    archive.metadataSkipped(), OpenXmlPackage.metadataCeiling(limits));
             rendered++;
             if (rows.isEmpty()) {
                 continue;
@@ -75,8 +91,94 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     private static boolean isWanted(String name) {
-        return WORKBOOK.equals(name) || WORKBOOK_RELS.equals(name) || SHARED_STRINGS.equals(name)
-                || SHEET_PART.matcher(name).matches();
+        return WORKBOOK.equals(name) || WORKBOOK_RELS.equals(name) || SHARED_STRINGS.equals(name) || SHEET_PART.matcher(name).matches();
+    }
+
+    private static boolean isTableMetadata(String name) {
+        return SHEET_RELS_PART.matcher(name).matches() || TABLE_PART.matcher(name).matches();
+    }
+
+    /**
+     * The row ranges of the filters of the sheet's tables. An Excel table keeps its
+     * {@code autoFilter} in a table part of its own ({@code xl/tables/tableN.xml},
+     * related to the sheet), not in the sheet: a row such a filter hides is marked
+     * hidden in the sheet like any other, and only these ranges tell it apart from
+     * one hidden by hand. A table without a filter contributes nothing.
+     */
+    static List<int[]> tableFilterRanges(OpenXmlPackage archive, String sheetPart, Map<String, int[]> rangeByTablePart) {
+        String fileName = sheetPart.substring(sheetPart.lastIndexOf('/') + 1);
+        String relsPart = "xl/worksheets/_rels/" + fileName + ".rels";
+        if (!archive.has(relsPart)) {
+            return List.of();
+        }
+        List<int[]> ranges = new ArrayList<>();
+        // A table named twice by one sheet is one table: its range counts once.
+        Set<String> seen = new HashSet<>();
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(relsPart))) {
+            XMLStreamReader xml = reader.reader();
+            while (xml.hasNext()) {
+                if (xml.next() == XMLStreamConstants.START_ELEMENT && "Relationship".equals(xml.getLocalName())) {
+                    String type = OpenXmlPackage.attribute(xml, "Type");
+                    String target = OpenXmlPackage.attribute(xml, "Target");
+                    if (type == null || target == null || !type.strip().endsWith(TABLE_RELATIONSHIP)
+                            || "External".equalsIgnoreCase(OpenXmlPackage.attribute(xml, "TargetMode"))) {
+                        continue;
+                    }
+                    String tablePart = resolveFrom("xl/worksheets/", target);
+                    if (tablePart != null && seen.add(tablePart) && archive.has(tablePart)) {
+                        int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part)));
+                        if (range[0] > 0) {
+                            ranges.add(range);
+                        }
+                    }
+                }
+            }
+        } catch (XMLStreamException e) {
+            throw new UnreadableDocumentException("A sheet's relationships in this workbook could not be read.", e);
+        }
+        return ranges;
+    }
+
+    /**
+     * The rows of a table part's {@code autoFilter}; {@code [-1, -1]} without one.
+     */
+    private static int[] tableFilterRange(byte[] tableXml) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(tableXml)) {
+            XMLStreamReader xml = reader.reader();
+            while (xml.hasNext()) {
+                if (xml.next() == XMLStreamConstants.START_ELEMENT && "autoFilter".equals(xml.getLocalName())) {
+                    return rowRange(OpenXmlPackage.attribute(xml, "ref"));
+                }
+            }
+        } catch (XMLStreamException e) {
+            throw new UnreadableDocumentException("A table in this workbook could not be read.", e);
+        }
+        return new int[]{-1, -1};
+    }
+
+    /**
+     * A relationship target, relative to {@code baseDirectory}
+     * ({@code ../tables/table1.xml} from {@code xl/worksheets/}) or absolute from
+     * the package root; null when it climbs out of the package.
+     */
+    private static String resolveFrom(String baseDirectory, String target) {
+        String trimmed = target.strip();
+        String path = trimmed.startsWith("/") ? trimmed.substring(1) : baseDirectory + trimmed;
+        List<String> parts = new ArrayList<>();
+        for (String part : path.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            if ("..".equals(part)) {
+                if (parts.isEmpty()) {
+                    return null;
+                }
+                parts.remove(parts.size() - 1);
+            } else {
+                parts.add(part);
+            }
+        }
+        return String.join("/", parts);
     }
 
     /**
@@ -84,18 +186,27 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
      * order the tabs appear in, and is unrelated to ZIP entry order or to the
      * numbers in the part names.
      */
-    private static Map<String, String> sheetsInWorkbookOrder(OpenXmlPackage archive) {
+    private static Map<String, String> sheetsInWorkbookOrder(OpenXmlPackage archive, boolean visibleOnly) {
         Map<String, String> byRelationshipId = archive.has(WORKBOOK_RELS)
                 ? readRelationships(archive.part(WORKBOOK_RELS))
                 : Map.of();
 
         Map<String, String> sheets = new LinkedHashMap<>();
+        boolean skippedHidden = false;
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(WORKBOOK))) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "sheet".equals(xml.getLocalName())) {
                     String name = OpenXmlPackage.attribute(xml, "name");
                     String part = byRelationshipId.get(OpenXmlPackage.relationshipId(xml));
+                    // "hidden" is a sheet the author tucked away; "veryHidden" cannot even be
+                    // unhidden from the Excel menu. Neither is something a reader sees.
+                    String state = OpenXmlPackage.attribute(xml, "state");
+                    boolean hiddenSheet = "hidden".equalsIgnoreCase(state) || "veryHidden".equalsIgnoreCase(state);
+                    if (visibleOnly && hiddenSheet) {
+                        skippedHidden = true;
+                        continue;
+                    }
                     if (name != null && part != null && archive.has(part)) {
                         sheets.putIfAbsent(name, part);
                     }
@@ -105,6 +216,10 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
             throw new UnreadableDocumentException("This workbook's sheet index could not be read.", e);
         }
 
+        if (sheets.isEmpty() && skippedHidden) {
+            throw new UnreadableDocumentException("This workbook has only hidden sheets, so there is no visible content to ingest. "
+                    + "Unhide a sheet, or set visibleTextOnly to false on the ingestion source to read hidden ones too.");
+        }
         if (sheets.isEmpty()) {
             // Some generators write no relationships. Part order is then the only
             // ordering available, and the numbers in the names are better than nothing.
@@ -161,19 +276,60 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return strings;
     }
 
-    private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits) {
+    private static List<List<String>> readSheet(byte[] sheetXml, List<String> sharedStrings, ExtractionLimits limits,
+                                                List<int[]> tableFilters, boolean filtersIncomplete, int metadataCeiling) {
         List<List<String>> rows = new ArrayList<>();
         List<String> row = new ArrayList<>();
         String cellType = null;
         int column = -1;
         StringBuilder cell = new StringBuilder();
+        boolean visibleOnly = limits.visibleTextOnly();
+        Set<Integer> hiddenColumns = new HashSet<>();
+        // A row hidden by hand is dropped; one hidden by an autofilter or collapsed by
+        // grouping is not (the file marks all of them hidden="1"; a filter's rows are
+        // recognised by the sheet's autoFilter element, which follows the data, and a
+        // group's by outlineLevel). So hidden rows are kept until the sheet is read.
+        boolean rowHidden = false;
+        // A row may omit its number (r); it is then the one after the previous row.
+        int rowNumber = 0;
+        // The rows an autoFilter covers (1-based, inclusive), once its element is read.
+        int filterFrom = -1;
+        int filterTo = -1;
+        // Per kept row: its row number when it is hidden by hand (a candidate to drop),
+        // else -1.
+        List<Integer> handHiddenRows = new ArrayList<>();
+        // Once the row limit is reached the rest of the sheet is still read, without
+        // keeping its rows: the autoFilter that decides which hidden rows stay follows
+        // the data.
+        boolean full = false;
 
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(sheetXml)) {
             XMLStreamReader xml = reader.reader();
-            while (xml.hasNext() && rows.size() < limits.maxRowsPerSheet()) {
+            while (xml.hasNext()) {
                 int event = xml.next();
+                if (full && event == XMLStreamConstants.START_ELEMENT && !"autoFilter".equals(xml.getLocalName())) {
+                    continue;
+                }
+                if (full && event == XMLStreamConstants.END_ELEMENT) {
+                    continue;
+                }
                 if (event == XMLStreamConstants.START_ELEMENT) {
                     switch (xml.getLocalName()) {
+                        case "col" -> {
+                            if (visibleOnly && isOn(OpenXmlPackage.attribute(xml, "hidden")) && !isGrouped(xml)) {
+                                addColumnRange(hiddenColumns, OpenXmlPackage.attribute(xml, "min"), OpenXmlPackage.attribute(xml, "max"),
+                                        limits.maxColumnsPerSheet());
+                            }
+                        }
+                        case "row" -> {
+                            rowHidden = visibleOnly && isOn(OpenXmlPackage.attribute(xml, "hidden")) && !isGrouped(xml);
+                            rowNumber = intOr(OpenXmlPackage.attribute(xml, "r"), rowNumber + 1);
+                        }
+                        case "autoFilter" -> {
+                            int[] range = rowRange(OpenXmlPackage.attribute(xml, "ref"));
+                            filterFrom = range[0];
+                            filterTo = range[1];
+                        }
                         case "c" -> {
                             cellType = OpenXmlPackage.attribute(xml, "t");
                             column = columnOf(OpenXmlPackage.attribute(xml, "r"));
@@ -186,10 +342,16 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                     }
                 } else if (event == XMLStreamConstants.END_ELEMENT) {
                     if ("c".equals(xml.getLocalName())) {
-                        placeCell(row, column, resolve(cell.toString(), cellType, sharedStrings), limits);
+                        // A cell without a reference is the one after the previous cell.
+                        int index = column >= 0 ? column : row.size();
+                        // A hidden column keeps its place, empty, so the others stay aligned.
+                        placeCell(row, index, hiddenColumns.contains(index) ? "" : resolve(cell.toString(), cellType, sharedStrings),
+                                limits);
                     } else if ("row".equals(xml.getLocalName())) {
                         if (row.stream().anyMatch(value -> !value.isEmpty())) {
                             rows.add(List.copyOf(row));
+                            handHiddenRows.add(rowHidden ? rowNumber : -1);
+                            full = rows.size() >= limits.maxRowsPerSheet();
                         }
                         row = new ArrayList<>();
                     }
@@ -198,7 +360,99 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         } catch (XMLStreamException e) {
             throw new UnreadableDocumentException("A sheet in this workbook could not be read.", e);
         }
+        // A hidden row is kept when a filter can be the reason: it lies inside the
+        // sheet's autoFilter range or the filter range of one of its tables. A row
+        // hidden by hand outside every filter is dropped. (A row that is both grouped
+        // and explicitly hidden counts as grouped, and is kept.)
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            int hiddenRow = handHiddenRows.get(i);
+            if (hiddenRow >= 0 && !insideAny(hiddenRow, filterFrom, filterTo, tableFilters)) {
+                if (filtersIncomplete) {
+                    // A table part that was not read may hold the filter that hides this
+                    // row: it can be neither kept nor dropped on good grounds.
+                    throw new UnreadableDocumentException("This workbook has more sheet relationship and table parts than are read ("
+                            + metadataCeiling + "), so a row it hides cannot be told apart from a row a table filter hides; it was not "
+                            + "read. Set visibleTextOnly to false on the source to read it whole.");
+                }
+                rows.remove(i);
+            }
+        }
         return rows;
+    }
+
+    private static boolean insideAny(int row, int sheetFrom, int sheetTo, List<int[]> tableFilters) {
+        if (sheetFrom > 0 && row >= sheetFrom && row <= sheetTo) {
+            return true;
+        }
+        for (int[] range : tableFilters) {
+            if (row >= range[0] && row <= range[1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int intOr(String value, int fallback) {
+        try {
+            return value == null ? fallback : Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /**
+     * {@code A1:C10} as {@code [1, 10]}; {@code [-1, -1]} when it cannot be read —
+     * then no row counts as filtered.
+     */
+    private static int[] rowRange(String ref) {
+        if (ref == null) {
+            return new int[]{-1, -1};
+        }
+        Matcher matcher = Pattern.compile("[A-Za-z]{1,3}(\\d{1,9})(?::[A-Za-z]{1,3}(\\d{1,9}))?").matcher(ref.trim());
+        if (!matcher.matches()) {
+            return new int[]{-1, -1};
+        }
+        int from = Integer.parseInt(matcher.group(1));
+        int to = matcher.group(2) == null ? from : Integer.parseInt(matcher.group(2));
+        return new int[]{Math.min(from, to), Math.max(from, to)};
+    }
+
+    /** A row or column in an outline group: collapsed, not hidden by its author. */
+    private static boolean isGrouped(XMLStreamReader xml) {
+        String level = OpenXmlPackage.attribute(xml, "outlineLevel");
+        try {
+            return level != null && Integer.parseInt(level.trim()) > 0;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /**
+     * An XML Schema boolean: {@code 1} or {@code true}, with the surrounding
+     * whitespace the schema collapses ({@code hidden=" true "} is hidden).
+     */
+    private static boolean isOn(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return trimmed.equals("1") || trimmed.equalsIgnoreCase("true");
+    }
+
+    /**
+     * {@code min} and {@code max} are 1-based and inclusive; kept to the columns
+     * that are read.
+     */
+    private static void addColumnRange(Set<Integer> columns, String min, String max, int maxColumns) {
+        try {
+            int from = Integer.parseInt(min.trim()) - 1;
+            int to = Math.min(Integer.parseInt(max.trim()) - 1, maxColumns - 1);
+            for (int column = Math.max(0, from); column <= to; column++) {
+                columns.add(column);
+            }
+        } catch (NumberFormatException | NullPointerException e) {
+            // A range that cannot be read hides nothing: the cells are kept.
+        }
     }
 
     /**

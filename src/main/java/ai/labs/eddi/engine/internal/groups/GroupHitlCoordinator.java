@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.HitlPauseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
@@ -24,6 +25,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupPauseMismatchExcep
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupPlanMismatchException;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.HitlPauseIdPolicy;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
@@ -43,6 +45,7 @@ import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
@@ -139,6 +142,28 @@ public class GroupHitlCoordinator {
      */
     public void setTieBreakPauses(GroupTieBreakPauses tieBreakPauses) {
         this.tieBreakPauses = tieBreakPauses;
+    }
+
+    /**
+     * Set by the facade; null in tests built without one (nothing is counted then).
+     */
+    private MeterRegistry meterRegistry;
+
+    public void setMeterRegistry(MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
+    }
+
+    /**
+     * A pause whose timeout could not be scheduled waits without one until crash
+     * recovery re-creates it: logged at ERROR and counted, as on the regular
+     * surface.
+     */
+    private void timeoutArmFailed(String surface, GroupConversation gc, Exception e) {
+        LOGGER.errorf("Failed to schedule the %s timeout for %s — the pause waits without it until crash recovery re-arms it: %s",
+                surface, LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(e.getMessage()));
+        if (meterRegistry != null) {
+            meterRegistry.counter("eddi_hitl_timeout_arm_failures", "surface", surface).increment();
+        }
     }
 
     /**
@@ -274,6 +299,11 @@ public class GroupHitlCoordinator {
         // MAJOR-2: Schedule group timeout if configured
         scheduleGroupHitlTimeout(gc);
         counterGroupHitlPause.increment();
+        // Durable now: tell asynchronous observers (Slack cards for discussions no
+        // Slack thread started). Never throws.
+        if (groupConversationService != null) {
+            groupConversationService.firePauseCommitted(gc.getId(), gc.getPausedAt());
+        }
 
         if (listener != null) {
             // The plan hash travels to listeners (Slack puts it in its buttons) but not
@@ -509,8 +539,7 @@ public class GroupHitlCoordinator {
             LOGGER.infof("Scheduled group HITL timeout for %s at %s (policy: %s)",
                     LogSanitizer.sanitize(gc.getId()), fireAt, policy);
         } catch (Exception e) {
-            LOGGER.warnf("Failed to schedule group HITL timeout for %s: %s",
-                    LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(e.getMessage()));
+            timeoutArmFailed(HitlSchedules.SURFACE_GROUP, gc, e);
         }
     }
 
@@ -683,6 +712,11 @@ public class GroupHitlCoordinator {
         if (request.getDecision() != null && !request.getDecision().appliesToPause(gc.getPausedAt())) {
             throw new GroupPauseMismatchException("The pending approval changed since this decision was made — "
                     + "review the current pause and decide again");
+        }
+        // eddi.hitl.require-pause-id: a person's decision must name the pause it was
+        // made for, or it would approve whatever the discussion is paused on now.
+        if (HitlPauseIdPolicy.refuses(request.getDecision(), HitlPauseIdPolicy.requiredDeploymentWide())) {
+            throw new IllegalArgumentException(HitlPauseIdPolicy.message());
         }
 
         // The pause as it was, for the decision's audit entry — captured before the
@@ -1478,8 +1512,7 @@ public class GroupHitlCoordinator {
             LOGGER.infof("Scheduled human-turn timeout for %s at %s (policy: %s)",
                     LogSanitizer.sanitize(gc.getId()), fireAt, LogSanitizer.sanitize(pending.onTimeout()));
         } catch (Exception e) {
-            LOGGER.warnf("Failed to schedule human-turn timeout for %s: %s",
-                    LogSanitizer.sanitize(gc.getId()), LogSanitizer.sanitize(e.getMessage()));
+            timeoutArmFailed(HitlSchedules.SURFACE_GROUP_HUMAN, gc, e);
         }
     }
 
@@ -1569,8 +1602,7 @@ public class GroupHitlCoordinator {
                 tieBreakPauses.onTimeout(gc, pending, gc.getPauseId());
                 return;
             }
-            String reason = "No response from " + pending.displayName()
-                    + (gc.getHitlApprovalTimeout() != null ? " within " + gc.getHitlApprovalTimeout() : "");
+            String reason = HumanTurnSkipReasons.timedOut(pending.displayName(), gc.getHitlApprovalTimeout());
             // Bound to the pause the timeout read (and just checked against
             // expectedPauseId): the write conflicts if the turn was answered and the
             // discussion paused on a new one in between.

@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -41,6 +42,7 @@ import ai.labs.eddi.engine.mcp.McpApiToolBuilder;
 import ai.labs.eddi.engine.mcp.OpenApiSpecFetcher;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.DeploymentFailure;
+import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.engine.runtime.client.factory.RestInterfaceFactory;
@@ -201,6 +203,14 @@ public class AgentSetupService {
      */
     @Inject
     IAgentStore agentStore;
+
+    /**
+     * Moves the agent's descriptor onto the version the in-process
+     * {@code dynamicOrigin} stamp writes, which no JAX-RS filter sees. Without it
+     * (a directly constructed instance) a sub-agent setup fails and rolls back.
+     */
+    @Inject
+    IDocumentDescriptorStore documentDescriptorStore;
 
     @Inject
     IWorkflowStore workflowStore;
@@ -390,12 +400,15 @@ public class AgentSetupService {
             // leaves the ungated v1 reachable by a redeploy, so a two-step provision would
             // ship an agent that can be returned to an ungated state.
             agentConfig.setHitlConfig(request.hitlConfig());
-            // On v1 for the same reason as the gate: teardown reads the current version.
-            agentConfig.setDynamicOrigin(dynamicOrigin);
+            // dynamicOrigin is NOT sent: the create endpoint drops it from every body,
+            // since this POST travels the REST loopback like any client's. It is
+            // stamped in-process below, as the version after the one just created,
+            // and that marked version is the one deployed.
             String agentLocation = writer.createDescribed(createdResources, "agentLocation", AGENT_PREFIX,
                     () -> getRestStore(IRestAgentStore.class).createAgent(agentConfig), request.agentName());
             String agentId = extractIdFromLocation(agentLocation);
-            int agentVersion = extractVersionFromLocation(agentLocation);
+            int agentVersion = stampDynamicOrigin(writer, createdResources, agentLocation, agentId,
+                    extractVersionFromLocation(agentLocation), dynamicOrigin);
 
             // --- Step 8: Deploy ---
             var resultBuilder = SetupResult.builder().action("setup_complete").agentId(agentId != null ? agentId : "unknown")
@@ -420,6 +433,74 @@ public class AgentSetupService {
             // above, outside it. A catch for an unreachable case is not symmetry.
             writer.rollback(createdResources, request.agentName(), e);
             throw AgentSetupInternalException.internalFailure("Failed to set up agent", e);
+        }
+    }
+
+    /**
+     * Records {@code create_sub_agent}'s provenance on the agent setup just
+     * created, before it is deployed, and returns the version to deploy: the marked
+     * one. Through the in-process store, never the REST body, which drops the field
+     * for every caller.
+     * <p>
+     * The stamp writes a new version ({@link IAgentStore#stampDynamicOrigin}), so a
+     * PUT that read the unmarked version is refused instead of erasing the marker.
+     * That new version is recorded as the agent's creation receipt at once, so a
+     * failure from here on rolls back the version that is current, and the agent's
+     * descriptor is moved onto it as {@code DocumentDescriptorFilter} does for a
+     * PUT: the in-process write passes no JAX-RS filter, and listings, version 0
+     * and the deployment read the descriptor.
+     * <p>
+     * A failure throws, inside the setup's {@code try}, so the agent and everything
+     * created before it are rolled back: an unmarked sub-agent would escape both
+     * the caller's cap and its conversation's cleanup.
+     */
+    private int stampDynamicOrigin(ResourceWriter writer, Map<String, Object> createdResources, String agentLocation, String agentId,
+                                   int agentVersion, AgentConfiguration.DynamicOrigin dynamicOrigin)
+            throws Exception {
+        if (dynamicOrigin == null) {
+            return agentVersion;
+        }
+        if (agentStore == null || documentDescriptorStore == null || agentId == null) {
+            throw new IllegalStateException("Cannot record the sub-agent's dynamicOrigin: "
+                    + (agentId == null ? "the created agent's id is unknown" : "no in-process agent or descriptor store"));
+        }
+        int markedVersion = agentStore.stampDynamicOrigin(agentId, agentVersion, dynamicOrigin);
+        writer.record(createdResources, "agentLocation", withVersion(agentLocation, markedVersion));
+        DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(agentId, agentVersion);
+        descriptor.setLastModifiedOn(new Date());
+        descriptor.setResource(descriptor.getResource() != null ? URI.create(withVersion(descriptor.getResource().toString(), markedVersion)) : null);
+        DescriptorAccess.rebuildIndex(descriptor);
+        documentDescriptorStore.updateDescriptor(agentId, agentVersion, descriptor);
+        return markedVersion;
+    }
+
+    /**
+     * The same resource location carrying {@code version}, as
+     * {@code DocumentDescriptorFilter.createNewVersionOfResource} builds it.
+     */
+    static String withVersion(String location, int version) {
+        return location.contains("version=")
+                ? location.substring(0, location.lastIndexOf('=') + 1) + version
+                : location + "?version=" + version;
+    }
+
+    /**
+     * Whether no version of the agent is left, asked of the primary after its
+     * rollback delete reported a failure. Only a definite "not found" counts: no
+     * in-process store, or any other error, is treated as the agent surviving,
+     * which keeps its dependencies.
+     */
+    private boolean agentIsGone(String agentId) {
+        if (agentStore == null || agentId == null) {
+            return false;
+        }
+        try {
+            agentStore.getNewestVersionIncludingDeleted(agentId);
+            return false;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return true;
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -467,6 +548,7 @@ public class AgentSetupService {
             }
         }
         Collections.reverse(locations);
+        boolean agentSurvives = false;
         for (String uri : locations) {
             if (uri.isBlank()) {
                 continue;
@@ -476,7 +558,25 @@ public class AgentSetupService {
             } catch (Exception e) {
                 LOGGER.warnf("Rollback could not delete '%s': %s — it is orphaned and must be removed manually",
                         LogSanitizer.sanitize(uri), LogSanitizer.sanitize(e.getMessage()));
+                if (uri.contains("/agentstore/") && !agentIsGone(extractIdFromLocation(uri))) {
+                    // The agent is created last, so it is deleted first. A refused delete
+                    // (typically stale: another writer saved a newer version) means the
+                    // agent survives, and that version may reference the workflow and the
+                    // extension documents below. Their permanent deletes check only their
+                    // own version, not who refers to them, so carrying on would leave a
+                    // live agent pointing at deleted documents. An orphan is the
+                    // recoverable failure of the two; stop here. A delete that did
+                    // commit but answered with an error (a lost response) left no
+                    // agent to protect, so that case carries on.
+                    agentSurvives = true;
+                    break;
+                }
             }
+        }
+        if (agentSurvives) {
+            LOGGER.warnf("Rollback for '%s' kept the dependent documents and the vaulted secret: the agent could not be deleted and may still "
+                    + "reference them", LogSanitizer.sanitize(agentName));
+            return;
         }
 
         // The auto-vaulted secret is created BEFORE the LLM document, so a later
@@ -715,6 +815,9 @@ public class AgentSetupService {
             // default untouched. Validated up front — see validateMaxToolIterations.
             if (request.maxToolIterations() != null) {
                 llmConfig.tasks().getFirst().setMaxToolIterations(request.maxToolIterations());
+            }
+            if (Boolean.TRUE.equals(request.promptCaching())) {
+                applyPromptCaching(llmConfig.tasks().getFirst(), params.providerType);
             }
             String langchainLocation = writer.createDescribed(createdResources, "langchainLocation", LLM_PREFIX,
                     () -> getRestStore(IRestLlmStore.class).createLlm(llmConfig), request.agentName());
@@ -1100,6 +1203,25 @@ public class AgentSetupService {
     }
 
     /**
+     * Marks the task's system prompt and tool definitions as cacheable where the
+     * provider has to be asked: on {@code anthropic}, the builder's
+     * {@code cacheSystemMessages} and {@code cacheTools} (see
+     * {@code AnthropicLanguageModelBuilder}). Every other provider is left alone:
+     * the OpenAI family caches a repeated prefix without being asked, and the
+     * others either do the same or have no switch this service can set safely.
+     * Writes nothing a caller already set, so an explicit choice survives.
+     */
+    static void applyPromptCaching(LlmConfiguration.Task task, String providerType) {
+        if (!"anthropic".equals(providerType)) {
+            return;
+        }
+        var params = new LinkedHashMap<>(task.getParameters() == null ? Map.of() : task.getParameters());
+        params.putIfAbsent("cacheSystemMessages", "true");
+        params.putIfAbsent("cacheTools", "true");
+        task.setParameters(params);
+    }
+
+    /**
      * Validates every MCP server URL before any of them is written.
      * <p>
      * {@code McpCallsConfiguration.validate()} rejects a non-http(s) URL at save
@@ -1164,6 +1286,10 @@ public class AgentSetupService {
     public ParserConfiguration createParserConfig() {
         var config = new ParserConfiguration();
         config.setExtensions(Map.of("dictionaries", List.of(), "corrections", List.of()));
+        // The wizard's single rule is a catch-all, so one unknown expression for the
+        // whole
+        // text is all the parser has to produce: no tokenising of pasted text.
+        config.setConfig(Map.of("passThrough", true));
         return config;
     }
 

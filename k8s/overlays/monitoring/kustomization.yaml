@@ -31,7 +31,10 @@ resources:
 # The alert rules and the dashboards, generated from copies of docs/monitoring/
 # (kustomize reads no file outside this directory). Refresh the copies with
 #   python scripts/sync-monitoring-assets.py
-# DeploymentManifestsTest fails when they drift from docs/monitoring/.
+# DeploymentManifestsTest fails when they drift from docs/monitoring/. The
+# dashboard copies keep the source's line breaks (one JSON token per line, no
+# indentation), so a merge that resolves in docs/monitoring/ resolves here too;
+# if one ever conflicts, re-run the script and take its output.
 #
 # kustomize appends a content hash to each name and rewrites the references in
 # monitoring-stack.yaml, so editing a rule or a dashboard rolls the pod that

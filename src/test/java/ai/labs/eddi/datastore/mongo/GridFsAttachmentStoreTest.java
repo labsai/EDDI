@@ -4,10 +4,15 @@
  */
 package ai.labs.eddi.datastore.mongo;
 
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import com.mongodb.MongoException;
 import com.mongodb.MongoOperationTimeoutException;
+import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.gridfs.GridFSBucket;
@@ -16,6 +21,9 @@ import com.mongodb.client.gridfs.model.GridFSFile;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.result.DeleteResult;
+import org.bson.BsonDocument;
+import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
@@ -28,7 +36,9 @@ import org.mockito.InOrder;
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
@@ -44,6 +54,7 @@ class GridFsAttachmentStoreTest {
 
     private GridFSBucket gridFSBucket;
     private MongoCollection<Document> filesCollection;
+    private MongoCollection<Document> chunksCollection;
     private MongoCollection<Document> grantsCollection;
     private GridFsAttachmentStore sut;
 
@@ -51,8 +62,12 @@ class GridFsAttachmentStoreTest {
     void setUp() throws Exception {
         gridFSBucket = mock(GridFSBucket.class);
         filesCollection = mock(MongoCollection.class);
+        // A file's document is there to delete unless a test says otherwise.
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
+        chunksCollection = mock(MongoCollection.class);
         grantsCollection = mock(MongoCollection.class, RETURNS_DEEP_STUBS);
         sut = createWithMocks(gridFSBucket, filesCollection, grantsCollection);
+        setField("chunksCollection", chunksCollection);
 
         setLong("maxSizeBytes", 20_971_520L);
         // Unlimited quotas by default so store() skips the usage query.
@@ -89,6 +104,22 @@ class GridFsAttachmentStoreTest {
         return store;
     }
 
+    /** The ObjectId a single-field filter such as {@code eq("_id", id)} matches. */
+    private static ObjectId idIn(Bson filter, String field) {
+        BsonValue value = filter.toBsonDocument().get(field);
+        return value != null && value.isObjectId() ? value.asObjectId().getValue() : null;
+    }
+
+    /** That the file's document was deleted (its chunks go first). */
+    private void verifyDeleted(ObjectId id) {
+        verify(chunksCollection).deleteMany(argThat((Bson filter) -> id.equals(idIn(filter, "files_id"))));
+        verify(filesCollection).deleteOne(argThat((Bson filter) -> id.equals(idIn(filter, "_id"))));
+    }
+
+    private void verifyDocumentNotDeleted(ObjectId id) {
+        verify(filesCollection, never()).deleteOne(argThat((Bson filter) -> id.equals(idIn(filter, "_id"))));
+    }
+
     /** Mock a single GridFSFile with the given owner / grants metadata. */
     private static GridFSFile mockFile(ObjectId id, String owner, String mime, List<String> grants, String ref) {
         GridFSFile f = mock(GridFSFile.class);
@@ -116,6 +147,10 @@ class GridFsAttachmentStoreTest {
         GridFSFindIterable it = mock(GridFSFindIterable.class);
         when(gridFSBucket.find(any(Bson.class))).thenReturn(it);
         when(it.first()).thenReturn(file);
+        // A root's delete also sweeps its lineage: iterate as empty.
+        @SuppressWarnings("unchecked")
+        MongoCursor<GridFSFile> empty = mock(MongoCursor.class);
+        doReturn(empty).when(it).iterator();
     }
 
     /**
@@ -261,6 +296,7 @@ class GridFsAttachmentStoreTest {
         whenFindFirst(mockFile(new ObjectId(), "conv-owner", "text/plain", List.of(), "uuid-1"));
         var ex = assertThrows(AttachmentStoreException.class, () -> sut.load("uuid-1", "conv-other"));
         assertTrue(ex.getMessage().contains("Cross-conversation access denied"));
+        assertFalse(ex.getMessage().contains("conv-owner"), "the denial must not name the owning conversation: " + ex.getMessage());
     }
 
     @Test
@@ -322,7 +358,7 @@ class GridFsAttachmentStoreTest {
         whenFindFirst(mockFile(id, null, "text/plain", List.of(), "uuid-1"));
 
         assertTrue(sut.delete("uuid-1", "any-conv"));
-        verify(gridFSBucket).delete(id);
+        verifyDeleted(id);
     }
 
     @Test
@@ -334,7 +370,7 @@ class GridFsAttachmentStoreTest {
         whenFindFirst(f);
 
         assertTrue(sut.delete("any", "any-conv"));
-        verify(gridFSBucket).delete(id);
+        verifyDeleted(id);
     }
 
     // ─── getMetadata() ──────────────────────────────────────────
@@ -406,7 +442,228 @@ class GridFsAttachmentStoreTest {
         ObjectId id = new ObjectId();
         whenFindFirst(mockFile(id, "conv-1", "text/plain", List.of(), "uuid-1"));
         assertTrue(sut.delete("uuid-1", "conv-1"));
-        verify(gridFSBucket).delete(id);
+        verifyDeleted(id);
+    }
+
+    @Test
+    @DisplayName("a root's lineage is deleted before the root, so a failure part way leaves the root for a retry")
+    void delete_root_deletesItsLineageBeforeItself() throws Exception {
+        ObjectId rootId = new ObjectId();
+        ObjectId viewId = new ObjectId();
+        GridFSFile root = mockFile(rootId, "conv-1", "application/pdf", List.of(), "root-1");
+        GridFSFile view = mockFile(viewId, "conv-1", "text/plain", List.of(), "view-1");
+        GridFSFindIterable byRef = mock(GridFSFindIterable.class);
+        when(byRef.first()).thenReturn(root);
+        GridFSFindIterable lineage = mock(GridFSFindIterable.class);
+        @SuppressWarnings("unchecked")
+        MongoCursor<GridFSFile> cursor = mock(MongoCursor.class);
+        doReturn(cursor).when(lineage).iterator();
+        when(cursor.hasNext()).thenReturn(true, false, false);
+        when(cursor.next()).thenReturn(view);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, lineage);
+        when(chunksCollection.deleteMany(argThat((Bson filter) -> viewId.equals(idIn(filter, "files_id")))))
+                .thenThrow(new MongoException("connection reset"));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        setField("rootDeletedEvent", events);
+
+        assertThrows(MongoException.class, () -> sut.delete("root-1", "conv-1"));
+        verifyDocumentNotDeleted(viewId);
+        verifyDocumentNotDeleted(rootId);
+        assertTrue(events.fired().isEmpty(), "nothing deleted, nothing announced");
+    }
+
+    @Test
+    @DisplayName("once the root is gone its event fires, even when the clean-up after it fails")
+    void delete_root_announcesItEvenWhenTheSweepAfterItFails() throws Exception {
+        ObjectId rootId = new ObjectId();
+        GridFSFile root = mockFile(rootId, "conv-1", "application/pdf", List.of(), "root-1");
+        GridFSFindIterable byRef = mock(GridFSFindIterable.class);
+        when(byRef.first()).thenReturn(root);
+        GridFSFindIterable empty = mock(GridFSFindIterable.class);
+        @SuppressWarnings("unchecked")
+        MongoCursor<GridFSFile> none = mock(MongoCursor.class);
+        doReturn(none).when(empty).iterator();
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(byRef, empty).thenThrow(new MongoOperationTimeoutException("slow"));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        setField("rootDeletedEvent", events);
+
+        assertThrows(MongoOperationTimeoutException.class, () -> sut.delete("root-1", "conv-1"));
+        verifyDeleted(rootId);
+        assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
+    }
+
+    @Test
+    @DisplayName("a file is deleted chunks first, then its document, which tells the call that removed it")
+    void deleteIfPresent_deletesTheChunksBeforeTheDocument() {
+        ObjectId id = new ObjectId();
+
+        assertTrue(sut.deleteIfPresent(id));
+
+        InOrder order = inOrder(chunksCollection, filesCollection);
+        order.verify(chunksCollection).deleteMany(argThat((Bson filter) -> id.equals(idIn(filter, "files_id"))));
+        order.verify(filesCollection).deleteOne(argThat((Bson filter) -> id.equals(idIn(filter, "_id"))));
+    }
+
+    @Test
+    @DisplayName("a file already gone is not an error, and this call did not remove it")
+    void deleteIfPresent_aFileAlreadyGoneIsNotRemovedByThisCall() {
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+
+        assertFalse(sut.deleteIfPresent(new ObjectId()));
+    }
+
+    @Test
+    @DisplayName("a chunk delete that fails leaves the document, so a retry still finds the file")
+    void deleteIfPresent_aFailedChunkDeleteLeavesTheDocumentForARetry() {
+        ObjectId id = new ObjectId();
+        when(chunksCollection.deleteMany(any(Bson.class))).thenThrow(new MongoException("chunk delete failed"));
+
+        assertThrows(MongoException.class, () -> sut.deleteIfPresent(id));
+        verifyDocumentNotDeleted(id);
+    }
+
+    @Test
+    @DisplayName("of two deletes that read the same root, only the one that removed it reports and announces it")
+    void delete_root_theCallThatLostTheRaceAnnouncesNothing() throws Exception {
+        ObjectId rootId = new ObjectId();
+        whenFindFirst(mockFile(rootId, "conv-1", "application/pdf", List.of(), "root-1"));
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        setField("rootDeletedEvent", events);
+
+        assertFalse(sut.delete("root-1", "conv-1"));
+        assertTrue(events.fired().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a root another delete removed first is neither counted nor announced by the conversation sweep, but its lineage is swept")
+    void deleteByConversation_aRootAnotherDeleteRemovedIsNotAnnounced() throws Exception {
+        ObjectId id = new ObjectId();
+        whenFindIterate(mockFile(id, "conv-1", "text/plain", List.of(), "root-1"));
+        when(filesCollection.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        setField("rootDeletedEvent", events);
+
+        assertEquals(0, sut.deleteByConversation("conv-1"));
+        assertTrue(events.fired().isEmpty());
+        // the conversation's files once, then the lineage sweep under root-1
+        verify(gridFSBucket, times(2)).find(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("a writer whose lease was taken over no longer holds its locks")
+    @SuppressWarnings("unchecked")
+    void holdsAll_isFalseOnceALeaseWasTakenOver() throws Exception {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        // The lock documents as stored: source:r was taken over, same _id, new owner.
+        Map<String, String> owners = Map.of("user:u", "t1", "source:r", "t-successor");
+        when(locks.find(any(Bson.class))).thenAnswer(invocation -> {
+            BsonDocument filter = invocation.<Bson>getArgument(0).toBsonDocument();
+            String key = flatten(filter).get("_id");
+            String owner = flatten(filter).get("owner");
+            FindIterable<Document> result = mock(FindIterable.class);
+            when(result.first()).thenReturn(owner != null && owner.equals(owners.get(key)) ? new Document("_id", key).append("owner", owner) : null);
+            return result;
+        });
+        setField("locksCollection", locks);
+
+        assertFalse(sut.holdsAll(List.of(new String[]{"user:u", "t1"}, new String[]{"source:r", "t2"})), "the old token no longer holds it");
+        assertTrue(sut.holdsAll(List.of(new String[]{"user:u", "t1"}, new String[]{"source:r", "t-successor"})), "the successor's does");
+    }
+
+    @Test
+    @DisplayName("a ref a secondary does not have yet is looked up again on the primary")
+    void getMetadata_missOnASecondary_retriesOnThePrimary() throws Exception {
+        GridFSBucket nearest = mock(GridFSBucket.class);
+        GridFSFindIterable miss = mock(GridFSFindIterable.class);
+        when(miss.first()).thenReturn(null);
+        when(nearest.find(any(Bson.class))).thenReturn(miss);
+        setField("gridFSBucket", nearest);
+        whenFindFirst(mockFile(new ObjectId(), "conv-1", "image/png", List.of(), "uuid-1")); // the primary
+
+        assertEquals("uuid-1", sut.getMetadata("uuid-1", "conv-1").storageRef());
+        // the secondary first, the primary only after its miss
+        InOrder order = inOrder(nearest, gridFSBucket);
+        order.verify(nearest).find(any(Bson.class));
+        order.verify(gridFSBucket).find(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("the page count is read from the primary even when a secondary returned the root without it")
+    void pageCount_isReadFromThePrimary() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSBucket nearest = mock(GridFSBucket.class);
+        GridFSFindIterable stale = mock(GridFSFindIterable.class);
+        GridFSFile staleRoot = mockFile(id, "conv-1", "application/pdf", List.of(), "root-1");
+        when(stale.first()).thenReturn(staleRoot);
+        when(nearest.find(any(Bson.class))).thenReturn(stale);
+        setField("gridFSBucket", nearest);
+        GridFSFile counted = mockFile(id, "conv-1", "application/pdf", List.of(), "root-1");
+        counted.getMetadata().append("pageCount", 12);
+        whenFindFirst(counted); // the primary
+
+        assertEquals(12, sut.pageCount("root-1", "conv-1"));
+    }
+
+    @Test
+    @DisplayName("a slice's bytes are returned even when recording its access fails")
+    void load_slice_aFailedAccessUpdateStillReturnsTheBytes() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSFile root = mockFile(new ObjectId(), "conv-1", "application/pdf", List.of(), "root-1");
+        GridFSFile slice = mockFile(id, "conv-1", "application/pdf", List.of(), "slice-1");
+        slice.getMetadata().append("rootRef", "root-1").append("kind", "PDF_SLICE");
+        GridFSFindIterable bySlice = mock(GridFSFindIterable.class);
+        when(bySlice.first()).thenReturn(slice);
+        GridFSFindIterable byRoot = mock(GridFSFindIterable.class);
+        when(byRoot.first()).thenReturn(root);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(bySlice, byRoot);
+        doAnswer(invocation -> {
+            invocation.<OutputStream>getArgument(1).write("%PDF".getBytes());
+            return null;
+        }).when(gridFSBucket).downloadToStream(eq(id), any(OutputStream.class));
+        when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("not primary"));
+
+        assertArrayEquals("%PDF".getBytes(), sut.load("slice-1", "conv-1"));
+    }
+
+    @Test
+    @DisplayName("a lineage read whose requester lost access meanwhile returns nothing")
+    void findDerived_accessRevokedAfterTheCheck_isNotFound() throws Exception {
+        ObjectId rootId = new ObjectId();
+        GridFSFindIterable granted = mock(GridFSFindIterable.class);
+        GridFSFile grantedRoot = mockFile(rootId, "conv-owner", "application/pdf", List.of("conv-guest"), "root-1");
+        when(granted.first()).thenReturn(grantedRoot);
+        GridFSFindIterable views = mock(GridFSFindIterable.class);
+        when(views.sort(any(Bson.class))).thenReturn(views);
+        GridFSFile view = mockFile(new ObjectId(), "conv-owner", "text/plain", List.of(), "view-1");
+        when(views.first()).thenReturn(view);
+        GridFSFindIterable revoked = mock(GridFSFindIterable.class);
+        GridFSFile revokedRoot = mockFile(rootId, "conv-owner", "application/pdf", List.of(), "root-1");
+        when(revoked.first()).thenReturn(revokedRoot);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(granted, views, revoked);
+        when(grantsCollection.countDocuments(any(Bson.class))).thenReturn(0L);
+
+        assertThrows(IAttachmentStore.AttachmentNotFoundException.class,
+                () -> sut.findDerived("root-1", Derivation.Kind.TEXT_PART, "u1", "conv-guest"));
+    }
+
+    /** Field → string value of every equality in a filter, however it nests. */
+    private static Map<String, String> flatten(BsonDocument filter) {
+        Map<String, String> values = new HashMap<>();
+        filter.forEach((key, value) -> {
+            if (value.isArray()) {
+                value.asArray().forEach(clause -> values.putAll(flatten(clause.asDocument())));
+            } else if (value.isString()) {
+                values.put(key, value.asString().getValue());
+            }
+        });
+        return values;
+    }
+
+    private void setField(String name, Object value) throws Exception {
+        Field f = GridFsAttachmentStore.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(sut, value);
     }
 
     @Test
@@ -436,8 +693,8 @@ class GridFsAttachmentStoreTest {
 
         long count = sut.deleteByConversation("conv-1");
         assertEquals(2, count);
-        verify(gridFSBucket).delete(id1);
-        verify(gridFSBucket).delete(id2);
+        verifyDeleted(id1);
+        verifyDeleted(id2);
     }
 
     @Test
@@ -454,7 +711,27 @@ class GridFsAttachmentStoreTest {
 
         assertEquals(1, sut.deleteByConversation("conv-1"));
         verify(nearest, never()).find(any(Bson.class));
-        verify(nearest).delete(id);
+        verifyDeleted(id);
+    }
+
+    @Test
+    @DisplayName("roots the conversation sweep already removed are announced even when it stops part way")
+    void deleteByConversation_announcesRemovedRootsWhenTheSweepFails() throws Exception {
+        ObjectId id = new ObjectId();
+        GridFSFile root = mockFile(id, "conv-1", "text/plain", List.of(), "root-1");
+        GridFSFindIterable owned = mock(GridFSFindIterable.class);
+        @SuppressWarnings("unchecked")
+        MongoCursor<GridFSFile> cursor = mock(MongoCursor.class);
+        doReturn(cursor).when(owned).iterator();
+        when(cursor.hasNext()).thenReturn(true, false);
+        when(cursor.next()).thenReturn(root);
+        when(gridFSBucket.find(any(Bson.class))).thenReturn(owned).thenThrow(new MongoOperationTimeoutException("slow"));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        setField("rootDeletedEvent", events);
+
+        assertThrows(MongoOperationTimeoutException.class, () -> sut.deleteByConversation("conv-1"));
+        verifyDeleted(id);
+        assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
     }
 
     @Test

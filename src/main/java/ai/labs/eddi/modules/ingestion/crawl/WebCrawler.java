@@ -222,7 +222,7 @@ public class WebCrawler {
                 continue;
             }
             if (request.politeness().respectRobots()
-                    && !candidateRobots.isAllowed(CrawlUrls.pathAndQuery(candidate.fetchUrl()))) {
+                    && !robotsAllow(candidateRobots, candidate.fetchUrl())) {
                 counters.skipped++;
                 frontier.releaseDeferred(candidate.canonicalId());
                 continue;
@@ -285,7 +285,11 @@ public class WebCrawler {
                 request.limits().requestTimeout(),
                 conditional.etag(),
                 conditional.lastModified(),
-                request.limits().maxBytesPerPage());
+                request.limits().maxBytesPerPage(),
+                // Each redirect hop is held to the scope before it is requested: the scope
+                // check of the final URL below only discards the page, after the fetch.
+                // The hop as it will be requested, not a normalized copy of it.
+                hop -> isInScope(CrawlUrls.stripFragment(hop), seedHost, request, excludes));
 
         FetchedPage page;
         try {
@@ -295,6 +299,13 @@ public class WebCrawler {
             Thread.currentThread().interrupt();
             return;
         } catch (IOException | RuntimeException e) {
+            if (RedirectOutOfScopeException.isScopeRefusal(e)) {
+                // Not a transport failure: the server redirected out of scope, and will
+                // again. Counted like a redirect whose final URL lands out of scope (below),
+                // so the page is not marked unreachable and kept.
+                counters.skipped++;
+                return;
+            }
             counters.errors++;
             counters.unreachable++;
             // A transport failure says nothing about the page: it was never read.
@@ -360,6 +371,11 @@ public class WebCrawler {
         // this made them unreachable.
         if (linksWanted) {
             enqueueLinks(document, candidate.depth() + 1, seedHost, request, excludes, frontier, counters);
+            if (page.truncated()) {
+                // Links were read from the prefix the per-page cap kept only: a page linked
+                // only past it was never seen, so a run that misses it is not coverage.
+                counters.discoveryIncomplete = true;
+            }
         }
 
         String canonical = candidate.ignoreCanonical()
@@ -424,19 +440,23 @@ public class WebCrawler {
                 continue;
             }
             // jsoup resolves href="my doc.html" without encoding the space, and the
-            // fetcher's URI.create refuses it: the request goes out encoded.
-            String fetchUrl = CrawlUrls.fetchable(href);
+            // fetcher's URI.create refuses it: the request goes out encoded. Encoded
+            // before the scheme upgrade, whose URI parse refuses the raw space and left
+            // such a link on http, which the scope then dropped.
+            String fetchUrl = toSeedScheme(CrawlUrls.fetchable(href), request);
             // The bound applies to the URL that will be fetched: canonicalizing drops
             // tracking parameters, so a short canonical id must not let an oversized
             // href through.
             if (fetchUrl.isEmpty() || fetchUrl.length() > MAX_LINK_LENGTH) {
                 continue;
             }
-            String canonical = CrawlUrls.canonicalize(href);
+            String canonical = CrawlUrls.canonicalize(fetchUrl);
             if (canonical.isEmpty() || visited.contains(canonical) || queued.contains(canonical)) {
                 continue;
             }
-            if (!isInScope(canonical, seedHost, request, excludes)) {
+            // The URL that will be fetched is held to the scope as well as its identity:
+            // canonicalizing can remove a reading of the path that the server would use.
+            if (!isInScope(canonical, seedHost, request, excludes) || !isInScope(fetchUrl, seedHost, request, excludes)) {
                 continue;
             }
             // Both strings are retained, and a short relative link inherits the whole of
@@ -523,7 +543,7 @@ public class WebCrawler {
         if (sitemapQueue.isEmpty() && robotsUrl != null) {
             String conventional = resolve(robotsUrl, "/sitemap.xml");
             if (conventional != null && (!request.politeness().respectRobots()
-                    || robots.isAllowed(CrawlUrls.pathAndQuery(conventional)))
+                    || robotsAllow(robots, conventional))
                     && sitemapsSeen.add(conventional)) {
                 sitemapQueue.add(conventional);
             }
@@ -556,21 +576,21 @@ public class WebCrawler {
                     sitemapQueue.add(child);
                 }
             }
-            for (String url : sitemap.pageUrls()) {
+            for (String listed : sitemap.pageUrls()) {
                 if (pagesFromSitemaps >= MAX_SITEMAP_URLS) {
                     counters.discoveryIncomplete = true;
                     break;
                 }
-                // Encoded and bounded as fetched, before canonicalization drops tracking
-                // parameters (see enqueueLinks)
-                String fetchUrl = CrawlUrls.fetchable(url);
+                // Encoded, then upgraded to the seed's scheme, and bounded as fetched,
+                // before canonicalization drops tracking parameters (see enqueueLinks)
+                String fetchUrl = toSeedScheme(CrawlUrls.fetchable(listed), request);
                 if (fetchUrl.isEmpty() || fetchUrl.length() > MAX_LINK_LENGTH) {
                     continue;
                 }
-                String canonical = CrawlUrls.canonicalize(url);
+                String canonical = CrawlUrls.canonicalize(fetchUrl);
                 // A sitemap is written by the site, not by the operator, and may list
                 // anything at all — so it earns no exemption from the scope.
-                if (!canonical.isEmpty() && frontier.queued.add(canonical)
+                if (!canonical.isEmpty() && isInScope(fetchUrl, seedHost, request, excludes) && frontier.queued.add(canonical)
                         && isInScope(canonical, seedHost, request, excludes)) {
                     frontier.queue.add(new Candidate(fetchUrl, canonical, 0, false));
                     pagesFromSitemaps++;
@@ -631,6 +651,16 @@ public class WebCrawler {
         }
     }
 
+    /**
+     * A same-site crawl from an https seed fetches the site's {@code http://} links
+     * over https on its own server ({@link CrawlUrls#upgradeToSeedScheme}): the
+     * scope refuses plain http as another server, and dropping them lost every page
+     * the site links to that way.
+     */
+    private static String toSeedScheme(String url, CrawlRequest request) {
+        return request.scope().sameSiteOnly() ? CrawlUrls.upgradeToSeedScheme(url, request.seedUrl()) : url;
+    }
+
     private boolean isInScope(String url, String seedHost, CrawlRequest request, List<UrlPattern> excludes) {
         if (url == null || url.length() > MAX_LINK_LENGTH || !CrawlUrls.isHttpScheme(url)) {
             return false;
@@ -640,12 +670,29 @@ public class WebCrawler {
             if (!CrawlUrls.isSameSite(host, seedHost, request.scope().includeSubdomains())) {
                 return false;
             }
+            // The host alone let an https seed follow http:// and :8443 links on it.
+            if (!CrawlUrls.isSameSchemeAndPort(url, request.seedUrl())) {
+                return false;
+            }
         }
+        // One canonical path for the prefix and the excludes (robots reads its encoded
+        // form): dot segments, encoded ones included, already resolved.
         String path = CrawlUrls.path(url);
-        if (!CrawlUrls.isUnderPathPrefix(path, request.scope().pathPrefix())) {
+        // Both readings of a path with ;parameters: as written, and as Tomcat serves it
+        // with them dropped. In scope only when both are; excluded when either is.
+        String withoutParameters = CrawlUrls.pathWithoutParameters(url);
+        if (path == null || withoutParameters == null || !CrawlUrls.isUnderPathPrefix(path, request.scope().pathPrefix())
+                || !CrawlUrls.isUnderPathPrefix(withoutParameters, request.scope().pathPrefix())) {
             return false;
         }
-        return !UrlPattern.anyMatches(excludes, path);
+        return !UrlPattern.anyMatches(excludes, path) && !UrlPattern.anyMatches(excludes, withoutParameters);
+    }
+
+    /**
+     * Whether robots.txt allows both readings of the URL's path (see isInScope).
+     */
+    private static boolean robotsAllow(RobotsPolicy robots, String url) {
+        return robots.isAllowed(CrawlUrls.pathAndQuery(url)) && robots.isAllowed(CrawlUrls.pathAndQueryWithoutParameters(url));
     }
 
     /**

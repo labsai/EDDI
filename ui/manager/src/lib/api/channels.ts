@@ -43,6 +43,12 @@ export interface ChannelTarget {
   targetId: string;
   observeMode: boolean;
   observeConfig: ObserveConfig | null;
+  /** Email only: handles that address this target as `@handle` in the sender's own text. */
+  mentions?: string[];
+  /** Email only: aliases or plus-addresses of the mailbox that address this target in To or Cc. */
+  addresses?: string[];
+  /** Email only: sender patterns; when set, only matching authenticated senders reach this target. */
+  allowedSenders?: string[];
 }
 
 export interface ChannelIntegrationConfiguration {
@@ -70,6 +76,11 @@ export function getChannelDescriptors(
   return api.get<ChannelDescriptor[]>(
     `/channelstore/channels/descriptors?${params.toString()}`,
   );
+}
+
+/** The channel's current (newest) version — `GET /channelstore/channels/{id}/currentversion`. */
+export function getChannelCurrentVersion(id: string): Promise<number> {
+  return api.get<number>(`/channelstore/channels/${seg(id)}/currentversion`);
 }
 
 export function getChannel(
@@ -157,6 +168,60 @@ export function duplicateChannel(
   return api.post<{ location: string }>(
     `/channelstore/channels/${seg(id)}?version=${version}`,
   );
+}
+
+// ─── Email sender lists ─────────────────────────────────────────
+
+/** An email integration's sender lists, as of one version. */
+export interface EmailSenderLists {
+  version: number;
+  allow: string[];
+  block: string[];
+}
+
+/** Entries for one direction of a sender-list change. */
+export interface EmailSenderEntries {
+  allow?: string[];
+  block?: string[];
+}
+
+/** The body of `POST /channelstore/channels/{id}/email-senders`. */
+export interface EmailSenderChange {
+  /** The version the lists were read from; another current version is a 409. */
+  expectedVersion: number;
+  add?: EmailSenderEntries;
+  remove?: EmailSenderEntries;
+  /** Why — recorded in the audit ledger. */
+  reason?: string;
+  /** Required to remove the last allowlist entry, which allows every sender. */
+  confirmOpen?: boolean;
+}
+
+/** What a sender-list change answers. Entries are `allow:<entry>` / `block:<entry>`. */
+export interface EmailSenderChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  allow: string[];
+  block: string[];
+  added: string[];
+  removed: string[];
+  unchanged: string[];
+  warnings: string[];
+}
+
+/** The current sender lists of an email integration. */
+export function getEmailSenders(id: string): Promise<EmailSenderLists> {
+  return api.get<EmailSenderLists>(`/channelstore/channels/${seg(id)}/email-senders`);
+}
+
+/**
+ * Adds and removes sender-list entries without rewriting the integration: the
+ * backend stores a new version, exactly as a save would. A stale
+ * `expectedVersion` is refused with 409 and the current lists in the error body.
+ */
+export function updateEmailSenders(id: string, change: EmailSenderChange): Promise<EmailSenderChangeResult> {
+  return api.post<EmailSenderChangeResult>(`/channelstore/channels/${seg(id)}/email-senders`, change);
 }
 
 // ─── Helpers ────────────────────────────────────────────────────

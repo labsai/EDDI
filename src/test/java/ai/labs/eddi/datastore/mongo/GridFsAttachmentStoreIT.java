@@ -9,7 +9,12 @@ import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
 import ai.labs.eddi.configs.migration.MigrationLogStore;
 import ai.labs.eddi.engine.attachments.AttachmentGrantBackfill;
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.AttachmentStoreContract;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.DerivedCaps;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -33,6 +38,8 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -52,7 +59,10 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
         store = new GridFsAttachmentStore(getDatabase());
         store.maxSizeBytes = 1_048_576;
         setQuotas(0, 0, 0, 0);
+        rootDeleted = new RecordingEvent<>();
+        store.rootDeletedEvent = rootDeleted;
         store.ensureIndexes();
+        store.ensureLineageIndexes();
         // Production reads MigrationLog through its POJO codec; the bare test client
         // has none.
         migrationLog = new MigrationLogStore(getDatabase().withCodecRegistry(CodecRegistries.fromRegistries(getDatabase().getCodecRegistry(),
@@ -62,6 +72,7 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
 
     private MigrationLogStore migrationLog;
     private GroupConversationStore groupConversations;
+    private RecordingEvent<AttachmentRootDeleted> rootDeleted;
 
     @Override
     public IMigrationLogStore migrationLog() {
@@ -102,6 +113,25 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
         store.maxTotalBytesPerConversation = bytesPerConversation;
         store.maxPerUser = perUser;
         store.maxTotalBytesPerUser = bytesPerUser;
+    }
+
+    @Override
+    public void setDerivedLimits(DerivedCaps.Limits limits) {
+        store.derivedMaxPerSource = limits.maxPerSource();
+        store.derivedMaxTotalBytesPerSource = limits.maxTotalBytesPerSource();
+        store.derivedMaxSlicesPerSource = limits.maxSlicesPerSource();
+        store.derivedMaxSliceBytesPerSource = limits.maxSliceBytesPerSource();
+        store.derivedMaxTextBytesPerSource = limits.maxTextBytesPerSource();
+    }
+
+    @Override
+    public List<AttachmentRootDeleted> rootDeletions() {
+        return rootDeleted.fired();
+    }
+
+    @Override
+    public long lineageRows(String rootRef) {
+        return files().countDocuments(Filters.eq("metadata.rootRef", rootRef));
     }
 
     private static MongoCollection<Document> grants() {
@@ -204,5 +234,89 @@ class GridFsAttachmentStoreIT extends MongoTestBase implements AttachmentStoreCo
 
         assertEquals(1, store.deleteByConversation(OWNER));
         assertEquals(0, grantRowsOn(hex));
+    }
+
+    @Test
+    void aViewOfABlobKnownOnlyByItsObjectIdKeepsThatAsItsRootAndDiesWithIt() throws Exception {
+        IAttachmentStore.Attachment stored = store.store("old pdf".getBytes(StandardCharsets.UTF_8), "text/plain", "old.txt", OWNER, "default",
+                null);
+        files().updateOne(Filters.eq("metadata.storageRef", stored.storageRef()),
+                Updates.combine(Updates.unset("metadata.storageRef"), Updates.unset("metadata.ownerKey"), Updates.unset("metadata.ownerScope")));
+        String hex = files().find(Filters.eq("metadata.conversationId", OWNER)).first().getObjectId("_id").toHexString();
+        store.grantAccess(hex, GRANTEE);
+
+        IAttachmentStore.Attachment view = store.storeDerived("text".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(hex, Derivation.Kind.TEXT_PART, "u1"), GRANTEE);
+
+        assertEquals(hex, store.rootOf(view.storageRef(), GRANTEE));
+        assertEquals(1, lineageRows(hex));
+        assertTrue(store.delete(hex, OWNER));
+        assertEquals(0, lineageRows(hex));
+        assertEquals(List.of(new AttachmentRootDeleted(hex, OwnerScope.CONVERSATION, OWNER, null)), rootDeletions());
+    }
+
+    @Test
+    @DisplayName("a slice retried after its eviction never ran finishes the eviction instead of returning it as is")
+    void aSliceFoundAsADuplicateFinishesTheEvictionItsFirstAttemptLeft() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        byte[] older = "%PDF-1.4 older".getBytes(StandardCharsets.UTF_8);
+        byte[] replacement = "%PDF-1.4 replacement".getBytes(StandardCharsets.UTF_8);
+        String olderRef = store.storeDerived(older, "application/pdf", "a.pdf", Derivation.of(root, Derivation.Kind.PDF_SLICE, "p1"), OWNER)
+                .storageRef();
+        Thread.sleep(20);
+        // The state a first attempt leaves when it stored the replacement and stopped
+        // before evicting: both slices, over a one-slice budget.
+        setDerivedLimits(new DerivedCaps.Limits(0, 0, 2, 0, 0));
+        String replacementRef = store.storeDerived(replacement, "application/pdf", "b.pdf", Derivation.of(root, Derivation.Kind.PDF_SLICE, "p2"),
+                OWNER).storageRef();
+        setDerivedLimits(new DerivedCaps.Limits(0, 0, 1, 0, 0));
+
+        String retried = store.storeDerived(replacement, "application/pdf", "b.pdf", Derivation.of(root, Derivation.Kind.PDF_SLICE, "p2"), OWNER)
+                .storageRef();
+
+        assertEquals(replacementRef, retried, "the stored replacement is returned");
+        assertEquals(List.of(replacementRef),
+                store.listDerived(root, Derivation.Kind.PDF_SLICE, OWNER).stream().map(IAttachmentStore.Attachment::storageRef).toList(),
+                "and the slice it replaces is gone: " + olderRef);
+    }
+
+    @Test
+    @DisplayName("deleting a root leaves no chunk of it or of its lineage behind")
+    void deletingARootLeavesNoChunks() throws Exception {
+        String root = store.store("root".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        store.storeDerived("view".getBytes(StandardCharsets.UTF_8), "text/plain", "v.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"),
+                OWNER);
+        MongoCollection<Document> chunks = getDatabase().getCollection("attachments.chunks");
+        assertEquals(2, chunks.countDocuments());
+
+        assertTrue(store.delete(root, OWNER));
+        assertFalse(store.delete(root, OWNER), "a second delete finds nothing to remove");
+
+        assertEquals(0, chunks.countDocuments());
+        assertEquals(0, files().countDocuments());
+        assertEquals(1, rootDeletions().size(), "announced once");
+    }
+
+    @Test
+    @DisplayName("a granted legacy root that records no owner is readable but gets no view, and holds no lock")
+    void aRootThatRecordsNoOwnerGetsNoView() throws Exception {
+        String root = store.store("legacy".getBytes(StandardCharsets.UTF_8), "text/plain", "l.txt", OWNER, "default", null).storageRef();
+        files().updateOne(Filters.eq("metadata.storageRef", root),
+                Updates.combine(Updates.unset("metadata.conversationId"), Updates.unset("metadata.ownerKey")));
+        store.grantAccess(root, GRANTEE);
+        assertArrayEquals("legacy".getBytes(StandardCharsets.UTF_8), store.load(root, GRANTEE));
+
+        var e = assertThrows(IAttachmentStore.AttachmentStoreException.class, () -> store.storeDerived("v".getBytes(StandardCharsets.UTF_8),
+                "text/plain", "v.txt", Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), GRANTEE));
+
+        assertTrue(e.getMessage().contains("records no owner"), e.getMessage());
+        assertEquals(0, lineageRows(root));
+        assertEquals(0, getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).countDocuments());
+    }
+
+    @Override
+    public void makePreUpgradeRoot(String storageRef) {
+        files().updateOne(Filters.eq("metadata.storageRef", storageRef),
+                Updates.combine(Updates.unset("metadata.ownerKey"), Updates.unset("metadata.ownerScope")));
     }
 }

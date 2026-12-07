@@ -35,6 +35,7 @@ import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -212,14 +213,37 @@ class RestAgentStoreTest {
             IAgent unrelated = mock(IAgent.class);
             when(unrelated.getAgentId()).thenReturn(OTHER_AGENT_ID);
             when(unrelated.getAgentVersion()).thenReturn(3);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
 
             verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
             verify(agentFactory).undeployAgent(Deployment.Environment.test, AGENT_ID, 1);
             verify(agentFactory, never()).undeployAgent(any(), eq(OTHER_AGENT_ID), anyInt());
+        }
+
+        @Test
+        @DisplayName("undeploys an older registered version that has no record next to a newer recorded one")
+        void undeploysOlderUnrecordedVersion() throws Exception {
+            // v1 deployed with autoDeploy=false writes no record; v2 has one. The latest
+            // version per agent id is v2 alone, so only the full registry names v1.
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(deployed(Deployment.Environment.production, AGENT_ID, 2)));
+            IAgent older = mock(IAgent.class);
+            when(older.getAgentId()).thenReturn(AGENT_ID);
+            when(older.getAgentVersion()).thenReturn(1);
+            IAgent newer = mock(IAgent.class);
+            when(newer.getAgentId()).thenReturn(AGENT_ID);
+            when(newer.getAgentVersion()).thenReturn(2);
+            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(older, newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
+
+            restAgentStore.deleteAgent(AGENT_ID, 2, false, false);
+
+            verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
+            verify(agentFactory, times(1)).undeployAgent(Deployment.Environment.production, AGENT_ID, 2);
         }
 
         @Test
@@ -230,8 +254,8 @@ class RestAgentStoreTest {
             IAgent running = mock(IAgent.class);
             when(running.getAgentId()).thenReturn(AGENT_ID);
             when(running.getAgentVersion()).thenReturn(1);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(running));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
 
@@ -340,6 +364,57 @@ class RestAgentStoreTest {
             assertThrows(ForbiddenException.class, () -> guardedStore.updateAgent("agent-x", 1, referencing(PKG1_ID), false));
 
             verify(restWorkflowStore, never()).readWorkflow(anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("an agent-originated update that the oversight guard refuses writes nothing")
+        void agentOriginatedOversightChangeIsRefusedBeforeAnyWrite() throws Exception {
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            doThrow(new ForbiddenException("oversight")).when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            assertThrows(ForbiddenException.class, () -> restAgentStore.updateAgent(AGENT_ID, 1, referencing(PKG1_ID), false));
+
+            verify(AgentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
+            verifyNoInteractions(capabilityRegistryService);
+        }
+
+        @Test
+        @DisplayName("version 0 is resolved to the current version before the oversight guard reads the stored agent")
+        void oversightGuardReadsTheResolvedVersion() throws Exception {
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            AtomicBoolean storedAgentRead = new AtomicBoolean();
+            doAnswer(invocation -> {
+                ((AgentCallOversightGuard.StoredAgent) invocation.getArgument(2)).read();
+                storedAgentRead.set(true);
+                return null;
+            }).when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            restAgentStore.updateAgent(AGENT_ID, 0, referencing(PKG1_ID), false);
+
+            assertTrue(storedAgentRead.get(), "the guard's stored-agent callback ran");
+            // read(AGENT_ID, 1) also serves the dynamicOrigin lookup; the point is that
+            // nothing asks the store for the literal version 0.
+            verify(AgentStore, atLeastOnce()).read(AGENT_ID, 1);
+            verify(AgentStore, never()).read(AGENT_ID, 0);
+        }
+
+        @Test
+        @DisplayName("version 0 is resolved once: the oversight check and the write target the same version even if a new one lands between")
+        void oversightCheckAndWriteUseOneResolvedVersion() throws Exception {
+            // The current version moves from 1 to 2 after the first lookup — a human saving
+            // in between. Both the check and the write must stay on the first answer.
+            when(AgentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(AGENT_ID, 1), resourceId(AGENT_ID, 2));
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            doAnswer(invocation -> ((AgentCallOversightGuard.StoredAgent) invocation.getArgument(2)).read())
+                    .when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            restAgentStore.updateAgent(AGENT_ID, 0, referencing(PKG1_ID), false);
+
+            verify(AgentStore).update(eq(AGENT_ID), eq(1), any(), anyBoolean());
+            verify(AgentStore, never()).update(eq(AGENT_ID), eq(2), any(), anyBoolean());
         }
 
         @Test
@@ -2162,6 +2237,27 @@ class RestAgentStoreTest {
             var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(AgentStore).create(captor.capture());
             assertNull(captor.getValue().getDynamicOrigin());
+        }
+
+        /**
+         * A POST naming another user and conversation used to be stored as sent: the
+         * agent then counted against that user's standalone sub-agent cap and was
+         * deleted by that conversation's cleanup and teardown_agent.
+         */
+        @Test
+        @DisplayName("a create cannot plant a marker naming another user's conversation")
+        void createDropsTheBodysOrigin() throws Exception {
+            when(AgentStore.create(any())).thenReturn(resourceId(AGENT_ID, 1));
+            AgentConfiguration body = new AgentConfiguration();
+            body.setWorkflows(new ArrayList<>());
+            body.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("victim-parent", "victim-conv", "victim-gc", "victim-user"));
+
+            restAgentStore.createAgent(body);
+
+            var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(AgentStore).create(captor.capture());
+            assertNull(captor.getValue().getDynamicOrigin());
+            verify(AgentStore, never()).stampDynamicOrigin(anyString(), anyInt(), any());
         }
     }
 

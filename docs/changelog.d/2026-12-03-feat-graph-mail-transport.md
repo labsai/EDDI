@@ -79,6 +79,20 @@ name that did not match its body; GraphClient's Javadoc on throttling. Refuted: 
 live read is the plan's save-time check (an IMAP save resolves its hosts the same way), and it is what turns a wrong
 RBAC scope into a refusal the author sees.
 
+### Merged with `main` (2026-12-07)
+
+`main` had moved 81 commits, among them the email channel v2/v3 work: S/MIME signing (`sendMail` reporting whether it
+signed, `sendSelfTest`), addressing (`actWhen`, `aliases`), per-target senders, `MAILBOX`-bound Google Workspace
+connections, and a condensed operator prompt with a cost budget. Resolved so that both stand: `MailTransports` forwards
+`sendMail` and `sendSelfTest` (their defaults would call `send` and lose the signed flag); `GraphMailTransport.sendMail`
+signs as the IMAP transport does and is held under `sign: required` without a signer; because a signing connection is
+bound to an SMTP relay's origin, a Graph integration that names one is refused at save with that reason (not told to
+set `smtpHost`), and the self-test, which sends through a relay, refuses a Graph integration the same way;
+`validateSmtp` takes the transport, so a Graph conversation needs no relay while `fromName` still applies. The operator
+prompt keeps `main`'s condensed text plus a short Graph paragraph (symptoms, causes, the docs page); revision 94. The
+Full Metrics dashboard's Graph panels were renumbered (485, 486: `main` had taken 469 and 470) and placed below
+`main`'s new A2A panel; the split copies follow `main`'s new `indent=0` format.
+
 ### Not verified (no Exchange Online tenant was available)
 
 Designed defensively and covered by unit tests over response shapes written from the Microsoft Learn pages, **not**

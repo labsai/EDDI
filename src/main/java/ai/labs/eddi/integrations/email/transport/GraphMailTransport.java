@@ -5,12 +5,15 @@
 package ai.labs.eddi.integrations.email.transport;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.MailSendException;
+import ai.labs.eddi.integrations.email.EmailSmimeSigning;
 import ai.labs.eddi.integrations.microsoft.graph.GraphCall;
 import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import ai.labs.eddi.integrations.microsoft.graph.GraphException;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.AddressException;
@@ -91,6 +94,14 @@ public class GraphMailTransport implements MailTransport {
 
     private final GraphClient graph;
     private final Supplier<Instant> clock;
+
+    /**
+     * Signs outgoing mail as {@code emailControl.smime} says. Field-injected so the
+     * test constructor stays as it is; without it mail goes out unsigned, except
+     * under {@code sign: required}, where nothing is sent.
+     */
+    @Inject
+    Instance<EmailSmimeSigning> smimeSigning;
 
     @Inject
     public GraphMailTransport(GraphClient graph) {
@@ -240,19 +251,38 @@ public class GraphMailTransport implements MailTransport {
 
     @Override
     public String send(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        return sendMail(integrationId, settings, mime, recipient).providerResponse();
+    }
+
+    /**
+     * Signs (as {@code emailControl.smime} says, right before submission, exactly
+     * as the IMAP transport does), checks that the MIME names only
+     * {@code recipient}, and posts it to {@code sendMail}.
+     */
+    @Override
+    public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
         if (settings == null || !settings.replies()) {
             throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true,
                     "Email integration " + integrationId + " is not in conversation mode and never sends mail.", null);
         }
-        requireOnlyRecipient(mime, recipient);
-        String body = Base64.getEncoder().encodeToString(mime);
+        EmailSmimeSigning.Prepared prepared;
+        if (smimeSigning != null && smimeSigning.isResolvable()) {
+            prepared = smimeSigning.get().prepare(integrationId, settings, mime);
+        } else if (settings.smimeSign() == EmailControl.SignMode.REQUIRED) {
+            throw new MailSendException(MailSendException.Category.SIGNING, false,
+                    "smime_unavailable: S/MIME signing is not available on this node, and emailControl.smime.sign is required.", null);
+        } else {
+            prepared = new EmailSmimeSigning.Prepared(mime, false);
+        }
+        requireOnlyRecipient(prepared.mime(), recipient);
+        String body = Base64.getEncoder().encodeToString(prepared.mime());
         if (body.length() > MAX_SEND_BASE64_BYTES) {
             throw new MailSendException(MailSendException.Category.REJECTED, true,
                     "The reply is larger than Graph sendMail accepts (4 MB base64).", null);
         }
         try {
             int status = graph.postText(call(settings, "mail.send"), mailboxPath(settings) + "/sendMail", body, "text/plain");
-            return "graph " + status;
+            return new Sent("graph " + status, prepared.signed());
         } catch (GraphException e) {
             throw sendFailure(e);
         }

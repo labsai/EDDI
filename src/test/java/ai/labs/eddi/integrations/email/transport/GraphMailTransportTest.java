@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.integrations.email.transport;
 
+import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.integrations.email.reply.EmailReplyComposer;
 import ai.labs.eddi.integrations.email.transport.MailTransport.Batch;
@@ -509,6 +511,32 @@ class GraphMailTransportTest {
             MailSendException e = assertThrows(MailSendException.class,
                     () -> transport.send("int-1", trigger, mime("To: alice@example.org\r\n"), "alice@example.org"));
             assertEquals(MailSendException.Category.NOT_CONFIGURED, e.getCategory());
+            verify(graph, never()).postText(any(), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        void sendMailReportsAnUnsignedSendWithoutASigner() throws Exception {
+            when(graph.postText(any(), anyString(), anyString(), anyString())).thenReturn(202);
+            MailTransport.Sent sent = transport.sendMail("int-1", settings, mime("To: alice@example.org\r\n"), "alice@example.org");
+            assertEquals(new MailTransport.Sent("graph 202", false), sent);
+        }
+
+        @Test
+        void signRequiredWithoutASignerSendsNothing() throws Exception {
+            ChannelIntegrationConfiguration configuration = new ChannelIntegrationConfiguration();
+            configuration.setPlatformConfig(Map.of("mode", "conversation", "transport", "graph", "connection", "graph-mail", "address",
+                    "support@example.com", "processedAction", "move:EDDI Processed"));
+            EmailControl control = new EmailControl();
+            EmailControl.Smime smime = new EmailControl.Smime();
+            smime.setSign(EmailControl.SignMode.REQUIRED);
+            smime.setConnection("smime-cert");
+            control.setSmime(smime);
+            configuration.setEmailControl(control);
+            EmailChannelSettings required = EmailChannelSettings.from(configuration);
+            MailSendException e = assertThrows(MailSendException.class,
+                    () -> transport.sendMail("int-1", required, mime("To: alice@example.org\r\n"), "alice@example.org"));
+            assertEquals(MailSendException.Category.SIGNING, e.getCategory());
+            assertFalse(e.isPermanent());
             verify(graph, never()).postText(any(), anyString(), anyString(), anyString());
         }
 

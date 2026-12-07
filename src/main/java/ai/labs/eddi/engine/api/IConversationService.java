@@ -19,6 +19,8 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +83,27 @@ public interface IConversationService {
      * @return {@code false} when the conversation had left {@code expectedState} —
      *         nothing was changed
      */
+    /**
+     * Ends the conversation if it is in one of {@code endableStates} — decided and
+     * written as a task of the conversation's own turn queue, so it runs between
+     * turns. On one node that is after every turn already queued and before any
+     * turn queued later, which then finds it {@code ENDED}. In cluster mode it runs
+     * under the conversation's lease with its write fenced like a turn's; the order
+     * against turns queued on other nodes is the order in which the nodes obtain
+     * the lease, but no turn runs while the end holds it. A turn can therefore
+     * neither run under the end nor be cut off by it, and there is no provisional
+     * end to take back (taking one back could revert an explicit end that landed in
+     * between).
+     *
+     * @return completes with whether this call ended the conversation;
+     *         {@code false} when it was not in an endable state when its turn came,
+     *         could not be queued, or the write failed. Never completes
+     *         exceptionally.
+     */
+    default CompletableFuture<Boolean> endInTurnOrder(String conversationId, Set<ConversationState> endableStates) {
+        return CompletableFuture.completedFuture(false);
+    }
+
     boolean resetConversationState(String conversationId, ConversationState expectedState, ConversationState targetState)
             throws ResourceStoreException;
 
@@ -106,6 +129,25 @@ public interface IConversationService {
     void endConversation(String conversationId, String endedBy, String endReason);
 
     /**
+     * {@link #endConversation(String, String, String)}, unless the conversation is
+     * {@code AWAITING_HUMAN} at the moment its state is written: the write is a
+     * compare-and-set from the state just read, so a conversation that pauses for a
+     * human between that read and the write is left paused, its approval intact. It
+     * also refuses while the conversation still carries its pause bookmark (a
+     * resume of the approval running, or one that crashed), for the same reason.
+     * For callers that must not end a pending approval as a side effect (deleting
+     * an agent). A turn running when the end wins finds its pause commit refused,
+     * as for any end.
+     *
+     * @return {@code true} when this call ended the conversation; {@code false}
+     *         when it was left alone: awaiting a human (or a resume of that),
+     *         already ended, or unknown
+     * @throws IllegalStateException
+     *             when the state kept changing under the compare-and-set
+     */
+    boolean endConversationUnlessAwaitingHuman(String conversationId, String endedBy, String endReason);
+
+    /**
      * End reason for a conversation ended because the agent version it ran on was
      * taken out of service by an undeploy, with no compatible version to continue
      * on. Clients that start a fresh conversation for the user on an ended one can
@@ -119,6 +161,13 @@ public interface IConversationService {
      * admin bulk end of inactive conversations.
      */
     String END_REASON_IDLE = "idle";
+
+    /**
+     * End reason for a conversation ended because its agent was deleted with
+     * {@code endAllActiveConversations=true}. Unlike a retired version, there is no
+     * newer version of the assistant to start over with.
+     */
+    String END_REASON_AGENT_DELETED = "agent-deleted";
 
     /**
      * Read conversation log in text or structured format.
@@ -184,6 +233,15 @@ public interface IConversationService {
          */
         default void onCallerGone(SimpleConversationMemorySnapshot snapshot) {
             onSkipped(snapshot);
+        }
+
+        /**
+         * The finished turn had been asked to stop ({@code /cancel}, an end, a GDPR
+         * stop); called before {@link #onComplete}. Default no-op.
+         *
+         * @since 6.7.0
+         */
+        default void onCancelRequested() {
         }
     }
 
@@ -264,9 +322,49 @@ public interface IConversationService {
         }
 
         /**
+         * Whether this handler's client can take back streamed text — see
+         * ConversationEventSink#canRetractStreamedText. Default {@code false}.
+         */
+        default boolean canRetractStreamedText() {
+            return false;
+        }
+
+        /**
+         * The streamed text of an LLM task's answer is withdrawn — see
+         * ConversationEventSink#onStreamRetracted. Default no-op.
+         */
+        default void onStreamRetracted(String reason, String taskId, int chars) {
+        }
+
+        /**
          * Called when an LLM task's input or output guardrail fired. Default no-op.
          */
         default void onGuardrailTriggered(String type, String phase, String action, String taskId) {
+        }
+
+        /**
+         * The turn's agent is resolved; see
+         * {@code ConversationEventSink#onTurnStarted}. Default no-op.
+         */
+        default void onTurnStarted(String streamingClientDisconnect) {
+        }
+
+        /**
+         * The turn this stream follows is about to run: {@code turn} is an opaque
+         * handle of it, for {@link IConversationService#signalLocalTurn} and
+         * {@link IConversationService#cancelLocalTurn}. Reported again, with a new
+         * handle, when a queued turn is rebuilt over a newer document; the latest one
+         * counts. Default no-op.
+         */
+        default void onTurnBound(Object turn) {
+        }
+
+        /** The turn was asked to cancel. Default no-op. */
+        default void onCancelRequested() {
+        }
+
+        /** Every workflow of the turn has run; its write follows. Default no-op. */
+        default void onGenerationFinished() {
         }
 
         void onComplete(SimpleConversationMemorySnapshot snapshot);
@@ -346,6 +444,18 @@ public interface IConversationService {
      * Get the conversation state — no environment needed.
      */
     ConversationState getConversationState(String conversationId);
+
+    /**
+     * The conversation state as the store holds it now, bypassing this node's state
+     * cache — which can be stale in a cluster (another node ended or deleted the
+     * conversation). For the answers that must agree with the store: the
+     * {@code 404} of an end on a deleted conversation, the {@code 410} of an
+     * undo/redo refused because it is ended. Throws
+     * {@link ConversationNotFoundException} when there is no such conversation.
+     */
+    default ConversationState getStoredConversationState(String conversationId) {
+        return getConversationState(conversationId);
+    }
 
     /**
      * Refuses a turn up front when this node is already at its effective turn
@@ -438,6 +548,75 @@ public interface IConversationService {
                                      ControlSignal mode,
                                      String cancelledBy)
             throws ResourceStoreException;
+
+    /**
+     * Raises the cancel flag of the turn of {@code conversationId} running on THIS
+     * node, if any — a map lookup and a flag, no store access. For a caller that
+     * must stop the turn's spending at once and does the store work of
+     * {@link #cancelConversation} afterwards.
+     *
+     * @return true when a running turn was signalled
+     * @since 6.7.0
+     */
+    default boolean signalLocalInFlight(String conversationId) {
+        return false;
+    }
+
+    /**
+     * {@link #signalLocalInFlight(String)} bound to one turn: raises the cancel
+     * flag only while {@code turn} (the handle a streamed turn reports through
+     * {@link StreamingResponseHandler#onTurnBound}) is the turn of
+     * {@code conversationId} running on this node. A later turn of the same
+     * conversation is never touched.
+     *
+     * @return true when that turn was signalled
+     * @since 6.7.0
+     */
+    default boolean signalLocalTurn(String conversationId, Object turn) {
+        return false;
+    }
+
+    /**
+     * The store part of a cancel decided for one turn ({@code turn}, as for
+     * {@link #signalLocalTurn}) and applied later: a no-op
+     * ({@link CancelOutcome#NOTHING_TO_CANCEL}) unless that turn still runs on this
+     * node. It never cancels a pending approval and never asks another node, so a
+     * cancel that waited in a queue cannot reach a turn or a pause that started
+     * after the one it was decided for.
+     *
+     * @since 6.7.0
+     */
+    default CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) throws ResourceStoreException {
+        return CancelOutcome.NOTHING_TO_CANCEL;
+    }
+
+    /**
+     * Signals the turn running on this node in {@code conversationId} to stop at
+     * its next task boundary, but only if that turn carries the input context
+     * {@code contextKey = contextValue}. Nothing else is touched: no state change,
+     * no pause is cancelled, no continuation is disarmed, no approval audit entry
+     * is written, and a turn that does not carry the context (another caller's,
+     * queued or running) is left alone. For a caller that must stop only the turn
+     * it dispatched. Neither is a turn whose pipeline already ended in a pause
+     * ({@code AWAITING_HUMAN}): it has no work left to stop, and the signal would
+     * only withdraw the approval it is committing.
+     *
+     * @return whether a matching turn was signalled
+     */
+    default boolean cancelInFlightTurn(String conversationId, String contextKey, String contextValue) {
+        return false;
+    }
+
+    /**
+     * Whether a turn of {@code conversationId} may be running right now: one was
+     * admitted on this node and has not finished (queued, starting or running), or
+     * — in cluster mode — some node holds the conversation's lease. A plain
+     * {@code say} never persists {@code IN_PROGRESS}, so the stored state cannot
+     * answer this. A lease store that cannot be read counts as a live turn: the
+     * caller is deciding whether it is safe to act, and must not read an outage as
+     * "nothing is running".
+     */
+    boolean mayHaveLiveTurn(String conversationId);
 
     /**
      * Cancels the conversation only if it is awaiting a human decision — one
@@ -625,6 +804,20 @@ public interface IConversationService {
 
     class AgentNotReadyException extends Exception {
         public AgentNotReadyException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The agent's deployment failed on the server (its load threw — a store error,
+     * a deleted agent or configuration): a server-side fault, answered {@code 503}
+     * on REST rather than the {@code 404} of a missing deployment. A subclass, so
+     * every surface that handles a not-ready agent still handles it. A deployment
+     * refused for a missing vault grant is not one: that is a configuration denial
+     * and stays an {@link AgentNotReadyException}.
+     */
+    class AgentDeploymentFailedException extends AgentNotReadyException {
+        public AgentDeploymentFailedException(String message) {
             super(message);
         }
     }

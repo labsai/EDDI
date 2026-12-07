@@ -45,7 +45,6 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -108,6 +107,20 @@ public class RestGroupConversation implements IRestGroupConversation {
 
     @ConfigProperty(name = "eddi.attachments.max-total-bytes-per-conversation", defaultValue = "104857600")
     long maxAttachmentBytesPerConversation = 104_857_600L;
+
+    /**
+     * The shared SSE transport the discussion streams write through — the same one
+     * the agent turn stream uses. Field-injected with an unmetered default so the
+     * constructor the tests use stays as it is.
+     */
+    @Inject
+    SseStreams sseStreams = SseStreams.unmetered();
+
+    /**
+     * As on the agent stream: {@code eddi.streaming.keepalive-interval-seconds}.
+     */
+    @ConfigProperty(name = "eddi.streaming.keepalive-interval-seconds", defaultValue = RestAgentEngineStreaming.DEFAULT_KEEPALIVE_INTERVAL_SECONDS)
+    int keepAliveIntervalSeconds = RestAgentEngineStreaming.DEFAULT_KEEPALIVE_INTERVAL;
 
     @Inject
     public RestGroupConversation(IGroupConversationService groupConversationService,
@@ -209,9 +222,7 @@ public class RestGroupConversation implements IRestGroupConversation {
      * never the store's message.
      */
     private static String quotaRejection(IGroupConversationService.GroupAttachmentRejectedException e) {
-        return "user".equals(e.getScope())
-                ? "Attachment refused: the per-user attachment quota is exhausted."
-                : "Attachment refused: the discussion's attachment quota would be exceeded.";
+        return GroupAttachmentLimits.quotaRejection(e.getScope());
     }
 
     /**
@@ -256,7 +267,7 @@ public class RestGroupConversation implements IRestGroupConversation {
             String userId = ownershipValidator.validateAndResolveUserId(identity, request.userId());
             if (userId == null || userId.isBlank())
                 userId = "anonymous";
-            List<Attachment> attachments = toAttachments(request.attachments());
+            List<Attachment> attachments = GroupAttachmentLimits.toAttachments(request.attachments());
             GroupConversation gc = attachments == null
                     ? groupConversationService.discuss(groupId, request.question(), userId, 0)
                     : groupConversationService.discuss(groupId, request.question(), userId, 0, null, attachments);
@@ -325,26 +336,37 @@ public class RestGroupConversation implements IRestGroupConversation {
 
     @Override
     public void discussStreaming(String groupId, DiscussRequest request, SseEventSink eventSink, Sse sse) {
+        SseChannel channel = openGroupStream(eventSink, sse);
+        try {
+            discussStreaming(groupId, request, channel);
+        } catch (RuntimeException e) {
+            releaseIfUnused(channel);
+            throw e;
+        }
+    }
+
+    private void discussStreaming(String groupId, DiscussRequest request, SseChannel channel) {
         String rejection = request == null ? "A request body is required." : rejectionReason(request.question(), request.userId());
         if (rejection == null) {
             rejection = attachmentRejectionReason(request);
         }
         if (rejection != null) {
-            sendErrorEvent(eventSink, sse, rejection);
-            closeQuietly(eventSink);
+            String reason = rejection;
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, reason));
             return;
         }
         // Thrown, not turned into an SSE event: nothing has been written to the sink
         // yet, so the refusal still reaches the client as a plain 403 — the same
         // contract continueDiscussionStreaming has for its ownership check.
         requireGroupUseAccess(groupId);
+        admitted(channel);
         try {
             String userId = ownershipValidator.validateAndResolveUserId(identity, request.userId());
             if (userId == null || userId.isBlank())
                 userId = "anonymous";
 
-            var listener = createStreamingListener(eventSink, sse);
-            List<Attachment> attachments = toAttachments(request.attachments());
+            var listener = createStreamingListener(channel);
+            List<Attachment> attachments = GroupAttachmentLimits.toAttachments(request.attachments());
             if (attachments == null) {
                 groupConversationService.startAndDiscussAsync(groupId, request.question(), userId, listener);
             } else {
@@ -353,61 +375,22 @@ public class RestGroupConversation implements IRestGroupConversation {
 
         } catch (IGroupConversationService.GroupAttachmentRejectedException e) {
             LOGGER.infof("Group streaming discussion rejected (attachment %s quota) for group %s", e.getScope(), sanitize(groupId));
-            sendErrorEvent(eventSink, sse, quotaRejection(e));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, quotaRejection(e)));
         } catch (TeamBudgetRefusedException e) {
             LOGGER.infof("Group streaming discussion refused (team budget, %s) for group %s", e.reason(), sanitize(groupId));
-            sendErrorEvent(eventSink, sse, budgetRefusalText(e));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, budgetRefusalText(e)));
         } catch (IGroupConversationService.GroupMembersUnresolvableException e) {
             LOGGER.infof("Group streaming discussion refused for group %s: no member can take a turn", sanitize(groupId));
-            sendErrorEvent(eventSink, sse, e.getMessage());
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, e.getMessage()));
         } catch (IResourceStore.ResourceNotFoundException e) {
             // Curated event text: the SSE body is rendered by the chat UI, so never push
             // the raw message (it used to embed the caller-supplied groupId).
             LOGGER.infof("Group streaming discussion → not found for group %s: %s", sanitize(groupId), e.getMessage());
-            sendErrorEvent(eventSink, sse, "Group not found.");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, "Group not found."));
         } catch (Exception e) {
             LOGGER.errorf("Group streaming discussion failed: %s", e.getMessage());
-            sendErrorEvent(eventSink, sse, "Group discussion could not be started.");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, "Group discussion could not be started."));
         }
-    }
-
-    /**
-     * Convert request-level attachment refs into the memory model carrier the
-     * service materializes. Refs without inline data or a url are skipped.
-     */
-    private static List<Attachment> toAttachments(List<AttachmentRef> refs) {
-        if (refs == null || refs.isEmpty()) {
-            return null;
-        }
-        List<Attachment> out = new ArrayList<>();
-        for (AttachmentRef r : refs) {
-            if (r == null) {
-                continue;
-            }
-            Attachment a = new Attachment();
-            a.setMimeType(r.mimeType());
-            a.setFileName(r.fileName());
-            if (r.data() != null && !r.data().isBlank()) {
-                a.setBase64Data(r.data());
-            } else if (r.url() != null && !r.url().isBlank()) {
-                // A URL attachment with no mimeType is dropped later by
-                // AttachmentContextExtractor; skip it here so the loss is explicit
-                // rather than silent.
-                if (r.mimeType() == null || r.mimeType().isBlank()) {
-                    continue;
-                }
-                a.setUrl(r.url());
-            } else {
-                continue;
-            }
-            out.add(a);
-        }
-        return out.isEmpty() ? null : out;
     }
 
     @Override
@@ -504,6 +487,9 @@ public class RestGroupConversation implements IRestGroupConversation {
             // A follow-up runs a member agent at the group's cost, like a continuation:
             // owning the transcript is not the same as still being allowed to run it.
             requireGroupUseAccess(groupId);
+            if (gc.getDepth() > 0) {
+                return nestedChildRefused();
+            }
             GroupConversation result = groupConversationService.followUpWithMember(gcId, request.targetAgentId(), request.question());
             return Response.ok(result).build();
         } catch (ForbiddenException e) {
@@ -768,6 +754,15 @@ public class RestGroupConversation implements IRestGroupConversation {
                 .build();
     }
 
+    /**
+     * 409 for a follow-up or continuation of a nested discussion — see
+     * {@code GroupConversationService.rejectIfNestedChild}.
+     */
+    private static Response nestedChildRefused() {
+        return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
+                .entity(GroupConversationService.NESTED_CHILD_REFUSAL).build();
+    }
+
     @Override
     @RunOnVirtualThread
     public Response continueDiscussion(String groupId, String gcId, DiscussRequest request) {
@@ -785,6 +780,9 @@ public class RestGroupConversation implements IRestGroupConversation {
             // A continuation re-runs every member, exactly like a new discussion: owning
             // the transcript is not the same as still being allowed to run the group.
             requireGroupUseAccess(groupId);
+            if (gc.getDepth() > 0) {
+                return nestedChildRefused();
+            }
             GroupConversation result = groupConversationService.continueDiscussion(gcId, request.question(), null);
             return Response.ok(result).build();
         } catch (ForbiddenException e) {
@@ -825,19 +823,27 @@ public class RestGroupConversation implements IRestGroupConversation {
     @Override
     public void continueDiscussionStreaming(String groupId, String gcId, DiscussRequest request,
                                             SseEventSink eventSink, Sse sse) {
+        SseChannel channel = openGroupStream(eventSink, sse);
+        try {
+            continueDiscussionStreaming(groupId, gcId, request, channel);
+        } catch (RuntimeException e) {
+            releaseIfUnused(channel);
+            throw e;
+        }
+    }
+
+    private void continueDiscussionStreaming(String groupId, String gcId, DiscussRequest request, SseChannel channel) {
         String rejection = request == null ? "'question' is required" : rejectionReason(request.question(), request.userId());
         if (rejection != null) {
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_ERROR,
-                    toJson(new GroupConversationEventSink.GroupErrorEvent(rejection)));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_ERROR,
+                    toJson(new GroupConversationEventSink.GroupErrorEvent(rejection))));
             return;
         }
         if (request.attachments() != null && !request.attachments().isEmpty()) {
             // See rejectAttachmentsOnContinue — a continuation cannot share new files.
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_ERROR,
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_ERROR,
                     toJson(new GroupConversationEventSink.GroupErrorEvent(
-                            "Attachments cannot be added on a continuation round.")));
-            closeQuietly(eventSink);
+                            "Attachments cannot be added on a continuation round."))));
             return;
         }
         try {
@@ -845,12 +851,18 @@ public class RestGroupConversation implements IRestGroupConversation {
             // Strict: a continuation is a write (see followUpWithMember).
             ownershipValidator.requireOwnerOrAdminStrict(identity, gc.getUserId(), "group conversation");
             requireGroupUseAccess(groupId);
+            if (gc.getDepth() > 0) {
+                endStream(channel, SseChannel.CloseReason.FAILED,
+                        () -> sendErrorEvent(channel, GroupConversationService.NESTED_CHILD_REFUSAL));
+                return;
+            }
+            admitted(channel);
 
             // Reuse the shared streaming listener so a continuation that pauses or is
             // cancelled for HITL streams the awaiting_approval / cancelled /
             // member_pause_skipped events (and round_start) instead of silently
             // swallowing them and hanging the client.
-            var listener = createStreamingListener(eventSink, sse);
+            var listener = createStreamingListener(channel);
 
             // Captured here, on the request thread: on the executor's thread the request
             // scope is gone, so the member turns' own capture finds nobody and every
@@ -866,20 +878,43 @@ public class RestGroupConversation implements IRestGroupConversation {
                 } catch (Exception e) {
                     // Curated event text — never forward the raw message over SSE.
                     LOGGER.errorf("Continue discussion streaming failed: %s", e.getMessage());
-                    listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(
-                            "The continuation could not be completed."));
+                    reportWorkerFailure(listener, channel, "The continuation could not be completed.");
+                } catch (Error e) {
+                    // An Error ends the worker without notifying anyone, and the channel has
+                    // no silence backstop: the client would get keep-alives for good and the
+                    // slot would stay taken. End the stream, then let the Error go on.
+                    LOGGER.errorf(e, "Continue discussion streaming aborted");
+                    reportWorkerFailure(listener, channel, "The continuation could not be completed.");
+                    throw e;
                 }
             }));
 
         } catch (ForbiddenException e) {
             throw e;
         } catch (IResourceStore.ResourceNotFoundException e) {
-            sendErrorEvent(eventSink, sse, "Group conversation not found.");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, "Group conversation not found."));
         } catch (Exception e) {
             LOGGER.errorf("Continue discussion streaming setup failed: %s", e.getMessage());
-            sendErrorEvent(eventSink, sse, "The continuation could not be started.");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, "The continuation could not be started."));
+        }
+    }
+
+    /**
+     * Ends a continuation whose worker failed with the curated error, and releases
+     * the channel even if reporting the error fails.
+     */
+    private void reportWorkerFailure(GroupDiscussionEventListener listener, SseChannel channel, String text) {
+        try {
+            listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(text));
+        } catch (Throwable reportFailed) {
+            LOGGER.debugf("Reporting a failed continuation failed: %s", reportFailed.getMessage());
+        } finally {
+            // Released here only when no path claimed the terminal frame (reporting
+            // failed before it could); a claimant, the listener or a shutdown, closes
+            // the stream itself once its frame is written.
+            if (channel.tryMarkTerminal()) {
+                channel.close(SseChannel.CloseReason.FAILED);
+            }
         }
     }
 
@@ -887,15 +922,25 @@ public class RestGroupConversation implements IRestGroupConversation {
     @RunOnVirtualThread
     public void approveGroupPhaseStreaming(String groupId, String gcId, GroupApprovalRequest request,
                                            SseEventSink eventSink, Sse sse) {
+        SseChannel channel = openGroupStream(eventSink, sse);
+        try {
+            approveGroupPhaseStreaming(groupId, gcId, request, channel);
+        } catch (RuntimeException e) {
+            releaseIfUnused(channel);
+            throw e;
+        }
+    }
+
+    private void approveGroupPhaseStreaming(String groupId, String gcId, GroupApprovalRequest request, SseChannel channel) {
         if (request == null || request.getDecision() == null || request.getDecision().getVerdict() == null) {
-            sendErrorEvent(eventSink, sse, "Request body must include a 'decision' with a 'verdict' field");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED,
+                    () -> sendErrorEvent(channel, "Request body must include a 'decision' with a 'verdict' field"));
             return;
         }
         if (request.getDecision().getNote() != null
                 && request.getDecision().getNote().length() > MAX_HITL_NOTE_LENGTH) {
-            sendErrorEvent(eventSink, sse, "Decision note exceeds the maximum length of " + MAX_HITL_NOTE_LENGTH + " characters");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED,
+                    () -> sendErrorEvent(channel, "Decision note exceeds the maximum length of " + MAX_HITL_NOTE_LENGTH + " characters"));
             return;
         }
         try {
@@ -904,11 +949,11 @@ public class RestGroupConversation implements IRestGroupConversation {
             // Streaming endpoint has no Response to return — surface the mismatch as
             // a terminal SSE error instead of letting a WebApplicationException abort
             // the stream opaquely.
-            sendErrorEvent(eventSink, sse, e.getMessage());
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, e.getMessage()));
             return;
         }
         requireResumeUseAccess(groupId);
+        admitted(channel);
         setDecidedByFromIdentity(request);
         try {
             // Deciding a pause and reading the resumed discussion are separate rights
@@ -916,9 +961,9 @@ public class RestGroupConversation implements IRestGroupConversation {
             // gets the outcome of their decision, not the member turns that follow it.
             var owner = groupConversationService.readGroupConversation(gcId).getUserId();
             if (hitlAccessGuard.mayReadResumedDiscussion(owner)) {
-                groupConversationService.resumeDiscussion(gcId, request, createStreamingListener(eventSink, sse));
+                groupConversationService.resumeDiscussion(gcId, request, createStreamingListener(channel));
             } else {
-                var approverListener = new ApproverStreamingListener(eventSink, sse);
+                var approverListener = new ApproverStreamingListener(channel);
                 groupConversationService.resumeDiscussion(gcId, request, approverListener);
                 // Only now is the resumed run enqueued: a submit failure throws
                 // above with the pause restored, and the catch below reports it.
@@ -928,39 +973,32 @@ public class RestGroupConversation implements IRestGroupConversation {
             // Curated messages throughout (parity with the non-streaming
             // approveGroupPhase): never forward e.getMessage() over SSE — it can
             // embed the caller-supplied gcId/taskIds and internal detail.
-            sendErrorEvent(eventSink, sse,
-                    "The group conversation was modified concurrently — reload and retry.");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel,
+                    "The group conversation was modified concurrently — reload and retry."));
         } catch (IResourceStore.ResourceNotFoundException
                 | IGroupConversationStore.GroupConversationGoneException e) {
             // deleted concurrently — a genuine 404 equivalent
-            sendErrorEvent(eventSink, sse, "Group conversation not found.");
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, "Group conversation not found."));
         } catch (IGroupConversationService.GroupPlanMismatchException e) {
             // Still awaiting approval, but not on the plan this decision was made for.
-            sendErrorEvent(eventSink, sse, PLAN_CHANGED_MESSAGE);
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, PLAN_CHANGED_MESSAGE));
         } catch (IGroupConversationService.GroupPauseMismatchException e) {
             // Still awaiting approval, but not the pause this decision was made for.
-            sendErrorEvent(eventSink, sse, PAUSE_CHANGED_MESSAGE);
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, PAUSE_CHANGED_MESSAGE));
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // wrong-state (e.g., double-approve) — the current state is discoverable
             // via the approval-status endpoint.
-            sendErrorEvent(eventSink, sse,
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel,
                     "Group conversation is not awaiting approval — it may have been resolved, cancelled, "
-                            + "or already approved.");
-            closeQuietly(eventSink);
+                            + "or already approved."));
         } catch (IllegalArgumentException e) {
             // the same 400 detail as the non-streaming path
             LOGGER.infof("Streaming approve of group conversation %s rejected (invalid request): %s", sanitize(gcId), sanitize(e.getMessage()));
-            sendErrorEvent(eventSink, sse, invalidApprovalDetail(e));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, invalidApprovalDetail(e)));
         } catch (Exception e) {
             LOGGER.error("Failed to approve group conversation " + sanitize(gcId), e);
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_ERROR,
-                    toJson(new GroupConversationEventSink.GroupErrorEvent("Failed to process group approval.")));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_ERROR,
+                    toJson(new GroupConversationEventSink.GroupErrorEvent("Failed to process group approval."))));
         }
     }
 
@@ -995,12 +1033,12 @@ public class RestGroupConversation implements IRestGroupConversation {
      * JSON-safe error event — the message goes through the serializer, never string
      * concatenation.
      */
-    private void sendErrorEvent(SseEventSink eventSink, Sse sse, String message) {
+    private void sendErrorEvent(SseChannel channel, String message) {
         // The documented event set uses "group_error" for every application-level
         // failure; a raw "error" name additionally collides with the browser
         // EventSource's built-in transport-error event, so clients cannot tell an
         // invalid approval body from a dropped connection (#36).
-        sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_ERROR,
+        sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_ERROR,
                 toJson(new GroupConversationEventSink.GroupErrorEvent(message)));
     }
 
@@ -1184,150 +1222,150 @@ public class RestGroupConversation implements IRestGroupConversation {
 
     // --- SSE Helpers ---
 
-    private GroupDiscussionEventListener createStreamingListener(SseEventSink eventSink, Sse sse) {
+    private GroupDiscussionEventListener createStreamingListener(SseChannel channel) {
         return new GroupDiscussionEventListener() {
             @Override
             public void onRoundStart(GroupConversationEventSink.RoundStartEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_ROUND_START, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_ROUND_START, toJson(event));
             }
 
             @Override
             public void onGroupStart(GroupConversationEventSink.GroupStartEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_START, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_START, toJson(event));
             }
 
             @Override
             public void onPhaseStart(GroupConversationEventSink.PhaseStartEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_PHASE_START, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_PHASE_START, toJson(event));
             }
 
             @Override
             public void onSpeakerStart(GroupConversationEventSink.SpeakerStartEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_SPEAKER_START, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_SPEAKER_START, toJson(event));
             }
 
             @Override
             public void onSpeakerComplete(GroupConversationEventSink.SpeakerCompleteEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_SPEAKER_COMPLETE, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_SPEAKER_COMPLETE, toJson(event));
             }
 
             @Override
             public void onPhaseComplete(GroupConversationEventSink.PhaseCompleteEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_PHASE_COMPLETE, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_PHASE_COMPLETE, toJson(event));
             }
 
             @Override
             public void onSynthesisStart(GroupConversationEventSink.SynthesisStartEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_SYNTHESIS_START, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_SYNTHESIS_START, toJson(event));
             }
 
             @Override
             public void onGroupComplete(GroupConversationEventSink.GroupCompleteEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_COMPLETE, toJson(event));
-                closeQuietly(eventSink);
+                endStream(channel, SseChannel.CloseReason.COMPLETED,
+                        () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_COMPLETE, toJson(event)));
             }
 
             @Override
             public void onGroupError(GroupConversationEventSink.GroupErrorEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_ERROR, toJson(event));
-                closeQuietly(eventSink);
+                endStream(channel, SseChannel.CloseReason.FAILED,
+                        () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_ERROR, toJson(event)));
             }
 
             @Override
             public void onTaskPlanCreated(GroupConversationEventSink.TaskPlanCreatedEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_TASK_PLAN_CREATED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_TASK_PLAN_CREATED, toJson(event));
             }
 
             @Override
             public void onTaskVerified(GroupConversationEventSink.TaskVerifiedEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_TASK_VERIFIED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_TASK_VERIFIED, toJson(event));
             }
 
             @Override
             public void onHitlPause(GroupConversationEventSink.HitlPauseEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_AWAITING_APPROVAL, toJson(event));
-                closeQuietly(eventSink);
+                endStream(channel, SseChannel.CloseReason.COMPLETED,
+                        () -> sendEvent(channel, GroupConversationEventSink.EVENT_AWAITING_APPROVAL, toJson(event)));
             }
 
             @Override
             public void onHumanInputRequested(GroupConversationEventSink.HumanInputRequestedEvent event) {
                 // I6: terminal for THIS stream, like an approval pause — the leg
                 // ends; a submission opens its own resumed stream if it wants one.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_HUMAN_INPUT_REQUESTED, toJson(event));
-                closeQuietly(eventSink);
+                endStream(channel, SseChannel.CloseReason.COMPLETED,
+                        () -> sendEvent(channel, GroupConversationEventSink.EVENT_HUMAN_INPUT_REQUESTED, toJson(event)));
             }
 
             @Override
             public void onHitlResume(GroupConversationEventSink.HitlResumeEvent event) {
                 // Deliberately does NOT close — the stream continues with the
                 // resumed discussion's phase/speaker events.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_HITL_RESUME, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_HITL_RESUME, toJson(event));
             }
 
             @Override
             public void onCancelled(GroupConversationEventSink.CancelledEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_CANCELLED, toJson(event));
-                closeQuietly(eventSink);
+                endStream(channel, SseChannel.CloseReason.CANCELLED,
+                        () -> sendEvent(channel, GroupConversationEventSink.EVENT_CANCELLED, toJson(event)));
             }
 
             @Override
             public void onMemberPauseSkipped(GroupConversationEventSink.MemberPauseSkippedEvent event) {
                 // Not terminal — the discussion continues past the skipped member.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_MEMBER_PAUSE_SKIPPED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_MEMBER_PAUSE_SKIPPED, toJson(event));
             }
 
             @Override
             public void onConvergenceChecked(GroupConversationEventSink.ConvergenceCheckedEvent event) {
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_CONVERGENCE_CHECKED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_CONVERGENCE_CHECKED, toJson(event));
             }
 
             @Override
             public void onConvergenceReached(GroupConversationEventSink.ConvergenceReachedEvent event) {
                 // Not terminal — the discussion carries on with the phases that follow.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_CONVERGENCE_REACHED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_CONVERGENCE_REACHED, toJson(event));
             }
 
             @Override
             public void onDecisionReached(GroupConversationEventSink.DecisionReachedEvent event) {
                 // Not terminal — a decision can be reached mid-discussion (e.g. a
                 // debate verdict before a later synthesis phase).
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_DECISION_REACHED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_DECISION_REACHED, toJson(event));
             }
 
             @Override
             public void onRetroRecorded(GroupConversationEventSink.RetroRecordedEvent event) {
                 // Not terminal — a retro can precede further phases.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_RETRO_RECORDED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_RETRO_RECORDED, toJson(event));
             }
 
             @Override
             public void onArtifactUpdated(GroupConversationEventSink.ArtifactUpdatedEvent event) {
                 // Not terminal — artifacts are edited throughout the discussion.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_ARTIFACT_UPDATED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_ARTIFACT_UPDATED, toJson(event));
             }
 
             @Override
             public void onTeamHandoff(GroupConversationEventSink.TeamHandoffEvent event) {
                 // Not terminal — a handoff can happen at any turn or at completion.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_TEAM_HANDOFF, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_TEAM_HANDOFF, toJson(event));
             }
 
             @Override
             public void onCostUpdated(GroupConversationEventSink.CostUpdatedEvent event) {
                 // Not terminal — spend accrues for the whole run.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_COST_UPDATED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_COST_UPDATED, toJson(event));
             }
 
             @Override
             public void onStanceUpdated(GroupConversationEventSink.StanceUpdatedEvent event) {
                 // Not terminal — a stance is recomputed at every phase boundary.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_STANCE_UPDATED, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_STANCE_UPDATED, toJson(event));
             }
 
             @Override
             public void onMemberToolCall(GroupConversationEventSink.MemberToolCallEvent event) {
                 // Not terminal — liveness signal while a member's tool loop runs.
-                sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_MEMBER_TOOL_CALL, toJson(event));
+                sendEvent(channel, GroupConversationEventSink.EVENT_MEMBER_TOOL_CALL, toJson(event));
             }
         };
     }
@@ -1354,13 +1392,11 @@ public class RestGroupConversation implements IRestGroupConversation {
      */
     private final class ApproverStreamingListener implements GroupDiscussionEventListener {
 
-        private final SseEventSink eventSink;
-        private final Sse sse;
+        private final SseChannel channel;
         private GroupConversationEventSink.HitlResumeEvent pendingResume;
 
-        private ApproverStreamingListener(SseEventSink eventSink, Sse sse) {
-            this.eventSink = eventSink;
-            this.sse = sse;
+        private ApproverStreamingListener(SseChannel channel) {
+            this.channel = channel;
         }
 
         @Override
@@ -1376,9 +1412,9 @@ public class RestGroupConversation implements IRestGroupConversation {
             if (pendingResume == null) {
                 return;
             }
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_HITL_RESUME, toJson(pendingResume));
+            String resume = toJson(pendingResume);
             pendingResume = null;
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.COMPLETED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_HITL_RESUME, resume));
         }
 
         @Override
@@ -1387,45 +1423,92 @@ public class RestGroupConversation implements IRestGroupConversation {
                 resumeEnqueued();
                 return;
             }
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_COMPLETE,
-                    toJson(new GroupConversationEventSink.GroupCompleteEvent(event.state(), null, event.outcome(), event.outcomeReason())));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.COMPLETED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_COMPLETE,
+                    toJson(new GroupConversationEventSink.GroupCompleteEvent(event.state(), null, event.outcome(), event.outcomeReason()))));
         }
 
         @Override
         public synchronized void onGroupError(GroupConversationEventSink.GroupErrorEvent event) {
             pendingResume = null;
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_GROUP_ERROR, toJson(event));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.FAILED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_GROUP_ERROR, toJson(event)));
         }
 
         @Override
         public synchronized void onCancelled(GroupConversationEventSink.CancelledEvent event) {
             pendingResume = null;
-            sendEvent(eventSink, sse, GroupConversationEventSink.EVENT_CANCELLED, toJson(event));
-            closeQuietly(eventSink);
+            endStream(channel, SseChannel.CloseReason.CANCELLED, () -> sendEvent(channel, GroupConversationEventSink.EVENT_CANCELLED, toJson(event)));
         }
     }
 
-    private void sendEvent(SseEventSink eventSink, Sse sse, String eventName, String data) {
-        if (eventSink.isClosed()) {
-            LOGGER.debugf("SSE sink closed, dropping event: %s", eventName);
+    /**
+     * Opens a discussion stream on the shared SSE transport ({@link SseStreams}):
+     * the same keep-alive, disconnect detection and bounded buffering as the agent
+     * turn stream. Refused with {@code 503} when the node is at its stream
+     * capacity.
+     * <p>
+     * No silence backstop. Between two events of a discussion lies a whole member
+     * turn, and a member's timeout is its own — a member may be a group, an agent
+     * on a slow model or a human whose turn waits for input — so no single
+     * deployment timeout says when a silent discussion is stuck. Ending the stream
+     * then would leave a live discussion without a stream. The discussion ends its
+     * stream itself ({@code group_complete}, {@code group_error},
+     * {@code cancelled}); a client that leaves frees the slot at once, and the
+     * pending-write bound closes a sink that stops accepting writes (the keep-alive
+     * comments fill it).
+     * <p>
+     * A client that leaves does not cancel the discussion: a discussion is
+     * persisted round by round and costs several turns, so it runs on and the
+     * client reads the outcome when it reloads. Its stream is closed and released
+     * at once instead of being written to (and buffered for) nobody.
+     */
+    private SseChannel openGroupStream(SseEventSink eventSink, Sse sse) {
+        SseChannel channel = sseStreams.open(SseStreams.Kind.GROUP, "group discussion stream", eventSink, sse, keepAliveIntervalSeconds,
+                0L, () -> LOGGER.info("Group discussion stream client disconnected — the discussion continues and persists"), () -> {
+                });
+        // No keep-alive yet: a comment written before the ownership and USE checks
+        // return commits the response as 200, and a refusal could no longer reach the
+        // caller as a 403. Each path starts it once it is admitted (admitted()).
+        return channel;
+    }
+
+    /**
+     * The stream's caller passed its checks: from here on the silence is kept
+     * alive.
+     */
+    private static void admitted(SseChannel channel) {
+        channel.startKeepAlive();
+    }
+
+    /**
+     * Frees the slot of a stream refused before it wrote anything (a plain HTTP
+     * error follows).
+     */
+    private static void releaseIfUnused(SseChannel channel) {
+        if (!channel.eventSent()) {
+            channel.releaseUnused();
+        }
+    }
+
+    private void sendEvent(SseChannel channel, String eventName, String data) {
+        channel.send(eventName, data);
+    }
+
+    /**
+     * Ends the stream with its terminal frame under the same claim as the agent
+     * stream ({@link SseChannel#tryMarkTerminal}): the path that claims the
+     * terminal writes {@code terminalFrame} and closes, in a {@code finally}. A
+     * path that loses the claim — to a node shutdown writing its own
+     * {@code group_error} — neither writes nor closes, so the claimant's frame is
+     * never cut off and the client never receives two terminal frames.
+     */
+    private void endStream(SseChannel channel, SseChannel.CloseReason reason, Runnable terminalFrame) {
+        if (!channel.tryMarkTerminal()) {
             return;
         }
         try {
-            eventSink.send(sse.newEventBuilder().name(eventName).data(String.class, data).build());
-        } catch (Exception e) {
-            LOGGER.warnf("Failed to send SSE event '%s': %s", eventName, e.getMessage());
-        }
-    }
-
-    private void closeQuietly(SseEventSink eventSink) {
-        try {
-            if (!eventSink.isClosed()) {
-                eventSink.close();
-            }
-        } catch (Exception e) {
-            LOGGER.debugf("Error closing SSE sink: %s", e.getMessage());
+            terminalFrame.run();
+        } finally {
+            channel.close(reason);
         }
     }
 

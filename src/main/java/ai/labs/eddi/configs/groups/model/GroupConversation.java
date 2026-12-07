@@ -73,6 +73,14 @@ public class GroupConversation {
      * and re-saving the document would drop the field. The bump makes it refuse.
      * Identity hop: a v5 document has none, which is a top-level discussion's
      * value.
+     * <p>
+     * Also v6 (same release, no released deployment reads v6 yet):
+     * {@code requiresGroupLease} and {@code closedFromState}, both read by team
+     * cadence runs. An older pod re-saving a cadence run would drop the lease
+     * requirement and run a resumed leg lease-free, so the cadence could hand its
+     * tasks to the next run while that leg still works; v6 makes every released
+     * deployment (v5) refuse the document instead. Identity hop for both: a v5
+     * document is no cadence run of this shape and was not closed by this code.
      */
     // v4: the 2026-08 release shape — adds I11's negotiationState, I12's
     // runtimePhases, I6's pausedRepeatSliceBase and the teardown tombstone set
@@ -226,6 +234,13 @@ public class GroupConversation {
      */
     private HandoffRunState handoffState;
     private int depth;
+    /**
+     * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
+     * {@code null}: a mail, or a turn a mail started, started it. Every member
+     * conversation and nested discussion it starts inherits it (email plan v3
+     * §5.3). An old document reads as untainted.
+     */
+    private String origin;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -482,6 +497,26 @@ public class GroupConversation {
      * they mean two different things at teardown.
      */
     private List<String> recruitedAgentIds = new CopyOnWriteArrayList<>();
+
+    /**
+     * Member ids that were asked for a human member's turn in this discussion —
+     * recorded when the discussion pauses for one ({@link #setPendingHumanInput})
+     * or skips one ({@link #recordHumanMember}). A transcript entry does not carry
+     * its speaker's member type, and a human turn can be written with any entry
+     * type, so this is what lets a GDPR export mask a person's entries even after a
+     * continuation, run under a configuration that changed since, has started a
+     * member conversation for the same id. Copy-on-write for the reason the agent
+     * lists above are.
+     * <p>
+     * {@code null} means <em>no record</em>: a document written before the field
+     * existed, whose human turns were never recorded. It stays null — recording
+     * into it later would make a partial history look complete — and the export
+     * then trusts no agent evidence for that discussion. A discussion created from
+     * now on starts with an empty list ({@link #startHumanMemberRecord}), which the
+     * persisted JSON keeps as {@code []} (only null is omitted), so an empty record
+     * and a missing one stay distinguishable on MongoDB and PostgreSQL alike.
+     */
+    private List<String> humanMemberIds;
     /** Agent IDs explicitly retained by the creating agent (skip cleanup). */
     private Set<String> retainedAgentIds = ConcurrentHashMap.newKeySet();
     /**
@@ -709,6 +744,36 @@ public class GroupConversation {
      * RUN, and the run survives pauses.
      */
     private Double inheritedCostCeiling;
+
+    /**
+     * A leg of this discussion may run only while it holds its group lease
+     * ({@code g.<id>}) in a cluster — never in the degraded, lease-free mode a NATS
+     * outage otherwise allows. Set for team cadence runs: the cadence hands a run's
+     * backlog tasks to the next run only once no leg of it is running, and the
+     * lease is how another node tells. A leg that ran without it could still be
+     * working after the lease service recovered and reported nobody holding it.
+     * <p>
+     * PERSISTED, like {@link #inheritedCostCeiling}: it is a property of the run,
+     * and a resume after a HITL pause re-reads the document.
+     *
+     * @since 6.8.0
+     */
+    private boolean requiresGroupLease;
+
+    /**
+     * The state a {@link GroupConversationState#CLOSED CLOSED} discussion was in
+     * when it was closed — one of the ended states close accepts — or {@code null}
+     * for any other state and for a document closed before this was recorded.
+     * Written in the same conditional write that sets {@code CLOSED}.
+     * <p>
+     * A team cadence run that an operator closes before its claim is settled is
+     * written back from this: {@code CLOSED} alone does not say whether the run
+     * completed (its verified and approved tasks stay done) or failed (they return
+     * to the backlog by the stopped-run rule).
+     *
+     * @since 6.8.0
+     */
+    private GroupConversationState closedFromState;
 
     /**
      * What this root discussion has charged to its team's monthly budget and the
@@ -1670,6 +1735,14 @@ public class GroupConversation {
         this.depth = depth;
     }
 
+    public String getOrigin() {
+        return origin;
+    }
+
+    public void setOrigin(String origin) {
+        this.origin = origin;
+    }
+
     public int getRound() {
         return round;
     }
@@ -1738,6 +1811,37 @@ public class GroupConversation {
         this.createdAgentIds = createdAgentIds != null
                 ? new CopyOnWriteArrayList<>(createdAgentIds)
                 : new CopyOnWriteArrayList<>();
+    }
+
+    public List<String> getHumanMemberIds() {
+        return humanMemberIds;
+    }
+
+    /** Null keeps "no record" (a legacy document); see {@link #humanMemberIds}. */
+    public void setHumanMemberIds(List<String> humanMemberIds) {
+        this.humanMemberIds = humanMemberIds != null ? new CopyOnWriteArrayList<>(humanMemberIds) : null;
+    }
+
+    /**
+     * Starts this discussion's human-member record — called once, when the
+     * discussion is created. No-op on a record that already exists.
+     */
+    public void startHumanMemberRecord() {
+        if (humanMemberIds == null) {
+            humanMemberIds = new CopyOnWriteArrayList<>();
+        }
+    }
+
+    /**
+     * Records {@code memberId} as having been a human member of this discussion.
+     * Nothing is recorded for a legacy discussion without a record: a partial
+     * record would pass for a complete one.
+     */
+    public void recordHumanMember(String memberId) {
+        List<String> record = humanMemberIds;
+        if (memberId != null && record != null && !record.contains(memberId)) {
+            record.add(memberId);
+        }
     }
 
     public Set<String> getRetainedAgentIds() {
@@ -1812,6 +1916,68 @@ public class GroupConversation {
             createdAgentIds.remove(agentId);
             retainedAgentIds.remove(agentId);
             return first;
+        }
+    }
+
+    /**
+     * Creations admitted by {@link #tryReserveAgentCreation} whose agent is not on
+     * {@link #createdAgentIds} yet. Guarded by {@link #dynamicTrackingMutex};
+     * runtime state only, like the mutex.
+     */
+    @JsonIgnore
+    private transient int pendingAgentCreations;
+
+    /**
+     * Claims one of the discussion's {@code maxCreatedAgentsPerDiscussion} slots,
+     * atomically. Members of a parallel phase each used to check the created-agent
+     * total they were handed when their turn was dispatched, so N members could
+     * each create up to the cap. Counted here: the created agents plus every
+     * creation in flight.
+     *
+     * @return {@code false} when the cap is reached
+     */
+    public boolean tryReserveAgentCreation(int cap) {
+        synchronized (dynamicTrackingMutex) {
+            if (createdAgentIds.size() + pendingAgentCreations >= cap) {
+                return false;
+            }
+            pendingAgentCreations++;
+            return true;
+        }
+    }
+
+    /**
+     * Turns a reservation into a created agent: the id goes on
+     * {@link #createdAgentIds} now, not when the creating member's turn ends, so it
+     * keeps its slot (and is cleaned up) even if that turn never completes.
+     */
+    public void commitAgentCreation(String agentId) {
+        commitAgentCreation(agentId, false);
+    }
+
+    /**
+     * {@link #commitAgentCreation(String)} for an agent its creator asked to keep:
+     * the retention goes on {@link #retainedAgentIds} in the same critical section,
+     * and before the id is published, so terminal cleanup never sees the created id
+     * without its retention. Waiting for the creating member's turn to merge it
+     * meant a discussion that ended first deleted an agent the model had retained.
+     */
+    public void commitAgentCreation(String agentId, boolean retain) {
+        synchronized (dynamicTrackingMutex) {
+            pendingAgentCreations = Math.max(0, pendingAgentCreations - 1);
+            if (agentId != null && !tornDownAgentIds.contains(agentId) && !createdAgentIds.contains(agentId)) {
+                if (retain) {
+                    retainedAgentIds.add(agentId);
+                }
+                createdAgentIds.add(agentId);
+            }
+        }
+    }
+
+    /** Gives back a reservation whose creation failed. */
+    public void releaseAgentCreation() {
+        synchronized (dynamicTrackingMutex) {
+            pendingAgentCreations = Math.max(0, pendingAgentCreations - 1);
         }
     }
 
@@ -1987,6 +2153,11 @@ public class GroupConversation {
 
     public void setPendingHumanInput(PendingHumanInput pendingHumanInput) {
         this.pendingHumanInput = pendingHumanInput;
+        if (pendingHumanInput != null) {
+            // Every human turn passes through here, whatever entry type it is written
+            // with later; kept after the pending marker is cleared.
+            recordHumanMember(pendingHumanInput.memberId());
+        }
     }
 
     public AgentGroupConfiguration.ProtocolConfig.CostPolicy getCostCeilingOutcome() {
@@ -2003,6 +2174,22 @@ public class GroupConversation {
 
     public void setInheritedCostCeiling(Double inheritedCostCeiling) {
         this.inheritedCostCeiling = inheritedCostCeiling;
+    }
+
+    public boolean isRequiresGroupLease() {
+        return requiresGroupLease;
+    }
+
+    public void setRequiresGroupLease(boolean requiresGroupLease) {
+        this.requiresGroupLease = requiresGroupLease;
+    }
+
+    public GroupConversationState getClosedFromState() {
+        return closedFromState;
+    }
+
+    public void setClosedFromState(GroupConversationState closedFromState) {
+        this.closedFromState = closedFromState;
     }
 
     public TeamBudgetState getTeamBudgetState() {

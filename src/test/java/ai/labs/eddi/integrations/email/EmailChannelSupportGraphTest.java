@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
@@ -120,6 +121,19 @@ class EmailChannelSupportGraphTest {
         assertFalse(Collections.disjoint(EmailChannelSupport.mailboxesOf(EmailChannelSettings.from(imap.getPlatformConfig())),
                 EmailChannelSupport.mailboxesOf(EmailChannelSettings.from(first.getPlatformConfig()))));
         assertDoesNotThrow(() -> support.validateAgainstDeployment(second, "first"));
+    }
+
+    @Test
+    void sMimeSigningIsRefusedForGraphWithTheReason() {
+        ChannelIntegrationConfiguration signed = integration(Map.of());
+        EmailControl control = new EmailControl();
+        EmailControl.Smime smime = new EmailControl.Smime();
+        smime.setConnection("smime-cert");
+        control.setSmime(smime);
+        signed.setEmailControl(control);
+        BadRequestException e = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(signed, null));
+        assertTrue(e.getMessage().contains("not available for transport 'graph'"), e.getMessage());
+        assertFalse(e.getMessage().contains("needs platformConfig.smtpHost"), e.getMessage());
     }
 
     @Test

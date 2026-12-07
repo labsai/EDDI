@@ -79,6 +79,26 @@ public class MailTransports {
                 }
                 return transport.send(integrationId, settings, mime, recipient);
             }
+
+            // sendMail and sendSelfTest are forwarded too: their defaults would call send
+            // and lose what the transport reports (whether it S/MIME-signed).
+            @Override
+            public Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+                return sendTransport(settings).sendMail(integrationId, settings, mime, recipient);
+            }
+
+            @Override
+            public Sent sendSelfTest(String integrationId, EmailChannelSettings settings, byte[] mime) throws MailSendException {
+                return sendTransport(settings).sendSelfTest(integrationId, settings, mime);
+            }
+
+            private MailTransport sendTransport(EmailChannelSettings settings) throws MailSendException {
+                try {
+                    return forSettings(settings);
+                } catch (IllegalArgumentException e) {
+                    throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, e.getMessage(), e);
+                }
+            }
         };
     }
 }

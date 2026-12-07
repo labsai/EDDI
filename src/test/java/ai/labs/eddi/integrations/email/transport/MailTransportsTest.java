@@ -48,6 +48,17 @@ class MailTransportsTest {
     }
 
     @Test
+    void forwardsSendMailAndTheSelfTestKeepingTheSignedFlag() throws Exception {
+        MailTransport routing = transports().routing();
+        when(graph.sendMail(anyString(), any(), any(), anyString())).thenReturn(new MailTransport.Sent("graph 202", true));
+        assertEquals(new MailTransport.Sent("graph 202", true), routing.sendMail("i1", settings("graph"), new byte[0], "a@example.com"));
+        when(imap.sendSelfTest(anyString(), any(), any())).thenReturn(new MailTransport.Sent("250 ok", true));
+        assertEquals(new MailTransport.Sent("250 ok", true), routing.sendSelfTest("i2", settings("imap"), new byte[0]));
+        verify(graph, never()).send(anyString(), any(), any(), anyString());
+        verify(imap, never()).sendMail(anyString(), any(), any(), anyString());
+    }
+
+    @Test
     void anIntegrationWithoutATransportIsImap() {
         MailTransports transports = transports();
         assertSame(imap, transports.forSettings(settings(null)));
