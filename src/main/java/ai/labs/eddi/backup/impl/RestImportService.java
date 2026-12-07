@@ -4165,7 +4165,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // re-read of the store right before the first write), it refuses with
                 // 409 instead of writing on a decision this check never saw, and the
                 // connections are rolled back below. A change after that re-read is
-                // caught only at the agent write: a 207 that keeps the connections.
+                // caught only at the agent write, and only when the agent's settings are
+                // adopted: a 207 that keeps the connections. Without adopted settings the
+                // newer agent keeps its own and gets the written workflows: a 201.
                 var adoptionCheck = upgradeExecutor.checkAdoptedSettings(source, targetAgentId, selectedSet);
 
                 var transaction = new ImportTransaction();

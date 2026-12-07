@@ -258,7 +258,7 @@ public class UpgradeExecutor {
      * upgrade compares its own preview against this one, then re-reads the target's
      * current version from the store, and refuses with 409 when either disagrees. A
      * change landing after that re-read is caught only at the agent write, the last
-     * one — see
+     * one, and only when the upgrade adopts the source agent's settings — see
      * {@link #executeUpgrade(IResourceSource, String, Set, List, boolean, AdoptionCheck)}.
      * <p>
      * It deliberately carries no settings: the preview's content has the target's
@@ -411,10 +411,15 @@ public class UpgradeExecutor {
      * {@code WebApplicationException} and writes nothing.
      * <p>
      * Nothing holds the target for the length of the run, so a change landing after
-     * that re-read is caught only at the agent write, which comes last. The run
-     * then records an agent failure instead of a 409: snippets it created stay, and
-     * the workflow and extension versions it wrote stay in their stores but are not
-     * referenced by the agent. A retry starts from that partly changed target.
+     * that re-read is caught only at the agent write, which comes last, and only
+     * when the run adopts the source agent's settings ({@link #updateAgentConfig}
+     * compares versions only then). The run then records an agent failure instead
+     * of a 409 (a 207): snippets it created stay, and the workflow and extension
+     * versions it wrote stay in their stores but are not referenced by the agent. A
+     * retry starts from that partly changed target. When the settings are not
+     * adopted — the agent row is SKIP, or a CONFLICT not named — the newer agent
+     * version keeps its own settings and the written workflows are attached to it,
+     * so the run succeeds (a 201).
      *
      * @param precondition
      *            what the check decided; {@code null} skips the comparison
