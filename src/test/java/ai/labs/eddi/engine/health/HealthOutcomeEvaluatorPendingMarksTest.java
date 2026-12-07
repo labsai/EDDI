@@ -21,15 +21,19 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -109,6 +113,25 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         doThrow(new HealthStoreException("down", null)).when(outcomes).savePendingMarks(anyMap());
 
         evaluator.stop();
+
+        reset(outcomes);
+        evaluator.drainDeferredRatings();
+        verify(outcomes).markDue(eq("c0"), isNull(), eq(NOW));
+    }
+
+    @Test
+    @DisplayName("a keep that hangs is given up after the shutdown grace: the shutdown goes on and the marks stay deferred")
+    void hangingKeepIsBounded() throws Exception {
+        deferWhileTheStoreIsDown(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(inv -> release.await(10, TimeUnit.SECONDS)).when(outcomes).savePendingMarks(anyMap());
+        try {
+            long start = System.nanoTime();
+            evaluator.keepDeferredRatings();
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(5)) < 0, "bounded by the grace");
+        } finally {
+            release.countDown();
+        }
 
         reset(outcomes);
         evaluator.drainDeferredRatings();

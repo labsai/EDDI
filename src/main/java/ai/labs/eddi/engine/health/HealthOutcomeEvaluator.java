@@ -38,12 +38,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -354,8 +357,9 @@ public class HealthOutcomeEvaluator {
      * Keeps the deferred rating marks in the store for the next pass, in one bulk
      * write, and removes those it kept from {@link #deferredRatings} (each only
      * while it holds the generation read here). At most {@link #MAX_PENDING_MARKS};
-     * more are left deferred, and lost with the process. A store failure leaves
-     * them all deferred. Never throws.
+     * more are left deferred, and lost with the process. The write gets at most the
+     * shutdown grace; a store failure or a write that does not finish in time
+     * leaves them all deferred. Never throws.
      */
     void keepDeferredRatings() {
         if (deferredRatings.isEmpty()) {
@@ -371,10 +375,26 @@ public class HealthOutcomeEvaluator {
         }
         Map<String, Instant> marks = new LinkedHashMap<>();
         kept.keySet().forEach(conversationId -> marks.put(conversationId, now));
+        // Bounded like the drain: a store that hangs must not hold the shutdown up for
+        // the driver's own timeout. A write that finishes after the wait still keeps
+        // its marks; they are only not taken off the (discarded) deferred set.
+        CompletableFuture<Void> write = CompletableFuture.runAsync(() -> outcomeStore.savePendingMarks(marks), runnable -> {
+            Thread thread = new Thread(runnable, "health-keep-rating-marks");
+            thread.setDaemon(true);
+            thread.start();
+        });
         try {
-            outcomeStore.savePendingMarks(marks);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", marks.size(), sanitize(e.getMessage()));
+            write.get(shutdownGrace.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", marks.size(), sanitize(cause.getMessage()));
+            return;
+        } catch (TimeoutException e) {
+            LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass within %s", marks.size(), shutdownGrace);
+            return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOGGER.warnf("Agent Health was interrupted keeping %d rating mark(s) for the next pass", marks.size());
             return;
         }
         kept.forEach(deferredRatings::remove);
