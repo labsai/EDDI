@@ -260,6 +260,12 @@ public class DocumentStructureService {
     /** Meter: images taken from documents and stored, by {@code origin}. */
     public static final String METER_IMAGES_EXTRACTED = "eddi.document.images.extracted";
 
+    /**
+     * Meter: time taken to work out a document's structure (its manifest), by the
+     * split {@code strategy} that cut it.
+     */
+    public static final String METER_STRUCTURE_DURATION = "eddi.document.structure.duration";
+
     /** Meter: document content refused or left out, by {@code reason}. */
     public static final String METER_REFUSED = "eddi.document.refused";
 
@@ -307,6 +313,20 @@ public class DocumentStructureService {
      */
     public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
                              EffectiveDocumentsConfig.Images images) {
+        return blocks(selector, conversationId, split, images, ExtractionLimits.defaults());
+    }
+
+    /**
+     * {@link #blocks(AttachmentSelector, String, SplitConfig, EffectiveDocumentsConfig.Images)}
+     * under the given reading bounds: a caller that puts the blocks into a prompt
+     * reads no more characters than it would send as text.
+     *
+     * @param limits
+     *            what reading the part may cost; {@code null} for
+     *            {@link ExtractionLimits#defaults()}
+     */
+    public UnitBlocks blocks(AttachmentSelector selector, String conversationId, SplitConfig split,
+                             EffectiveDocumentsConfig.Images images, ExtractionLimits limits) {
         if (selector == null) {
             throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
         }
@@ -337,7 +357,7 @@ public class DocumentStructureService {
                         sink));
         List<Block> blocks;
         try {
-            blocks = extractor.blocks(bytes, unit, options, ExtractionLimits.defaults());
+            blocks = extractor.blocks(bytes, unit, options, limits != null ? limits : ExtractionLimits.defaults());
         } catch (UnreadableDocumentException e) {
             // The extractor's messages describe the file, never quote it.
             throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);
@@ -634,8 +654,12 @@ public class DocumentStructureService {
             throw notFound(e);
         }
         DocumentManifest manifest;
+        long started = System.nanoTime();
         try {
             manifest = extractor.manifest(bytes, root, config, ExtractionLimits.defaults());
+            SplitStrategy used = manifest.splitUsed() != null ? manifest.splitUsed() : config.strategy();
+            meterRegistry.timer(METER_STRUCTURE_DURATION, "strategy", used != null ? used.name() : "UNKNOWN")
+                    .record(Duration.ofNanos(System.nanoTime() - started));
         } catch (UnreadableDocumentException e) {
             // The extractor's messages describe the file, never quote it.
             throw new SelectorException(Reason.UNREADABLE, e.getMessage(), e);

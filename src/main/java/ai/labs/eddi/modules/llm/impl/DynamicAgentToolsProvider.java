@@ -292,7 +292,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         }
         List<Object> tools = new ArrayList<>();
         addDynamicAgentTools(tools, ctx.builtInToolsWhitelist(), ctx.memory(), ctx.groupConversationId(), ctx.task().getId(),
-                ctx.task().getDocuments());
+                ctx.task().getDocuments(), ctx.task().getMaxContextTokens());
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }
@@ -338,6 +338,16 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      */
     void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
                               String taskId, DocumentsConfig documents) {
+        addDynamicAgentTools(tools, whitelist, memory, groupConversationId, taskId, documents, null);
+    }
+
+    /**
+     * As above, for a task whose {@code maxContextTokens} is
+     * {@code maxContextTokens}: a chapter named by its unit id is resolved under
+     * the task's split clamped to it, the split its document tools show.
+     */
+    void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
+                              String taskId, DocumentsConfig documents, Integer maxContextTokens) {
         // V7. An omitted whitelist means "all built-in tools" everywhere else —
         // docs/langchain.md says so ("Omitting builtInToolsWhitelist enables all
         // available built-in tools") and BuiltinToolsProvider implements exactly
@@ -413,7 +423,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             // Counted on the step: this method runs once per tool assembly, and a turn
             // assembles once per cascade step and again on a HITL resume.
             TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
-            AttachmentShareBinding shareBinding = shareBinding(memory, documents);
+            AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
                     resolveDelegationCeiling(memory), delegations, shareBinding);
             // Exactly one of the two classes (I8): the files argument exists only when
@@ -929,14 +939,14 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      * or nothing to share with is wired. Reads configuration and memory only —
      * never the attachment store.
      */
-    private AttachmentShareBinding shareBinding(IConversationMemory memory, DocumentsConfig documents) {
+    private AttachmentShareBinding shareBinding(IConversationMemory memory, DocumentsConfig documents, Integer maxContextTokens) {
         if (fileSharing == null || fileSharing.service() == null || fileSharing.store() == null) {
             return null;
         }
         EffectiveDocumentsConfig effective;
         try {
             effective = EffectiveDocumentsConfig.resolve(documents,
-                    fileSharing.settings() != null ? fileSharing.settings() : DocumentSettings.none());
+                    fileSharing.settings() != null ? fileSharing.settings() : DocumentSettings.none()).withContextLimit(maxContextTokens);
         } catch (RuntimeException e) {
             LOGGER.warnf("[DYNAMIC] The documents block could not be resolved (%s); converseWithAgent shares no files",
                     e.getClass().getSimpleName());

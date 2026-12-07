@@ -625,6 +625,14 @@ The document tools ([document-handover.md](document-handover.md)):
 | Property | Default | Description |
 |---|---|---|
 | `eddi.documents.tools.max-reads-per-turn` | `10` | Most `readDocumentUnit` calls one LLM task may make per turn. Not a positive number means the default |
+| `eddi.documents.tools.max-image-extractions-per-turn` | `3` | Most `extractDocumentImages` calls one LLM task may make per turn, counted before the work. The tool exists only with `documents.images.mode` set. Not a positive number means the default |
+
+How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([document-handover.md](document-handover.md#how-a-part-reaches-the-model)):
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.max-images-per-request.<provider>` | unset | Most figures one request to `<provider>` — an LLM task's `type`, e.g. `eddi.documents.max-images-per-request.anthropic=20` — may carry from documents, across every part of the request; past it the rest are captioned placeholders. Unset, or not a positive number: no such cap, and `documents.images.maxPerUnit` and the forward byte limits alone apply. The lever for a provider whose own request limits are tighter than EDDI's |
+| `eddi.documents.estimate.tokens-per-image` | `1600` | What one figure counts for, in tokens, when `AUTO_EXPAND` fits a document's units into one message (only for a model that sees images, with `images.mode` set). A negative value or one that is not a number means the default |
 
 | Property | Default | Description |
 | --- | --- | --- |
@@ -638,7 +646,7 @@ The document tools ([document-handover.md](document-handover.md)):
 | `eddi.documents.spend.max-per-team-per-day-usd` | (unset) | Dollars one team library's document work may spend per UTC day, on top of the user's ceiling. Unset or negative: no ceiling |
 | `eddi.documents.spend.retention-days` | `35` | UTC days of spend buckets kept, today included; older buckets are deleted by the store when it writes (MongoDB also has a TTL index). At least `1`. A user's buckets are erased with the user |
 
-Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)), and on how many are taken from one document ([langchain.md](langchain.md#images-in-a-documents-parts)). Nothing reads a part of a document as blocks yet in this version, so nothing extracts images yet either.
+Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)), and on how many are taken from one document ([langchain.md](langchain.md#images-in-a-documents-parts)). Images are extracted when an agent with `documents.images.mode` set reads a part as text and figures, or calls `extractDocumentImages`.
 
 | Property | Default | Description |
 |---|---|---|

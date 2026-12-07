@@ -12417,7 +12417,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep). Also the background document jobs: queued and running as the last sweep counted them (`eddi_document_jobs_queued`, `eddi_document_jobs_running`, deployment-wide, so max across nodes), jobs re-queued after a stale heartbeat, and requests refused by reason. Also the images taken from PDFs into a part's blocks (`eddi_document_images_extracted_total`, by origin) and the document content refused or left out (`eddi_document_refused_total`, by reason). Also the personal document library: documents put into libraries (`eddi_document_library_documents_total`, by scope) and library operations refused (`eddi_document_library_refused_total`, by reason).",
+          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes, and the bytes the blob backends of large files wrote and read (`eddi_attachment_blob_bytes_total`) and the deleted files whose bytes a backend could not remove at once (`eddi_attachment_blob_tombstones_total`, retried by the tombstone sweep). Also the background document jobs: queued and running as the last sweep counted them (`eddi_document_jobs_queued`, `eddi_document_jobs_running`, deployment-wide, so max across nodes), jobs re-queued after a stale heartbeat, and requests refused by reason. Also the images taken from PDFs into a part's blocks (`eddi_document_images_extracted_total`, by origin) and the document content refused or left out (`eddi_document_refused_total`, by reason), the blocks sent to models as text and figures (`eddi_document_blocks_total`, by type) and the document structures built (`eddi_document_structure_duration_seconds_count`, by split strategy). Also the personal document library: documents put into libraries (`eddi_document_library_documents_total`, by scope) and library operations refused (`eddi_document_library_refused_total`, by reason).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -12622,6 +12622,28 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "library refused: {{reason}}"
+            },
+            {
+              "refId": "S",
+              "expr": "sum by (type) (rate(eddi_document_blocks_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document blocks: {{type}}"
+            },
+            {
+              "refId": "T",
+              "expr": "sum by (strategy) (rate(eddi_document_structure_duration_seconds_count{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "document structures built: {{strategy}}"
             }
           ],
           "fieldConfig": {
@@ -20081,7 +20103,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_slack_thread_replies_ignored_total` \u2014 unmentioned thread replies dropped because the bot takes no part in the thread (`message.channels` is subscribed, so Slack sends every message of the channel). Not an error: it is the rule working. `eddi_slack_late_answers_total` by `outcome` \u2014 turns that outlived the wait for an answer: `posted` is the answer delivered to the thread afterwards, `failed` a turn that ended in an error, `expired` one still running after `eddi.slack.late-answer-window-seconds`. See the Slack integration page.",
+          "description": "`eddi_slack_thread_replies_ignored_total` — unmentioned thread replies dropped because the bot takes no part in the thread (`message.channels` is subscribed, so Slack sends every message of the channel). Not an error: it is the rule working. `eddi_slack_late_answers_total` by `outcome` — turns that outlived the wait for an answer: `posted` is the answer delivered to the thread afterwards, `failed` a turn that ended in an error, `expired` one still running after `eddi.slack.late-answer-window-seconds`. See the Slack integration page.",
           "gridPos": {
             "h": 7,
             "w": 12,

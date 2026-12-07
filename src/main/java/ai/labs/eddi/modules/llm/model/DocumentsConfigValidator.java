@@ -59,8 +59,11 @@ public final class DocumentsConfigValidator {
             // --- end WP-2b.2b ---
             // --- WP-5a.2: the personal library and its four tools (scopes self and global)
             // ---
-            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global"
-    // --- end WP-5a.2 ---
+            "library.enabled", "library.promote", "library.scopes=self", "library.scopes=global",
+            // --- end WP-5a.2 ---
+            // --- WP-2b.3: ordered blocks, AUTO_EXPAND ---
+            "structure=AUTO_EXPAND", "unitForm"
+    // --- end WP-2b.3 ---
     );
 
     /**

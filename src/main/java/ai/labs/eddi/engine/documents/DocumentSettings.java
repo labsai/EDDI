@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.OptionalInt;
 import java.util.function.Function;
 
 /**
@@ -439,6 +440,88 @@ public class DocumentSettings {
                     .orElse(DEFAULT_IMAGES_MAX_PER_DOCUMENT);
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_IMAGES_MAX_PER_DOCUMENT;
+        }
+    }
+
+    // --- WP-2b.3: ordered blocks, AUTO_EXPAND, extractDocumentImages ---
+
+    /**
+     * Prefix of the per-provider cap on the images one request carries from
+     * documents: {@code eddi.documents.max-images-per-request.<provider>}, the
+     * provider as an LLM task's {@code type} names it (e.g. {@code anthropic}).
+     */
+    public static final String MAX_IMAGES_PER_REQUEST_PREFIX = "eddi.documents.max-images-per-request.";
+
+    /** Tokens one image is estimated at, when units are fitted into a budget. */
+    public static final String ESTIMATE_TOKENS_PER_IMAGE = "eddi.documents.estimate.tokens-per-image";
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_IMAGE} unless set: about what an image of the
+     * default {@code images.maxEdgePx} (1568 pixels) costs on the providers that
+     * publish a figure.
+     */
+    public static final int DEFAULT_ESTIMATE_TOKENS_PER_IMAGE = 1_600;
+
+    /**
+     * Most {@code extractDocumentImages} calls one LLM task may make in one turn.
+     */
+    public static final String TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN = "eddi.documents.tools.max-image-extractions-per-turn";
+
+    /** {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN = 3;
+
+    /**
+     * The most images one request to {@code provider} may carry from documents, or
+     * empty when the operator set none — then {@code images.maxPerUnit} and the
+     * byte budgets alone limit them. A CDI instance reads the deployment's
+     * configuration on every call; a value that is not a positive number counts as
+     * unset. Explicit settings ({@link #of}, {@link #none}) set none.
+     */
+    public OptionalInt maxImagesPerRequest(String provider) {
+        if (bounds != null || provider == null || provider.isBlank()) {
+            return OptionalInt.empty();
+        }
+        // The constant is a prefix, not a property: the property is this name.
+        String property = MAX_IMAGES_PER_REQUEST_PREFIX + provider.strip().toLowerCase(Locale.ROOT);
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(property, Integer.class).filter(count -> count > 0).map(OptionalInt::of)
+                    .orElse(OptionalInt.empty());
+        } catch (IllegalArgumentException notANumber) {
+            return OptionalInt.empty();
+        }
+    }
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_IMAGE}. A CDI instance reads the deployment's
+     * configuration on every call; a negative value or one that is not a number
+     * falls back to the default. Explicit settings return the default.
+     */
+    public int estimateTokensPerImage() {
+        if (bounds != null) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_IMAGE;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(ESTIMATE_TOKENS_PER_IMAGE, Integer.class).filter(tokens -> tokens >= 0)
+                    .orElse(DEFAULT_ESTIMATE_TOKENS_PER_IMAGE);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_IMAGE;
+        }
+    }
+
+    /**
+     * {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN}. A CDI instance reads the
+     * deployment's configuration on every call, and a value that is not a positive
+     * number falls back to the default; explicit settings return the default.
+     */
+    public int toolsMaxImageExtractionsPerTurn() {
+        if (bounds != null) {
+            return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN, Integer.class)
+                    .filter(calls -> calls > 0).orElse(DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
         }
     }
 }

@@ -1731,7 +1731,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         var documents = mm != null ? ModelCapabilityService.Support.parse(mm.getDocuments()) : ModelCapabilityService.Support.AUTO;
         var audio = mm != null ? ModelCapabilityService.Support.parse(mm.getAudio()) : ModelCapabilityService.Support.AUTO;
         String model = resolveModelNameOf(processedParams, resolvedType);
-        attachmentForwarder.forward(messages, memory, resolvedType, model, vision, documents, audio, record);
+        attachmentForwarder.forward(messages, memory, resolvedType, model, vision, documents, audio, record, effectiveDocuments(task));
+    }
+
+    /**
+     * The task's effective {@code documents} block, its split clamped to the task's
+     * {@code maxContextTokens} — the same one the document tools and sharing use.
+     * {@code null} (today's forms) when it cannot be resolved; never throws.
+     */
+    private EffectiveDocumentsConfig effectiveDocuments(Task task) {
+        try {
+            return EffectiveDocumentsConfig.resolve(task.getDocuments(), documentSettings != null ? documentSettings : DocumentSettings.none())
+                    .withContextLimit(task.getMaxContextTokens());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The documents block of LLM task '%s' could not be resolved (%s); its PDFs are sent as before",
+                    sanitize(String.valueOf(task.getId())), e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**

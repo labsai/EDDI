@@ -1,0 +1,369 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl;
+
+import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.modules.ingestion.extract.ImageNormalizer;
+import ai.labs.eddi.modules.ingestion.extract.document.Block;
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
+import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
+import ai.labs.eddi.modules.llm.impl.DocumentForwardPlanner.Capabilities;
+import dev.langchain4j.data.message.Content;
+import dev.langchain4j.data.message.ImageContent;
+import dev.langchain4j.data.message.TextContent;
+import io.micrometer.core.instrument.MeterRegistry;
+
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Turns one part of a PDF, as blocks in reading order, into the contents of one
+ * user message: text and figures interleaved the way the pages show them.
+ * <p>
+ * The sequence: a header naming the file and the pages, then the part's text;
+ * where a figure stands, the text so far ends with a line announcing it with
+ * its caption ({@code [Figure p.14: Revenue by region]}) and the image follows;
+ * then the text after it, and so on. Adjacent text is one {@link TextContent}.
+ * Everything taken from the document — its text, its captions, the
+ * announcements that quote them — is fenced as retrieved data
+ * ({@link ToolResultProvenance#markRetrieved}); the header and the notes this
+ * class writes are not.
+ * <p>
+ * Without vision a figure is only its announcement, and its image is never
+ * loaded; a page that has figures but no text of its own reads
+ * {@code [Page 7 is a scanned image with no text layer]}. With vision, figures
+ * are admitted in reading order against, in turn: the per-part
+ * {@code images.maxPerUnit}, the per-request image cap of the model's provider,
+ * the per-file byte limit (a larger image is shrunk to fit, else left out) and
+ * what is left of the request's byte budget — once one does not fit, it and
+ * every later figure become captioned placeholders, and a closing note counts
+ * them. A placeholder never contains a storage reference or an image id.
+ * <p>
+ * Stateless apart from the meter registry; the budget is the caller's and is
+ * shared by every part of one request.
+ *
+ * @since 6.7.0
+ */
+public final class DocumentContentAssembler {
+
+    /** Meter: blocks put into a message, by {@code type}. */
+    public static final String METER_BLOCKS = "eddi.document.blocks";
+
+    /** Longest caption quoted, in characters. */
+    static final int MAX_CAPTION_CHARS = 300;
+
+    private final MeterRegistry meterRegistry;
+
+    /**
+     * @param meterRegistry
+     *            where {@value #METER_BLOCKS} is counted; {@code null} counts
+     *            nothing (a pass that only rebuilds a prompt)
+     */
+    public DocumentContentAssembler(MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
+    }
+
+    /**
+     * Who the part is: what the header names. Holds nothing from the document.
+     *
+     * @param fileName
+     *            the file's name, as the model may read it
+     * @param unitId
+     *            the unit label, or {@code null} for a page range
+     * @param firstPage
+     *            the part's first page
+     * @param lastPage
+     *            the part's last page
+     * @param reason
+     *            why the part comes as blocks (for example "the model has no native
+     *            document support"), or {@code null}
+     */
+    public record UnitHeader(String fileName, String unitId, int firstPage, int lastPage, String reason) {
+
+        /** The header line. */
+        String text() {
+            String pages = firstPage == lastPage ? "page " + firstPage : "pages " + firstPage + "–" + lastPage;
+            return "[Attachment " + fileName + (unitId != null ? " — " + unitId : "") + " (application/pdf) — " + pages
+                    + " as text and figures in reading order" + (reason != null ? "; " + reason : "") + "]";
+        }
+    }
+
+    /** An image's bytes and media type. */
+    public record LoadedImage(byte[] bytes, String mimeType) {
+    }
+
+    /** Loads the stored image of an {@link ImageBlock}. */
+    @FunctionalInterface
+    public interface BlobLoader {
+
+        /**
+         * @return the image, or {@code null} when it cannot be loaded
+         */
+        LoadedImage load(String imageId);
+    }
+
+    /**
+     * What one request may still carry. One per request, shared by every part it
+     * sends, so a second part gets only what the first left over.
+     */
+    public static final class ForwardBudget {
+        private final long maxForwardBytes;
+        private final long maxAggregateBytes;
+        private final long[] aggregateUsed;
+        private int imagesRemaining;
+        private final int maxImagesPerUnit;
+        private boolean bytesSpent;
+
+        /**
+         * @param maxForwardBytes
+         *            the per-file limit ({@code eddi.attachments.max-forward-bytes})
+         * @param maxAggregateBytes
+         *            the per-request limit
+         *            ({@code eddi.attachments.max-forward-aggregate-bytes})
+         * @param aggregateUsed
+         *            the request's running byte total, element 0: shared with the
+         *            caller, which charges its other files to it
+         * @param maxImagesPerRequest
+         *            the provider's cap on images in one request; not positive for none
+         * @param maxImagesPerUnit
+         *            the task's {@code images.maxPerUnit}
+         */
+        public ForwardBudget(long maxForwardBytes, long maxAggregateBytes, long[] aggregateUsed, int maxImagesPerRequest,
+                int maxImagesPerUnit) {
+            this.maxForwardBytes = maxForwardBytes;
+            this.maxAggregateBytes = maxAggregateBytes;
+            this.aggregateUsed = Objects.requireNonNull(aggregateUsed, "aggregateUsed");
+            this.imagesRemaining = maxImagesPerRequest > 0 ? maxImagesPerRequest : Integer.MAX_VALUE;
+            this.maxImagesPerUnit = Math.max(0, maxImagesPerUnit);
+        }
+
+        /** What is left of the request's byte budget. */
+        public long aggregateRemaining() {
+            return Math.max(0, maxAggregateBytes - aggregateUsed[0]);
+        }
+
+        /** Images the provider's cap still allows in this request. */
+        public int imagesRemaining() {
+            return imagesRemaining;
+        }
+
+        /** The per-part image cap: the task's, never above the provider's. */
+        public int maxImagesPerUnit() {
+            return maxImagesPerUnit;
+        }
+    }
+
+    /**
+     * @param blocks
+     *            the part's blocks in reading order
+     * @param header
+     *            what the header names
+     * @param caps
+     *            what the model takes; only {@link Capabilities#vision()} matters
+     * @param budget
+     *            the request's budget, charged for every image admitted
+     * @param loader
+     *            loads a figure's stored image; never called without vision
+     * @return the part's contents, never empty
+     */
+    public List<Content> assemble(List<Block> blocks, UnitHeader header, Capabilities caps, ForwardBudget budget, BlobLoader loader) {
+        Objects.requireNonNull(header, "header");
+        Objects.requireNonNull(budget, "budget");
+        boolean vision = caps != null && caps.vision();
+        List<Block> ordered = blocks == null ? List.of() : blocks;
+        Set<Integer> scanned = vision ? Set.of() : scannedPages(ordered);
+        Set<Integer> scannedNoted = new HashSet<>();
+        String source = "attachment:" + header.fileName();
+
+        List<Content> contents = new ArrayList<>();
+        StringBuilder lead = new StringBuilder(header.text());
+        StringBuilder data = new StringBuilder();
+        int unitImages = 0;
+        int omitted = 0;
+        for (Block block : ordered) {
+            if (block instanceof TextBlock text) {
+                if (text.text() != null && !text.text().isBlank()) {
+                    line(data, text.text().strip());
+                    count("TEXT");
+                }
+                continue;
+            }
+            if (!(block instanceof ImageBlock image)) {
+                continue; // tables and audio arrive in later packages
+            }
+            if (!vision) {
+                if (scanned.contains(image.page())) {
+                    if (scannedNoted.add(image.page())) {
+                        line(data, "[Page " + image.page() + " is a scanned image with no text layer]");
+                    }
+                } else {
+                    line(data, "[" + figure(image) + "]");
+                }
+                count("IMAGE_NAMED");
+                continue;
+            }
+            String refusal = null;
+            LoadedImage loaded = null;
+            if (budget.bytesSpent) {
+                omitted++;
+                refusal = "BUDGET";
+            } else if (unitImages >= budget.maxImagesPerUnit) {
+                refusal = "this part's limit of " + budget.maxImagesPerUnit + (budget.maxImagesPerUnit == 1 ? " image" : " images")
+                        + " was reached";
+            } else if (budget.imagesRemaining <= 0) {
+                refusal = "this request's limit of images for this model was reached";
+            } else {
+                loaded = loader == null ? null : safeLoad(loader, image.imageId());
+                if (loaded == null || loaded.bytes() == null || loaded.bytes().length == 0) {
+                    refusal = "it could not be loaded";
+                    loaded = null;
+                } else if (loaded.bytes().length > budget.maxForwardBytes) {
+                    loaded = ImageNormalizer.shrinkToFit(loaded.bytes(), budget.maxForwardBytes, ImageLimits.DEFAULT_MAX_PIXELS)
+                            .map(e -> new LoadedImage(e.bytes(), e.mimeType())).orElse(null);
+                    if (loaded == null) {
+                        refusal = "it is larger than the " + budget.maxForwardBytes + " bytes one file may take";
+                    }
+                }
+                if (loaded != null && loaded.bytes().length > budget.aggregateRemaining()) {
+                    budget.bytesSpent = true;
+                    omitted++;
+                    refusal = "BUDGET";
+                    loaded = null;
+                }
+            }
+            if (refusal != null) {
+                line(data, "[" + figure(image) + " — not shown: "
+                        + ("BUDGET".equals(refusal) ? "the attachment budget of this request was used up" : refusal) + "]");
+                count("IMAGE_OMITTED");
+                continue;
+            }
+            budget.aggregateUsed[0] += loaded.bytes().length;
+            budget.imagesRemaining--;
+            unitImages++;
+            line(data, "[" + figure(image) + "]");
+            flush(contents, lead, data, source, null);
+            contents.add(ImageContent.from(Base64.getEncoder().encodeToString(loaded.bytes()), mimeOf(loaded)));
+            count("IMAGE");
+        }
+        String note = omitted == 0
+                ? null
+                : "[" + omitted + (omitted == 1 ? " figure" : " figures") + " of this part " + (omitted == 1 ? "was" : "were")
+                        + " not shown: the attachment budget of this request (" + budget.maxAggregateBytes + " bytes) was used up.]";
+        if (!lead.isEmpty() || !data.isEmpty() || note != null || contents.isEmpty()) {
+            flush(contents, lead, data, source, note);
+        }
+        return List.copyOf(contents);
+    }
+
+    /**
+     * Appends the text so far as one {@link TextContent}: what this class wrote,
+     * then the document's text fenced as data, then {@code note} when there is one.
+     */
+    private static void flush(List<Content> contents, StringBuilder lead, StringBuilder data, String source, String note) {
+        StringBuilder text = new StringBuilder(lead);
+        if (!data.isEmpty()) {
+            if (!text.isEmpty()) {
+                text.append('\n');
+            }
+            text.append(ToolResultProvenance.markRetrieved(source, data.toString().stripTrailing()));
+        }
+        if (note != null) {
+            if (!text.isEmpty()) {
+                text.append('\n');
+            }
+            text.append(note);
+        }
+        contents.add(TextContent.from(text.toString()));
+        lead.setLength(0);
+        data.setLength(0);
+    }
+
+    private static void line(StringBuilder data, String text) {
+        if (!data.isEmpty()) {
+            data.append('\n');
+        }
+        data.append(text);
+    }
+
+    /**
+     * Pages that have figures and no text of their own: a block that is not a note
+     * this pipeline wrote (notes and placeholders start with {@code [}).
+     */
+    static Set<Integer> scannedPages(List<Block> blocks) {
+        Set<Integer> withImages = new HashSet<>();
+        Set<Integer> withText = new HashSet<>();
+        for (Block block : blocks) {
+            if (block instanceof ImageBlock) {
+                withImages.add(block.page());
+            } else if (block instanceof TextBlock text && text.text() != null && !text.text().isBlank()
+                    && !text.text().strip().startsWith("[")) {
+                withText.add(block.page());
+            }
+        }
+        withImages.removeAll(withText);
+        return withImages;
+    }
+
+    /**
+     * {@code Figure p.14: <caption>}, the caption cleaned: no brackets, which would
+     * forge the end of an announcement, no control or format characters, no line
+     * breaks, at most {@value #MAX_CAPTION_CHARS} characters.
+     */
+    static String figure(ImageBlock image) {
+        String caption = caption(image.caption());
+        return "Figure p." + image.page() + (caption == null ? "" : ": " + caption);
+    }
+
+    static String caption(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        StringBuilder cleaned = new StringBuilder();
+        raw.strip().codePoints().limit(MAX_CAPTION_CHARS).forEach(cp -> {
+            if (cp == '[') {
+                cleaned.append('(');
+            } else if (cp == ']') {
+                cleaned.append(')');
+            } else if (Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT || Character.isWhitespace(cp)) {
+                cleaned.append(' ');
+            } else {
+                cleaned.appendCodePoint(cp);
+            }
+        });
+        String result = cleaned.toString().strip();
+        return result.isEmpty() ? null : result;
+    }
+
+    private static LoadedImage safeLoad(BlobLoader loader, String imageId) {
+        try {
+            return loader.load(imageId);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The image's type: as loaded when it is an image type, else from its bytes.
+     */
+    private static String mimeOf(LoadedImage image) {
+        String declared = image.mimeType();
+        if (declared != null && declared.startsWith("image/")) {
+            return declared;
+        }
+        byte[] b = image.bytes();
+        return b.length > 1 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 ? "image/jpeg" : "image/png";
+    }
+
+    private void count(String type) {
+        if (meterRegistry != null) {
+            meterRegistry.counter(METER_BLOCKS, "type", type).increment();
+        }
+    }
+}
