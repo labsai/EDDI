@@ -908,6 +908,7 @@ public class PhaseExecutionEngine {
                 String humanInput = contextBuilder.buildPhaseInput(phase, speaker, question, gc.getTranscript(), phaseIdx, null,
                         GroupConversationService.rosterWithRecruits(config, gc), config.getContextWindow(), gc,
                         config.getRetroConfig());
+                humanInput = ChapterResults.synthesisInput(humanInput, phase, question, gc, config, signingGuard, speaker.agentId());
                 throw new HumanTurnRequired(speaker, idx, humanInput, false);
             }
             turnCounter.incrementAndGet();
@@ -918,6 +919,9 @@ public class PhaseExecutionEngine {
             String input = contextBuilder.buildPhaseInput(phase, speaker, question, gc.getTranscript(), phaseIdx, null,
                     GroupConversationService.rosterWithRecruits(config, gc), config.getContextWindow(), gc,
                     config.getRetroConfig());
+            // WP 3.3: a SYNTHESIS over a documentSplit's chapters reads them in document
+            // order, each headed by its title and pages, gaps named in place.
+            input = ChapterResults.synthesisInput(input, phase, question, gc, config, signingGuard, speaker.agentId());
             // I11: the negotiation table lives on gc, which buildPhaseInput does
             // not see — appended here (no-op for non-negotiation phases).
             input = NegotiationEngine.appendStateIfRelevant(input, gc, phase, config.getNegotiationConfig(), recordsOf(gc, config));

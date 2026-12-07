@@ -92,6 +92,7 @@ import ai.labs.eddi.engine.internal.groups.PhaseOutcome;
 import ai.labs.eddi.engine.internal.groups.RunningDiscussionWrites;
 import ai.labs.eddi.engine.internal.groups.ServiceConvergenceJudge;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitEstimator;
+import ai.labs.eddi.engine.internal.groups.ChapterSummaryCache;
 import ai.labs.eddi.engine.internal.groups.DocumentSplitSource;
 import ai.labs.eddi.engine.internal.groups.StructureAvailability;
 import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
@@ -555,6 +556,8 @@ public class GroupConversationService implements IGroupConversationService, User
                         () -> documentStructureService != null && documentStructureService.isResolvable() ? documentStructureService.get() : null),
                 (storageRef, conversationId) -> attachmentStore != null ? attachmentStore.ownerOf(storageRef, conversationId) : null,
                 this::memberModelPrice, templatingEngine));
+        // WP 3.3: the SUMMARY cache of chapter results, on the document's root.
+        this.taskForceEngine.setSummaryCache(new ChapterSummaryCache(() -> attachmentStore, this::memberProducer));
         // Constructed last, same reasoning as memberTurnExecutor above: needs `this`
         // for the executeDiscussion/resolvePhases/cleanupEphemeralAgents callbacks
         // resumeDiscussion and cleanupAfterTerminalState make back into the facade.
@@ -583,6 +586,31 @@ public class GroupConversationService implements IGroupConversationService, User
             }
             return agentModelPrices.get().of(memberId, agent.getAgentVersion())
                     .map(prices -> new DocumentSplitEstimator.MemberPrice(prices.override(), prices.pricingModel()));
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * What produces a member's chapter results, for the {@code SUMMARY} cache key:
+     * the member agent's latest ready version and the {@code <type>/<model>} of its
+     * first LLM task. Empty when either cannot be known — the chapter is then
+     * neither looked up nor cached.
+     */
+    private Optional<ChapterSummaryCache.Producer> memberProducer(String memberId) {
+        if (agentModelPrices == null || !agentModelPrices.isResolvable() || agentFactory == null) {
+            return Optional.empty();
+        }
+        try {
+            var agent = agentFactory.getLatestReadyAgent(Environment.production, memberId);
+            if (agent == null || agent.getAgentVersion() == null) {
+                return Optional.empty();
+            }
+            int version = agent.getAgentVersion();
+            return agentModelPrices.get().of(memberId, version)
+                    .map(AgentModelPrices.Prices::pricingModel)
+                    .filter(model -> !model.isBlank())
+                    .map(model -> new ChapterSummaryCache.Producer(version, model));
         } catch (Exception e) {
             return Optional.empty();
         }
@@ -1404,6 +1432,8 @@ public class GroupConversationService implements IGroupConversationService, User
                     // would only see post-pause entries. Read-and-clear with the same
                     // one-shot discipline as the speaker bookmark above.
                     int transcriptSizeBeforeRepeat = gc.getTranscript().size();
+                    // WP 3.3: this repeat's SYNTHESIS was a CONCATENATE merge.
+                    boolean concatenatedChapters = false;
                     if (gc.getPausedRepeatSliceBase() >= 0) {
                         transcriptSizeBeforeRepeat = Math.min(gc.getPausedRepeatSliceBase(), transcriptSizeBeforeRepeat);
                         gc.setPausedRepeatSliceBase(-1);
@@ -1415,7 +1445,12 @@ public class GroupConversationService implements IGroupConversationService, User
                     // AWAITING_HUMAN_INPUT pause and ends this leg, exactly like the
                     // commitPause call sites below end theirs.
                     try {
-                        if (phase.type() == PhaseType.PLAN || phase.type() == PhaseType.EXECUTE || phase.type() == PhaseType.VERIFY) {
+                        if (phase.type() == PhaseType.SYNTHESIS && taskForceEngine.concatenatesChapters(gc, config)) {
+                            // WP 3.3: merge.strategy CONCATENATE — the chapter results in
+                            // document order are the answer, with no model call.
+                            taskForceEngine.concatenateChapters(gc, config, phase, phaseIdx, listener);
+                            concatenatedChapters = true;
+                        } else if (phase.type() == PhaseType.PLAN || phase.type() == PhaseType.EXECUTE || phase.type() == PhaseType.VERIFY) {
                             executeTaskPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener, turnCounter, phaseMaxTurns);
                         } else if (phase.targetEachPeer()) {
                             phaseExecutionEngine.executePeerTargetedPhase(gc, config, speakers, phase, protocol, question, phaseIdx, listener,
@@ -1639,7 +1674,9 @@ public class GroupConversationService implements IGroupConversationService, User
                                     phase.name());
                             arbitrated = !hadDecision && gc.getDecision() != null;
                         }
-                        if (config.isRecordDissents()) {
+                        // A concatenation is no member's synthesis to dissent from, and
+                        // CONCATENATE promises no model call.
+                        if (config.isRecordDissents() && !concatenatedChapters) {
                             phaseExecutionEngine.runDissentRound(gc, config, phase, protocol, phaseIdx, speakers, listener,
                                     turnCounter, phaseMaxTurns);
                         }
