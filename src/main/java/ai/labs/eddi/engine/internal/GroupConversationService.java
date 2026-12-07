@@ -94,6 +94,7 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.internal.GracefulShutdownService;
 import ai.labs.eddi.engine.runtime.internal.handoff.DecisionHandoffs;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -247,6 +248,14 @@ public class GroupConversationService implements IGroupConversationService, User
     // RestAgentStore, so it has to retire the deployment record itself.
     @Inject
     IDeploymentStore deploymentStore;
+
+    /**
+     * Same reason: owns the outcome of each ephemeral agent's permanent delete from
+     * before it starts. {@code null} in the direct-construction unit tests, which
+     * then delete unrecorded.
+     */
+    @Inject
+    PendingSubAgentDeletes pendingSubAgentDeletes;
 
     /**
      * The facilitator RECRUIT move's USE check (M3), same field-injection pattern:
@@ -2397,6 +2406,7 @@ public class GroupConversationService implements IGroupConversationService, User
                 deploymentStore, sharedArtifactStore, attachmentStore, operationsInProgress, discussionControls, this,
                 counterGroupFollowUp, counterGroupContinue, counterGroupClose, counterGroupFailure);
         ops.setSigningGuard(signingGuard);
+        ops.setPendingDeletes(pendingSubAgentDeletes);
         return ops;
     }
 

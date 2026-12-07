@@ -182,4 +182,42 @@ class MongoDeploymentStorageTest extends MongoTestBase {
         }
         return fail("no index named " + indexName + ", only: " + names);
     }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — puts back a record that still carries the token, once")
+    void setDeployedIfUnchangedAppliesOnce() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t1");
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus(),
+                "the token does not disturb the reader");
+
+        assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.deployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"), "the token went with the write");
+    }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — a deploy and undeploy decided since stand")
+    void setDeployedIfUnchangedLosesToANewerDecision() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t1");
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed);
+
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+    }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — another token, no token, a deployed or missing record: nothing written")
+    void setDeployedIfUnchangedNeedsItsOwnToken() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t1");
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t2");
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, null));
+        assertFalse(storage.setDeployedIfUnchanged("production", "ghost", 1, "t2"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+
+        storage.setDeploymentInfo("production", "agent2", 1, DeploymentStatus.deployed, "t3");
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent2", 1, "t3"), "only an undeployed record is put back");
+        assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t2"));
+    }
 }

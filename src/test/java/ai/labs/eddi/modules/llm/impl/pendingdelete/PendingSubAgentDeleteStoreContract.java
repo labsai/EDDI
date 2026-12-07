@@ -121,51 +121,164 @@ public interface PendingSubAgentDeleteStoreContract {
     }
 
     @Test
-    default void anUnconfirmedRecordIsStickyAndUnionsItsRestoreRecords() {
+    default void intentsUnionTheirRestoreRecordsAndAConfirmedRecordClearsThem() {
         String agent = freshAgent();
         store().record(agent, false, true, EPOCH);
         PendingSubAgentDelete plain = store().find(agent);
         assertFalse(plain.unconfirmed(), "a plain marker is confirmed");
         assertEquals(List.of(), plain.restoreRecords());
+        assertNull(plain.intentId());
 
-        store().recordUnconfirmed(agent, List.of("production:1", "test:1"), EPOCH);
-        store().recordUnconfirmed(agent, List.of("production:1", "production:2"), EPOCH);
-        store().record(agent, false, true, EPOCH);
+        store().recordIntent(agent, "t1", List.of("production:1:t1", "test:1:t1"), false, EPOCH);
+        store().recordIntent(agent, "t2", List.of("production:1:t1", "production:2:t2"), false, EPOCH);
 
         PendingSubAgentDelete marker = store().find(agent);
-        assertTrue(marker.unconfirmed(), "a later plain record keeps it unconfirmed");
+        assertTrue(marker.unconfirmed());
         assertTrue(marker.historyLeft() && marker.recordsLeft(), "either may be left");
-        assertEquals(Set.of("production:1", "test:1", "production:2"), Set.copyOf(marker.restoreRecords()));
+        assertEquals("t2", marker.intentId(), "the latest intent");
+        assertEquals(Set.of("production:1:t1", "test:1:t1", "production:2:t2"), Set.copyOf(marker.restoreRecords()));
         assertEquals(3, marker.restoreRecords().size(), "no duplicates");
+
+        store().record(agent, false, true, EPOCH);
+
+        PendingSubAgentDelete confirmed = store().find(agent);
+        assertFalse(confirmed.unconfirmed(), "a record confirms the current version gone");
+        assertEquals(List.of(), confirmed.restoreRecords());
+        assertNull(confirmed.intentId());
+        assertTrue(confirmed.historyLeft(), "the leftovers are OR-ed");
+        assertTrue(confirmed.recordsLeft());
+    }
+
+    @Test
+    default void aSupersedingIntentReplacesTheRestoreRecords() {
+        String agent = freshAgent();
+        store().recordIntent(agent, "t1", List.of("production:1:t1"), false, EPOCH);
+
+        store().recordIntent(agent, "t2", List.of(), true, EPOCH);
+
+        PendingSubAgentDelete marker = store().find(agent);
+        assertEquals(List.of(), marker.restoreRecords());
+        assertEquals("t2", marker.intentId());
+        assertTrue(marker.unconfirmed());
+    }
+
+    @Test
+    default void anIntentDropsTheClaimAndAClaimCarriesTheIntent() {
+        String agent = freshAgent();
+        store().recordIntent(agent, "t1", List.of("production:1:t1"), false, EPOCH);
+        PendingSubAgentDelete claimed = claimOne(agent, EPOCH, "c1");
+        assertNotNull(claimed);
+        assertEquals("t1", claimed.intentId());
+        assertEquals(List.of("production:1:t1"), claimed.restoreRecords());
+
+        store().recordIntent(agent, "t2", List.of(), false, EPOCH);
+
+        assertFalse(store().complete(agent, "c1"), "the new intent dropped the claim");
+        assertFalse(store().removeRestoreRecord(agent, "c1", "production:1:t1"));
+        assertEquals(List.of("production:1:t1"), store().find(agent).restoreRecords());
+    }
+
+    @Test
+    default void clearIntentNeedsItsIntent() {
+        String agent = freshAgent();
+        store().recordIntent(agent, "t1", List.of("production:1:t1"), false, EPOCH);
+
+        assertFalse(store().clearIntent(agent, "other"));
+        assertNotNull(store().find(agent));
+        assertTrue(store().clearIntent(agent, "t1"));
+        assertNull(store().find(agent));
+        assertFalse(store().clearIntent(agent, "t1"), "nothing left to clear");
+
+        String plain = freshAgent();
+        store().record(plain, true, false, EPOCH);
+        assertFalse(store().clearIntent(plain, "t1"), "a plain marker carries no intent");
+        assertNotNull(store().find(plain));
+    }
+
+    @Test
+    default void withdrawingAnIntentKeepsWhatOthersLeft() {
+        String alone = freshAgent();
+        store().recordIntent(alone, "t1", List.of("production:1:t1", "test:1:t1"), false, EPOCH);
+        store().withdrawIntent(alone, "t1");
+        assertNull(store().find(alone), "nothing else to put back: dropped");
+
+        String shared = freshAgent();
+        store().recordIntent(shared, "t0", List.of("production:1:t0"), false, EPOCH);
+        store().recordIntent(shared, "t1", List.of("production:2:t1"), false, EPOCH);
+        store().withdrawIntent(shared, "t1");
+        PendingSubAgentDelete kept = store().find(shared);
+        assertNotNull(kept, "an earlier teardown's record is still to be put back");
+        assertEquals(List.of("production:1:t0"), kept.restoreRecords());
+        assertNull(kept.intentId());
+        assertTrue(kept.unconfirmed());
+
+        String newer = freshAgent();
+        store().recordIntent(newer, "t1", List.of("production:1:t1"), false, EPOCH);
+        store().recordIntent(newer, "t2", List.of(), false, EPOCH);
+        store().withdrawIntent(newer, "t1");
+        PendingSubAgentDelete other = store().find(newer);
+        assertNotNull(other, "another teardown's intent stands");
+        assertEquals("t2", other.intentId());
+        assertEquals(List.of(), other.restoreRecords(), "but t1's own records go");
+
+        store().withdrawIntent(freshAgent(), "t1");
+    }
+
+    @Test
+    default void clearRestoreRecordsKeepsTheRestOfTheMarker() {
+        String agent = freshAgent();
+        store().recordIntent(agent, "t1", List.of("production:1:t1"), false, EPOCH);
+
+        store().clearRestoreRecords(agent);
+        store().clearRestoreRecords(freshAgent());
+
+        PendingSubAgentDelete marker = store().find(agent);
+        assertEquals(List.of(), marker.restoreRecords());
+        assertTrue(marker.unconfirmed());
+        assertEquals("t1", marker.intentId());
+    }
+
+    @Test
+    default void removeRestoreRecordNeedsTheClaimAndIsIdempotent() {
+        String agent = freshAgent();
+        store().recordIntent(agent, "t1", List.of("production:1:t1", "test:1:t1"), false, EPOCH);
+        assertNotNull(claimOne(agent, EPOCH, "mine"));
+
+        assertFalse(store().removeRestoreRecord(agent, "other", "production:1:t1"));
+        assertTrue(store().removeRestoreRecord(agent, "mine", "production:1:t1"));
+        assertTrue(store().removeRestoreRecord(agent, "mine", "production:1:t1"), "already gone: still claimed");
+
+        assertEquals(List.of("test:1:t1"), store().find(agent).restoreRecords());
     }
 
     @Test
     default void rescheduleKeepsOrClearsTheUnconfirmedState() {
         String kept = freshAgent();
-        store().recordUnconfirmed(kept, List.of("production:1"), EPOCH);
+        store().recordIntent(kept, "t1", List.of("production:1:t1"), false, EPOCH);
         PendingSubAgentDelete claimed = claimOne(kept, EPOCH, "c1");
         assertNotNull(claimed);
         assertTrue(claimed.unconfirmed(), "a claim carries the state");
-        assertEquals(List.of("production:1"), claimed.restoreRecords());
         assertTrue(store().reschedule(kept, "c1", true, true, 1, EPOCH, false, true));
         assertTrue(store().find(kept).unconfirmed());
-        assertEquals(List.of("production:1"), store().find(kept).restoreRecords());
+        assertEquals(List.of("production:1:t1"), store().find(kept).restoreRecords());
+        assertEquals("t1", store().find(kept).intentId());
 
         String confirmed = freshAgent();
-        store().recordUnconfirmed(confirmed, List.of("production:1"), EPOCH);
+        store().recordIntent(confirmed, "t1", List.of("production:1:t1"), false, EPOCH);
         assertNotNull(claimOne(confirmed, EPOCH, "c2"));
         assertTrue(store().reschedule(confirmed, "c2", true, false, 1, EPOCH, false, false));
         PendingSubAgentDelete marker = store().find(confirmed);
         assertFalse(marker.unconfirmed(), "a confirmed retry clears it");
         assertEquals(List.of(), marker.restoreRecords());
+        assertNull(marker.intentId());
         assertTrue(marker.historyLeft());
         assertFalse(marker.recordsLeft());
     }
 
     @Test
-    default void anUnconfirmedRecordWithNothingToRestore() {
+    default void anIntentWithNothingToRestore() {
         String agent = freshAgent();
-        store().recordUnconfirmed(agent, List.of(), EPOCH);
+        store().recordIntent(agent, "t1", List.of(), false, EPOCH);
 
         PendingSubAgentDelete marker = store().find(agent);
         assertTrue(marker.unconfirmed());

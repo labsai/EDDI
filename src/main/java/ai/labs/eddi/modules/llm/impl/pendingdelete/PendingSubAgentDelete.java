@@ -10,16 +10,19 @@ import java.util.List;
  * A durable marker for a dynamic sub-agent whose permanent delete removed its
  * current version but left something behind: its version history, its
  * deployment records, or both. Written by the automatic teardown
- * ({@code StandaloneDynamicAgents}) and by {@code teardown_agent(delete=true)};
- * retried by {@link PendingSubAgentDeletes#sweep()} until the leftovers are
- * gone.
+ * ({@code StandaloneDynamicAgents}), by {@code teardown_agent(delete=true)} and
+ * by a discussion's ephemeral cleanup; retried by
+ * {@link PendingSubAgentDeletes#sweep()} until the leftovers are gone.
  * <p>
- * An <em>unconfirmed</em> marker is written when a permanent delete failed and
- * the primary could not say whether it had removed the current version: the
- * agent may be deleted (its history and records left over) or intact (only
- * undeployed). The sweep reads the primary again and either finishes the
- * cleanup or, when the configuration survived, puts back the deployment records
- * the teardown had marked undeployed ({@code restoreRecords}).
+ * Every permanent delete first writes an <em>intent</em>: an
+ * <em>unconfirmed</em> marker carrying {@code intentId}, before anything is
+ * deleted. Whatever happens after it — the delete fails, the process dies, the
+ * marker update after the delete fails — the sweep owns the outcome: it reads
+ * the primary and either finishes the cleanup or, when the configuration
+ * survived, puts back the deployment records the teardown had marked undeployed
+ * ({@code restoreRecords}) and drops the marker. A teardown that finishes
+ * clears its intent ({@code intentId}) or turns it into a plain marker naming
+ * what is left.
  * <p>
  * Holds ids and counters only — no user id, no conversation id, no error text —
  * so it carries no personal data and needs no GDPR erasure handling of its own.
@@ -44,20 +47,31 @@ import java.util.List;
  *            whether the delete's effect on the current version is unknown (see
  *            above)
  * @param restoreRecords
- *            the deployment records ({@code environment:version}) to mark
- *            deployed again if the configuration turns out to have survived;
- *            never {@code null}
+ *            the deployment records ({@code environment:version:writeToken}) to
+ *            mark deployed again if the configuration turns out to have
+ *            survived — each only while it still carries the token the teardown
+ *            stamped on it, so a newer deploy or undeploy decision wins; never
+ *            {@code null}
+ * @param intentId
+ *            the teardown whose intent this marker last recorded, or
+ *            {@code null}; only that teardown may clear it
  */
 public record PendingSubAgentDelete(String agentId, boolean historyLeft, boolean recordsLeft, int attempts, long nextAttemptAtMs, boolean exhausted,
-        String claimId, boolean unconfirmed, List<String> restoreRecords) {
+        String claimId, boolean unconfirmed, List<String> restoreRecords, String intentId) {
 
     public PendingSubAgentDelete {
         restoreRecords = restoreRecords == null ? List.of() : List.copyOf(restoreRecords);
     }
 
+    /** A marker no teardown is working on. */
+    public PendingSubAgentDelete(String agentId, boolean historyLeft, boolean recordsLeft, int attempts, long nextAttemptAtMs, boolean exhausted,
+            String claimId, boolean unconfirmed, List<String> restoreRecords) {
+        this(agentId, historyLeft, recordsLeft, attempts, nextAttemptAtMs, exhausted, claimId, unconfirmed, restoreRecords, null);
+    }
+
     /** A marker for a delete known to have removed the current version. */
     public PendingSubAgentDelete(String agentId, boolean historyLeft, boolean recordsLeft, int attempts, long nextAttemptAtMs, boolean exhausted,
             String claimId) {
-        this(agentId, historyLeft, recordsLeft, attempts, nextAttemptAtMs, exhausted, claimId, false, List.of());
+        this(agentId, historyLeft, recordsLeft, attempts, nextAttemptAtMs, exhausted, claimId, false, List.of(), null);
     }
 }

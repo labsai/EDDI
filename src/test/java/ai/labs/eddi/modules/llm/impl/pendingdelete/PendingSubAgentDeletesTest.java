@@ -6,8 +6,9 @@ package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
-import ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -57,7 +60,7 @@ class PendingSubAgentDeletesTest {
     }
 
     private PendingSubAgentDeletes service(int maxPerSweep, int maxAttempts) {
-        return new PendingSubAgentDeletes(store, agentStore, deploymentStore, registry, maxPerSweep, maxAttempts);
+        return new PendingSubAgentDeletes(store, agentStore, deploymentStore, registry, maxPerSweep, maxAttempts, (IConversationLeaseManager) null);
     }
 
     private double count(String outcome) {
@@ -93,7 +96,7 @@ class PendingSubAgentDeletesTest {
     void recordFailureIsReported() {
         IPendingSubAgentDeleteStore broken = mock(IPendingSubAgentDeleteStore.class);
         doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(broken).record(anyString(), anyBoolean(), anyBoolean(), any());
-        var service = new PendingSubAgentDeletes(broken, agentStore, deploymentStore, registry, 50, 10);
+        var service = new PendingSubAgentDeletes(broken, agentStore, deploymentStore, registry, 50, 10, (IConversationLeaseManager) null);
 
         assertFalse(service.record("a1", true, true));
         assertEquals(1.0, registry.counter(PendingSubAgentDeletes.METRIC, "outcome", "record_failed").count());
@@ -282,22 +285,41 @@ class PendingSubAgentDeletesTest {
         IPendingSubAgentDeleteStore broken = mock(IPendingSubAgentDeleteStore.class);
         when(broken.claimDue(any(), any(), anyString(), anyInt()))
                 .thenThrow(new IPendingSubAgentDeleteStore.StoreException("down", null));
-        new PendingSubAgentDeletes(broken, agentStore, deploymentStore, registry, 50, 10).sweep();
+        new PendingSubAgentDeletes(broken, agentStore, deploymentStore, registry, 50, 10, (IConversationLeaseManager) null).sweep();
+    }
+
+    private static Instant intentDue() {
+        return Instant.now().plus(PendingSubAgentDeletes.INTENT_GRACE).plusSeconds(1);
+    }
+
+    private static String entry(Environment environment, int version) {
+        return PendingSubAgentDeletes.deploymentRecord(environment, version, "t1");
     }
 
     @Test
-    @DisplayName("unconfirmed: a configuration that survived the failed delete gets its deployment records back; nothing is deleted")
-    void unconfirmedSurvivorIsRestored() throws Exception {
-        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+    @DisplayName("intent: not due before the grace period, past any teardown still working on it")
+    void intentWaitsForItsGrace() {
         var service = service(50, 10);
-        assertTrue(service.recordUnconfirmed("a1", List.of(PendingSubAgentDeletes.deploymentRecord(Environment.production, 2),
-                PendingSubAgentDeletes.deploymentRecord(Environment.test, 1))));
-        assertEquals(1.0, count("recorded_unconfirmed"));
+        assertTrue(service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false));
 
-        service.retryDue(due());
+        assertEquals(0, service.retryDue(due()));
+        assertNotNull(store.find("a1"));
+        assertEquals("t1", store.find("a1").intentId());
+    }
 
-        verify(deploymentStore).setDeploymentInfo("production", "a1", 2, DeploymentStatus.deployed);
-        verify(deploymentStore).setDeploymentInfo("test", "a1", 1, DeploymentStatus.deployed);
+    @Test
+    @DisplayName("intent: a configuration that survived gets back each record still carrying the teardown's token; nothing is deleted")
+    void intentSurvivorIsRestored() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        when(deploymentStore.setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString())).thenReturn(true);
+        var service = service(50, 10);
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 2), entry(Environment.test, 1)), false);
+
+        service.retryDue(intentDue());
+
+        verify(deploymentStore).setDeployedIfUnchanged("production", "a1", 2, "t1");
+        verify(deploymentStore).setDeployedIfUnchanged("test", "a1", 1, "t1");
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
         verify(agentStore, never()).deleteHistoryIfNoCurrentVersion(anyString());
         verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
         assertNull(store.find("a1"));
@@ -306,108 +328,239 @@ class PendingSubAgentDeletesTest {
     }
 
     @Test
-    @DisplayName("unconfirmed: a configuration confirmed gone is cleaned up like any partial delete")
-    void unconfirmedGoneIsCleanedUp() throws Exception {
+    @DisplayName("intent: a record decided since (its token gone) is left as decided, and leaves the marker")
+    void intentNewerDecisionWins() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        when(deploymentStore.setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString())).thenReturn(false);
         var service = service(50, 10);
-        service.recordUnconfirmed("a1", List.of("production:1"));
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
 
-        service.retryDue(due());
+        service.retryDue(intentDue());
+
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("survived"));
+    }
+
+    @Test
+    @DisplayName("intent: each record leaves the marker once handled, so a retry after a partial failure never writes it again")
+    void intentRestoreProgressIsPersisted() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        when(deploymentStore.setDeployedIfUnchanged("production", "a1", 1, "t1")).thenReturn(true);
+        when(deploymentStore.setDeployedIfUnchanged("test", "a1", 1, "t1")).thenThrow(new IllegalStateException("down")).thenReturn(true);
+        var service = service(50, 10);
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1), entry(Environment.test, 1)), false);
+
+        service.retryDue(intentDue());
+
+        PendingSubAgentDelete marker = store.find("a1");
+        assertEquals(List.of(entry(Environment.test, 1)), marker.restoreRecords(), "the restored record is off the list");
+        assertTrue(marker.unconfirmed());
+        assertEquals(1, marker.attempts());
+        assertEquals(1.0, count("retry_failed"));
+
+        // An operator undeploys production version 1 now; the retry must not write it
+        // back.
+        service.retryDue(Instant.ofEpochMilli(marker.nextAttemptAtMs()).plusSeconds(1));
+
+        verify(deploymentStore, times(1)).setDeployedIfUnchanged("production", "a1", 1, "t1");
+        verify(deploymentStore, times(2)).setDeployedIfUnchanged("test", "a1", 1, "t1");
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("survived"));
+    }
+
+    @Test
+    @DisplayName("intent: a record restored but not yet taken off the marker is refused by its token on the next retry")
+    void intentRestoredButNotRemovedIsNotWrittenTwice() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        // Restored once; after that the record no longer carries the token.
+        when(deploymentStore.setDeployedIfUnchanged("production", "a1", 1, "t1")).thenReturn(true, false);
+        boolean[] failOnce = {true};
+        store = new InMemoryPendingSubAgentDeleteStore() {
+            @Override
+            public synchronized boolean removeRestoreRecord(String agentId, String claimId, String restoreRecord) {
+                if (failOnce[0]) {
+                    failOnce[0] = false;
+                    throw new IPendingSubAgentDeleteStore.StoreException("down", null);
+                }
+                return super.removeRestoreRecord(agentId, claimId, restoreRecord);
+            }
+        };
+        var service = service(50, 10);
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
+
+        service.retryDue(intentDue());
+        assertEquals(List.of(entry(Environment.production, 1)), store.find("a1").restoreRecords());
+        service.retryDue(Instant.ofEpochMilli(store.find("a1").nextAttemptAtMs()).plusSeconds(1));
+
+        verify(deploymentStore, times(2)).setDeployedIfUnchanged("production", "a1", 1, "t1");
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("survived"));
+    }
+
+    @Test
+    @DisplayName("intent: a configuration confirmed gone is cleaned up like any partial delete")
+    void intentGoneIsCleanedUp() throws Exception {
+        var service = service(50, 10);
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
+
+        service.retryDue(intentDue());
 
         verify(agentStore).deleteHistoryIfNoCurrentVersion("a1");
         verify(deploymentStore).deleteDeploymentInfos("a1");
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
         assertNull(store.find("a1"));
         assertEquals(1.0, count("cleared"));
     }
 
     @Test
-    @DisplayName("unconfirmed: still unreadable keeps the marker and what to restore")
-    void unconfirmedUnreadableKeepsTheMarker() throws Exception {
+    @DisplayName("intent: still unreadable keeps the marker and what to restore")
+    void intentUnreadableKeepsTheMarker() throws Exception {
         doThrow(new IllegalStateException("store down")).when(agentStore).hasCurrentVersionOnPrimary("a1");
         var service = service(50, 10);
-        service.recordUnconfirmed("a1", List.of("production:1"));
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
 
-        service.retryDue(due());
+        service.retryDue(intentDue());
 
         PendingSubAgentDelete marker = store.find("a1");
         assertTrue(marker.unconfirmed());
-        assertEquals(List.of("production:1"), marker.restoreRecords());
+        assertEquals(List.of(entry(Environment.production, 1)), marker.restoreRecords());
         assertEquals(1, marker.attempts());
         assertEquals(1.0, count("retry_failed"));
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
     }
 
     @Test
-    @DisplayName("unconfirmed: confirmed gone but the history removal fails, the marker is no longer unconfirmed")
-    void unconfirmedBecomesConfirmedOnceGone() throws Exception {
+    @DisplayName("intent: confirmed gone but the history removal fails, the marker is no longer unconfirmed")
+    void intentBecomesConfirmedOnceGone() throws Exception {
         doThrow(new IllegalStateException("down")).when(agentStore).deleteHistoryIfNoCurrentVersion("a1");
         var service = service(50, 10);
-        service.recordUnconfirmed("a1", List.of("production:1"));
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
 
-        service.retryDue(due());
+        service.retryDue(intentDue());
 
         PendingSubAgentDelete marker = store.find("a1");
         assertFalse(marker.unconfirmed(), "a later current version is a new write, not the survivor");
         assertEquals(List.of(), marker.restoreRecords());
+        assertNull(marker.intentId());
         assertTrue(marker.historyLeft());
         assertFalse(marker.recordsLeft());
     }
 
     @Test
-    @DisplayName("unconfirmed: a restore that fails keeps the marker for another try")
-    void unconfirmedRestoreFailureIsRetried() throws Exception {
-        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
-        doThrow(new IllegalStateException("down")).when(deploymentStore).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
-        var service = service(50, 10);
-        service.recordUnconfirmed("a1", List.of("production:1"));
-
-        service.retryDue(due());
-
-        PendingSubAgentDelete marker = store.find("a1");
-        assertTrue(marker.unconfirmed());
-        assertEquals(List.of("production:1"), marker.restoreRecords());
-        assertEquals(1, marker.attempts());
-        assertEquals(0.0, count("survived"));
-        assertEquals(1.0, count("retry_failed"));
-    }
-
-    @Test
-    @DisplayName("unconfirmed: a marker that cannot be written is reported")
-    void unconfirmedRecordFailureIsReported() {
+    @DisplayName("intent: an intent that cannot be written is reported, and the caller must not delete")
+    void intentFailureIsReported() {
         IPendingSubAgentDeleteStore failing = mock(IPendingSubAgentDeleteStore.class);
-        doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(failing).recordUnconfirmed(anyString(), any(), any());
-        var service = new PendingSubAgentDeletes(failing, agentStore, deploymentStore, registry, 50, 10);
+        doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(failing).recordIntent(anyString(), anyString(), any(),
+                anyBoolean(), any());
+        var service = new PendingSubAgentDeletes(failing, agentStore, deploymentStore, registry, 50, 10, (IConversationLeaseManager) null);
 
-        assertFalse(service.recordUnconfirmed("a1", List.of()));
-        assertEquals(1.0, count("record_failed"));
+        assertFalse(service.recordIntent("a1", "t1", List.of(), false));
+        assertEquals(1.0, count("intent_failed"));
     }
 
     @Test
-    @DisplayName("unconfirmed: any store failure while restoring keeps the marker, an IllegalArgumentException too")
-    void unconfirmedRestoreFailureOfAnyKindIsRetried() throws Exception {
+    @DisplayName("intent: a write that throws anything keeps the record for another try; an unreadable record is dropped")
+    void intentRestoreFailureOfAnyKindIsRetried() throws Exception {
         when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
-        doThrow(new IllegalArgumentException("bad write")).when(deploymentStore).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        doThrow(new IllegalArgumentException("bad write")).when(deploymentStore).setDeployedIfUnchanged(anyString(), anyString(), anyInt(),
+                anyString());
         var service = service(50, 10);
-        service.recordUnconfirmed("a1", List.of("production:1", "nonsense"));
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1), "nonsense", "production:1"), false);
 
-        service.retryDue(due());
+        service.retryDue(intentDue());
 
-        assertNotNull(store.find("a1"), "not restored, so not dropped");
+        assertEquals(List.of(entry(Environment.production, 1)), store.find("a1").restoreRecords(), "not restored, so not dropped");
         assertEquals(0.0, count("survived"));
     }
 
     @Test
-    @DisplayName("unconfirmed: once read gone, a configuration written later is a new write and is left alone")
-    void unconfirmedGoneThenWrittenAgainIsAbandoned() throws Exception {
+    @DisplayName("intent: once read gone, a configuration written later is a new write and is left alone")
+    void intentGoneThenWrittenAgainIsAbandoned() throws Exception {
         when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(false, true);
         var service = service(50, 10);
-        service.recordUnconfirmed("a1", List.of("production:1"));
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
 
-        service.retryDue(due());
+        service.retryDue(intentDue());
 
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), anyInt(), any());
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
         verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
         assertNull(store.find("a1"));
         assertEquals(1.0, count("abandoned"));
+    }
+
+    @Test
+    @DisplayName("an agent whose guard is held elsewhere is deferred: nothing written, no attempt counted")
+    void heldGuardDefers() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        var service = service(50, 10);
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            SubAgentLocks.lockFor("a1").lock();
+            try {
+                locked.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                SubAgentLocks.lockFor("a1").unlock();
+            }
+        });
+        holder.start();
+        try {
+            assertTrue(locked.await(5, TimeUnit.SECONDS));
+            assertEquals(1, service.retryDue(intentDue()));
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+
+        verify(agentStore, never()).hasCurrentVersionOnPrimary("a1");
+        PendingSubAgentDelete marker = store.find("a1");
+        assertEquals(0, marker.attempts());
+        assertEquals(List.of(entry(Environment.production, 1)), marker.restoreRecords());
+        assertEquals(1.0, count("deferred"));
+    }
+
+    @Test
+    @DisplayName("a marker recorded again while the sweep waited for the guard is left to the newer record")
+    void recordedAgainWhileWaitingIsLeftAlone() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
+        boolean[] first = {true};
+        store = new InMemoryPendingSubAgentDeleteStore() {
+            @Override
+            public PendingSubAgentDelete find(String agentId) {
+                if (first[0]) {
+                    // A teardown records its intent while this sweep waits for the guard.
+                    first[0] = false;
+                    recordIntent(agentId, "t2", List.of(), true, Instant.now().plus(PendingSubAgentDeletes.INTENT_GRACE));
+                }
+                return super.find(agentId);
+            }
+        };
+        var service = service(50, 10);
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
+
+        service.retryDue(intentDue());
+
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
+        assertEquals("t2", store.find("a1").intentId());
+        assertEquals(0.0, count("survived"));
+    }
+
+    @Test
+    @DisplayName("clearing, withdrawing and superseding an intent never throw")
+    void intentHousekeepingNeverThrows() {
+        IPendingSubAgentDeleteStore failing = mock(IPendingSubAgentDeleteStore.class);
+        doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(failing).clearIntent(anyString(), anyString());
+        doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(failing).withdrawIntent(anyString(), anyString());
+        doThrow(new IPendingSubAgentDeleteStore.StoreException("down", null)).when(failing).clearRestoreRecords(anyString());
+        var service = new PendingSubAgentDeletes(failing, agentStore, deploymentStore, registry, 50, 10, (IConversationLeaseManager) null);
+
+        service.clearIntent("a1", "t1");
+        service.withdrawIntent("a1", "t1");
+        assertFalse(service.clearRestoreRecords("a1"));
     }
 }

@@ -19,7 +19,31 @@ import java.util.List;
  */
 public interface IDeploymentStorage {
 
+    /**
+     * Writes the record's status. Clears any write token (see the overload): every
+     * ordinary deploy or undeploy is a newer decision than the write that left it.
+     */
     void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus);
+
+    /**
+     * As the four-argument {@code setDeploymentInfo}, and stamps the record with
+     * {@code writeToken}, which stays on it until the next write of the record. A
+     * sub-agent teardown stamps the records it marks undeployed, so a later
+     * {@link #setDeployedIfUnchanged} can tell its own write from any newer
+     * decision about the same record.
+     */
+    void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus,
+                           String writeToken);
+
+    /**
+     * Sets the record deployed - only while it still says undeployed and carries
+     * {@code writeToken}, as one storage-level step. Any write since the stamped
+     * one (a deploy, an undeploy, a delete) removed the token, and that newer
+     * decision stands.
+     *
+     * @return whether the record was set deployed
+     */
+    boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken);
 
     DeploymentInfo readDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException;
 

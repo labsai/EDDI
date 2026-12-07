@@ -35,6 +35,7 @@ import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -64,6 +65,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -656,7 +658,8 @@ class StandaloneDynamicAgentsTest {
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         InOrder order = inOrder(deploymentStore, agentFactory, agentStore);
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
+                anyString());
         order.verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
         order.verify(agentStore).deleteAllPermanently("sub-1");
         order.verify(deploymentStore).deleteDeploymentInfos("sub-1");
@@ -676,16 +679,16 @@ class StandaloneDynamicAgentsTest {
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         InOrder order = inOrder(deploymentStore, agentFactory, agentStore);
-        order.verify(deploymentStore).setDeploymentInfo("test", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(deploymentStore).setDeploymentInfo(eq("test"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed), anyString());
         order.verify(agentFactory).undeployAgent(Environment.test, "sub-1", null);
         order.verify(agentStore).deleteAllPermanently("sub-1");
-        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed), anyString());
         verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-1", null);
     }
 
     @Test
-    @DisplayName("a record that cannot be flipped stops the teardown: nothing undeployed, the records already flipped put back")
-    void failedRecordFlipKeepsTheAgent() throws Exception {
+    @DisplayName("a record that cannot be read stops the teardown before anything is flipped or undeployed")
+    void failedRecordReadKeepsTheAgent() throws Exception {
         agent("sub-1", released());
         recordDeployed(Environment.production, "sub-1");
         when(deploymentStore.getDeploymentInfo("test", "sub-1", 1)).thenThrow(new IResourceStore.ResourceStoreException("store down"));
@@ -694,8 +697,25 @@ class StandaloneDynamicAgentsTest {
 
         verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
         verify(agentStore, never()).deleteAllPermanently(anyString());
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a record that cannot be flipped stops the teardown: nothing undeployed, the records already flipped put back")
+    void failedRecordFlipKeepsTheAgent() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        recordDeployed(Environment.test, "sub-1");
+        doThrow(new IllegalStateException("store down")).when(deploymentStore).setDeploymentInfo(eq("test"), eq("sub-1"), eq(1),
+                eq(DeploymentInfo.DeploymentStatus.undeployed), anyString());
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
         InOrder order = inOrder(deploymentStore);
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
+                anyString());
         order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
     }
 
@@ -739,7 +759,8 @@ class StandaloneDynamicAgentsTest {
 
         verify(agentStore, never()).deleteAllPermanently(anyString());
         InOrder order = inOrder(deploymentStore, agentFactory);
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        order.verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
+                anyString());
         order.verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
         order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
     }
@@ -910,7 +931,8 @@ class StandaloneDynamicAgentsTest {
         doAnswer(invocation -> {
             flipped.countDown();
             return null;
-        }).when(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+        }).when(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
+                anyString());
         AtomicReference<String> admission = new AtomicReference<>();
         Thread admitting = new Thread(() -> admission.set(standalone.reserveCreation("user-1")));
         admitting.start();
@@ -1210,6 +1232,7 @@ class StandaloneDynamicAgentsTest {
     }
 
     private StandaloneDynamicAgents serviceWithPendingDeletes(PendingSubAgentDeletes pending) {
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
         StandaloneDynamicAgents service = service(20);
         service.pendingDeletes = pending;
         return service;
@@ -1233,6 +1256,8 @@ class StandaloneDynamicAgentsTest {
         service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         verify(pending).record("sub-1", true, false);
+        verify(pending, never()).clearIntent(anyString(), anyString());
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
         assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "deleted").count());
     }
 
@@ -1270,20 +1295,106 @@ class StandaloneDynamicAgentsTest {
 
         verify(agentStore).deleteAllPermanently("sub-1");
         verify(pending).record("sub-1", false, true);
+        verify(pending, never()).clearIntent(anyString(), anyString());
     }
 
     @Test
-    @DisplayName("a clean delete records no pending delete")
-    void cleanDeleteRecordsNothing() throws Exception {
+    @DisplayName("the intent is written before anything changes, names each record with the token stamped on it, and is cleared after a "
+            + "clean delete")
+    void intentIsWrittenAheadAndClearedAfterACleanDelete() throws Exception {
         PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
         agent("sub-1", released());
         recordDeployed(Environment.production, "sub-1");
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
 
-        serviceWithPendingDeletes(pending).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(agentStore).deleteAllPermanently("sub-1");
-        verify(pending, never()).record(anyString(), eq(true), anyBoolean());
-        verify(pending, never()).record(anyString(), anyBoolean(), eq(true));
+        ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+        InOrder order = inOrder(pending, deploymentStore, agentFactory, agentStore);
+        order.verify(pending).recordIntent(eq("sub-1"), intent.capture(), any(), eq(false));
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed, intent.getValue());
+        order.verify(agentStore).deleteAllPermanently("sub-1");
+        order.verify(pending).clearIntent("sub-1", intent.getValue());
+        verify(pending).recordIntent("sub-1", intent.getValue(),
+                List.of(PendingSubAgentDeletes.deploymentRecord(Environment.production, 1, intent.getValue())), false);
+        verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an intent that cannot be written changes nothing: no record flipped, no undeploy, no delete")
+    void intentWriteFailureStartsNothing() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        var registry = new SimpleMeterRegistry();
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(false);
+        service.meterRegistry = registry;
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), any(), any(), anyString());
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "failed").count());
+    }
+
+    @Test
+    @DisplayName("a delete that fails with the configuration intact puts the records back and withdraws the intent")
+    void keptAgentWithdrawsTheIntent() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently("sub-1");
+        when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(true);
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+        verify(pending).recordIntent(eq("sub-1"), intent.capture(), any(), eq(false));
+        InOrder order = inOrder(deploymentStore, pending);
+        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        order.verify(pending).withdrawIntent("sub-1", intent.getValue());
+        verify(pending, never()).clearIntent(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a kept agent whose record cannot be put back keeps the intent, so the sweep puts it back")
+    void keptAgentWithAnUnrestoredRecordKeepsTheIntent() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently("sub-1");
+        when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(true);
+        doThrow(new IllegalStateException("store down")).when(deploymentStore).setDeploymentInfo("production", "sub-1", 1,
+                DeploymentInfo.DeploymentStatus.deployed);
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
+        verify(pending, never()).clearIntent(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a marker update that fails after the delete leaves the intent in place for the sweep")
+    void failedMarkerUpdateKeepsTheIntent() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            throw new IllegalStateException("records down");
+        }).when(deploymentStore).deleteDeploymentInfos("sub-1");
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+        when(pending.record(anyString(), anyBoolean(), anyBoolean())).thenReturn(false);
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(pending).record("sub-1", false, true);
+        verify(pending, never()).clearIntent(anyString(), anyString());
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
     }
 
     private void deleteFailsWithItsOutcomeUnreadable(String agentId) throws Exception {
@@ -1294,10 +1405,9 @@ class StandaloneDynamicAgentsTest {
     }
 
     @Test
-    @DisplayName("a failed delete whose outcome cannot be read leaves the records undeployed and an unconfirmed marker for the sweep")
+    @DisplayName("a failed delete whose outcome cannot be read leaves the records undeployed and the intent for the sweep")
     void unreadableOutcomeIsLeftToTheSweep() throws Exception {
         PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
-        when(pending.recordUnconfirmed(anyString(), any())).thenReturn(true);
         agent("sub-1", released());
         recordDeployed(Environment.production, "sub-1");
         deleteFailsWithItsOutcomeUnreadable("sub-1");
@@ -1307,27 +1417,14 @@ class StandaloneDynamicAgentsTest {
 
         service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(pending).recordUnconfirmed("sub-1", List.of("production:1"));
+        verify(pending).recordIntent(eq("sub-1"), anyString(), any(), eq(false));
         verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
         verify(deploymentStore, never()).deleteDeploymentInfos("sub-1");
         verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+        verify(pending, never()).clearIntent(anyString(), anyString());
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
         assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "pending").count());
         assertEquals(0.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "deleted").count());
-    }
-
-    @Test
-    @DisplayName("a failed delete whose outcome cannot be read, and whose marker cannot be written, puts the records back")
-    void unreadableOutcomeWithoutAMarkerRestoresTheRecords() throws Exception {
-        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
-        when(pending.recordUnconfirmed(anyString(), any())).thenReturn(false);
-        agent("sub-1", released());
-        recordDeployed(Environment.production, "sub-1");
-        deleteFailsWithItsOutcomeUnreadable("sub-1");
-
-        serviceWithPendingDeletes(pending).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
-
-        verify(pending).recordUnconfirmed("sub-1", List.of("production:1"));
-        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
     }
 
     @Test

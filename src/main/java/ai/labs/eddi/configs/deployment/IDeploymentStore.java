@@ -19,7 +19,23 @@ public interface IDeploymentStore {
 
     DeploymentInfo getDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException;
 
+    /** Writes the record's status and clears its write token. */
     void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentStatus deploymentStatus);
+
+    /**
+     * As the four-argument {@code setDeploymentInfo}, stamping the record with
+     * {@code writeToken} (see {@link IDeploymentStorage}).
+     */
+    void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentStatus deploymentStatus, String writeToken);
+
+    /**
+     * Sets the record deployed only while it still says undeployed and carries
+     * {@code writeToken}: a newer deploy or undeploy decision wins. See
+     * {@link IDeploymentStorage#setDeployedIfUnchanged}.
+     *
+     * @return whether the record was set deployed
+     */
+    boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken);
 
     /**
      * Cluster mode: tells the other nodes that this node deployed an agent with

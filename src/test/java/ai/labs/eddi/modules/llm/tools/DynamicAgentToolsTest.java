@@ -40,6 +40,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.net.URI;
 import java.util.*;
@@ -1601,6 +1602,7 @@ class DynamicAgentToolsTest {
         }
 
         private TeardownAgentTool toolWithPendingDeletes(PendingSubAgentDeletes pending) {
+            when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
             return new TeardownAgentTool(agentFactory, agentStore, deploymentStore, createdAgentIds, retainedAgentIds,
                     ConcurrentHashMap.newKeySet(), TEARDOWN_CONVERSATION_ID, null, null, pending);
         }
@@ -1622,13 +1624,14 @@ class DynamicAgentToolsTest {
             assertTrue(result.contains("permanently deleted"), result);
             assertTrue(result.contains("background cleanup"), result);
             verify(pending).record("created-1", true, false);
+            verify(pending, never()).clearIntent(anyString(), anyString());
             // Configuration gone: the records are cleared and the id is no longer tracked.
             verify(deploymentStore).deleteDeploymentInfos("created-1");
             assertFalse(createdAgentIds.contains("created-1"));
         }
 
         @Test
-        @DisplayName("a partial delete whose retry succeeds leaves nothing pending")
+        @DisplayName("a partial delete whose retry succeeds leaves nothing pending: the intent is cleared")
         void teardownAgent_partialDeleteWhoseRetrySucceeds() throws Exception {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
             doAnswer(invocation -> {
@@ -1641,6 +1644,7 @@ class DynamicAgentToolsTest {
 
             assertEquals("✅ Agent 'created-1' has been undeployed and permanently deleted.", result);
             verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+            verify(pending).clearIntent(eq("created-1"), anyString());
         }
 
         @Test
@@ -1662,7 +1666,7 @@ class DynamicAgentToolsTest {
         }
 
         @Test
-        @DisplayName("a delete whose deployment records cannot be cleared leaves a pending delete for the records")
+        @DisplayName("a delete whose deployment records cannot be cleared leaves a pending delete for the records, owned by the sweep")
         void teardownAgent_failedRecordClearRecordsAPendingDelete() throws Exception {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
             doThrow(new IllegalStateException("records down")).when(deploymentStore).deleteDeploymentInfos("created-1");
@@ -1670,15 +1674,68 @@ class DynamicAgentToolsTest {
             String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
 
             verify(pending).record("created-1", false, true);
-            // The recorder answered false (a mock): an administrator has to clean up.
-            assertTrue(result.contains("administrator"), result);
+            // Even if that update fails (the mock answers false), the intent written before
+            // the delete hands it to the sweep.
+            assertTrue(result.contains("background cleanup"), result);
         }
 
         @Test
-        @DisplayName("a failed delete whose outcome cannot be read leaves an unconfirmed marker, keeps the agent tracked and reports it")
-        void teardownAgent_unreadableOutcomeLeavesAnUnconfirmedMarker() throws Exception {
+        @DisplayName("the intent is written before the delete, superseding what an earlier teardown left to put back")
+        void teardownAgent_intentIsWrittenAheadAndSupersedes() throws Exception {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
-            when(pending.recordUnconfirmed(anyString(), any())).thenReturn(true);
+
+            toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            InOrder order = inOrder(pending, agentStore);
+            order.verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            order.verify(agentStore).deleteAllPermanently("created-1");
+            order.verify(pending).clearIntent(eq("created-1"), anyString());
+        }
+
+        @Test
+        @DisplayName("an intent that cannot be written: undeployed, not deleted, still tracked")
+        void teardownAgent_intentFailureStartsNoDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending);
+            when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(false);
+
+            String result = teardown.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("not started"), result);
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a failed delete with the configuration intact withdraws the intent and keeps the agent tracked")
+        void teardownAgent_keptAgentWithdrawsTheIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently("created-1");
+            when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(true);
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deletion failed"), result);
+            verify(pending).withdrawIntent(eq("created-1"), anyString());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("an undeploy-only teardown cancels any redeploy an earlier failed teardown left for the sweep")
+        void teardownAgent_undeployOnlySupersedesEarlierRestores() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", false);
+
+            assertTrue(result.contains("undeployed successfully"), result);
+            verify(pending).clearRestoreRecords("created-1");
+            verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a failed delete whose outcome cannot be read leaves the intent for the sweep, keeps the agent tracked and reports it")
+        void teardownAgent_unreadableOutcomeLeavesTheIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
             doAnswer(invocation -> {
                 when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenThrow(new IllegalStateException("primary unreachable"));
                 throw new IllegalStateException("delete failed");
@@ -1688,24 +1745,24 @@ class DynamicAgentToolsTest {
 
             assertTrue(result.contains("could not be confirmed"), result);
             // The undeploy was asked for: nothing to put back if the agent survived.
-            verify(pending).recordUnconfirmed("created-1", List.of());
+            verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
             verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+            verify(pending, never()).clearIntent(anyString(), anyString());
+            verify(pending, never()).withdrawIntent(anyString(), anyString());
             verify(deploymentStore, never()).deleteDeploymentInfos(any());
             verify(deploymentStore, never()).setDeploymentInfo(any(), eq("created-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
             assertTrue(createdAgentIds.contains("created-1"), "still tracked, so the end-of-discussion cleanup retries it");
         }
 
         @Test
-        @DisplayName("a failed delete whose outcome cannot be read and whose marker cannot be written is reported as a failed delete")
-        void teardownAgent_unreadableOutcomeWithoutAMarker() throws Exception {
-            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
-            when(pending.recordUnconfirmed(anyString(), any())).thenReturn(false);
+        @DisplayName("without a pending-delete recorder, a failed delete whose outcome cannot be read is reported as a failed delete")
+        void teardownAgent_unreadableOutcomeWithoutARecorder() throws Exception {
             doAnswer(invocation -> {
                 when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenThrow(new IllegalStateException("primary unreachable"));
                 throw new IllegalStateException("delete failed");
             }).when(agentStore).deleteAllPermanently("created-1");
 
-            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+            String result = tool.teardownAgent("created-1", true);
 
             assertTrue(result.contains("deletion failed"), result);
             assertTrue(createdAgentIds.contains("created-1"));

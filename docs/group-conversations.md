@@ -1577,66 +1577,84 @@ A teardown skipped at purge time (the lease could not be taken) is not retried: 
 the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
 until an administrator undeploys and deletes it.
 
-A permanent delete can also succeed only in part. On MongoDB it removes the
-agent's current version and then its version history, with no transaction between
-the two, and the teardown then deletes the agent's deployment records. Once the
-current version is gone the agent cannot run, so the teardown counts it as
-deleted — the automatic one and `teardown_agent(delete=true)` alike, which then
-answers that some stored data is still being removed. The history delete is
-retried once on the spot; whatever is still left (the history, the records or
-both) is written to a durable **pending-delete marker** that holds the agent id
-and what was left, and nothing else: no user or conversation id. Every node
-retries due markers every `eddi.dynamic-agents.pending-delete.sweep-interval`
-(default 5m), at most `max-per-sweep` per pass, and removed only once every
-leftover is gone. A node claims a marker for ten minutes; the claim is not
-renewed, so a pass starts no new retry after five minutes and leaves the rest of
-its batch to a later sweep, but a single retry that runs longer than the claim
-can overlap another node's retry of the same marker. That is harmless — the
-deletes are idempotent — and the claim still decides which node may update or
-remove the marker. Failed retries back off (1, 2, 4 … minutes, at most 6 hours),
-and after `max-attempts` (default 10) the marker stays, marked exhausted, with
-an ERROR naming the agent for an administrator.
+A permanent delete can also succeed only in part, or not at all, or stop
+half-way. On MongoDB it removes the agent's current version and then its
+version history, with no transaction between the two, and the teardown then
+deletes the agent's deployment records; any step can fail, and the process can
+die between any two. So before it changes anything, every teardown that deletes
+permanently — the automatic one, `teardown_agent(delete=true)` and a
+discussion's ephemeral cleanup — records an **intent**: a durable
+**pending-delete marker** holding the agent id, the deployment records it is
+about to mark undeployed, and nothing else (no user or conversation id). If the
+intent cannot be written, nothing is deleted that time:
+`eddi_subagents_pending_delete_total{outcome="intent_failed"}` counts it, the
+automatic teardown and the ephemeral cleanup keep the agent for a later cleanup,
+and `teardown_agent` answers that the deletion was not started. Each deployment
+record the automatic teardown marks undeployed is stamped with the intent's
+write token.
+
+When the teardown finishes, it settles its intent: nothing left, and the marker
+is dropped; the agent kept (its configuration survived a failed delete, or it
+was retained or changed meanwhile), and its records go back and the intent is
+withdrawn; the configuration gone but the history or the records left over (the
+history delete is retried once on the spot), and the marker is rewritten to
+name what is left. Once the current version is gone the agent cannot run, so the
+teardown counts it as deleted, and `teardown_agent` answers that some stored
+data is still being removed. If the teardown cannot settle its intent — the
+process died, the store refused the update — the intent stays, and the sweep
+treats it exactly like a delete whose outcome is unknown (below): nothing is
+left for an administrator to find by hand.
+
+Every node retries due markers every
+`eddi.dynamic-agents.pending-delete.sweep-interval` (default 5m), at most
+`max-per-sweep` per pass; an intent is first due ten minutes after it was
+written, well past the teardown that wrote it. A node claims a marker for ten
+minutes; the claim is not renewed, so a pass starts no new retry after five
+minutes and leaves the rest of its batch to a later sweep. Each marker is
+retried holding the agent's guard — the cluster lease that teardown, retain and
+unretain take — and read again under it, so a sweep never runs beside a
+teardown of the same agent on any node; when the guard is held elsewhere, the
+marker is left for a later sweep (`outcome="deferred"`, no attempt counted).
+Markers are removed only once every leftover is gone. Failed retries back off
+(1, 2, 4 … minutes, at most 6 hours), and after `max-attempts` (default 10) the
+marker stays, marked exhausted, with an ERROR naming the agent for an
+administrator.
 
 A retry never removes a current version. It reads from the primary whether the
 agent id has one, removes only the version history and only while there is none
 (on PostgreSQL in one statement), and reads again before it removes the
-deployment records. An id that has a configuration again is left alone and its
-marker dropped with a warning. No path writes a permanently deleted agent id
-again today — an import or a new agent gets a fresh id — so this guards against
-a future one. Only the history removal is one statement with its check, and only
-on PostgreSQL: on MongoDB the history removal, and on both databases the removal
-of the deployment records, follow their check as a separate step, so a write of
-the id from another node in between is not excluded.
+deployment records. A marker whose delete is confirmed and whose id has a
+configuration again is left alone and dropped with a warning. No path writes a
+permanently deleted agent id again today — an import or a new agent gets a fresh
+id — so this guards against a future one. Only the history removal is one
+statement with its check, and only on PostgreSQL: on MongoDB the history
+removal, and on both databases the removal of the deployment records, follow
+their check as a separate step, so a write of the id from another node in
+between is not excluded.
 
-A delete can also fail without saying what it did: it throws, and the read from
-the primary that would tell whether the current version is gone fails as well.
-The teardown then does not assume the agent survived. It neither reports the
-agent deleted nor puts its deployment records back (they could name a
-configuration that no longer exists), and writes an **unconfirmed** marker
-instead: the agent stays undeployed, and the sweep reads the primary again. If
-the configuration is gone, it finishes the cleanup as above; if it is still
-there, the delete never removed it, and the sweep puts back the deployment
-records the automatic teardown had marked undeployed — so the agent is served
-again and its conversation's cleanup can find it — and drops the marker
-(`outcome="survived"`). `teardown_agent(delete=true)` writes no records to put
-back (its undeploy was asked for), keeps the agent tracked like a failed delete,
-and answers that the delete could not be confirmed. Until the sweep decides, the
-agent does not count against its user's
-`eddi.dynamic-agents.standalone.max-live-per-user` cap. If even the unconfirmed
-marker cannot be written, the teardown falls back to treating the agent as kept
-and puts its records back; a record whose configuration turns out to be gone is
-retired by the deployment sweep.
-
-Recording the marker can fail too. The teardown then still reports the agent
-deleted (the automatic one logs an ERROR naming the agent and what was left;
-`teardown_agent` answers that an administrator has to remove it), no sweep will
-retry those leftovers, and `eddi_subagents_pending_delete_total{outcome="record_failed"}`
-counts it: remove them by hand. Outcomes are counted on
-`eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)). A process
-that stops between the steps of the delete — after it removed the current
-version, before the history, the deployment records or the marker — writes no
-marker, so no sweep retries what it left; that history and those records stay
-until an administrator removes them.
+An intent the teardown did not settle — and a delete that failed while the read
+from the primary that would tell whether the current version is gone failed as
+well — is resolved by the sweep from the primary. Until then the agent stays
+undeployed (its records could name a configuration that no longer exists) and
+does not count against its user's
+`eddi.dynamic-agents.standalone.max-live-per-user` cap; `teardown_agent` keeps
+it tracked like a failed delete and answers that the delete could not be
+confirmed. If the configuration is gone, the sweep finishes the cleanup as
+above. If it is still there, the delete never removed it, and the sweep puts
+back each deployment record the automatic teardown had marked undeployed — so
+the agent is served again and its conversation's cleanup can find it — and
+drops the marker (`outcome="survived"`). A record is put back only while it
+still says undeployed and still carries the intent's write token, in one
+conditional write: any deploy or undeploy of that record since — by an
+operator, the REST API or `teardown_agent` — removed the token, and that newer
+decision stands. Each record leaves the marker as soon as it is handled, so a
+retry after a partial failure never writes it a second time. Only the automatic
+teardown names records to put back: `teardown_agent` and the ephemeral cleanup
+undeployed on purpose, so an agent of theirs that survives stays undeployed, and
+their intent (or, for an undeploy without delete, `teardown_agent` itself)
+cancels whatever an earlier failed teardown of the same agent had left to put
+back. Outcomes are counted on `eddi_subagents_pending_delete_total` (see
+[Metrics](metrics.md)).
 
 ### Tenant Quota Enforcement
 

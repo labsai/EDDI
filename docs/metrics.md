@@ -360,29 +360,41 @@ longer counts against the cap until it is redeployed by hand. A skipped sub-agen
 that is still or again deployed, counts against its user's
 `eddi.dynamic-agents.standalone.max-live-per-user` cap, so a steady rate of either means
 sub-agents are accumulating. `pending` is one whose permanent delete failed while the primary
-could not say whether it had removed the configuration: its records stay undeployed and an
-unconfirmed pending-delete marker (below) decides later, so until then it does not count against
+could not say whether it had removed the configuration: its records stay undeployed and the
+pending-delete intent recorded before the delete (below) decides later, so until then it does not count against
 the cap. The log names each one; the counter carries no conversation or user label.
 
 ```text
-eddi_subagents_pending_delete_total{outcome}  # Permanent deletes of dynamic sub-agents that removed the configuration but left the version history or deployment records behind, or failed with that unknown: recorded, recorded_unconfirmed, record_failed, cleared, retry_failed, exhausted, abandoned, survived
+eddi_subagents_pending_delete_total{outcome}  # Permanent deletes of dynamic sub-agents that the pending-delete sweep owns: intent_failed, recorded, record_failed, cleared, retry_failed, exhausted, abandoned, survived, deferred
 ```
 
-The automatic teardown and `teardown_agent(delete=true)` count such a delete as deleted and write a
-pending-delete marker (`recorded`), which a sweep on every node retries
-([Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion)). `cleared`
-is a marker whose leftovers were all removed. `retry_failed` is a retry that left something behind;
-the marker is tried again after a backoff. `exhausted` is a marker given up on after
-`eddi.dynamic-agents.pending-delete.max-attempts` retries, and `record_failed` one that could not
-be written at all: both leave data for an administrator to remove by hand, and the ERROR log names
-the agent; after a `record_failed`, no sweep retries the leftovers. `abandoned` is a marker dropped
-because its agent id has a configuration again (read from the primary); nothing more is deleted for
-it. `recorded_unconfirmed` is a marker for a delete that failed while the primary could not say
-whether it had removed the configuration: the sweep reads the primary again and either finishes the
-cleanup or, when the configuration survived, puts back the deployment records the teardown had
-marked undeployed and drops the marker (`survived`). An unconfirmed marker that ends `exhausted`
-may name an agent that survived undeployed rather than leftovers: check whether its configuration
-exists and redeploy it, or remove what is left. No agent, conversation or user label.
+Before any permanent delete of a sub-agent starts — by the automatic teardown,
+`teardown_agent(delete=true)` or a discussion's ephemeral cleanup — the teardown records an *intent*:
+a pending-delete marker naming the deployment records it is about to mark undeployed. From then on,
+whatever the teardown cannot finish (a failure, a crash part-way, a marker update that fails) is the
+sweep's on every node ([Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion)).
+A teardown that finishes clears its intent and counts nothing here. `intent_failed` is an intent
+that could not be written: the agent is not deleted that time (the automatic teardown and the
+ephemeral cleanup keep it, `teardown_agent` answers that the deletion was not started). `recorded`
+is a delete that removed the configuration but left the version history or deployment records
+behind, and `record_failed` one whose marker could not be updated to say so — the intent written
+before the delete still hands it to the sweep, so nothing has to be removed by hand. `cleared` is a
+marker whose leftovers were all removed. `retry_failed` is a retry that left something behind; the
+marker is tried again after a backoff. `exhausted` is a marker given up on after
+`eddi.dynamic-agents.pending-delete.max-attempts` retries: it leaves data for an administrator to
+remove by hand, and the ERROR log names the agent. `abandoned` is a confirmed marker dropped because
+its agent id has a configuration again (read from the primary); nothing more is deleted for it.
+`survived` is an intent whose configuration turned out to be still there — the delete never ran, or
+failed before it removed anything: the sweep sets each deployment record the teardown marked
+undeployed deployed again, but only while that record still carries the write token the teardown
+stamped on it, so a deploy or undeploy decided since (by an operator, by `teardown_agent`) stands,
+and drops the marker. Only the automatic teardown names records to put back: `teardown_agent` and
+the ephemeral cleanup undeployed on purpose, so a `survived` agent of theirs stays undeployed, and
+their intent also cancels what an earlier failed teardown of the same agent left to put back.
+`deferred` is a marker the sweep left for later because the agent's guard (the cluster lease
+teardown, retain and unretain take) was held elsewhere; no attempt is counted. An intent that ends
+`exhausted` may name an agent that survived undeployed rather than leftovers: check whether its
+configuration exists and redeploy it, or remove what is left. No agent, conversation or user label.
 
 ### Standing Team (Cadence) Metrics
 

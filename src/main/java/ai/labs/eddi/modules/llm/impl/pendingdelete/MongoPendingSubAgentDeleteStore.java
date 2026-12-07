@@ -23,10 +23,12 @@ import org.bson.conversions.Bson;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.lte;
+import static com.mongodb.client.model.Filters.size;
 
 /**
  * MongoDB implementation of {@link IPendingSubAgentDeleteStore}: one document
@@ -34,11 +36,12 @@ import static com.mongodb.client.model.Filters.lte;
  * <p>
  * {@link #record} OR-s the leftover flags with {@code $max} (in BSON order
  * {@code false < true}), so a second partial delete never clears what the first
- * left; {@link #recordUnconfirmed} sets {@code unconfirmed} and adds to
- * {@code restoreRecords} with {@code $addToSet}. {@link #claimDue} is one
- * {@code findOneAndUpdate} per marker: the server matches "due and not
- * exhausted" and moves the due time out under the document's lock, so two nodes
- * never claim the same marker.
+ * left; {@link #recordIntent} sets {@code unconfirmed} and adds to
+ * {@code restoreRecords} with {@code $addToSet} (or sets them, superseding).
+ * Each conditional write is one statement whose filter carries the condition
+ * (the claim, the intent). {@link #claimDue} is one {@code findOneAndUpdate}
+ * per marker: the server matches "due and not exhausted" and moves the due time
+ * out under the document's lock, so two nodes never claim the same marker.
  */
 @ApplicationScoped
 @DefaultBean
@@ -55,6 +58,7 @@ public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteSt
     private static final String FIELD_RECORDED = "recordedAt";
     private static final String FIELD_UNCONFIRMED = "unconfirmed";
     private static final String FIELD_RESTORE = "restoreRecords";
+    private static final String FIELD_INTENT = "intentId";
 
     private final MongoCollection<Document> markers;
 
@@ -71,7 +75,8 @@ public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteSt
             markers.updateOne(eq("_id", agentId),
                     Updates.combine(Updates.max(FIELD_HISTORY, historyLeft), Updates.max(FIELD_RECORDS, recordsLeft), Updates.set(FIELD_ATTEMPTS, 0),
                             Updates.set(FIELD_NEXT, firstAttemptAt.toEpochMilli()), Updates.set(FIELD_EXHAUSTED, false),
-                            Updates.set(FIELD_CLAIM, null), Updates.setOnInsert(FIELD_RECORDED, Instant.now().toEpochMilli())),
+                            Updates.set(FIELD_CLAIM, null), Updates.set(FIELD_UNCONFIRMED, false), Updates.set(FIELD_RESTORE, List.of()),
+                            Updates.set(FIELD_INTENT, null), Updates.setOnInsert(FIELD_RECORDED, Instant.now().toEpochMilli())),
                     new UpdateOptions().upsert(true));
         } catch (MongoException e) {
             throw new StoreException("Could not record a pending sub-agent delete", e);
@@ -79,17 +84,59 @@ public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteSt
     }
 
     @Override
-    public void recordUnconfirmed(String agentId, List<String> restoreRecords, Instant firstAttemptAt) {
+    public void recordIntent(String agentId, String intentId, List<String> restoreRecords, boolean supersede, Instant firstAttemptAt) {
+        List<String> restore = restoreRecords == null ? List.of() : restoreRecords;
         try {
             markers.updateOne(eq("_id", agentId),
                     Updates.combine(Updates.set(FIELD_HISTORY, true), Updates.set(FIELD_RECORDS, true), Updates.set(FIELD_ATTEMPTS, 0),
                             Updates.set(FIELD_NEXT, firstAttemptAt.toEpochMilli()), Updates.set(FIELD_EXHAUSTED, false),
-                            Updates.set(FIELD_CLAIM, null), Updates.set(FIELD_UNCONFIRMED, true),
-                            Updates.addEachToSet(FIELD_RESTORE, restoreRecords == null ? List.of() : restoreRecords),
+                            Updates.set(FIELD_CLAIM, null), Updates.set(FIELD_UNCONFIRMED, true), Updates.set(FIELD_INTENT, intentId),
+                            supersede ? Updates.set(FIELD_RESTORE, restore) : Updates.addEachToSet(FIELD_RESTORE, restore),
                             Updates.setOnInsert(FIELD_RECORDED, Instant.now().toEpochMilli())),
                     new UpdateOptions().upsert(true));
         } catch (MongoException e) {
             throw new StoreException("Could not record a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public boolean clearIntent(String agentId, String intentId) {
+        try {
+            return markers.deleteOne(and(eq("_id", agentId), eq(FIELD_INTENT, intentId))).getDeletedCount() > 0;
+        } catch (MongoException e) {
+            throw new StoreException("Could not clear a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public void withdrawIntent(String agentId, String intentId) {
+        try {
+            markers.updateOne(eq("_id", agentId),
+                    Updates.pullByFilter(new Document(FIELD_RESTORE, new Document("$regex", ":" + Pattern.quote(intentId) + "$"))));
+            if (markers.deleteOne(and(eq("_id", agentId), eq(FIELD_INTENT, intentId), size(FIELD_RESTORE, 0))).getDeletedCount() == 0) {
+                markers.updateOne(and(eq("_id", agentId), eq(FIELD_INTENT, intentId)), Updates.set(FIELD_INTENT, null));
+            }
+        } catch (MongoException e) {
+            throw new StoreException("Could not withdraw a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public void clearRestoreRecords(String agentId) {
+        try {
+            markers.updateOne(eq("_id", agentId), Updates.set(FIELD_RESTORE, List.of()));
+        } catch (MongoException e) {
+            throw new StoreException("Could not update a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public boolean removeRestoreRecord(String agentId, String claimId, String restoreRecord) {
+        try {
+            return markers.updateOne(and(eq("_id", agentId), eq(FIELD_CLAIM, claimId)), Updates.pull(FIELD_RESTORE, restoreRecord))
+                    .getMatchedCount() > 0;
+        } catch (MongoException e) {
+            throw new StoreException("Could not update a pending sub-agent delete", e);
         }
     }
 
@@ -136,6 +183,7 @@ public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteSt
             if (!unconfirmed) {
                 updates.add(Updates.set(FIELD_UNCONFIRMED, false));
                 updates.add(Updates.set(FIELD_RESTORE, List.of()));
+                updates.add(Updates.set(FIELD_INTENT, null));
             }
             return markers.updateOne(and(eq("_id", agentId), eq(FIELD_CLAIM, claimId)), Updates.combine(updates)).getModifiedCount() > 0;
         } catch (MongoException e) {
@@ -158,6 +206,7 @@ public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteSt
         return new PendingSubAgentDelete(marker.getString("_id"), Boolean.TRUE.equals(marker.getBoolean(FIELD_HISTORY)),
                 Boolean.TRUE.equals(marker.getBoolean(FIELD_RECORDS)), marker.getInteger(FIELD_ATTEMPTS, 0), next == null ? 0L : next.longValue(),
                 Boolean.TRUE.equals(marker.getBoolean(FIELD_EXHAUSTED)), marker.getString(FIELD_CLAIM),
-                Boolean.TRUE.equals(marker.getBoolean(FIELD_UNCONFIRMED)), marker.getList(FIELD_RESTORE, String.class, List.of()));
+                Boolean.TRUE.equals(marker.getBoolean(FIELD_UNCONFIRMED)), marker.getList(FIELD_RESTORE, String.class, List.of()),
+                marker.getString(FIELD_INTENT));
     }
 }

@@ -6,11 +6,13 @@ package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
-import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -24,26 +26,35 @@ import java.util.function.LongSupplier;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Finishes permanent deletes of dynamic sub-agents that only partly succeeded.
+ * Owns the permanent deletes of dynamic sub-agents from before they start until
+ * nothing of the agent is left.
  * <p>
  * A permanent delete removes the agent's current version and then its version
  * history (on MongoDB in two steps, with no transaction between them), and the
- * teardown then deletes its deployment records. When the current version is
- * gone the agent can no longer run and the teardown reports it deleted — but a
- * failure of either later step used to leave the history or the records behind
- * with nothing but a log line, and an administrator had to find and remove them
- * by hand. {@link #record} now writes a durable {@link PendingSubAgentDelete
- * marker} instead, and {@link #sweep} retries it:
+ * teardown then deletes its deployment records. Any of these can fail, and the
+ * process can die between any two of them. So every teardown that deletes
+ * permanently (the automatic one in {@code StandaloneDynamicAgents},
+ * {@code teardown_agent(delete=true)} and a discussion's ephemeral cleanup)
+ * first writes an <em>intent</em> ({@link #recordIntent}): an unconfirmed
+ * {@link PendingSubAgentDelete marker} naming the deployment records it is
+ * about to mark undeployed. If that write fails, the delete is not started.
+ * Afterwards the teardown clears the intent ({@link #clearIntent}: nothing
+ * left), withdraws it ({@link #withdrawIntent}: the agent was kept) or turns it
+ * into a plain marker naming what is left ({@link #record}). If it cannot — the
+ * process died, the store refused — the intent stays and {@link #sweep}
+ * finishes the job:
  * <ul>
  * <li>on every node, every
  * {@code eddi.dynamic-agents.pending-delete.sweep-interval} (default 5m), at
  * most {@code max-per-sweep} markers per node and pass. A marker is claimed
  * atomically for {@link #CLAIM_DURATION}, which is not renewed: a pass stops
  * starting retries once half of it has gone by and leaves the rest of its batch
- * to lapse, but a single retry that outlasts the claim can still overlap
- * another node's retry of the same marker. The claim id guards only the writes
- * to the marker; overlapping deletes are harmless because they are idempotent
- * and conditional (below);</li>
+ * to lapse. Each marker is retried holding the agent's guard
+ * ({@link SubAgentLocks}: the cluster lease teardown, retain and unretain
+ * take), re-read under it, and left to lapse (outcome {@code deferred}, no
+ * attempt counted) when the guard cannot be had — a teardown still working on
+ * it, for one. An intent is first due {@link #INTENT_GRACE} after it is
+ * written, past any teardown that does not hold the guard;</li>
  * <li>the marker is deleted only once every leftover it names was removed (the
  * deletes are idempotent, so a success means nothing is left);</li>
  * <li>a failed retry waits 1, 2, 4 … minutes (at most 6 hours) and, after
@@ -52,28 +63,23 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li>the retry never removes a current version: it reads from the primary
  * whether the id has one, removes the history only while it has none
  * ({@link IAgentStore#deleteHistoryIfNoCurrentVersion}), and reads again before
- * removing the deployment records. An id that has a current version is left
- * alone and its marker dropped with a warning. No path writes a permanently
- * deleted agent id again today (an import or a new agent gets a fresh id), so
- * this guards a future one. Only the history removal is one statement with its
- * check, and only on PostgreSQL: on MongoDB the history removal, and on both
- * databases the removal of the deployment records, follow their check as a
- * separate step, so a write of the id from another node in between is not
- * excluded;</li>
- * <li>an {@link PendingSubAgentDelete#unconfirmed() unconfirmed} marker
- * ({@link #recordUnconfirmed}) comes from a delete that failed while the
- * primary could not say whether the current version was removed. The teardown
- * then neither reports the agent deleted nor puts its deployment records back.
- * The sweep reads the primary again: gone, and the cleanup above runs; still
- * there, and the delete never removed it — the records the teardown had marked
- * undeployed are put back as deployed (so the deployment sweep serves the agent
- * again and its conversation's cleanup can find it) and the marker is
- * dropped.</li>
+ * removing the deployment records. A confirmed marker whose id has a current
+ * version is left alone and dropped with a warning ({@code abandoned}). Only
+ * the history removal is one statement with its check, and only on PostgreSQL:
+ * on MongoDB the history removal, and on both databases the removal of the
+ * deployment records, follow their check as a separate step;</li>
+ * <li>an {@link PendingSubAgentDelete#unconfirmed() unconfirmed} marker — an
+ * intent — is resolved from the primary: the configuration gone, and the
+ * cleanup above runs; still there, and the delete never removed it — each
+ * deployment record the teardown marked undeployed is set deployed again
+ * <em>only while it still carries the teardown's write token</em>
+ * ({@link IDeploymentStore#setDeployedIfUnchanged}), so a deploy or undeploy
+ * decided since (by an operator, by {@code teardown_agent}) stands; each record
+ * leaves the marker as soon as it is handled, and the marker is dropped
+ * ({@code survived}).</li>
  * </ul>
- * {@link #record} itself can fail; it then returns {@code false}, counts
- * {@code record_failed} and logs an ERROR, and no sweep will retry those
- * leftovers — an administrator removes them by hand. Outcomes are counted on
- * {@link #METRIC}. Markers hold ids only; see {@link PendingSubAgentDelete}.
+ * Outcomes are counted on {@link #METRIC}. Markers hold ids only; see
+ * {@link PendingSubAgentDelete}.
  */
 @ApplicationScoped
 public class PendingSubAgentDeletes {
@@ -97,6 +103,11 @@ public class PendingSubAgentDeletes {
      * rest lapse and a later sweep claims them again.
      */
     static final Duration CLAIM_BUDGET = CLAIM_DURATION.dividedBy(2);
+    /**
+     * When an intent is first due: well past the teardown that wrote it, which
+     * normally clears it within seconds.
+     */
+    static final Duration INTENT_GRACE = CLAIM_DURATION;
 
     private final IPendingSubAgentDeleteStore store;
     private final IAgentStore agentStore;
@@ -104,6 +115,11 @@ public class PendingSubAgentDeletes {
     private final MeterRegistry meterRegistry;
     private final int maxPerSweep;
     private final int maxAttempts;
+    /**
+     * The cluster lease manager behind each agent's guard; {@code null}: this node
+     * only.
+     */
+    private final IConversationLeaseManager leaseManager;
     /** The elapsed-time source for {@link #CLAIM_BUDGET}; replaced in tests. */
     LongSupplier nanoTime = System::nanoTime;
 
@@ -111,22 +127,121 @@ public class PendingSubAgentDeletes {
     public PendingSubAgentDeletes(IPendingSubAgentDeleteStore store, IAgentStore agentStore, IDeploymentStore deploymentStore,
             MeterRegistry meterRegistry,
             @ConfigProperty(name = "eddi.dynamic-agents.pending-delete.max-per-sweep", defaultValue = "50") int maxPerSweep,
-            @ConfigProperty(name = "eddi.dynamic-agents.pending-delete.max-attempts", defaultValue = "10") int maxAttempts) {
+            @ConfigProperty(name = "eddi.dynamic-agents.pending-delete.max-attempts", defaultValue = "10") int maxAttempts,
+            Instance<IConversationLeaseManager> leaseManager) {
+        this(store, agentStore, deploymentStore, meterRegistry, maxPerSweep, maxAttempts,
+                leaseManager != null && leaseManager.isResolvable() ? leaseManager.get() : null);
+    }
+
+    /**
+     * @param leaseManager
+     *            the cluster lease manager guarding each agent; {@code null} guards
+     *            this node only
+     */
+    public PendingSubAgentDeletes(IPendingSubAgentDeleteStore store, IAgentStore agentStore, IDeploymentStore deploymentStore,
+            MeterRegistry meterRegistry, int maxPerSweep, int maxAttempts, IConversationLeaseManager leaseManager) {
         this.store = store;
         this.agentStore = agentStore;
         this.deploymentStore = deploymentStore;
         this.meterRegistry = meterRegistry;
         this.maxPerSweep = Math.max(1, maxPerSweep);
         this.maxAttempts = maxAttempts;
+        this.leaseManager = leaseManager;
+    }
+
+    /**
+     * A fresh id for one teardown's intent, also the write token of its records.
+     */
+    public static String newIntentId() {
+        return UUID.randomUUID().toString();
+    }
+
+    /**
+     * Records, before a permanent delete of {@code agentId} starts, that it is
+     * about to. Never throws.
+     *
+     * @param intentId
+     *            from {@link #newIntentId}; the write token of the records in
+     *            {@code restoreRecords}
+     * @param restoreRecords
+     *            the deployment records the teardown marks undeployed, as
+     *            {@link #deploymentRecord}, to put back if the configuration
+     *            survives; empty when the undeploy is wanted for its own sake
+     * @param supersede
+     *            whether the undeploy is an explicit decision that replaces any
+     *            restore records an earlier teardown left on the marker
+     * @return whether the intent was written. When it was not, the caller must not
+     *         start the delete: nothing would own its outcome
+     */
+    public boolean recordIntent(String agentId, String intentId, List<String> restoreRecords, boolean supersede) {
+        if (agentId == null) {
+            return true;
+        }
+        try {
+            store.recordIntent(agentId, intentId, restoreRecords == null ? List.of() : restoreRecords, supersede,
+                    Instant.now().plus(INTENT_GRACE));
+            return true;
+        } catch (RuntimeException e) {
+            count("intent_failed");
+            LOGGER.warnf("[DYNAMIC] Could not record the pending delete of sub-agent '%s'; it is not deleted this time: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    /**
+     * The teardown that wrote {@code intentId} deleted everything: drops its
+     * marker. Never throws; a marker that stays is finished by the sweep, which
+     * finds nothing left.
+     */
+    public void clearIntent(String agentId, String intentId) {
+        try {
+            store.clearIntent(agentId, intentId);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("[DYNAMIC] Could not clear the pending delete of sub-agent '%s'; the sweep finishes it: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * The teardown that wrote {@code intentId} kept the agent and put its own
+     * records back. Never throws; a marker that stays is resolved by the sweep,
+     * whose conditional writes find nothing of this teardown's to put back.
+     */
+    public void withdrawIntent(String agentId, String intentId) {
+        try {
+            store.withdrawIntent(agentId, intentId);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("[DYNAMIC] Could not withdraw the pending delete of sub-agent '%s'; the sweep resolves it: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * An explicit undeploy of {@code agentId}: an earlier teardown's restore
+     * records must not put it back. Never throws.
+     *
+     * @return whether the marker (if any) no longer names restore records
+     */
+    public boolean clearRestoreRecords(String agentId) {
+        try {
+            store.clearRestoreRecords(agentId);
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[DYNAMIC] Could not cancel the pending redeploy of sub-agent '%s'; a sweep may set records it undeployed before "
+                    + "deployed again: %s", sanitize(agentId), sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     /**
      * Records that a permanent delete of {@code agentId} removed its current
-     * version but left the named leftovers behind. Never throws.
+     * version but left the named leftovers behind, replacing the teardown's intent.
+     * Never throws.
      *
-     * @return {@code true} when nothing was left or the marker was written, so a
-     *         later sweep finishes the delete; {@code false} when the marker could
-     *         not be written (logged as an error: clean up by hand)
+     * @return {@code true} when nothing was left or the marker was written;
+     *         {@code false} when it could not be (logged): the intent written
+     *         before the delete still hands the agent to the sweep
      */
     public boolean record(String agentId, boolean historyLeft, boolean recordsLeft) {
         if (agentId == null || (!historyLeft && !recordsLeft)) {
@@ -140,45 +255,19 @@ public class PendingSubAgentDeletes {
             return true;
         } catch (RuntimeException e) {
             count("record_failed");
-            LOGGER.errorf("[DYNAMIC] Sub-agent '%s' is deleted, but %s could not be removed, and the pending cleanup could not be recorded "
-                    + "either — remove them by hand: %s", sanitize(agentId), describe(historyLeft, recordsLeft), sanitize(e.getMessage()));
+            LOGGER.warnf("[DYNAMIC] Sub-agent '%s' is deleted, but %s could not be removed, and the pending cleanup could not be updated; "
+                    + "the marker written before the delete hands it to the background sweep: %s", sanitize(agentId),
+                    describe(historyLeft, recordsLeft), sanitize(e.getMessage()));
             return false;
         }
     }
 
     /**
-     * Records that a permanent delete of {@code agentId} failed and that whether it
-     * removed the current version could not be read: the sweep decides from the
-     * primary later. Never throws.
-     *
-     * @param restoreRecords
-     *            the deployment records the teardown marked undeployed, as
-     *            {@link #deploymentRecord}, to put back if the configuration
-     *            survived; empty when the undeploy was wanted for its own sake
-     * @return whether the marker was written. When it was not, nothing will
-     *         re-check the agent: the caller falls back to treating it as kept
+     * How a deployment record is named in {@code restoreRecords}: with the write
+     * token the teardown stamped on it.
      */
-    public boolean recordUnconfirmed(String agentId, List<String> restoreRecords) {
-        if (agentId == null) {
-            return true;
-        }
-        try {
-            store.recordUnconfirmed(agentId, restoreRecords == null ? List.of() : restoreRecords, Instant.now().plus(BASE_BACKOFF));
-            count("recorded_unconfirmed");
-            LOGGER.warnf("[DYNAMIC] The delete of sub-agent '%s' failed, and whether its configuration is gone could not be read; "
-                    + "it stays undeployed and is checked again in the background", sanitize(agentId));
-            return true;
-        } catch (RuntimeException e) {
-            count("record_failed");
-            LOGGER.errorf("[DYNAMIC] The delete of sub-agent '%s' failed, whether its configuration is gone could not be read, and the "
-                    + "pending check could not be recorded either: %s", sanitize(agentId), sanitize(e.getMessage()));
-            return false;
-        }
-    }
-
-    /** How a deployment record is named in {@code restoreRecords}. */
-    public static String deploymentRecord(Environment environment, int version) {
-        return environment.name() + ":" + version;
+    public static String deploymentRecord(Environment environment, int version, String writeToken) {
+        return environment.name() + ":" + version + ":" + writeToken;
     }
 
     @Scheduled(every = "${eddi.dynamic-agents.pending-delete.sweep-interval:5m}", delayed = "3m", identity = "subagent-pending-delete-sweep",
@@ -211,7 +300,7 @@ public class PendingSubAgentDeletes {
                 break;
             }
             try {
-                retry(marker, claimId, now);
+                retryGuarded(marker.agentId(), claimId, now);
             } catch (RuntimeException e) {
                 // The claim lapses and a later sweep tries again.
                 LOGGER.warnf("[DYNAMIC] Could not retry the pending delete of sub-agent '%s': %s", sanitize(marker.agentId()),
@@ -221,7 +310,33 @@ public class PendingSubAgentDeletes {
         return claimed.size();
     }
 
-    private void retry(PendingSubAgentDelete marker, String claimId, Instant now) {
+    /**
+     * Retries one claimed marker holding the agent's guard, so it never runs beside
+     * a teardown, retain or unretain of the same agent on any node. The marker is
+     * read again under the guard: what a teardown wrote while this pass waited for
+     * it is what counts.
+     */
+    private void retryGuarded(String agentId, String claimId, Instant now) {
+        boolean ran = SubAgentLocks.withGuard(leaseManager, agentId, guard -> {
+            if (!guard.coordinated()) {
+                return false;
+            }
+            PendingSubAgentDelete marker = store.find(agentId);
+            if (marker != null && claimId.equals(marker.claimId())) {
+                retry(marker, claimId, now, guard);
+            }
+            // Otherwise a teardown recorded it again meanwhile (dropping the claim), or
+            // finished it: the newer marker stands.
+            return true;
+        }, () -> false);
+        if (!ran) {
+            // No attempt counted: the claim lapses and a later sweep tries again.
+            count("deferred");
+            LOGGER.debugf("[DYNAMIC] Sub-agent '%s' is being changed elsewhere; its pending delete is retried later", sanitize(agentId));
+        }
+    }
+
+    private void retry(PendingSubAgentDelete marker, String claimId, Instant now, SubAgentLocks.Guard guard) {
         String agentId = marker.agentId();
         boolean historyLeft = marker.historyLeft();
         boolean recordsLeft = marker.recordsLeft();
@@ -230,8 +345,8 @@ public class PendingSubAgentDeletes {
         CurrentVersion current = currentVersion(agentId);
         if (current == CurrentVersion.EXISTS) {
             if (unconfirmed) {
-                // The failed delete never removed it: the agent survived, undeployed.
-                restoreSurvivor(marker, claimId, now);
+                // The delete never removed it (or never ran): the agent survived.
+                restoreSurvivor(marker, claimId, now, guard);
             } else {
                 abandon(agentId, claimId);
             }
@@ -242,6 +357,9 @@ public class PendingSubAgentDeletes {
             // survivor of the failed delete, and is left alone like any other.
             unconfirmed = false;
             if (historyLeft) {
+                if (!guard.stillHeld()) {
+                    return;
+                }
                 try {
                     // Never the id-scoped deleteAllPermanently: it would also remove a current
                     // version written since the check above.
@@ -262,6 +380,9 @@ public class PendingSubAgentDeletes {
                 }
             }
             if (recordsLeft && current == CurrentVersion.GONE) {
+                if (!guard.stillHeld()) {
+                    return;
+                }
                 try {
                     if (deploymentStore != null) {
                         deploymentStore.deleteDeploymentInfos(agentId);
@@ -301,48 +422,82 @@ public class PendingSubAgentDeletes {
         }
     }
 
-    /**
-     * The configuration of an unconfirmed marker's agent survived the failed
-     * delete: puts back the deployment records the teardown marked undeployed, then
-     * drops the marker. A record that cannot be written keeps the marker for
-     * another try (setting a record deployed is idempotent).
-     */
-    private void restoreSurvivor(PendingSubAgentDelete marker, String claimId, Instant now) {
-        String agentId = marker.agentId();
-        boolean restored = true;
-        for (String entry : marker.restoreRecords()) {
-            Environment environment;
-            int version;
-            try {
-                int separator = entry.lastIndexOf(':');
-                environment = Environment.valueOf(entry.substring(0, separator));
-                version = Integer.parseInt(entry.substring(separator + 1));
-            } catch (IllegalArgumentException | IndexOutOfBoundsException malformed) {
-                LOGGER.warnf("[DYNAMIC] Skipping unreadable deployment record '%s' of sub-agent '%s'", sanitize(entry), sanitize(agentId));
-                continue;
+    /** One parsed {@code environment:version:writeToken} restore record. */
+    private record RestoreRecord(Environment environment, int version, String writeToken) {
+
+        static RestoreRecord parse(String entry) {
+            String[] parts = entry == null ? new String[0] : entry.split(":", 3);
+            if (parts.length != 3 || parts[2].isBlank()) {
+                return null;
             }
             try {
-                if (deploymentStore != null) {
-                    deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
-                }
-            } catch (Exception e) {
-                restored = false;
-                LOGGER.debugf("[DYNAMIC] Deployment record %s of sub-agent '%s' not restored yet: %s", sanitize(entry), sanitize(agentId),
-                        sanitize(e.getMessage()));
+                return new RestoreRecord(Environment.valueOf(parts[0]), Integer.parseInt(parts[1]), parts[2]);
+            } catch (IllegalArgumentException malformed) {
+                return null;
             }
         }
-        if (restored) {
+    }
+
+    /**
+     * The configuration of an unconfirmed marker's agent survived: sets each
+     * deployment record the teardown marked undeployed deployed again — only while
+     * it still carries the teardown's write token, so a newer decision about it
+     * stands — and removes it from the marker as soon as it is handled, then drops
+     * the marker. A record whose write fails stays for another try.
+     */
+    private void restoreSurvivor(PendingSubAgentDelete marker, String claimId, Instant now, SubAgentLocks.Guard guard) {
+        String agentId = marker.agentId();
+        boolean failed = false;
+        int restored = 0;
+        int superseded = 0;
+        for (String entry : marker.restoreRecords()) {
+            if (!guard.stillHeld()) {
+                // Lost to another node: the claim lapses and a later sweep goes on.
+                return;
+            }
+            RestoreRecord record = RestoreRecord.parse(entry);
+            boolean applied = false;
+            if (record == null) {
+                LOGGER.warnf("[DYNAMIC] Dropping unreadable deployment record '%s' of sub-agent '%s'", sanitize(entry), sanitize(agentId));
+            } else {
+                try {
+                    applied = deploymentStore != null
+                            && deploymentStore.setDeployedIfUnchanged(record.environment().toString(), agentId, record.version(),
+                                    record.writeToken());
+                } catch (Exception e) {
+                    failed = true;
+                    LOGGER.debugf("[DYNAMIC] Deployment record %s:%d of sub-agent '%s' not restored yet: %s", record.environment(),
+                            record.version(), sanitize(agentId), sanitize(e.getMessage()));
+                    continue;
+                }
+            }
+            if (applied) {
+                restored++;
+            } else if (record != null) {
+                superseded++;
+            }
+            try {
+                if (!store.removeRestoreRecord(agentId, claimId, entry)) {
+                    // Recorded again meanwhile: the new marker stands.
+                    return;
+                }
+            } catch (RuntimeException e) {
+                // Still listed: the next try finds the record no longer carrying the token.
+                failed = true;
+            }
+        }
+        if (!failed) {
             if (store.complete(agentId, claimId)) {
                 count("survived");
-                LOGGER.infof("[DYNAMIC] Sub-agent '%s' survived its failed delete; %d deployment record(s) put back", sanitize(agentId),
-                        marker.restoreRecords().size());
+                LOGGER.infof("[DYNAMIC] Sub-agent '%s' survived its delete; %d deployment record(s) put back, %d left as decided since",
+                        sanitize(agentId), restored, superseded);
             }
             return;
         }
         int attempts = marker.attempts() + 1;
         boolean exhausted = maxAttempts > 0 && attempts >= maxAttempts;
         if (store.reschedule(agentId, claimId, marker.historyLeft(), marker.recordsLeft(), attempts, now.plus(backoff(attempts)), exhausted, true)) {
-            countFailure(exhausted, agentId, attempts, "it survived its failed delete, but its deployment records could not be put back");
+            countFailure(exhausted, agentId, attempts, "it survived its delete, but its deployment records could not be put back");
         }
     }
 

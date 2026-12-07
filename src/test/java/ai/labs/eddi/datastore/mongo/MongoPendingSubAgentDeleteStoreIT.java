@@ -19,6 +19,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -59,8 +60,11 @@ class MongoPendingSubAgentDeleteStoreIT extends MongoTestBase implements Pending
         assertEquals(List.of(), marker.restoreRecords());
         assertEquals(2, marker.attempts());
 
-        store.recordUnconfirmed("legacy", List.of("production:1"), Instant.ofEpochMilli(1000L));
+        assertNull(marker.intentId());
+
+        store.recordIntent("legacy", "t1", List.of("production:1:t1"), false, Instant.ofEpochMilli(1000L));
         assertTrue(store.find("legacy").unconfirmed());
-        assertEquals(List.of("production:1"), store.find("legacy").restoreRecords());
+        assertEquals("t1", store.find("legacy").intentId());
+        assertEquals(List.of("production:1:t1"), store.find("legacy").restoreRecords());
     }
 }

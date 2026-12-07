@@ -71,6 +71,27 @@ public class DeploymentStore implements IDeploymentStore {
     @Override
     public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         storage.setDeploymentInfo(environment, agentId, agentVersion, deploymentStatus);
+        afterWrite(environment, agentId, agentVersion, deploymentStatus);
+    }
+
+    @Override
+    public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus,
+                                  String writeToken) {
+        storage.setDeploymentInfo(environment, agentId, agentVersion, deploymentStatus, writeToken);
+        afterWrite(environment, agentId, agentVersion, deploymentStatus);
+    }
+
+    /** Announced only when the record changed: a refused write decided nothing. */
+    @Override
+    public boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken) {
+        boolean applied = storage.setDeployedIfUnchanged(environment, agentId, agentVersion, writeToken);
+        if (applied) {
+            afterWrite(environment, agentId, agentVersion, DeploymentInfo.DeploymentStatus.deployed);
+        }
+        return applied;
+    }
+
+    private void afterWrite(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         if (deploymentStatus == DeploymentInfo.DeploymentStatus.undeployed && transientDeployments != null) {
             transientDeployments.markUndeployed(environment, agentId, agentVersion);
         }

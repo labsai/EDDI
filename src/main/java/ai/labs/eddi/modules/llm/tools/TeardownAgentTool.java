@@ -194,82 +194,126 @@ public class TeardownAgentTool {
                 return originRefusal;
             }
 
-            // --- Undeploy ---
-            // The records first, the registry second: the deployment sweep deploys what
-            // is recorded deployed and not served, so a sweep running between a
-            // registry drop and the record write would deploy the agent again.
-            List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
-            try {
-                agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
-                LOGGER.infof("[TEARDOWN] Undeployed agent '%s'", agentId);
-            } catch (Exception e) {
-                // Still served: the records go back to deployed, or they would say
-                // undeployed for an agent that answers.
-                restoreDeploymentRecords(agentId, flipped);
-                LOGGER.warnf("[TEARDOWN] Undeploy failed for agent '%s': %s", agentId, e.getMessage());
-                return "❌ Failed to undeploy agent '%s': %s".formatted(agentId, e.getMessage());
-            }
-
-            // --- Optional: delete agent configuration ---
-            if (Boolean.TRUE.equals(delete)) {
-                boolean historyLeft = false;
-                try {
-                    agentStore.deleteAllPermanently(agentId);
-                } catch (Exception e) {
-                    CurrentVersion current = currentVersion(agentId);
-                    if (current == CurrentVersion.UNREADABLE && pendingDeletes != null
-                            && pendingDeletes.recordUnconfirmed(agentId, List.of())) {
-                        // Not known to have survived: on MongoDB the current version may be gone
-                        // and only the history left. The sweep decides from the primary and
-                        // finishes the delete if it was removed; nothing to restore if not (the
-                        // undeploy was asked for). Still tracked, as for a failed delete.
-                        LOGGER.warnf("[TEARDOWN] Delete of agent '%s' failed and its outcome could not be read: %s", sanitize(agentId),
-                                sanitize(e.getMessage()));
-                        dropFromRuntimeAfterDelete(agentId);
-                        return ("⚠️ Agent '%s' was undeployed, but whether its configuration was deleted could not be confirmed: %s. "
-                                + "A background check finishes the delete if it was removed.").formatted(agentId, e.getMessage());
-                    }
-                    if (current != CurrentVersion.GONE) {
-                        // Deliberately BEFORE forgetting the agent: an agent whose config
-                        // survives must stay tracked, or the ephemeral cleanup at the end of
-                        // the discussion will never retry it and the config plus its
-                        // deployment record are orphaned. The old code removed it from
-                        // createdAgentIds up front and then reported the failure, which is
-                        // exactly the leak this ordering prevents.
-                        LOGGER.warnf("[TEARDOWN] Delete failed for agent '%s': %s", agentId, e.getMessage());
-                        return "⚠️ Agent '%s' was undeployed but deletion failed: %s"
-                                .formatted(agentId, e.getMessage());
-                    }
-                    // A partial delete: the current version is gone (MongoDB removes it
-                    // before the history, with no transaction between them), so the agent
-                    // can no longer run, and with no configuration left no later cleanup
-                    // could verify its origin. It counts as deleted; the delete is retried
-                    // once here, and what is still left goes to the pending-delete sweep.
-                    LOGGER.warnf("[TEARDOWN] Delete of agent '%s' removed its configuration but then failed: %s", sanitize(agentId),
-                            sanitize(e.getMessage()));
-                    historyLeft = !retryHistoryDelete(agentId);
+            // --- Under the agent's guard ---
+            // Cluster-wide, the guard the automatic teardown and the pending-delete sweep
+            // take: a sweep putting back the records of an earlier teardown never runs
+            // beside this one, and this one supersedes them.
+            String unavailable = "⚠️ Cannot tear down agent '%s' — it is being changed elsewhere, try again.".formatted(agentId);
+            return SubAgentLocks.withGuard(leaseManager, agentId, held -> {
+                if (!held.coordinated()) {
+                    // Clustered, but the lease manager is degraded: another node's sweep or
+                    // teardown cannot be ruled out.
+                    return "⚠️ Cannot tear down agent '%s' — cluster coordination is unavailable, try again.".formatted(agentId);
                 }
-                dropFromRuntimeAfterDelete(agentId);
-                boolean recordsLeft = !retireDeploymentRecords(agentId);
-                forget(agentId);
-                LOGGER.infof("[TEARDOWN] Permanently deleted agent '%s'", agentId);
-                if (historyLeft || recordsLeft) {
-                    boolean pending = pendingDeletes != null && pendingDeletes.record(agentId, historyLeft, recordsLeft);
-                    return ("✅ Agent '%s' has been undeployed and permanently deleted. Some of its stored data could not be removed yet; "
-                            + (pending ? "a background cleanup will retry." : "an administrator has to remove it."))
-                            .formatted(agentId);
-                }
-                return "✅ Agent '%s' has been undeployed and permanently deleted.".formatted(agentId);
-            }
-
-            forget(agentId);
-            return "✅ Agent '%s' has been undeployed successfully.".formatted(agentId);
+                return teardownGuarded(agentId, delete);
+            }, () -> unavailable);
 
         } catch (Exception e) {
             LOGGER.errorf("[TEARDOWN] Unexpected error tearing down agent '%s': %s",
                     agentId, e.getMessage());
             return "❌ Unexpected error: " + e.getMessage();
         }
+    }
+
+    /** Undeploys and optionally deletes {@code agentId}, holding its guard. */
+    private String teardownGuarded(String agentId, Boolean delete) {
+        // --- Undeploy ---
+        // The records first, the registry second: the deployment sweep deploys what
+        // is recorded deployed and not served, so a sweep running between a
+        // registry drop and the record write would deploy the agent again.
+        List<Integer> flipped = markDeploymentRecordsUndeployed(agentId);
+        try {
+            agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+            LOGGER.infof("[TEARDOWN] Undeployed agent '%s'", agentId);
+        } catch (Exception e) {
+            // Still served: the records go back to deployed, or they would say
+            // undeployed for an agent that answers.
+            restoreDeploymentRecords(agentId, flipped);
+            LOGGER.warnf("[TEARDOWN] Undeploy failed for agent '%s': %s", agentId, e.getMessage());
+            return "❌ Failed to undeploy agent '%s': %s".formatted(agentId, e.getMessage());
+        }
+
+        if (!Boolean.TRUE.equals(delete)) {
+            if (pendingDeletes != null) {
+                // An explicit undeploy: deployment records an earlier failed teardown left
+                // for the pending-delete sweep to put back must not undo it.
+                pendingDeletes.clearRestoreRecords(agentId);
+            }
+            forget(agentId);
+            return "✅ Agent '%s' has been undeployed successfully.".formatted(agentId);
+        }
+
+        // --- Delete agent configuration ---
+        String intentId = PendingSubAgentDeletes.newIntentId();
+        boolean intentRecorded = false;
+        if (pendingDeletes != null) {
+            // Write-ahead: whatever this delete cannot finish (a failure, a crash, a
+            // marker write that fails afterwards), the pending-delete sweep does. It also
+            // supersedes what an earlier teardown left to put back: nothing is restored
+            // over this undeploy. Not recorded, the delete is not started.
+            if (!pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
+                return "⚠️ Agent '%s' was undeployed, but its deletion was not started: it could not be recorded for cleanup. Try again."
+                        .formatted(agentId);
+            }
+            intentRecorded = true;
+        }
+        boolean historyLeft = false;
+        try {
+            agentStore.deleteAllPermanently(agentId);
+        } catch (Exception e) {
+            CurrentVersion current = currentVersion(agentId);
+            if (current == CurrentVersion.UNREADABLE && intentRecorded) {
+                // Not known to have survived: on MongoDB the current version may be gone
+                // and only the history left. The intent is the marker the sweep decides
+                // from: it finishes the delete if it was removed, and drops the marker if
+                // not (nothing to restore: the undeploy was asked for). Still tracked, as
+                // for a failed delete.
+                LOGGER.warnf("[TEARDOWN] Delete of agent '%s' failed and its outcome could not be read: %s", sanitize(agentId),
+                        sanitize(e.getMessage()));
+                dropFromRuntimeAfterDelete(agentId);
+                return ("⚠️ Agent '%s' was undeployed, but whether its configuration was deleted could not be confirmed: %s. "
+                        + "A background check finishes the delete if it was removed.").formatted(agentId, e.getMessage());
+            }
+            if (current != CurrentVersion.GONE) {
+                // Deliberately BEFORE forgetting the agent: an agent whose config
+                // survives must stay tracked, or the ephemeral cleanup at the end of
+                // the discussion will never retry it and the config plus its
+                // deployment record are orphaned. The old code removed it from
+                // createdAgentIds up front and then reported the failure, which is
+                // exactly the leak this ordering prevents.
+                if (intentRecorded) {
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                }
+                LOGGER.warnf("[TEARDOWN] Delete failed for agent '%s': %s", agentId, e.getMessage());
+                return "⚠️ Agent '%s' was undeployed but deletion failed: %s"
+                        .formatted(agentId, e.getMessage());
+            }
+            // A partial delete: the current version is gone (MongoDB removes it
+            // before the history, with no transaction between them), so the agent
+            // can no longer run, and with no configuration left no later cleanup
+            // could verify its origin. It counts as deleted; the delete is retried
+            // once here, and what is still left goes to the pending-delete sweep.
+            LOGGER.warnf("[TEARDOWN] Delete of agent '%s' removed its configuration but then failed: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+            historyLeft = !retryHistoryDelete(agentId);
+        }
+        dropFromRuntimeAfterDelete(agentId);
+        boolean recordsLeft = !retireDeploymentRecords(agentId);
+        forget(agentId);
+        LOGGER.infof("[TEARDOWN] Permanently deleted agent '%s'", agentId);
+        if (historyLeft || recordsLeft) {
+            if (pendingDeletes != null) {
+                // Replaces the intent; if this write fails, the intent still covers it.
+                pendingDeletes.record(agentId, historyLeft, recordsLeft);
+            }
+            return ("✅ Agent '%s' has been undeployed and permanently deleted. Some of its stored data could not be removed yet; "
+                    + (intentRecorded ? "a background cleanup will retry." : "an administrator has to remove it."))
+                    .formatted(agentId);
+        }
+        if (intentRecorded) {
+            pendingDeletes.clearIntent(agentId, intentId);
+        }
+        return "✅ Agent '%s' has been undeployed and permanently deleted.".formatted(agentId);
     }
 
     /**

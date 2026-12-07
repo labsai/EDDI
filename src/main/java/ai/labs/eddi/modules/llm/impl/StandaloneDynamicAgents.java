@@ -63,10 +63,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * default 20), the backstop for conversations that never end.</li>
  * </ul>
  * Never throws: a cleanup that fails is logged and leaves the agent deployed,
- * as it was before. A permanent delete that removed the agent's current version
- * but left its version history or deployment records behind still counts as
- * {@code deleted}, and records a durable pending-delete marker that
- * {@link PendingSubAgentDeletes} retries until the leftovers are gone.
+ * as it was before. Before it changes anything, a teardown records a
+ * pending-delete intent ({@link PendingSubAgentDeletes}) naming the deployment
+ * records it marks undeployed, each stamped with the intent's token; without
+ * it, nothing is changed. A permanent delete that removed the agent's current
+ * version but left its version history or deployment records behind still
+ * counts as {@code deleted}, and whatever the teardown cannot finish — a
+ * failure, a crash, a marker write that fails — the pending-delete sweep
+ * finishes from that intent.
  */
 @ApplicationScoped
 public class StandaloneDynamicAgents {
@@ -827,12 +831,18 @@ public class StandaloneDynamicAgents {
         }
         SubAgentLocks.markTearingDown(agentId);
         List<FlippedRecord> flipped = new ArrayList<>();
+        // This teardown's intent id, also the write token of the records it flips: the
+        // pending-delete sweep puts a record back only while it still carries it.
+        String intentId = PendingSubAgentDeletes.newIntentId();
+        // Set once the intent is recorded: from then on the sweep owns whatever this
+        // teardown cannot finish.
+        boolean intentRecorded = false;
         boolean deleted = false;
         // Set just before the permanent delete: on MongoDB it removes the current
         // version, then the history, with no transaction between them.
         boolean deleteStarted = false;
         // Set when the delete failed and the primary could not say whether it removed
-        // the current version: the records then stay undeployed for the sweep.
+        // the current version: the records then stay undeployed and the intent decides.
         boolean leftToSweep = false;
         // Counted against its user's cap until the delete is final: from here the
         // records stop counting it, and a failed teardown puts them back.
@@ -859,7 +869,25 @@ public class StandaloneDynamicAgents {
             // too, and its config is deleted for all of them. A record that cannot be
             // read or flipped stops the teardown (the finally puts back what was
             // flipped): undeploying under a record still saying deployed is the race.
-            if (!markRecordsUndeployed(agentId, versionRead, flipped)) {
+            List<FlippedRecord> toFlip = deployedRecords(agentId, versionRead);
+            if (toFlip == null) {
+                countCleanup("failed");
+                return false;
+            }
+            if (pendingDeletes != null) {
+                // Write-ahead, before anything changes: a crash, or a failure of any later
+                // step or marker write, leaves the agent to the pending-delete sweep, which
+                // finishes the delete or puts these records back. Not recorded, nothing is
+                // started.
+                List<String> restore = toFlip.stream()
+                        .map(record -> PendingSubAgentDeletes.deploymentRecord(record.environment(), record.version(), intentId)).toList();
+                if (!pendingDeletes.recordIntent(agentId, intentId, restore, false)) {
+                    countCleanup("failed");
+                    return false;
+                }
+                intentRecorded = true;
+            }
+            if (!markRecordsUndeployed(agentId, toFlip, intentId, flipped)) {
                 countCleanup("failed");
                 return false;
             }
@@ -887,12 +915,14 @@ public class StandaloneDynamicAgents {
             agentStore.deleteAllPermanently(agentId);
             deleted = true;
             dropFromRuntime(agentId);
+            boolean recordsLeft = false;
             try {
                 deploymentStore.deleteDeploymentInfos(agentId);
             } catch (Exception e) {
                 LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
-                recordPendingDelete(agentId, false, true);
+                recordsLeft = true;
             }
+            settle(agentId, intentId, intentRecorded, false, recordsLeft);
             LOGGER.infof("[DYNAMIC] Tore down sub-agent '%s' when conversation %s ended", sanitize(agentId), sanitize(conversationId));
             countCleanup("deleted");
             return true;
@@ -908,35 +938,35 @@ public class StandaloneDynamicAgents {
                 // retried once here.
                 deleted = true;
                 dropFromRuntime(agentId);
-                finishPartialDelete(agentId);
+                finishPartialDelete(agentId, intentId, intentRecorded);
                 countCleanup("deleted");
                 return true;
             }
-            if (current == CurrentVersion.UNREADABLE && pendingDeletes != null) {
+            if (current == CurrentVersion.UNREADABLE && intentRecorded) {
                 // Not known to have survived: the current version may be gone and only the
                 // history left (MongoDB removes them in two steps). Putting the records back
-                // would then name a missing configuration, with nothing left to finish the
-                // delete. They stay undeployed, and the sweep decides from the primary:
-                // gone, it finishes the cleanup; still there, it puts these records back.
-                List<String> restore = flipped.stream()
-                        .map(record -> PendingSubAgentDeletes.deploymentRecord(record.environment(), record.version())).toList();
-                leftToSweep = pendingDeletes.recordUnconfirmed(agentId, restore);
-                if (leftToSweep) {
-                    dropFromRuntime(agentId);
-                    countCleanup("pending");
-                    return false;
-                }
-                // Not recorded: nothing would re-check it. Treated as kept (below), the
-                // records go back — if the configuration is in fact gone, the deployment
-                // sweep retires a record whose configuration it cannot read.
+                // would then name a missing configuration. They stay undeployed, and the
+                // intent recorded before the delete is the marker the sweep decides from the
+                // primary: gone, it finishes the cleanup; still there, it puts these records
+                // back.
+                leftToSweep = true;
+                dropFromRuntime(agentId);
+                countCleanup("pending");
+                return false;
             }
             countCleanup(deleted ? "deleted" : "failed");
             return false;
         } finally {
             if (!deleted && !leftToSweep) {
                 // Kept (lease lost, retained or changed, a failure): no agent is left
-                // with a record saying undeployed.
-                restoreRecords(agentId, flipped);
+                // with a record saying undeployed, and no intent is left to put back what
+                // is back already.
+                boolean allRestored = restoreRecords(agentId, flipped);
+                if (intentRecorded && allRestored) {
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                }
+                // A record that could not be put back still carries the intent's token:
+                // the intent stays, and the sweep puts it back.
             }
             tearing.decrementAndGet();
         }
@@ -990,7 +1020,7 @@ public class StandaloneDynamicAgents {
      * delete ({@link PendingSubAgentDeletes}), which a later sweep retries; the
      * records stay undeployed either way.
      */
-    private void finishPartialDelete(String agentId) {
+    private void finishPartialDelete(String agentId, String intentId, boolean intentRecorded) {
         boolean historyLeft = false;
         boolean recordsLeft = false;
         try {
@@ -1006,7 +1036,19 @@ public class StandaloneDynamicAgents {
             recordsLeft = true;
             LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
         }
-        recordPendingDelete(agentId, historyLeft, recordsLeft);
+        settle(agentId, intentId, intentRecorded, historyLeft, recordsLeft);
+    }
+
+    /**
+     * Replaces this teardown's intent once the current version is known gone: with
+     * a marker naming what is left, or by dropping it when nothing is.
+     */
+    private void settle(String agentId, String intentId, boolean intentRecorded, boolean historyLeft, boolean recordsLeft) {
+        if (historyLeft || recordsLeft) {
+            recordPendingDelete(agentId, historyLeft, recordsLeft);
+        } else if (intentRecorded) {
+            pendingDeletes.clearIntent(agentId, intentId);
+        }
     }
 
     /** A deployment record {@link #markRecordsUndeployed} flipped. */
@@ -1014,28 +1056,49 @@ public class StandaloneDynamicAgents {
     }
 
     /**
-     * Marks the agent's deployed records undeployed, in every environment and for
-     * every version up to {@code currentVersion}: point reads of this agent's own
+     * The agent's records that say deployed, in every environment and for every
+     * version up to {@code currentVersion}: point reads of this agent's own
      * records, not a scan of every deployed row.
      *
-     * @param flipped
-     *            receives each record this flipped, for {@link #restoreRecords} —
-     *            also those flipped before a failure
-     * @return {@code false} when a record could not be read or written (logged)
+     * @return {@code null} when a record could not be read (logged)
      */
-    private boolean markRecordsUndeployed(String agentId, int currentVersion, List<FlippedRecord> flipped) {
+    private List<FlippedRecord> deployedRecords(String agentId, int currentVersion) {
+        List<FlippedRecord> deployed = new ArrayList<>();
         if (deploymentStore == null) {
-            return true;
+            return deployed;
         }
         try {
             for (Environment environment : Environment.values()) {
                 for (int version = 1; version <= currentVersion; version++) {
                     DeploymentInfo info = deploymentStore.getDeploymentInfo(environment.toString(), agentId, version);
                     if (info != null && info.getDeploymentStatus() == DeploymentInfo.DeploymentStatus.deployed) {
-                        deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.undeployed);
-                        flipped.add(new FlippedRecord(environment, version));
+                        deployed.add(new FlippedRecord(environment, version));
                     }
                 }
+            }
+            return deployed;
+        } catch (Exception e) {
+            LOGGER.warnf("[DYNAMIC] Could not read the deployment record(s) of sub-agent '%s' — kept: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+            return null;
+        }
+    }
+
+    /**
+     * Marks {@code records} undeployed, each stamped with {@code writeToken} so the
+     * pending-delete sweep can tell this write from any newer decision.
+     *
+     * @param flipped
+     *            receives each record this flipped, for {@link #restoreRecords} —
+     *            also those flipped before a failure
+     * @return {@code false} when a record could not be written (logged)
+     */
+    private boolean markRecordsUndeployed(String agentId, List<FlippedRecord> records, String writeToken, List<FlippedRecord> flipped) {
+        try {
+            for (FlippedRecord record : records) {
+                deploymentStore.setDeploymentInfo(record.environment().toString(), agentId, record.version(),
+                        DeploymentInfo.DeploymentStatus.undeployed, writeToken);
+                flipped.add(record);
             }
             return true;
         } catch (Exception e) {
@@ -1045,17 +1108,24 @@ public class StandaloneDynamicAgents {
         }
     }
 
-    /** Puts back the records {@link #markRecordsUndeployed} flipped. */
-    private void restoreRecords(String agentId, List<FlippedRecord> records) {
+    /**
+     * Puts back the records {@link #markRecordsUndeployed} flipped.
+     *
+     * @return whether every one was put back
+     */
+    private boolean restoreRecords(String agentId, List<FlippedRecord> records) {
+        boolean all = true;
         for (FlippedRecord record : records) {
             try {
                 deploymentStore.setDeploymentInfo(record.environment().toString(), agentId, record.version(),
                         DeploymentInfo.DeploymentStatus.deployed);
             } catch (Exception e) {
+                all = false;
                 LOGGER.errorf("[DYNAMIC] Sub-agent '%s' version %d is kept, but its %s deployment record now says undeployed: %s",
                         sanitize(agentId), record.version(), record.environment(), sanitize(e.getMessage()));
             }
         }
+        return all;
     }
 
     /** The agent's current version, or {@code null} when unreadable. */

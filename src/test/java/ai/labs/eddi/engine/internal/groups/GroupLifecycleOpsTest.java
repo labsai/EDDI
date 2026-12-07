@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -147,6 +148,66 @@ class GroupLifecycleOpsTest {
 
         verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
         verify(agentStore).deleteAllPermanently(AGENT_A);
+    }
+
+    @Test
+    void cleanupEphemeralAgents_recordsAnIntentBeforeTheDeleteAndClearsItAfter() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        var order = inOrder(pending, agentStore);
+        order.verify(pending).recordIntent(eq(AGENT_A), anyString(), eq(List.of()), eq(true));
+        order.verify(agentStore).deleteAllPermanently(AGENT_A);
+        order.verify(pending).clearIntent(eq(AGENT_A), anyString());
+        verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_intentNotRecorded_undeploysButDoesNotDelete() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_failedDeleteLeavesTheIntentToTheSweep() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        doThrow(new IllegalStateException("history delete failed")).when(agentStore).deleteAllPermanently(AGENT_A);
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(pending, never()).clearIntent(anyString(), anyString());
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_recordsLeftAfterTheDeleteArePending() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        doThrow(new IllegalStateException("records down")).when(deploymentStore).deleteDeploymentInfos(AGENT_A);
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(pending).record(AGENT_A, false, true);
+        verify(pending, never()).clearIntent(anyString(), anyString());
     }
 
     @Test

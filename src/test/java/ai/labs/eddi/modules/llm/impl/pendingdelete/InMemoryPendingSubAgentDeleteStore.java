@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -26,17 +27,53 @@ class InMemoryPendingSubAgentDeleteStore implements IPendingSubAgentDeleteStore 
         PendingSubAgentDelete existing = markers.get(agentId);
         boolean history = historyLeft || (existing != null && existing.historyLeft());
         boolean records = recordsLeft || (existing != null && existing.recordsLeft());
-        markers.put(agentId, new PendingSubAgentDelete(agentId, history, records, 0, firstAttemptAt.toEpochMilli(), false, null,
-                existing != null && existing.unconfirmed(), existing == null ? List.of() : existing.restoreRecords()));
+        markers.put(agentId, new PendingSubAgentDelete(agentId, history, records, 0, firstAttemptAt.toEpochMilli(), false, null, false, List.of(),
+                null));
     }
 
     @Override
-    public synchronized void recordUnconfirmed(String agentId, List<String> restoreRecords, Instant firstAttemptAt) {
+    public synchronized void recordIntent(String agentId, String intentId, List<String> restoreRecords, boolean supersede,
+                                          Instant firstAttemptAt) {
         PendingSubAgentDelete existing = markers.get(agentId);
-        Set<String> restore = new LinkedHashSet<>(existing == null ? List.of() : existing.restoreRecords());
+        Set<String> restore = new LinkedHashSet<>(existing == null || supersede ? List.of() : existing.restoreRecords());
         restore.addAll(restoreRecords);
-        markers.put(agentId,
-                new PendingSubAgentDelete(agentId, true, true, 0, firstAttemptAt.toEpochMilli(), false, null, true, List.copyOf(restore)));
+        markers.put(agentId, new PendingSubAgentDelete(agentId, true, true, 0, firstAttemptAt.toEpochMilli(), false, null, true,
+                List.copyOf(restore), intentId));
+    }
+
+    @Override
+    public synchronized boolean clearIntent(String agentId, String intentId) {
+        PendingSubAgentDelete m = markers.get(agentId);
+        if (m == null || !Objects.equals(intentId, m.intentId())) {
+            return false;
+        }
+        markers.remove(agentId);
+        return true;
+    }
+
+    @Override
+    public synchronized void withdrawIntent(String agentId, String intentId) {
+        PendingSubAgentDelete m = markers.get(agentId);
+        if (m == null) {
+            return;
+        }
+        List<String> restore = m.restoreRecords().stream().filter(entry -> !entry.endsWith(":" + intentId)).toList();
+        boolean mine = Objects.equals(intentId, m.intentId());
+        if (mine && restore.isEmpty()) {
+            markers.remove(agentId);
+            return;
+        }
+        markers.put(agentId, new PendingSubAgentDelete(agentId, m.historyLeft(), m.recordsLeft(), m.attempts(), m.nextAttemptAtMs(), m.exhausted(),
+                m.claimId(), m.unconfirmed(), restore, mine ? null : m.intentId()));
+    }
+
+    @Override
+    public synchronized void clearRestoreRecords(String agentId) {
+        PendingSubAgentDelete m = markers.get(agentId);
+        if (m != null) {
+            markers.put(agentId, new PendingSubAgentDelete(agentId, m.historyLeft(), m.recordsLeft(), m.attempts(), m.nextAttemptAtMs(),
+                    m.exhausted(), m.claimId(), m.unconfirmed(), List.of(), m.intentId()));
+        }
     }
 
     @Override
@@ -46,7 +83,7 @@ class InMemoryPendingSubAgentDeleteStore implements IPendingSubAgentDeleteStore 
         List<PendingSubAgentDelete> claimed = new ArrayList<>();
         for (PendingSubAgentDelete m : due) {
             PendingSubAgentDelete c = new PendingSubAgentDelete(m.agentId(), m.historyLeft(), m.recordsLeft(), m.attempts(),
-                    claimUntil.toEpochMilli(), false, claimId, m.unconfirmed(), m.restoreRecords());
+                    claimUntil.toEpochMilli(), false, claimId, m.unconfirmed(), m.restoreRecords(), m.intentId());
             markers.put(m.agentId(), c);
             claimed.add(c);
         }
@@ -64,6 +101,18 @@ class InMemoryPendingSubAgentDeleteStore implements IPendingSubAgentDeleteStore 
     }
 
     @Override
+    public synchronized boolean removeRestoreRecord(String agentId, String claimId, String restoreRecord) {
+        PendingSubAgentDelete m = markers.get(agentId);
+        if (m == null || !claimId.equals(m.claimId())) {
+            return false;
+        }
+        List<String> restore = m.restoreRecords().stream().filter(entry -> !entry.equals(restoreRecord)).toList();
+        markers.put(agentId, new PendingSubAgentDelete(agentId, m.historyLeft(), m.recordsLeft(), m.attempts(), m.nextAttemptAtMs(), m.exhausted(),
+                m.claimId(), m.unconfirmed(), restore, m.intentId()));
+        return true;
+    }
+
+    @Override
     public synchronized boolean reschedule(String agentId, String claimId, boolean historyLeft, boolean recordsLeft, int attempts,
                                            Instant nextAttemptAt, boolean exhausted, boolean unconfirmed) {
         PendingSubAgentDelete m = markers.get(agentId);
@@ -73,7 +122,7 @@ class InMemoryPendingSubAgentDeleteStore implements IPendingSubAgentDeleteStore 
         boolean keep = unconfirmed && m.unconfirmed();
         markers.put(agentId,
                 new PendingSubAgentDelete(agentId, historyLeft, recordsLeft, attempts, nextAttemptAt.toEpochMilli(), exhausted, null, keep,
-                        unconfirmed ? m.restoreRecords() : List.of()));
+                        unconfirmed ? m.restoreRecords() : List.of(), unconfirmed ? m.intentId() : null));
         return true;
     }
 

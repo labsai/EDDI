@@ -38,6 +38,7 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
@@ -118,6 +119,11 @@ public class GroupLifecycleOps {
     private final Counter counterGroupClose;
     private final Counter counterGroupFailure;
     private GroupSigningGuard signingGuard;
+    /**
+     * Owns the outcome of each ephemeral agent's permanent delete from before it
+     * starts; {@code null} (direct-construction tests): the delete runs unrecorded.
+     */
+    private PendingSubAgentDeletes pendingDeletes;
 
     public GroupLifecycleOps(IGroupConversationStore conversationStore, IAgentGroupStore groupStore,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
@@ -160,6 +166,15 @@ public class GroupLifecycleOps {
      */
     public void setSigningGuard(GroupSigningGuard signingGuard) {
         this.signingGuard = signingGuard;
+    }
+
+    /**
+     * Wires the pending-delete owner: each ephemeral agent's permanent delete first
+     * records an intent, so a failure or a crash part-way leaves it to the
+     * pending-delete sweep instead of to an administrator.
+     */
+    public void setPendingDeletes(PendingSubAgentDeletes pendingDeletes) {
+        this.pendingDeletes = pendingDeletes;
     }
 
     public GroupConversation readGroupConversation(String groupConversationId)
@@ -808,9 +823,7 @@ public class GroupLifecycleOps {
                 LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
 
                 if (shouldDelete) {
-                    agentStore.deleteAllPermanently(agentId);
-                    retireDeploymentRecords(agentId);
-                    LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
+                    deleteEphemeralAgent(agentId);
                 }
             } catch (Exception e) {
                 LOGGER.warnf("Ephemeral cleanup failed for agent '%s': %s", agentId, e.getMessage());
@@ -906,19 +919,51 @@ public class GroupLifecycleOps {
     }
 
     /**
+     * Permanently deletes an undeployed ephemeral agent. With a pending-delete
+     * owner, an intent is recorded first (superseding anything an earlier teardown
+     * meant to put back: this undeploy was decided): a delete that fails or stops
+     * part-way is then finished, or found never to have happened, by the
+     * pending-delete sweep. Without the intent, nothing is deleted.
+     */
+    private void deleteEphemeralAgent(String agentId) {
+        String intentId = PendingSubAgentDeletes.newIntentId();
+        if (pendingDeletes != null && !pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
+            LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its delete could not be recorded",
+                    LogSanitizer.sanitize(agentId));
+            return;
+        }
+        // A failure from here leaves the intent: the sweep reads the primary and
+        // finishes the delete, or drops the marker if the configuration survived.
+        agentStore.deleteAllPermanently(agentId);
+        boolean recordsLeft = !retireDeploymentRecords(agentId);
+        if (pendingDeletes != null) {
+            if (recordsLeft) {
+                pendingDeletes.record(agentId, false, true);
+            } else {
+                pendingDeletes.clearIntent(agentId, intentId);
+            }
+        }
+        LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
+    }
+
+    /**
      * A deployment record left behind by a deleted ephemeral agent makes the
      * runtime retry a doomed redeploy. Never fatal — the agent is already gone
-     * either way, and the startup sweep in AgentDeploymentManagement retires
-     * anything missed here.
+     * either way, the pending-delete sweep retries it, and the startup sweep in
+     * AgentDeploymentManagement retires anything missed here.
+     *
+     * @return whether the records are gone
      */
-    private void retireDeploymentRecords(String agentId) {
+    private boolean retireDeploymentRecords(String agentId) {
         if (deploymentStore == null) {
-            return;
+            return true;
         }
         try {
             deploymentStore.deleteDeploymentInfos(agentId);
+            return true;
         } catch (Exception e) {
             LOGGER.warnf("Ephemeral cleanup: could not clear deployment record(s) for agent '%s': %s", agentId, e.getMessage());
+            return false;
         }
     }
 
