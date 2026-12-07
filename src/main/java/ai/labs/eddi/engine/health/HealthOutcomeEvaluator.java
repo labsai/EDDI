@@ -872,7 +872,16 @@ public class HealthOutcomeEvaluator {
             again = null;
         }
         if (again == null || !again.equals(ratings.read)) {
-            outcomeStore.markDue(conversationId, newFinal, clock.instant());
+            try {
+                outcomeStore.markDue(conversationId, newFinal, clock.instant());
+            } catch (RuntimeException e) {
+                // The rows are written: failing the evaluation now would retry it with
+                // these sessions already stored, so no recheck would run and the new final
+                // rows would never be judged again. Deferred, as a rating hand-off is.
+                LOGGER.debugf("Could not mark the new sessions of conversation %s for another look; it is deferred: %s",
+                        sanitize(conversationId), sanitize(e.getMessage()));
+                deferRating(conversationId);
+            }
         }
     }
 

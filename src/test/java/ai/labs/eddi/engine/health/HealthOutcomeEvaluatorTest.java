@@ -1010,6 +1010,23 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a recheck mark the store fails to take is deferred, not lost: the evaluation succeeds and the next drain marks the "
+                + "conversation")
+        void recheckMarkFailureIsDeferred() {
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
+            ConversationRating negative = new ConversationRating("r", "c1", 1, "agent", 1, "production", "api", "user", null, 0, 0.0, List.of(),
+                    null, NOW, NOW);
+            when(ratings.readByConversation("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
+            when(outcomes.markDue(eq("c1"), anyCollection(), any())).thenThrow(new HealthStoreException("down", null));
+
+            assertEquals(1, evaluator.evaluate("c1", null));
+
+            verify(outcomes).markDue("c1", List.of(0), NOW);
+            evaluator.drainDeferredRatings();
+            verify(outcomes).markDue(eq("c1"), isNull(), eq(NOW));
+        }
+
+        @Test
         @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark survives the upsert): no extra mark")
         void ratingsUnchangedNoMark() {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
