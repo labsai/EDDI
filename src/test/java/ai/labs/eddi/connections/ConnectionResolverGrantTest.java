@@ -149,6 +149,25 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a STATIC connection is not checked on an OAuth block it retained from an earlier type, which mints nothing")
+    void staticIgnoresARetainedOAuthBlock() {
+        var connection = staticHeader();
+        var oauth = new OAuthConfig();
+        oauth.setTokenUrl("https://login.microsoftonline.com/tenant/oauth2/v2.0/token");
+        oauth.setClientId("client");
+        oauth.setClientSecret("${vault:rotated-secret}"); // granted to B only, and unused by STATIC
+        connection.setOauth(oauth);
+        register(connection);
+
+        assertEquals("Bearer plain-token", resolver.resolve("${connection:crm}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+        assertDoesNotThrow(() -> resolver.requireGranted("${connection:crm}", SecretAccess.agent(AGENT_A)));
+
+        connection.setAuthType(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        var e = assertThrows(ConnectionException.class, () -> resolver.resolve("${connection:crm}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason(), "an OAuth type mints with it, so its grant applies");
+    }
+
+    @Test
     @DisplayName("a credential variable repointed to another secret changes the binding fingerprint, so a cached card is not reused")
     void fingerprintFollowsTheVariable() {
         var connection = staticHeader();
@@ -257,6 +276,28 @@ class ConnectionResolverGrantTest {
                 () -> resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
         assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, emptied.getReason());
         verify(tokens, never()).accessToken(any(), any());
+    }
+
+    @Test
+    @DisplayName("with grants off, a client secret that names no vault secret does not stop the cached token: nothing is checked")
+    void grantsOffDoNotCheckTheCredentialsShape() throws Exception {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:exo-secret}");
+        register(connection);
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.equals("${vars:exo-secret}") ? "not-a-reference" : value;
+        });
+        var off = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "off");
+        off.init();
+        var unchecked = new ConnectionResolver(registry, new CredentialReferenceResolver(off, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        unchecked.resolutionPrincipalContext = principals;
+
+        assertEquals("Bearer cached-access-token", unchecked.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)).headerValue());
+        assertEquals("cached-access-token", unchecked.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+        assertDoesNotThrow(() -> unchecked.requireGranted("${connection:exo}", SecretAccess.agent(AGENT_B)));
     }
 
     @Test

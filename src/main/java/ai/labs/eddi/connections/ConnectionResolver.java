@@ -797,7 +797,7 @@ public class ConnectionResolver {
                 credentialReferenceResolver.requireGranted(staticAuth.getPasswordRef(), access, connection.getName(), "password");
             }
         }
-        if (connection.getOauth() != null) {
+        if (mintsTokens(connection)) {
             // The client secret, or for a JWT bearer connection the private key that
             // signs its assertion: whichever mints the token this agent is handed.
             requireMintingCredentialGranted(connection, access);
@@ -805,12 +805,25 @@ public class ConnectionResolver {
     }
 
     /**
+     * Whether {@code connection}'s OAuth block mints the tokens it hands out: an
+     * OAuth auth type, or an unset one (checked as if it did). A block retained on
+     * a STATIC or BASIC connection after its type changed mints nothing, since
+     * every token path refuses a non-OAuth type, so its client credential must not
+     * refuse an agent granted the credential the connection does send, just as a
+     * retained {@code passwordRef} does not on a STATIC connection.
+     */
+    private static boolean mintsTokens(ConnectionConfiguration connection) {
+        AuthType type = connection.getAuthType();
+        return connection.getOauth() != null && (type == null || type.isOAuth());
+    }
+
+    /**
      * The grant check of the credential that mints a connection's OAuth tokens. For
      * an OAuth auth type that credential must name one vault secret: a token is
      * served from the grant store without it being resolved again, so a check over
-     * a credential that names none would pass for any agent (#1179). A stale OAuth
-     * block on a STATIC or BASIC connection mints nothing and keeps the plain
-     * check.
+     * a credential that names none would pass for any agent (#1179). A connection
+     * whose type is unset keeps the plain check; one retained on a STATIC or BASIC
+     * connection is not checked at all (see {@link #mintsTokens}).
      */
     private void requireMintingCredentialGranted(ConnectionConfiguration connection, SecretAccess access) {
         AuthType authType = connection.getAuthType();
@@ -833,10 +846,10 @@ public class ConnectionResolver {
      * in between would otherwise hand the asking agent a token minted from a secret
      * its grant leaves out. Read after the supplier, the expansion is the one the
      * mint used or a later one, so the token is released only for a credential the
-     * agent is granted (#1179). A no-op for a connection without OAuth.
+     * agent is granted (#1179). A no-op for a connection that mints no OAuth token.
      */
     private void requireMintingCredentialStillGranted(ConnectionConfiguration connection, SecretAccess access) {
-        if (connection.getOauth() == null || access == null || !access.checksGrant()) {
+        if (!mintsTokens(connection) || access == null || !access.checksGrant()) {
             return;
         }
         requireMintingCredentialGranted(connection, access);

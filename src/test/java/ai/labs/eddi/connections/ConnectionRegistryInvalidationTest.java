@@ -36,26 +36,26 @@ class ConnectionRegistryInvalidationTest {
         when(store.readByName(anyString(), anyString())).thenReturn(new ConnectionConfiguration());
         var registry = new ConnectionRegistry(store);
         registry.find(REFERENCE); // cached: one store read
-        List<Integer> readsSeenByListener = new ArrayList<>();
+        List<String> readsSeenByListener = new ArrayList<>();
         registry.onInvalidation(new ConnectionRegistry.InvalidationListener() {
             // A caller reloading the binding from inside the listener: at the start it
             // must still find the cached document, i.e. nothing was dropped before it.
             @Override
             public void started() {
                 registry.find(REFERENCE);
-                readsSeenByListener.add(mockingReads(store));
+                readsSeenByListener.add("started:" + mockingReads(store));
             }
 
             @Override
             public void finished() {
                 registry.find(REFERENCE);
-                readsSeenByListener.add(mockingReads(store));
+                readsSeenByListener.add("finished:" + mockingReads(store));
             }
         });
 
         registry.invalidateLocal();
 
-        assertEquals(List.of(1, 2), readsSeenByListener,
+        assertEquals(List.of("started:1", "finished:2"), readsSeenByListener,
                 "started before the drop (still cached), finished after it (read again)");
         verify(store, times(2)).readByName("default", "peer");
     }

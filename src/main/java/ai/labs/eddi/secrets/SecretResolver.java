@@ -610,20 +610,30 @@ public class SecretResolver {
                 }
                 continue;
             }
+            if (resolved == null) {
+                continue; // the vault replaced the value under the read: read it again
+            }
             if (generationOf(key) == generation) {
                 return resolved;
             }
         }
-        LOGGER.warnf("Vault reference %s not resolved: the vault changed during each of %d attempts, so its grant could not be "
-                + "bound to the value read", SecretReference.describe(fullMatch), GRANT_BINDING_ATTEMPTS);
-        resolveErrorCounter.increment();
         if (grantEnforcement == VaultGrantGate.Mode.ENFORCE) {
+            LOGGER.warnf("Vault reference %s not resolved: the vault changed during each of %d attempts, so its grant could not be "
+                    + "bound to the value read", SecretReference.describe(fullMatch), GRANT_BINDING_ATTEMPTS);
+            resolveErrorCounter.increment();
             // Transient, not a missing secret: a retry once the change settles succeeds,
             // so a caller answers 503 rather than reporting a broken configuration.
             throw new SecretChangingException(SecretReference.describe(fullMatch)
                     + " is being changed, so its grant cannot be bound to the value read. Retry shortly.");
         }
-        return fullMatch;
+        // Warn mode refuses nothing, so a binding it could not make refuses nothing
+        // either: one more read, checked against the grant as it is now and released
+        // whatever that grant says (with its own warning), as requireGranted does. Left
+        // in place only if that read cannot produce a value either.
+        LOGGER.warnf("Vault reference %s: the vault changed during each of %d attempts, so its grant is not bound to the value read; "
+                + "under eddi.vault.grant-enforcement=warn it is resolved against the grant read now",
+                SecretReference.describe(fullMatch), GRANT_BINDING_ATTEMPTS);
+        return resolveOnce(ref, fullMatch, access);
     }
 
     /**
@@ -635,10 +645,18 @@ public class SecretResolver {
     /**
      * One grant check and one read, cache or provider; see
      * {@link #resolveReference}.
+     *
+     * @return the value, the reference itself when it cannot be resolved, or
+     *         {@code null} when a value read from the vault turned out to be
+     *         replaced under the read (see {@link #resolveBound}); only under
+     *         {@code enforce}, for an access the grant governs
      */
     private String resolveOnce(SecretReference ref, String fullMatch, SecretAccess access) {
         String cacheKey = cacheKey(ref);
         String resolved = cache.getIfPresent(cacheKey);
+        if (resolved == null && grantEnforcement == VaultGrantGate.Mode.ENFORCE && access.checksGrant()) {
+            return resolveBound(ref, fullMatch, access);
+        }
 
         // The grant before anything is released: the cache is keyed on the secret, not
         // on who asks, so a value one agent put there must not reach another that the
@@ -674,6 +692,86 @@ public class SecretResolver {
         // by a check left the entry readable in between.
         putUnlessInvalidated(cache, cacheKey, resolved, generationBefore);
         return resolved;
+    }
+
+    /**
+     * A value read from the vault, released only on the grant of the revision it
+     * was read from.
+     * <p>
+     * The grant and the value are two reads of the stored row. A write that
+     * replaces both (a new value granted to other agents) can land between them,
+     * and on another node no invalidation tells this one so in time: the generation
+     * check in {@link #resolveReference} sees only the invalidations this node has
+     * received. So the row is read on both sides of the value. The grant is checked
+     * before anything is decrypted, and again after; the value is released only
+     * when the checksum was the same both times, i.e. the value belongs to the
+     * revision whose grant was checked (#1179). A value replaced under the read
+     * yields {@code null}, and the caller reads again. Not even that binds a write
+     * that replaced the value and then put the old one back within the read; the
+     * value read then is one the row held for that instant. A row without a
+     * checksum is not bound this way either. A checksum rewritten for an unchanged
+     * value (a legacy checksum upgraded by the read itself, or by a DEK rotation
+     * sweep) costs one more read, not a refusal.
+     */
+    private String resolveBound(SecretReference ref, String fullMatch, SecretAccess access) {
+        SecretMetadata before = revisionOf(ref, access);
+        if (before == null) {
+            return absent(fullMatch);
+        }
+        admitOrRefuse(ref, access, before);
+        cacheMissCounter.increment();
+        long generationBefore = invalidations.get();
+        String resolved = resolveFromProvider(ref, fullMatch);
+        if (resolved == null) {
+            return fullMatch;
+        }
+        SecretMetadata after = revisionOf(ref, access);
+        if (after == null) {
+            return absent(fullMatch); // deleted while it was read
+        }
+        if (!Objects.equals(before.checksum(), after.checksum())) {
+            return null;
+        }
+        // The grant as read after the value: a grant narrowed meanwhile, the value
+        // unchanged, refuses here rather than at the next resolution.
+        admitOrRefuse(ref, access, after);
+        putUnlessInvalidated(cache, cacheKey(ref), resolved, generationBefore);
+        return resolved;
+    }
+
+    /**
+     * The stored row's metadata, read from the provider, its grant cached as
+     * {@link #grantOf} caches one; {@code null} when the secret does not exist.
+     *
+     * @throws SecretNotGrantedException
+     *             when the metadata could not be read: a grant that cannot be read
+     *             is not one that admits
+     */
+    private SecretMetadata revisionOf(SecretReference ref, SecretAccess access) {
+        try {
+            return freshMetadata(ref);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return null;
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            LOGGER.errorf("Could not read the grant of %s for %s: %s", sanitize(ref.toReferenceString()), sanitize(access.describe()),
+                    sanitize(e.getMessage()));
+            refuse(ref, access, null, "its grant could not be read");
+            return null; // not reached under enforce, the only mode that binds
+        }
+    }
+
+    /** Refuses {@code access} unless {@code metadata}'s grant admits it. */
+    private void admitOrRefuse(SecretReference ref, SecretAccess access, SecretMetadata metadata) {
+        if (!access.permits(SecretMetadata.canonicalGrant(metadata.allowedAgents()))) {
+            refuse(ref, access, null, "its grant (allowedAgents) does not include it");
+        }
+    }
+
+    /** A reference to a secret that does not exist, left in place. */
+    private String absent(String fullMatch) {
+        LOGGER.warnf("Vault reference not found: %s — passing through unchanged", fullMatch);
+        resolveErrorCounter.increment();
+        return fullMatch;
     }
 
     /**
@@ -855,22 +953,29 @@ public class SecretResolver {
      */
     private List<String> grantOf(SecretReference ref, boolean fresh)
             throws ISecretProvider.SecretNotFoundException, ISecretProvider.SecretProviderException {
-        String key = cacheKey(ref);
-        List<String> grant = fresh ? null : grantCache.getIfPresent(key);
+        List<String> grant = fresh ? null : grantCache.getIfPresent(cacheKey(ref));
         if (grant != null) {
             return grant;
         }
+        return SecretMetadata.canonicalGrant(freshMetadata(ref).allowedAgents());
+    }
+
+    /**
+     * The metadata of {@code ref} from the provider, never {@code null}; its grant
+     * is cached unless a write raced the read.
+     */
+    private SecretMetadata freshMetadata(SecretReference ref)
+            throws ISecretProvider.SecretNotFoundException, ISecretProvider.SecretProviderException {
         long generationBefore = invalidations.get();
         SecretMetadata metadata = secretProvider.getMetadata(ref);
         if (metadata == null) {
             throw new ISecretProvider.SecretProviderException("No metadata returned for " + ref.toReferenceString());
         }
-        grant = SecretMetadata.canonicalGrant(metadata.allowedAgents());
         // A grant write that raced this read keeps it out of the cache, by the same
         // atomic rule as the value's: inserted and then removed, an old grant was
         // readable in between, by a resolution that then read the new value.
-        putUnlessInvalidated(grantCache, key, grant, generationBefore);
-        return grant;
+        putUnlessInvalidated(grantCache, cacheKey(ref), SecretMetadata.canonicalGrant(metadata.allowedAgents()), generationBefore);
+        return metadata;
     }
 
     /**

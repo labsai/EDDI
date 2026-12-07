@@ -315,17 +315,16 @@ public class RestSecretStore implements IRestSecretStore {
                         secretResolver.invalidateCache(ref);
                     }
                 }
-                // For the agent grant alone, deliberately NOT invalidating the
-                // SecretResolver cache.
-                //
-                // storeSecret has to, because the plaintext behind the cached entry may
-                // have changed. Here it cannot have: the value is untouched, so every
-                // cached entry is still correct. And the cache plays no part in the
-                // grant decision — VaultGrantChecker calls
-                // ISecretProvider.getMetadata, which reads persistence directly on
-                // every call, so the new grant is in force for the very next
-                // deployment either way. Invalidating would only force a needless
-                // decrypt for every agent already using the key.
+                // The agent grant is checked at every resolution against a cached copy
+                // of the grant (#1179), so the new one must reach every node's cache
+                // now: a narrowed grant that waited for the TTL would leave a removed
+                // agent resolving the secret for minutes, and a widened one would keep
+                // refusing the agent just added. Only the grant cache: the value and the
+                // host list are unchanged, so the clients built from the secret stay, and
+                // other agents' MCP sessions are not closed. The event reaches the cluster.
+                if (!hostsWritten) {
+                    secretResolver.invalidateGrant(ref);
+                }
             }
 
             return Response.ok(grantResponse(ref, before, after, impact, dryRun)).build();
