@@ -48,6 +48,8 @@ import static ai.labs.eddi.modules.rag.RagIngestionService.METADATA_SOURCE;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -273,12 +275,34 @@ class RagIngestionServiceClusterTest {
     }
 
     @Test
+    @DisplayName("a store grant refused after embedding records no model or vector size for the knowledge base (#1179)")
+    void refusedStoreGrantRecordsNoVectorSpace() {
+        var guard = mock(VectorSpaceGuard.class);
+        instanceA.vectorSpaceGuard = guard;
+        Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
+        when(stores.bindingOf(any())).thenReturn(builtWith);
+        doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(), eq(builtWith), any());
+
+        String status = awaitFinished(instanceA, instanceA.ingest(RAG_ID, "Refunds within 47 days.", DOC, config, true));
+
+        assertTrue(status.startsWith("failed") && status.contains("store narrowed"), status);
+        assertEquals(0, embedding.getCount(), "refused after the provider answered");
+        // Both of these can record the knowledge base's model or size: an empty one
+        // would stay bound to this run's model and refuse a corrected configuration.
+        verify(guard, never()).requireCompatibleForWrite(anyString(), any(), any());
+        verify(guard, never()).verifyDimension(anyString(), any(), anyInt(), anyBoolean());
+        assertTrue(storedTexts().isEmpty(), "nothing written");
+    }
+
+    @Test
     @DisplayName("a store grant narrowed while the new version was written stops the removal and says both versions remain")
     void storeGrantNarrowedDuringTheWriteStopsTheRemoval() {
         Map<String, String> builtWith = Map.of("password", "${vault:store-key}");
         when(stores.bindingOf(any())).thenReturn(builtWith);
-        doNothing().doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(), eq(builtWith),
-                any());
+        // Checked after embedding and again right before the write; the third check,
+        // before the removal, is the one that refuses.
+        doNothing().doNothing().doThrow(new SecretResolver.SecretNotGrantedException("store narrowed")).when(stores).requireGranted(any(),
+                eq(builtWith), any());
         store.add(Embedding.from(new float[]{1f, 0f}), TextSegment.from("Refunds within 30 days.",
                 Metadata.from(METADATA_SOURCE, DOC).put(METADATA_KB_ID, kbId)));
 

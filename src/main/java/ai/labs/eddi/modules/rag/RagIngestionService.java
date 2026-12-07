@@ -381,6 +381,11 @@ public class RagIngestionService {
                 return;
             }
             List<Embedding> embeddings = model.embedAll(segments).content();
+            // The store's grant, against the binding it was built with, before anything
+            // below records the knowledge base's model or vector size: a refusal must
+            // leave an empty knowledge base unbound, not tied to this run's model (#1179).
+            // The embedding call can take long enough for the grant to be narrowed.
+            embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
             if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
                 // The size first, recording nothing: the check below records the model
                 // for a knowledge base with none, and an embedding of the wrong size
@@ -402,9 +407,10 @@ public class RagIngestionService {
                 vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), true);
             }
             requireHeld(lease, documentName, "storing the new version");
-            // The store's grant again, against the binding it was built with: the
-            // embedding call can take long enough for the grant to be narrowed meanwhile
-            // (#1179). A refusal here stores nothing and keeps the previous version.
+            // And once more right before the write, so the reads above and the lease
+            // check do not widen the window between check and write. A refusal here
+            // stores nothing and keeps the previous version; it can no longer undo the
+            // records above, which only narrows the window the first check closes.
             embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
             store.addAll(embeddings, segments);
             if (vectorSpaceGuard != null) {
