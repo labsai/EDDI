@@ -63,8 +63,10 @@ import java.util.concurrent.TimeUnit;
  * {@code Retry-After} (seconds or an HTTP date), never earlier, within a small
  * budget per call ({@code eddi.microsoft.graph.max-retries},
  * {@code eddi.microsoft.graph.max-retry-wait}); past it the call fails with
- * {@link GraphException.Kind#THROTTLED} carrying the wait, so a poller backs
- * off instead of failing the run.</li>
+ * {@link GraphException.Kind#THROTTLED} carrying the wait
+ * ({@link GraphException#retryAfter()}), a transient failure the caller backs
+ * off from. A caller that honours a longer wait reads it from there; the mail
+ * poller does not, and backs off on its own schedule.</li>
  * <li><b>Concurrency per key.</b> Calls with the same
  * {@link GraphCall#concurrencyKey()} share
  * {@code eddi.microsoft.graph.max-concurrent-per-key} permits (default 3, under
