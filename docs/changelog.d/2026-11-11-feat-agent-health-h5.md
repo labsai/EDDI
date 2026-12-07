@@ -120,3 +120,4 @@ after a conversation becomes the strongest outcome evidence there is. Documented
 - The Platform Operator's `BODY_HEALTH` keeps h3's short form (cost budget) and adds the business-event and export lines in the
   same style. Operator revision 96 (h3 is at 95).
 - The Grafana Kubernetes copy was regenerated with `scripts/sync-monitoring-assets.py`.
+- MCP tool count 128: h3 says 126 but exposes 128 (its `McpToolContractTest.toolCount` fails); H5 adds no tool.
