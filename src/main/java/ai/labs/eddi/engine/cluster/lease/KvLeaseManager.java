@@ -942,13 +942,28 @@ public class KvLeaseManager implements IConversationLeaseManager {
         if (otherNodes.isEmpty()) {
             return;
         }
-        yieldUntil.put(key, graceClock.getAsLong() + config.leaseHandoffGrace().toNanos());
+        yieldUntil.put(key, graceClock.getAsLong() + handoffGraceNanos(config.leaseHandoffGrace()));
         for (String other : otherNodes) {
             try {
                 notifier.publishReleasedTo(other, key, deleteRevision);
             } catch (RuntimeException e) {
                 LOGGER.debugf("Release notice for %s to %s not sent: %s", sanitize(key), other, e.getMessage());
             }
+        }
+    }
+
+    /**
+     * The handoff grace in nanoseconds, saturated at {@link Long#MAX_VALUE}: a
+     * grace too long for a {@code long} of nanoseconds (about 292 years) holds back
+     * for as long as one can, instead of throwing in the middle of a release, after
+     * the delete and before the other nodes are told. The grace is only ever
+     * compared by subtraction, so a sum that wraps still compares correctly.
+     */
+    static long handoffGraceNanos(Duration grace) {
+        try {
+            return grace.toNanos();
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE;
         }
     }
 

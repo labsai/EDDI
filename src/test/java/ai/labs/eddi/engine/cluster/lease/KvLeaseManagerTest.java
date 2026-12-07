@@ -330,7 +330,12 @@ class KvLeaseManagerTest {
         InMemorySharedKv backing = new InMemorySharedKv("LEASES", Duration.ofSeconds(20));
         AtomicBoolean down = new AtomicBoolean();
         ISharedKv flaky = new FlakyKv(backing, down);
-        KvLeaseManager a = manager(flaky, "a", "a1");
+        // The renewal runs on this thread: on the shared pool, an I/O worker that
+        // started it more than the 200 ms validity after the acquire found the lease
+        // already expired and lost it before the first assertion.
+        view.live.put("a", "a1");
+        KvLeaseManager a = new KvLeaseManager(flaky, new NodeIdentity("a", "a1"), config, scheduler, Runnable::run, bus, view,
+                new SimpleMeterRegistry());
         LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
         AtomicBoolean lostFired = new AtomicBoolean();
         lease.onLost(() -> lostFired.set(true));
@@ -461,6 +466,25 @@ class KvLeaseManagerTest {
         graceNow.addAndGet(config.leaseHandoffGrace().toNanos() + 1); // the grace ends
         b.release(bLease);
         assertNotNull(aAgain.get(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("a handoff grace too long for nanoseconds still lets the release tell the waiting node")
+    void handoffGraceBeyondNanosStillNotifiesWaiter() throws Exception {
+        // ~1000 years: fits in milliseconds, overflows a long of nanoseconds.
+        config.withLeaseHandoffGrace(Duration.ofDays(365L * 1000));
+        KvLeaseManager a = manager("a", "a1");
+        KvLeaseManager b = manager("b", "b1");
+        LeaseHandle first = get(a.acquire("conv1", Duration.ofSeconds(1)));
+        var bWaiting = b.acquire("conv1", Duration.ofSeconds(15)).toCompletableFuture();
+        long deadline = System.currentTimeMillis() + 2000;
+        while (kv.get("w.c.conv1").isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(kv.get("w.c.conv1").isPresent());
+        assertDoesNotThrow(() -> a.release(first));
+        assertEquals(1, bus.releasesTo("b"), "the waiting node is told the lease is free");
+        assertNotNull(bWaiting.get(10, TimeUnit.SECONDS));
     }
 
     @Test
