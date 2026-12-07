@@ -2290,7 +2290,7 @@ class ToolLoopRunner {
             gated.requireGrant();
             return true;
         } catch (RuntimeException e) {
-            LOGGER.debugf("Tool '%s' is not answered from the cache: its credential's grant no longer admits the agent", toolName);
+            LOGGER.debugf("Tool '%s' is not answered from the cache: its credential's grant no longer admits the agent", sanitize(toolName));
             return false;
         }
     }

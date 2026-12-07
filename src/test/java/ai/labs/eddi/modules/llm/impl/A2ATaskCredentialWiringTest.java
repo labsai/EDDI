@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.tracing.TracePropagation;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
@@ -120,6 +121,7 @@ class A2ATaskCredentialWiringTest {
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
         lenient().when(secretResolver.resolveValue(anyString(), any())).thenAnswer(i -> i.getArgument(0));
         lenient().when(connectionResolver.requireGrantedBinding(anyString(), any())).thenReturn(BINDING);
+        lenient().when(secretResolver.grantEnforcement()).thenReturn(VaultGrantGate.Mode.ENFORCE);
     }
 
     /**

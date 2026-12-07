@@ -450,12 +450,15 @@ public class A2AToolProviderManager {
 
     /**
      * Whether the revisions a card was fetched under must be the ones the agent's
-     * grant was checked under: for an access the grant governs, unless grants are
-     * not checked at all.
+     * grant was checked under: for an access the grant governs, under
+     * {@code eddi.vault.grant-enforcement=enforce}. Under {@code warn} the grant
+     * refuses nothing, so a revision it cannot be bound to withholds nothing
+     * either, as for the token binding ({@code
+     * CredentialReferenceResolver#requireGrantedVaultBackedFor}).
      */
     private boolean revisionGoverned(SecretAccess access) {
-        return access != null && access.checksGrant()
-                && (secretResolver == null || secretResolver.grantEnforcement() != VaultGrantGate.Mode.OFF);
+        return access != null && access.checksGrant() && secretResolver != null
+                && secretResolver.grantEnforcement() == VaultGrantGate.Mode.ENFORCE;
     }
 
     /**

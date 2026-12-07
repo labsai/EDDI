@@ -20,6 +20,8 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.sun.net.httpserver.HttpServer;
@@ -36,6 +38,7 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.net.InetSocketAddress;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,6 +91,7 @@ class A2ACredentialTest {
         connectionResolver = mock(ConnectionResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
         lenient().when(secretResolver.resolveValue(anyString(), any())).thenAnswer(i -> i.getArgument(0));
+        lenient().when(secretResolver.grantEnforcement()).thenReturn(VaultGrantGate.Mode.ENFORCE);
     }
 
     private A2AToolProviderManager manager() {
@@ -342,7 +346,7 @@ class A2ACredentialTest {
 
     @Test
     @DisplayName("a discovery with no credential change reads the grant on both sides of its revision read, and keeps the tools")
-    void unchangedCredentialIsCheckedOnce() {
+    void unchangedCredentialIsCheckedAroundItsRevisionRead() {
         var manager = manager();
         String key = A2AToolProviderManager.cardCacheKey(AGENT_URL, "${vault:peer-key}");
         manager.publishCard(key, new A2AToolProviderManager.CachedAgentInfo(Map.of("name", "peer", "description", "card"),
@@ -531,7 +535,7 @@ class A2ACredentialTest {
 
     @Test
     @DisplayName("a card fetched after a rebind without an eviction is neither cached nor handed out on that turn (#1179)")
-    void cardFetchedAfterARebindIsCachedUnderItsOwnBinding() {
+    void cardFetchedAfterARebindIsNeitherCachedNorHandedOut() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
         // Checked for A; the registry entry expired and reloaded bound to B before
@@ -578,7 +582,7 @@ class A2ACredentialTest {
 
     @Test
     @DisplayName("control: a discovery whose fetch carried the binding checked reads the grant twice, not again after the card, and keeps the tools")
-    void unchangedBindingIsCheckedOnce() {
+    void unchangedBindingIsCheckedAroundItsRevisionRead() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
         when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A");
@@ -693,6 +697,57 @@ class A2ACredentialTest {
         assertTrue(result.toolSpecs().isEmpty(), "r2's card reached an agent whose grant was checked under r1: " + toolNames(result));
         assertTrue(peer.received.isEmpty(), "r2's credential was sent for an agent r2 does not admit");
         assertNull(manager.cachedCard(peer.cardKey(VAULT_BINDING)));
+    }
+
+    @Test
+    @DisplayName("warn mode: a revision that cannot be read withholds nothing, as the grant itself refuses nothing")
+    void warnModeDoesNotWithholdOnAnUnreadableRevision() {
+        when(secretResolver.grantEnforcement()).thenReturn(VaultGrantGate.Mode.WARN);
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", VAULT_BINDING));
+        when(secretResolver.grantRevision("${vault:peer-key}"))
+                .thenThrow(new SecretResolver.CredentialBindingUnavailableException("vault down", new IllegalStateException()));
+
+        assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
+        assertNull(manager.cachedCard(peer.cardKey(VAULT_BINDING)), "an unknown revision still caches nothing");
+    }
+
+    @Test
+    @DisplayName("a real secret resolver: a secret replaced on another node is sent on a cache miss, and its card is not handed to the old revision's agent")
+    void replacedSecretReadOnACacheMissIsNotHandedToTheOldRevisionsAgent() throws Exception {
+        var ref = new SecretReference("default", "peer-key");
+        ISecretProvider provider = mock(ISecretProvider.class);
+        when(provider.isAvailable()).thenReturn(true);
+        when(provider.getMetadata(ref))
+                .thenReturn(new SecretMetadata("default", "peer-key", Instant.now(), null, null, "r1", null, List.of("agent-a")));
+        var secrets = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        secrets.init();
+        var agentA = SecretAccess.agent("agent-a");
+        // This node caches r1's grant (granted to agent-a) and holds no value.
+        secrets.requireGranted(List.of("${vault:peer-key}"), agentA, "test");
+        // Replaced on another node and granted to agent-b only; the invalidation never
+        // reaches this node.
+        when(provider.getMetadata(ref))
+                .thenReturn(new SecretMetadata("default", "peer-key", Instant.now(), null, null, "r2", null, List.of("agent-b")));
+        when(provider.resolve(ref)).thenReturn("token-b");
+        var received = new CopyOnWriteArrayList<String>();
+        OutboundEngine engine = hop -> {
+            List<String> values = hop.headers().get("Authorization");
+            received.add(values == null || values.isEmpty() ? null : values.getFirst());
+            byte[] card = "{\"name\":\"peer\",\"skills\":[{\"id\":\"b_skill\",\"description\":\"b\"}]}".getBytes(StandardCharsets.UTF_8);
+            return new OutboundEngine.Received(200, null, Map.of(), new ByteArrayInputStream(card));
+        };
+        var manager = new A2AToolProviderManager(globalVariableResolver, secrets, false, A2AToolProviderManager.DEFAULT_MAX_DESCRIPTION_CHARS,
+                A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES, A2AToolProviderManager.DEFAULT_MAX_SCHEMA_BYTES_PER_AGENT, connectionResolver,
+                TestOutbound.facade(engine));
+
+        var result = manager.discoverTools(List.of(config("${vault:peer-key}")), agentA);
+
+        assertEquals(List.of("Bearer token-b"), received, "the card fetch, outside agent grants, read the new value on its miss");
+        assertTrue(result.toolSpecs().isEmpty(), "r2's card reached an agent whose grant was checked under r1: " + toolNames(result));
+        assertNull(manager.cachedCard(A2AToolProviderManager.cardCacheKey(AGENT_URL, "${vault:peer-key}")));
     }
 
     private static ConnectionResolver.DiscoveryCredential bound(String token, String fingerprint) {
