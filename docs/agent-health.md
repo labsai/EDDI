@@ -464,14 +464,21 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    stays deferred until that write succeeds (see [Metrics](#metrics)). On a
    graceful shutdown the worker gets up to 5 seconds to empty its queue; the
    marks it could not run are deferred, and every deferred mark is then stored
-   (up to 5 seconds more) before the node stops. What is still deferred then is
-   **kept** in one bulk write, given up to 5 seconds more (`healthpendingmarks` / `health_pending_marks`,
-   one entry per conversation — its id and a time, the later time when another
-   node kept one too — at most 10,000), and the next pass on whichever node
+   (on a thread of its own, waited for up to 5 seconds more, so a store call
+   that hangs cannot hold the shutdown up) before the node stops. What is still
+   deferred then is **kept** in one bulk write, given up to 5 seconds more
+   (`healthpendingmarks` / `health_pending_marks`, one entry per conversation —
+   its id and a time, the later time when another node kept one too — at most
+   10,000 per shutdown and 50,000 in all, the oldest removed beyond that). The
+   write keeps no mark of a conversation that was erased or permanently deleted
+   (its tombstones are read for the whole batch first; when they cannot be read
+   nothing is kept), and an erasure or delete that starts meanwhile waits for
+   the write, as it waits for an evaluation. The next pass on whichever node
    runs it **replays** them right after its own deferred marks: up to 1,000 per
    pass, oldest first, each marking every session of its conversation at the
    replay's time, then removed (only while not kept again meanwhile, so that
-   one is replayed again). A replay is just a mark, so replaying one twice is
+   one is replayed again). A mark of a conversation erased or deleted since is
+   removed without a replay. A replay is just a mark, so replaying one twice is
    harmless; a replay that fails stops there and the rest wait for the next
    pass. Only a mark that this write too cannot store (the store is down at
    shutdown) is lost with the node, with a WARN. Each due session is
@@ -824,7 +831,9 @@ run stopped. The position is kept in the database (`health_rollup_state` /
 run starts over. An orphan found this way loses its turn rows (their days
 re-rolled), its sessions and any pending rating mark, under the same rules as
 above: only a definite "does not exist" deletes, and the position does not move
-past a batch the conversation store could not answer. A user erasure deletes
+past a batch the conversation store could not answer. The position moves only
+from the one the run read (a compare-and-set), so a node that read the same
+position and got less far never sets back another node's advance. A user erasure deletes
 all of the user's conversations, so the sessions it left are orphans too; a
 returning user's newer conversations exist and are never touched. A pass over
 the table takes about (conversations with sessions ÷
@@ -876,7 +885,11 @@ Turn rows are personal data about a user's use of an agent:
   daily rows hold no outcome counts. A rating mark kept across a shutdown
   (`healthpendingmarks` / `health_pending_marks`) holds only a conversation id
   and a time — no user id, no content; a permanent conversation delete removes
-  it with the sessions, and one whose sessions an erasure removed matches
+  it with the sessions, and its verification counts it, so a mark a shutdown
+  writes while the delete runs fails the step and the delete is retried. The
+  shutdown's write keeps no mark of a tombstoned conversation and is tracked by
+  the same drain barrier as the evaluations; the replay drops the mark of a
+  tombstoned conversation, and one whose sessions an erasure removed matches
   nothing when replayed (a mark only updates stored sessions, never creates
   one) and is removed then. An erasure or permanent delete coordinated by an
   older release, which does not know this participant, leaves the sessions of
@@ -950,7 +963,7 @@ eddi_health_rollup_lag_seconds       # Gauge: age of the oldest waiting agent da
 eddi_health_outcomes_sessions_total  # Session outcome rows the outcome evaluation wrote (each re-evaluation counts)
 eddi_health_outcomes_failures_total  # Conversation evaluations that failed, also those the erasure guard refused (the feed retries them for up to an hour)
 eddi_health_outcomes_lag_seconds     # Gauge: how far the outcome evaluation's watermark is behind the clock
-eddi_health_outcomes_rating_overflow_total  # Rating changes the outcome hand-off queue had no room for; tag: result (deferred|dropped)
+eddi_health_outcomes_rating_overflow_total  # Rating changes the outcome hand-off queue had no room for; tag: result (deferred|dropped|trimmed)
 ```
 
 A rating saved or withdrawn marks its session for another look on a hand-off
@@ -959,7 +972,11 @@ is full, or the store fails to take the mark, the conversation is deferred
 (`deferred`) and marked — every session of it — once the thread runs its next
 mark or the node runs its next outcome pass; it leaves the deferred set only
 once that mark is stored. Only past 10,000 deferred conversations is a mark
-lost (`dropped`, with a WARN at most once a minute). Both should stay at zero.
+lost (`dropped`, with a WARN at most once a minute) — or at a shutdown that
+could not keep it for the next pass (`dropped` too, with a WARN). The marks
+shutdowns keep are bounded at 50,000 in all: after each keep, the oldest beyond
+that are removed (`trimmed`, with a WARN), so repeated shutdowns with no pass
+in between cannot grow the table without bound. All should stay at zero.
 
 `eddi_health_dropped_total` should stay at zero for `queue_full`, `store_error`
 and `shutdown`. `erased` and `orphaned` are rows withheld or removed because
