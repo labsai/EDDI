@@ -83,7 +83,7 @@ Record its expiry: Entra secrets expire, and nothing in EDDI warns you before th
 | [Mailbox over IMAP/SMTP](#mailbox-over-imap-and-smtp) | available | `IMAP.AccessAsApp` (+ `SMTP.SendAsApp`), scoped with `Add-MailboxPermission` | `https://outlook.office365.com/.default` | `imaps://outlook.office365.com` (+ `smtp://smtp.office365.com:587`) |
 | [Mailbox over Graph](#mailbox-over-graph) | planned | **No Entra `Mail.*` consent.** Exchange roles `Application Mail.ReadWrite` + `Application Mail.Send`, scoped to one mailbox | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
 | [SharePoint knowledge base](#sharepoint-and-onedrive) | planned | `Sites.Selected` per site, or `Lists.SelectedOperations.Selected` per library | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
-| [Personal OneDrive](#sharepoint-and-onedrive) | planned | Delegated `Files.Read` (+ `Files.ReadWrite` for tools) and `offline_access`, or delegated `Files.SelectedOperations.Selected` | per user (`PER_USER` connection) | `https://graph.microsoft.com` |
+| [Personal OneDrive](#sharepoint-and-onedrive) | recipe: [read-only tools](onedrive-tools.md); no first-class feature yet | Delegated `Files.Read` (+ `Files.ReadWrite` for tools) and `offline_access`, or delegated `Files.SelectedOperations.Selected` | per user (`PER_USER` connection) | `https://graph.microsoft.com` |
 
 "Planned" rows describe the intended setup for features of the Microsoft 365 plan that are not released yet.
 

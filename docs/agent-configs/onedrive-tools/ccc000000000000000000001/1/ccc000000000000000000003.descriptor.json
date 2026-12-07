@@ -1,6 +1,6 @@
 {
   "resource" : "eddi://ai.labs.apicalls/apicallstore/apicalls/ccc000000000000000000003?version=1",
   "name" : "OneDrive tools",
-  "description" : "searchFiles, listRecent, getFileInfo against graph.microsoft.com with the user's own grant. Read-only metadata.",
+  "description" : "searchFiles, getFileInfo against graph.microsoft.com with the user's own grant. Read-only metadata.",
   "deleted" : false
 }
