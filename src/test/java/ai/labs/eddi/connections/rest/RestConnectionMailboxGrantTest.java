@@ -25,6 +25,7 @@ import ai.labs.eddi.connections.oauth.TokenResponse;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.inject.Instance;
@@ -91,6 +92,8 @@ class RestConnectionMailboxGrantTest {
     private static final ConnectionsConfig CONFIG = new ConnectionsConfig(true, Optional.of("https://eddi.example.com"));
     private static final TokenResponse TOKEN = new TokenResponse("ya29.mailbox", "1//refresh", Duration.ofHours(1),
             List.of("https://mail.google.com/"));
+    private static final String CLIENT_SECRET = "gws-client-secret";
+    private static final String CREDENTIAL_BINDING = "v1:binding-of-the-client-secret";
 
     private IOAuthStateStore stateStore;
     private IConnectionGrantStore grantStore;
@@ -101,6 +104,7 @@ class RestConnectionMailboxGrantTest {
     private IConnectionStore connectionStore;
     private MailboxAccountCheck accountCheck;
     private AuditLedgerService auditLedger;
+    private CredentialReferenceResolver credentialReferenceResolver;
     private ConnectionConfiguration connection;
     private SimpleMeterRegistry meters;
 
@@ -120,6 +124,7 @@ class RestConnectionMailboxGrantTest {
         connectionStore = mock(IConnectionStore.class);
         accountCheck = mock(MailboxAccountCheck.class);
         auditLedger = mock(AuditLedgerService.class);
+        credentialReferenceResolver = mock(CredentialReferenceResolver.class);
         meters = new SimpleMeterRegistry();
         connection = mailboxConnection();
 
@@ -128,7 +133,12 @@ class RestConnectionMailboxGrantTest {
         doReturn(ADMIN_EMAIL).when(jwt).getClaim("email");
         doReturn(true).when(identity).hasRole("eddi-admin");
 
-        doReturn(TOKEN).when(tokenClient).authorizationCode(any(), any(), any(), any(), any());
+        // The client secret is resolved with the fingerprint of its revision, and the
+        // post-exchange read confirms it, so the grant is stored bound.
+        doReturn(new SecretResolver.BoundValue(CLIENT_SECRET, CREDENTIAL_BINDING)).when(credentialReferenceResolver)
+                .resolveVaultBackedWithBindingFor(anyString(), anyString(), anyString(), anyString(), any());
+        doReturn(CREDENTIAL_BINDING).when(tokenService).credentialBinding(any());
+        doReturn(TOKEN).when(tokenClient).authorizationCode(any(), eq(CLIENT_SECRET), any(), any(), any());
         doAnswer(invocation -> {
             grantsStoredFor.add(invocation.getArgument(2));
             var grant = new ConnectionGrant();
@@ -177,7 +187,7 @@ class RestConnectionMailboxGrantTest {
     @SuppressWarnings("unchecked")
     private RestConnectionAuthorization resource() {
         var resource = new RestConnectionAuthorization(stateStore, grantStore, tokenClient, tokenService, mock(CredentialEndpointAllowlist.class),
-                CONFIG, identity, mock(CredentialReferenceResolver.class), meters, connectionStore);
+                CONFIG, identity, credentialReferenceResolver, meters, connectionStore);
         resource.mailboxAccountCheck = accountCheck;
         resource.mailboxGrants = new MailboxGrants(grantStore);
         Instance<AuditLedgerService> ledger = mock(Instance.class);
@@ -235,6 +245,8 @@ class RestConnectionMailboxGrantTest {
 
             assertEquals("mailboxLinked=" + CONNECTION_NAME, errorOf(response));
             assertEquals(List.of(MailboxGrants.PRINCIPAL_PREFIX + MAILBOX), grantsStoredFor);
+            // Bound to the client secret the code was redeemed with.
+            verify(tokenService).persistNew(any(), any(), any(), any(), any(), eq(CREDENTIAL_BINDING));
             // The row stays the admin's (an erasure of the admin withdraws it).
             assertEquals(ADMIN, flow.row().getPrincipal());
             var audit = ArgumentCaptor.forClass(AuditEntry.class);
