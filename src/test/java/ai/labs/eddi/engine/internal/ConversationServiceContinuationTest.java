@@ -213,6 +213,43 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
+        @DisplayName("the turn holds its continuation commit lock while its decision is written, and not while it arms")
+        void commitLockHeldThroughTheWrite() throws Exception {
+            // What a cancel waits on before it withdraws: held through the write that
+            // stores the decision, released before the arm (and its long-term writes).
+            var heldDuringWrite = new AtomicReference<Boolean>();
+            var heldDuringArm = new AtomicReference<Boolean>();
+            doAnswer(inv -> {
+                heldDuringWrite.set(builtOver.getLast().continuationCommitLock().isHeldByCurrentThread());
+                return CONVERSATION_ID;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            doAnswer(inv -> {
+                heldDuringArm.set(builtOver.getLast().continuationCommitLock().isHeldByCurrentThread());
+                return true;
+            }).when(scheduleStore).createScheduleIfAbsent(any());
+
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertEquals(Boolean.TRUE, heldDuringWrite.get(), "held while the decision is written");
+            assertEquals(Boolean.FALSE, heldDuringArm.get(), "released before the arm");
+            assertFalse(builtOver.getLast().continuationCommitLock().isLocked(), "released when the turn is done");
+            assertNotNull(persistedSnapshot().getPendingContinuation());
+        }
+
+        @Test
+        @DisplayName("a commit that fails releases the continuation commit lock, so a cancel does not wait on it")
+        void commitLockReleasedWhenTheWriteFails() throws Exception {
+            doThrow(new ResourceStoreException("down")).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            say(new InputData("start the job", new HashMap<>()));
+            runQueuedTurns(1);
+
+            assertFalse(builtOver.getLast().continuationCommitLock().isLocked());
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
+        }
+
+        @Test
         @DisplayName("an administrator in their own conversation: bookedByAdmin is recorded although the arm runs after the binding ended")
         void adminBookingSurvivesTheCompletionCallback() throws Exception {
             var callers = new CallerIdentityContext(null, null);

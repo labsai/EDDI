@@ -1249,11 +1249,19 @@ public class ConversationContinuations {
         /** The conversation is no longer READY (ended, paused): nothing armed. */
         NOT_READY,
         /**
-         * The conversation has no live descriptor — its start turn stored the memory
-         * and the node stopped before the descriptor was written, or it was
-         * soft-deleted: nothing armed, the record is removed.
+         * The conversation's descriptor was deleted (a soft delete archived it):
+         * nothing armed, the record is removed.
          */
         NO_DESCRIPTOR,
+        /**
+         * The conversation has no descriptor yet, and none was deleted: its start turn
+         * stores the memory (and the decision) before it writes the descriptor, and may
+         * still be between the two — a miss does not prove it stopped. Nothing armed,
+         * nothing removed: the sweep tries again after its backoff, and arms the
+         * decision once the descriptor exists. A start that fails to write the
+         * descriptor discards the memory, which takes the record with it.
+         */
+        AWAITING_DESCRIPTOR,
         /**
          * Between the read and the enable the record was removed or replaced (a cancel,
          * an end, a newer turn), or a cancel took the row: the row this sweep wrote was
@@ -1269,10 +1277,12 @@ public class ConversationContinuations {
      * records older than its grace period.
      * <ol>
      * <li>A conversation that is not READY any more (ended, paused for a human) is
-     * not revived: its record is removed. Neither is one without a live descriptor
-     * ({@link Recovery#NO_DESCRIPTOR}) — a start turn whose node stopped between
-     * storing the memory and writing the descriptor, or a soft-deleted
-     * conversation.</li>
+     * not revived: its record is removed. Neither is one whose descriptor was
+     * deleted ({@link Recovery#NO_DESCRIPTOR}). One that has no descriptor yet is
+     * left as it is ({@link Recovery#AWAITING_DESCRIPTOR}): its start turn writes
+     * the descriptor after it stored the decision, and may still do so — removing
+     * the record then would leave nothing to recover if that start stopped after
+     * the descriptor and before its arm.</li>
      * <li>The schedule is written <em>disabled</em> ({@link #DISABLED_ARMING})
      * under the id derived from the record's decision with
      * {@link IScheduleStore#createScheduleIfAbsent}: when the original arm or
@@ -1338,16 +1348,30 @@ public class ConversationContinuations {
                     candidate.state());
             return Recovery.NOT_READY;
         }
-        if (!hasLiveDescriptor(conversationId)) {
-            // A conversation's owner is recorded in its descriptor, and the access guard
-            // admits only administrators to one without. A start turn stores the memory
-            // (and its decision) before the descriptor; a node that stopped in between
-            // left a conversation that should have been discarded, so its job is not
-            // started. A conversation soft-deleted meanwhile is not revived either.
-            memoryStore.clearPendingContinuation(conversationId, number, decisionId);
-            LOGGER.warnf("Pending continuation %d of conversation %s dropped: the conversation has no descriptor", number,
-                    sanitize(conversationId));
-            return Recovery.NO_DESCRIPTOR;
+        switch (descriptorOf(conversationId)) {
+            case DELETED -> {
+                // Deleted: not revived.
+                memoryStore.clearPendingContinuation(conversationId, number, decisionId);
+                LOGGER.warnf("Pending continuation %d of conversation %s dropped: the conversation was deleted", number,
+                        sanitize(conversationId));
+                return Recovery.NO_DESCRIPTOR;
+            }
+            case ABSENT -> {
+                // A conversation's owner is recorded in its descriptor, and the access guard
+                // admits only administrators to one without: nothing is armed without it.
+                // But the record stays. A start turn stores the memory (and its decision)
+                // before the descriptor, and a primary miss does not prove it stopped in
+                // between: a start that stalled there writes the descriptor later, and if
+                // its node then stops before the arm, this record is all that is left of the
+                // job. A start whose descriptor write failed discards the memory, record and
+                // all; so does a delete.
+                LOGGER.debugf("Pending continuation %d of conversation %s waits: the conversation has no descriptor yet", number,
+                        sanitize(conversationId));
+                return Recovery.AWAITING_DESCRIPTOR;
+            }
+            case LIVE -> {
+                // armed below
+            }
         }
         // The booking the deciding turn recorded, so the recovered chain keeps the
         // owner's USE re-check at fire time (a record without one is re-checked).
@@ -1544,14 +1568,43 @@ public class ConversationContinuations {
      * Only a definite answer counts as missing — not found, or {@code null}; a
      * store that fails throws, so the record stays and the next sweep tries again.
      */
-    private boolean hasLiveDescriptor(String conversationId) throws IResourceStore.ResourceStoreException {
+    /** What {@link #descriptorOf} found. */
+    private enum Descriptor {
+        LIVE, DELETED, ABSENT
+    }
+
+    /**
+     * Whether the conversation has a live descriptor, had one that was deleted, or
+     * has none (yet). Only a deletion is a fact the record may be removed on:
+     * {@link Descriptor#ABSENT} is also what a start turn that has not written its
+     * descriptor yet looks like.
+     * <p>
+     * The live read is from the primary, so a lagging replica's miss never counts.
+     * On a miss, the descriptor's history is read: a soft delete archives the
+     * descriptor there. Whatever that read finds — the archived copy, or a live
+     * descriptor written since the first read — the primary is read once more, and
+     * only a second miss is a deletion: a descriptor is never written again under
+     * an id that was deleted.
+     */
+    private Descriptor descriptorOf(String conversationId) throws IResourceStore.ResourceStoreException {
         if (conversationDescriptorStore == null) {
-            return true;
+            return Descriptor.LIVE;
+        }
+        if (liveDescriptorOnPrimary(conversationId)) {
+            return Descriptor.LIVE;
         }
         try {
-            // From the primary: the sweep drops the decision on a miss, and the start turn
-            // writes the descriptor just before it arms, so a lagging replica's miss would
-            // drop a job that is merely unconfirmed.
+            if (conversationDescriptorStore.readDescriptorWithHistory(conversationId, 0) == null) {
+                return Descriptor.ABSENT;
+            }
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return Descriptor.ABSENT;
+        }
+        return liveDescriptorOnPrimary(conversationId) ? Descriptor.LIVE : Descriptor.DELETED;
+    }
+
+    private boolean liveDescriptorOnPrimary(String conversationId) throws IResourceStore.ResourceStoreException {
+        try {
             return conversationDescriptorStore.readDescriptorFromPrimary(conversationId, 0) != null;
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;

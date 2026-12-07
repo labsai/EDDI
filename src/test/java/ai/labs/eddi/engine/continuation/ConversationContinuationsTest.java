@@ -1380,18 +1380,78 @@ class ConversationContinuationsTest {
         }
 
         @Test
-        @DisplayName("a conversation without a descriptor (start turn crashed before it) arms nothing, and its record is removed")
-        void noDescriptor() throws Exception {
+        @DisplayName("a conversation without a descriptor yet (its start may still write it) arms nothing and keeps its record")
+        void noDescriptorYet() throws Exception {
             var descriptors = mock(IConversationDescriptorStore.class);
             recovering.conversationDescriptorStore = descriptors;
             doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorWithHistory(CONVERSATION_ID, 0);
 
-            assertEquals(ConversationContinuations.Recovery.NO_DESCRIPTOR, recovering.recover(candidate(ConversationState.READY)));
+            assertEquals(ConversationContinuations.Recovery.AWAITING_DESCRIPTOR, recovering.recover(candidate(ConversationState.READY)));
 
             verify(scheduleStore, never()).createScheduleIfAbsent(any());
             verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            verify(memoryStore, never()).markPendingContinuationHandled(anyString(), anyInt(), any());
+            assertEquals(0.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a start that stalled before its descriptor and stopped after it, before its arm: the next pass recovers the job")
+        void startStalledBeforeItsDescriptorAndStoppedBeforeItsArm() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            // First pass: the start has stored the memory and its decision, not the
+            // descriptor yet.
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorWithHistory(CONVERSATION_ID, 0);
+            assertEquals(ConversationContinuations.Recovery.AWAITING_DESCRIPTOR, recovering.recover(candidate(ConversationState.READY)));
+
+            // The start then wrote the descriptor, and its node stopped before the arm:
+            // the record it left is all there is of the job.
+            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
+            assertEquals(1.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a conversation whose descriptor was deleted arms nothing, and its record is removed")
+        void deletedDescriptor() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            // A soft delete archived it.
+            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptorWithHistory(CONVERSATION_ID, 0);
+
+            assertEquals(ConversationContinuations.Recovery.NO_DESCRIPTOR, recovering.recover(candidate(ConversationState.READY)));
+
+            verify(descriptors, times(2)).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
             verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
             assertEquals(0.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a descriptor written between the primary read and the history read is live, not deleted: the job is recovered")
+        void descriptorWrittenBetweenTheReads() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            doThrow(new IResourceStore.ResourceNotFoundException("not yet")).doReturn(new ConversationDescriptor()).when(descriptors)
+                    .readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            doReturn(new ConversationDescriptor()).when(descriptors).readDescriptorWithHistory(CONVERSATION_ID, 0);
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            recordStillThere();
+            doReturn(true).when(scheduleStore).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+            doReturn(true).when(memoryStore).markPendingContinuationHandled(CONVERSATION_ID, 2, DECISION);
+
+            assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
+            verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
         }
 
         @Test

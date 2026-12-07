@@ -590,7 +590,10 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public int countPendingSchedulesByName(String name) throws IResourceStore.ResourceStoreException {
         try {
-            return (int) scheduleCollection.countDocuments(and(eq(NAME, name),
+            // From the primary: a cancel that cannot delete the rows reports a failed
+            // withdrawal only when this count finds one that can still fire, and a lagging
+            // replica that had not applied an enable a moment ago answered 0.
+            return (int) schedulePrimaryReadCollection.countDocuments(and(eq(NAME, name),
                     or(eq(ENABLED, true), eq(DISABLED_REASON, ScheduleConfiguration.DISABLED_BY_UNDEPLOY))));
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to count pending schedules by name: " + name, e);

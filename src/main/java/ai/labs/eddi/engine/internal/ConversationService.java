@@ -118,6 +118,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -1072,6 +1073,71 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * How long a cancel waits for a turn it signalled to finish storing its
+     * continuation decision ({@link #awaitContinuationCommit}). Below the cluster
+     * RPC timeout ({@code eddi.nats.request-timeout}, 2 s), since a cancel from
+     * another node waits on the turn's node.
+     */
+    static final long CONTINUATION_COMMIT_WAIT_MS = 1_000L;
+
+    /**
+     * What signalling a running turn for a cancel found: whether a turn was
+     * signalled, and whether it was then past the window between its continuation
+     * decision and its write ({@link #awaitContinuationCommit}).
+     */
+    record InFlightSignal(boolean signalled, boolean settled) {
+        static final InFlightSignal NONE = new InFlightSignal(false, true);
+    }
+
+    /**
+     * For a cancel that raised the flag of {@code memory}'s turn and is about to
+     * withdraw its continuation: waits until that turn is not between its
+     * continuation decision and the write that stores it — so the decision is
+     * either never taken (the turn sees the flag) or stored by the time the
+     * withdrawal looks for it. Without this, a cancel that landed in that window
+     * found nothing stored, answered {@code CANCELLED}, and the decision was stored
+     * right after: only the turn's own post-commit clear stood between it and the
+     * recovery sweep, and a clear that failed or a node that stopped first left it
+     * to be armed.
+     *
+     * @return whether the turn is past that window (or was never in it);
+     *         {@code false} when it did not get there within
+     *         {@link #CONTINUATION_COMMIT_WAIT_MS}, and the withdrawal may miss its
+     *         decision
+     */
+    static boolean awaitContinuationCommit(IConversationMemory memory) {
+        Lock lock = memory == null ? null : memory.continuationCommitLock();
+        if (lock == null) {
+            return true;
+        }
+        try {
+            if (!lock.tryLock(CONTINUATION_COMMIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        lock.unlock();
+        return true;
+    }
+
+    /**
+     * {@link #signalLocalInFlight(String)} for a cancel that withdraws the
+     * conversation's continuation afterwards: raises the flag, then waits for the
+     * turn's continuation write ({@link #awaitContinuationCommit}). The handler of
+     * another node's cancel.
+     */
+    InFlightSignal signalLocalInFlightForCancel(String conversationId) {
+        var inFlightMemory = conversationId == null ? null : inFlightConversations.get(conversationId);
+        if (inFlightMemory == null) {
+            return InFlightSignal.NONE;
+        }
+        inFlightMemory.setCancelled(true);
+        return new InFlightSignal(true, awaitContinuationCommit(inFlightMemory));
+    }
+
+    /**
      * {@link #signalLocalInFlight(String)} for one turn only: {@code turn} is the
      * memory the turn reported through {@code onTurnBound} (every turn loads its
      * own), so a later turn of the conversation is never signalled.
@@ -1098,19 +1164,31 @@ public class ConversationService implements IConversationService, UserErasurePar
      * @return true when the executing node confirmed it signalled a running turn
      */
     boolean signalRemoteInFlight(String conversationId) {
+        return signalRemoteInFlightForCancel(conversationId).signalled();
+    }
+
+    /**
+     * {@link #signalRemoteInFlight(String)}, telling whether the signalled turn was
+     * then past its continuation write ({@link #signalLocalInFlightForCancel} on
+     * that node). A node that does not say so (one from before the wait existed)
+     * counts as settled, as it did before.
+     */
+    InFlightSignal signalRemoteInFlightForCancel(String conversationId) {
         if (leaseManager == null || clusterRpc == null || !leaseManager.isClustered() || !clusterRpc.isClustered()) {
-            return false;
+            return InFlightSignal.NONE;
         }
         var holder = leaseManager.peek(conversationId);
         if (holder.isEmpty()) {
-            return false;
+            return InFlightSignal.NONE;
         }
         var reply = clusterRpc.call(holder.get().node(), IClusterRpc.CONVERSATION_CANCEL, Map.of("conversationId", conversationId));
         boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
-        if (signalled) {
-            LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
+        if (!signalled) {
+            return InFlightSignal.NONE;
         }
-        return signalled;
+        boolean settled = reply.map(r -> !Boolean.FALSE.equals(r.get("settled"))).orElse(true);
+        LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
+        return new InFlightSignal(true, settled);
     }
 
     /**

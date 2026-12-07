@@ -276,6 +276,10 @@ public interface IScheduleStore {
      * restores them). A one-shot that already fired is disabled by
      * {@link #markCompleted} and stays behind under its name, so a plain count by
      * name cannot tell "something is pending" from "something ran".
+     * <p>
+     * Read from the authoritative copy (the replica-set primary on MongoDB), never
+     * a lagging replica: a cancel whose delete failed reads a count of 0 as
+     * "nothing left that can fire".
      *
      * @return number of pending schedules with that name
      */

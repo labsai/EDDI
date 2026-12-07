@@ -41,6 +41,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -52,6 +54,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -105,7 +108,7 @@ class ConversationHitlServiceCancelTest {
         assertEquals(IConversationService.CancelOutcome.NOTHING_TO_CANCEL, service.cancelPausedConversation(ID, "approver"));
 
         verify(running, never()).setCancelled(true);
-        verify(conversationService, never()).signalRemoteInFlight(anyString());
+        verify(conversationService, never()).signalRemoteInFlightForCancel(anyString());
         verify(store, never()).compareAndSetState(eq(ID), eq(ConversationState.IN_PROGRESS), any());
     }
 
@@ -134,10 +137,113 @@ class ConversationHitlServiceCancelTest {
 
         verify(later, never()).setCancelled(true);
         verify(earlier, never()).setCancelled(true);
-        verify(conversationService, never()).signalRemoteInFlight(anyString());
+        verify(conversationService, never()).signalRemoteInFlightForCancel(anyString());
         verify(conversationService, never()).disarmContinuations(anyString());
         verify(store, never()).getConversationState(anyString());
         verify(store, never()).compareAndSetState(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a cancel of a turn that is storing its continuation waits for that write, then withdraws what it stored")
+    void cancelWaitsForTheTurnsContinuationWrite() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        IConversationMemory running = mock(IConversationMemory.class);
+        var commitLock = new ReentrantLock();
+        when(running.continuationCommitLock()).thenReturn(commitLock);
+        inFlight.put(ID, running);
+        var stored = new AtomicBoolean();
+        when(conversationService.disarmContinuations(ID)).thenAnswer(inv -> {
+            assertTrue(stored.get(), "the withdrawal runs only once the turn's decision is stored");
+            return 1;
+        });
+
+        var turn = Executors.newSingleThreadExecutor();
+        var executor = Executors.newSingleThreadExecutor();
+        var writing = new CountDownLatch(1);
+        var finishWrite = new CountDownLatch(1);
+        try {
+            // The turn decided before the cancel's flag and is writing the decision.
+            Future<?> write = turn.submit(() -> {
+                commitLock.lock();
+                try {
+                    writing.countDown();
+                    assertTrue(finishWrite.await(5, TimeUnit.SECONDS));
+                    stored.set(true);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    commitLock.unlock();
+                }
+            });
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            Future<IConversationService.CancelOutcome> cancel = executor
+                    .submit(() -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+            Thread.sleep(100);
+            verify(conversationService, never()).disarmContinuations(anyString());
+            finishWrite.countDown();
+
+            assertEquals(IConversationService.CancelOutcome.CANCELLED, cancel.get(5, TimeUnit.SECONDS));
+            write.get(5, TimeUnit.SECONDS);
+        } finally {
+            finishWrite.countDown();
+            turn.shutdownNow();
+            executor.shutdownNow();
+        }
+        verify(running).setCancelled(true);
+        verify(conversationService).disarmContinuations(ID);
+    }
+
+    @Test
+    @DisplayName("a cancel whose turn is still storing its continuation after the wait is not confirmed, though it withdraws what it can")
+    void cancelOfATurnStillWritingIsNotConfirmed() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        IConversationMemory running = mock(IConversationMemory.class);
+        var commitLock = new ReentrantLock();
+        when(running.continuationCommitLock()).thenReturn(commitLock);
+        inFlight.put(ID, running);
+
+        var turn = Executors.newSingleThreadExecutor();
+        var writing = new CountDownLatch(1);
+        var finishWrite = new CountDownLatch(1);
+        try {
+            turn.submit(() -> {
+                commitLock.lock();
+                try {
+                    writing.countDown();
+                    finishWrite.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    commitLock.unlock();
+                }
+            });
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+
+            assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+            assertThrows(IResourceStore.ResourceStoreException.class, () -> service.cancelLocalTurn(ID, running, "client"));
+        } finally {
+            finishWrite.countDown();
+            turn.shutdownNow();
+        }
+        verify(conversationService, times(2)).disarmContinuations(ID);
+    }
+
+    @Test
+    @DisplayName("a cancel from another node whose turn there was still storing its continuation is not confirmed")
+    void remoteCancelOfATurnStillWritingIsNotConfirmed() throws Exception {
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        doReturn(new ConversationService.InFlightSignal(true, false)).when(conversationService).signalRemoteInFlightForCancel(ID);
+
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+        verify(conversationService).disarmContinuations(ID);
+
+        doReturn(new ConversationService.InFlightSignal(true, true)).when(conversationService).signalRemoteInFlightForCancel(ID);
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
     }
 
     @Test
@@ -153,7 +259,7 @@ class ConversationHitlServiceCancelTest {
         // The flagged turn settles its own state as it unwinds; nothing a later turn or
         // pause could own is written here.
         verify(store, never()).compareAndSetState(anyString(), any(), any());
-        verify(conversationService, never()).signalRemoteInFlight(anyString());
+        verify(conversationService, never()).signalRemoteInFlightForCancel(anyString());
     }
 
     @Test

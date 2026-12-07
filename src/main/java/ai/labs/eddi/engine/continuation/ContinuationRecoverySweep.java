@@ -78,7 +78,9 @@ public class ContinuationRecoverySweep {
     static final int MAX_BACKED_OFF = 1000;
 
     /**
-     * Candidates whose recovery failed, by conversation and decision. The read is
+     * Candidates whose recovery failed, by conversation and decision — and those
+     * waiting for their conversation's descriptor
+     * ({@link Recovery#AWAITING_DESCRIPTOR}), held back the same way. The read is
      * oldest first, so a record that fails on its own (a schedule insert one store
      * refuses for that row alone) would otherwise take a slot in every pass, and a
      * few of them would starve every record behind them. So a candidate that failed
@@ -163,14 +165,18 @@ public class ContinuationRecoverySweep {
                 tried++;
                 String key = backoffKey(candidate);
                 try {
-                    outcomes.merge(continuations.recover(candidate), 1, Integer::sum);
-                    failed.remove(key);
-                } catch (Exception e) {
-                    if (failed.containsKey(key) || failed.size() < MAX_BACKED_OFF) {
-                        // From the failure, not the pass start: a slow pass would
-                        // otherwise record a retry time already in the past.
-                        failed.put(key, new Failure(clock.millis() + FAILURE_BACKOFF.toMillis(), decidedAt(candidate)));
+                    Recovery outcome = continuations.recover(candidate);
+                    outcomes.merge(outcome, 1, Integer::sum);
+                    if (outcome == Recovery.AWAITING_DESCRIPTOR) {
+                        // Left as it is, waiting for its start turn's descriptor. Read oldest
+                        // first, it would otherwise take a slot in every pass; it waits out the
+                        // backoff like a failure, without the warning.
+                        holdBack(key, candidate);
+                    } else {
+                        failed.remove(key);
                     }
+                } catch (Exception e) {
+                    holdBack(key, candidate);
                     LOGGER.warnf("Could not recover the pending continuation of conversation %s (tried again in %d min at the "
                             + "earliest): %s", sanitize(candidate.conversationId()), FAILURE_BACKOFF.toMinutes(), e.toString());
                 }
@@ -197,6 +203,18 @@ public class ContinuationRecoverySweep {
             }
         }
         return outcomes;
+    }
+
+    /**
+     * Leaves a candidate out of the passes for {@link #FAILURE_BACKOFF}, and then
+     * behind the untried ones — while fewer than {@link #MAX_BACKED_OFF} are held.
+     */
+    private void holdBack(String key, PendingContinuationCandidate candidate) {
+        if (failed.containsKey(key) || failed.size() < MAX_BACKED_OFF) {
+            // From the outcome, not the pass start: a slow pass would otherwise record a
+            // retry time already in the past.
+            failed.put(key, new Failure(clock.millis() + FAILURE_BACKOFF.toMillis(), decidedAt(candidate)));
+        }
     }
 
     /**

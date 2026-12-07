@@ -45,6 +45,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -146,6 +147,8 @@ public class ConversationMemory implements IConversationMemory {
     private transient ContinuationPolicy continuationPolicy = ContinuationPolicy.OFF;
     /** The outbox record of the continuation the current step decided on. */
     private PendingContinuation pendingContinuation;
+    /** See {@link #continuationCommitLock()}; never persisted. */
+    private final transient ReentrantLock continuationCommitLock = new ReentrantLock();
 
     /** Transient — never serialized to MongoDB. Set per-turn for audit capture. */
     private transient IAuditEntryCollector auditCollector;
@@ -707,6 +710,11 @@ public class ConversationMemory implements IConversationMemory {
     public void setContinuationPolicy(ContinuationPolicy continuationPolicy) {
         this.continuationPolicy = continuationPolicy != null ? continuationPolicy : ContinuationPolicy.OFF;
 
+    }
+
+    @Override
+    public ReentrantLock continuationCommitLock() {
+        return continuationCommitLock;
     }
 
     @Override

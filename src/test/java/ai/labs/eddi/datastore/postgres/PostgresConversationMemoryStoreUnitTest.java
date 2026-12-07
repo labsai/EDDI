@@ -121,6 +121,10 @@ class PostgresConversationMemoryStoreUnitTest {
 
         assertEquals(2, launched.get(), "the failed build released its flag, so the next sweep started another");
         verify(connection, times(2)).abort(any());
+        // An unchecked failure of the probe closes its answer and its statement too,
+        // once per build.
+        verify(lockResult, times(2)).close();
+        verify(lockStatement, times(2)).close();
     }
 
     @Test

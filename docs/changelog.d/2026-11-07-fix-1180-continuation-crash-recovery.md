@@ -385,6 +385,42 @@ into main's shorter wording; operator revision 94.
   (`indexBuild_aRuntimeFailureLetsTheNextSweepStartAnotherBuild`, and the lock probe's statement and
   answer are verified closed).
 
+### Review follow-up on 9c2c534185 (2026-12-07)
+
+- **A cancel of a running turn waits for the turn's continuation write** (`ConversationService.awaitContinuationCommit`,
+  `IConversationMemory.continuationCommitLock`, `ConversationStepRunner`, `ConversationHitlService`). A cancel that
+  landed after the turn's decision but before its READY write found nothing stored, answered `CANCELLED`, and the
+  decision was stored right after; only the turn's own post-commit clear kept the sweep from arming it, and a clear
+  that failed, or a node that stopped first, did not. A say turn (and a resume) now holds a per-turn lock from its
+  decision until its write has landed, and every cancel that raises a running turn's flag takes and releases it
+  before it withdraws: the turn either decides after the flag and stores nothing, or its decision is stored when
+  the withdrawal looks. The wait is bounded (1 s); past it the cancel still withdraws, then answers `500`, safe to
+  repeat. A cancel from another node waits on the turn's node (`ClusterControlHandlers`, reply field `settled`; a
+  node without it counts as settled). `cancelLocalTurn` waits inside its map lock: the turn takes no lock of that
+  map while it holds its commit lock, and the wait is bounded either way.
+- **No descriptor is no reason to drop a decision** (`ConversationContinuations.recover`, new outcome
+  `Recovery.AWAITING_DESCRIPTOR`). A start turn stores the conversation and its decision before it writes the
+  descriptor; a sweep that read a primary miss while the start stalled in between removed the record, and if the
+  start then wrote the descriptor and stopped before its arm, the job was lost. A miss now arms nothing and removes
+  nothing; the sweep holds the candidate back like a failure (ten minutes, behind the untried ones), and arms it
+  once the descriptor exists. Only a deleted descriptor (archived in the history, and still missing on a second
+  primary read) removes the record (`NO_DESCRIPTOR`). A start whose descriptor write fails discards the
+  conversation, record and all. No age-based drop: a miss proves nothing at any age.
+- **The pending-schedule count reads the primary** (`MongoScheduleStore.countPendingSchedulesByName`). A cancel
+  whose delete by name failed reads a count of 0 as "nothing left that can fire"; a lagging member that had not
+  applied an enable answered 0, and the cancel reported a withdrawal while the row could still fire. PostgreSQL
+  reads one database and needs no change.
+- **Docs** (`long-jobs.md`): the manual build of the PostgreSQL sweep index (`idx_conv_pending_continuation`), the
+  validity check and the drop of an invalid index, and that the sweep returns nothing until the index is valid; the
+  descriptor rows of the recovery table; the wait of a cancel that reaches a running turn.
+- Tests: `ConversationContinuationsTest` (`noDescriptorYet`, `startStalledBeforeItsDescriptorAndStoppedBeforeItsArm`,
+  `deletedDescriptor`, `descriptorWrittenBetweenTheReads`), `ContinuationRecoverySweepTest.candidateAwaitingItsDescriptorDoesNotStarveTheRest`,
+  `ConversationHitlServiceCancelTest` (`cancelWaitsForTheTurnsContinuationWrite`, `cancelOfATurnStillWritingIsNotConfirmed`,
+  `remoteCancelOfATurnStillWritingIsNotConfirmed`), `ConversationServiceContinuationTest` (`commitLockHeldThroughTheWrite`,
+  `commitLockReleasedWhenTheWriteFails`), `MongoScheduleStoreTest.countPendingSchedulesByName_readsThePrimary`,
+  `PostgresConversationMemoryStoreUnitTest.indexBuild_aRuntimeFailureLetsTheNextSweepStartAnotherBuild` (the probe's
+  statement and answer are closed on both builds).
+
 ### Tests
 
 - `ConversationContinuationsTest` — new `Outbox` and `Recover` groups: the record
@@ -420,6 +456,10 @@ into main's shorter wording; operator revision 94.
 [`PostgresScheduleStore.java`](../../src/main/java/ai/labs/eddi/datastore/postgres/PostgresScheduleStore.java),
 [`DescriptorStore.java`](../../src/main/java/ai/labs/eddi/datastore/DescriptorStore.java),
 [`IConversationDescriptorStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/descriptor/IConversationDescriptorStore.java),
+[`ConversationStepRunner.java`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationStepRunner.java),
+[`ClusterControlHandlers.java`](../../src/main/java/ai/labs/eddi/engine/internal/ClusterControlHandlers.java),
+[`IConversationMemory.java`](../../src/main/java/ai/labs/eddi/engine/memory/IConversationMemory.java),
+[`ConversationMemory.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemory.java),
 [`long-jobs.md`](../long-jobs.md),
 [`metrics.md`](../metrics.md)
 

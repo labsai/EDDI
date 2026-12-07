@@ -84,6 +84,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import java.security.NoSuchAlgorithmException;
 import java.security.MessageDigest;
@@ -244,11 +245,18 @@ class ConversationHitlService {
         inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
             if (inFlightMemory == turn) {
                 inFlightMemory.setCancelled(true);
-                if (!inFlightMemory.isLeaseLost()
-                        && conversationService.disarmContinuations(id) == ConversationContinuations.WITHDRAWAL_FAILED) {
-                    // Thrown once the map's lock is released: a checked exception cannot
-                    // leave the lambda.
-                    withdrawalFailed.set(true);
+                if (!inFlightMemory.isLeaseLost()) {
+                    // The turn may be storing a continuation it decided before the flag went
+                    // up: wait for that write (bounded), so the withdrawal finds it. A turn
+                    // that decides after the flag stores none. The turn takes no lock of
+                    // this map while it writes, and the wait is bounded either way.
+                    boolean settled = ConversationService.awaitContinuationCommit(inFlightMemory);
+                    if (conversationService.disarmContinuations(id) == ConversationContinuations.WITHDRAWAL_FAILED || !settled) {
+                        // Thrown once the map's lock is released: a checked exception cannot
+                        // leave the lambda. A turn still writing may store a decision this
+                        // withdrawal could not see: not a confirmed cancel either.
+                        withdrawalFailed.set(true);
+                    }
                 }
                 acted.set(true);
             }
@@ -310,13 +318,22 @@ class ConversationHitlService {
         // regular surface (no per-conversation future handle to interrupt).
         // A paused-only cancel never signals: an executing turn is not its to stop.
         var inFlightMemory = pausedOnly ? null : inFlightConversations.get(conversationId);
+        // Whether a signalled turn is past the write of a continuation it decided
+        // before the flag went up (ConversationService#awaitContinuationCommit): only
+        // then does the withdrawal below see every decision the turn stores.
+        boolean commitSettled = true;
         if (inFlightMemory != null) {
             inFlightMemory.setCancelled(true);
+            commitSettled = ConversationService.awaitContinuationCommit(inFlightMemory);
             LOGGER.infof("Signalled in-flight cancellation (%s) for conversation %s", mode, conversationId);
         }
         // Cluster mode: the turn may be running on another node (the lease holder) —
         // ask that node to signal it. Always false on a single node.
-        boolean remoteSignalled = !pausedOnly && inFlightMemory == null && conversationService.signalRemoteInFlight(conversationId);
+        var remote = !pausedOnly && inFlightMemory == null ? conversationService.signalRemoteInFlightForCancel(conversationId) : null;
+        boolean remoteSignalled = remote != null && remote.signalled();
+        if (remoteSignalled) {
+            commitSettled = remote.settled();
+        }
 
         if (expectedPauseId != null && currentState == ConversationState.AWAITING_HUMAN && !isCurrentPause(conversationId, expectedPauseId)) {
             // Paused, but on another pause than the one this cancel was decided for.
@@ -399,6 +416,13 @@ class ConversationHitlService {
             if (!pausedOnly && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED) {
                 throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
             }
+            if (!commitSettled) {
+                // The turn was still writing a continuation it decided before the signal,
+                // past the wait: the withdrawal may have run before that decision was
+                // stored, and the recovery sweep could arm it. Not confirmed; a repeat
+                // finds the decision stored and withdraws it.
+                throw new ResourceStoreException("The running turn was still storing its continuation; the cancel could not be confirmed");
+            }
             return IConversationService.CancelOutcome.CANCELLED;
         }
         // Between two turns of a self-continuing job nothing runs and nothing is
@@ -421,6 +445,17 @@ class ConversationHitlService {
         // READY / ENDED / ERROR / EXECUTION_INTERRUPTED: nothing paused, nothing
         // running. Use endConversation to close a READY conversation.
         return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+    }
+
+    /**
+     * Releases a turn's continuation commit lock if this thread still holds it —
+     * once, whichever of the write's callback and the turn's {@code finally} comes
+     * first.
+     */
+    private static void releaseCommitLock(ReentrantLock commitLock) {
+        if (commitLock != null && commitLock.isHeldByCurrentThread()) {
+            commitLock.unlock();
+        }
     }
 
     /**
@@ -1186,17 +1221,28 @@ class ConversationHitlService {
                         // compare-and-store lets the terminal writer win; when it does,
                         // discard the resumed outcome (no persist, no schedule/notify).
                         // A resumed turn that settled may ask to continue, like any turn:
-                        // decided before the store, armed below once it is committed.
-                        if (!rePaused) {
-                            conversationService.decideContinuation(memory, environment);
+                        // decided before the store, armed below once it is committed. From
+                        // the decision until the write lands it holds the continuation commit
+                        // lock, as a say turn does: a turn-bound cancel (which does not move
+                        // the stored state) waits for it before it withdraws.
+                        ReentrantLock commitLock = memory.continuationCommitLock();
+                        if (commitLock != null) {
+                            commitLock.lock();
                         }
                         boolean persisted;
                         try {
+                            if (!rePaused) {
+                                conversationService.decideContinuation(memory, environment);
+                            }
                             // Committed is recorded as soon as the write lands, before the
                             // long-term writes it deferred: a watchdog that expires during
-                            // them must not mark the stored resume interrupted.
+                            // them must not mark the stored resume interrupted. The commit
+                            // lock is released there too, not after those writes.
                             persisted = conversationService.storeConversationMemoryIfState(memory, environment, ConversationState.IN_PROGRESS,
-                                    () -> committedResumeState.set(memory.getConversationState()));
+                                    () -> {
+                                        committedResumeState.set(memory.getConversationState());
+                                        releaseCommitLock(commitLock);
+                                    });
                         } catch (ConversationFencedException e) {
                             // A6: another node holds the conversation now and has started on
                             // it. Not an ERROR (the document is the newer holder's): the resume
@@ -1205,6 +1251,8 @@ class ConversationHitlService {
                             resumeFenced.set(e);
                             LOGGER.errorf("Resume of conversation %s was NOT persisted: %s", sanitize(conversationId), e.getMessage());
                             return;
+                        } finally {
+                            releaseCommitLock(commitLock);
                         }
                         if (!persisted) {
                             LOGGER.infof("Resume of conversation %s not persisted: a concurrent writer moved it off "

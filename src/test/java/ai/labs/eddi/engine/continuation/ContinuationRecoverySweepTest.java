@@ -157,6 +157,32 @@ class ContinuationRecoverySweepTest {
     }
 
     @Test
+    @DisplayName("a candidate waiting for its descriptor is held back like a failure: it never takes the slot of the records behind it")
+    void candidateAwaitingItsDescriptorDoesNotStarveTheRest() throws Exception {
+        var now = new AtomicReference<>(NOW);
+        Clock clock = movable(now);
+        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, clock);
+        var starting = candidate("starting");
+        var next = candidate("next");
+        doReturn(List.of(starting)).when(memoryStore).findPendingContinuations(anyLong(), eq(1));
+        doReturn(List.of(starting, next)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
+        doReturn(Recovery.AWAITING_DESCRIPTOR).when(continuations).recover(starting);
+        doReturn(Recovery.RECOVERED).when(continuations).recover(next);
+
+        assertEquals(Map.of(Recovery.AWAITING_DESCRIPTOR, 1), oneAtATime.sweep(), "the first pass tries the oldest; it waits");
+        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the next pass reads past it and recovers the one behind");
+        verify(continuations, times(1)).recover(starting);
+
+        // Once the backoff is over it is tried again: its start may have written the
+        // descriptor by now.
+        doReturn(List.of(starting)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
+        doReturn(Recovery.RECOVERED).when(continuations).recover(starting);
+        now.set(NOW.plus(ContinuationRecoverySweep.FAILURE_BACKOFF).plusSeconds(1));
+        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep());
+        verify(continuations, times(2)).recover(starting);
+    }
+
+    @Test
     @DisplayName("the backoff runs from the failure, not from the start of a slow pass")
     void backoffStartsAtTheFailure() throws Exception {
         var now = new AtomicReference<>(NOW);

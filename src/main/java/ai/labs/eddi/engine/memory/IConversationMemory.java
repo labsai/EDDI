@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.Stack;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -321,6 +322,17 @@ public interface IConversationMemory extends Serializable {
      */
     default boolean isCancelled() {
         return false;
+    }
+
+    /**
+     * Held by a turn from its continuation decision until its write has landed (or
+     * failed). A cancel that raises the flag on a turn in flight takes and releases
+     * it before it withdraws the stored decision: the turn either decides after the
+     * flag went up and stores no decision, or its decision is stored by the time
+     * the cancel looks for it. {@code null} for a memory nobody cancels.
+     */
+    default ReentrantLock continuationCommitLock() {
+        return null;
     }
 
     /**

@@ -664,6 +664,25 @@ class MongoScheduleStoreTest {
     }
 
     @Test
+    @DisplayName("countPendingSchedulesByName — reads the PRIMARY: a lagging replica's 0 never hides a row that can still fire")
+    void countPendingSchedulesByName_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+        // A secondary has not applied the enable another node wrote a moment ago.
+        when(nearestView.countDocuments(any(Bson.class))).thenReturn(0L);
+        when(primaryView.countDocuments(any(Bson.class))).thenReturn(1L);
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertEquals(1, replicaSetStore.countPendingSchedulesByName("continuation-conv-1"));
+        verify(nearestView, never()).countDocuments(any(Bson.class));
+    }
+
+    @Test
     @DisplayName("readScheduleFromPrimary — a row a lagging replica has not seen yet is not reported missing")
     void readScheduleFromPrimary_readsThePrimary() throws Exception {
         MongoDatabase database = mock(MongoDatabase.class);

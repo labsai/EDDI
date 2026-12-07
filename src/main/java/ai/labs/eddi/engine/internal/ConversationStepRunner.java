@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -1218,16 +1219,30 @@ class ConversationStepRunner {
                                 // outcome is part of the committed step) and armed only once
                                 // the store succeeded: a turn that is not committed — fenced,
                                 // conflicted, failed to store — never queues its successor.
-                                conversationService.decideContinuation(conversationMemory, environment);
-                                if (!writeGate.beginWrite()) {
-                                    skipRefusedWrite(loggingContext, conversationMemory);
-                                    return;
+                                // From the decision until the write has landed, the turn holds its
+                                // continuation commit lock: a cancel that raises the flag meanwhile
+                                // waits for it before it withdraws, so it finds the decision stored
+                                // — or the decision, taken after the flag, refused it.
+                                ReentrantLock commitLock = conversationMemory.continuationCommitLock();
+                                if (commitLock != null) {
+                                    commitLock.lock();
                                 }
-                                // Written, then the turn's long-term memory writes (A5) — the
-                                // marker clean-up waits until the caller has its answer (F3).
-                                storeOnly(conversationMemory, environment, true);
-                                written = true;
-                                committed.set(true);
+                                try {
+                                    conversationService.decideContinuation(conversationMemory, environment);
+                                    if (!writeGate.beginWrite()) {
+                                        skipRefusedWrite(loggingContext, conversationMemory);
+                                        return;
+                                    }
+                                    // Written, then the turn's long-term memory writes (A5) — the
+                                    // marker clean-up waits until the caller has its answer (F3).
+                                    storeOnly(conversationMemory, environment, true);
+                                    written = true;
+                                    committed.set(true);
+                                } finally {
+                                    if (commitLock != null) {
+                                        commitLock.unlock();
+                                    }
+                                }
                                 // Stored: if the agent timeout runs out during the long-term
                                 // writes below, the backstop flush delivers this turn as
                                 // stored — never as fenced or outcome_unknown.
