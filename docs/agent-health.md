@@ -428,8 +428,9 @@ real coverage, map the actions that end sessions —
 A row holds the agent and its version at the session's end, the user id (GDPR
 only), origin, engaged, start and end, turns, spend, failed turns, outcome,
 evidence, `provisional`, the end day (`day`, what a period counts by), when it
-must be judged again (`dueAt`), and the action names of the session's last turn
-(for mapping suggestions) — no text.
+must be judged again (`dueAt`), the time of a rating change not yet judged
+(`ratingMarkAt` / `rating_mark_ms`, internal), and the action names of the
+session's last turn (for mapping suggestions) — no text.
 
 ### The evaluation
 
@@ -442,21 +443,32 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    withdrawn rating its session (a withdrawn or changed conversation rating
    every session of the conversation — a changed one counts at its new time, and
    the session it was in before is not known). The rating request never waits
-   for this: the mark is handed to a worker thread. A mark that arrives while its
-   session is being evaluated survives that evaluation's write, even when the
-   session was already overdue: a mark always sets the session due at its own
-   time. A session the evaluation creates did not exist to take a mark, so when
+   for this: the mark is handed to a worker thread. Besides its due time, a
+   session holds the time of the latest rating mark not yet judged, which only
+   ever moves forward — an older mark stored late never replaces a newer one. An
+   evaluation's write clears only a mark older than the evaluation's start (the
+   ratings it read, on MongoDB from the primary, include that rating); a later
+   mark survives the write and keeps the session due, even when the session was
+   already overdue. A session the evaluation creates did not exist to take a mark, so when
    such a new row is written final from ratings it read, the ratings are read
    once more after the write, and a change makes the row due. A mark that cannot
    be stored when it arrives — the worker's queue (1,000) is full, or the store
    fails — is deferred on that node (up to 10,000 conversations) and stored,
    marking every session of the conversation, after the worker's next mark or
    at the start of the node's next pass, before the due sessions are read; it
-   stays deferred until that write succeeds (see [Metrics](#metrics)). Each due session is
+   stays deferred until that write succeeds (see [Metrics](#metrics)). On a
+   graceful shutdown the worker gets up to 5 seconds to empty its queue; the
+   marks it could not run are deferred, and every deferred mark is then stored
+   (up to 5 seconds more) before the node stops. Each due session is
    judged over its own steps only, up to the next stored session. A due session
    whose evaluation fails is made due again later — 15 minutes at the least,
    growing with the time since it was last judged, up to 6 hours — so sessions
    that keep failing cannot fill every pass's page of 1,000 and starve the rest.
+   The back-off moves only the due time; a pending rating mark stays until an
+   evaluation that saw it is stored. Sessions an evaluation replaces (an undo
+   re-keyed or emptied them) are made due before the new rows are written and
+   deleted only after them, so a failure in between leaves them to the due
+   pass, which judges their own steps again and removes them.
 2. **The feed** — conversations with turn rows captured up to a minute ago,
    paged by each conversation's newest capture (then its id), oldest first.
    Where it stands is a **cursor** of two such (capture, conversation) pairs
