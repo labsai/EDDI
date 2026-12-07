@@ -20,6 +20,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -144,6 +145,49 @@ class FollowUpToolsTest {
         // Moved off the booked conversation (a rollover), it is the schedule's own.
         relabelled.setPersistentConversationId("fire-created");
         assertFalse(FollowUpTools.continuesBookersConversation(relabelled));
+    }
+
+    @Test
+    void theMarkerAloneIsNoProof_aBookedConversationIdEqualToThePointerIsRequired() {
+        // A row with the check-back marker but no booked conversation id (whatever its
+        // target says) points at a conversation its own fire created.
+        ScheduleConfiguration schedule = new ScheduleConfiguration();
+        schedule.setPersistentConversationId("fire-created");
+        schedule.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE,
+                FollowUpTools.METADATA_TARGET, FollowUpTools.TARGET_CONVERSATION)));
+        assertFalse(FollowUpTools.continuesBookersConversation(schedule));
+
+        schedule.getMetadata().put(FollowUpTools.METADATA_CONVERSATION, " ");
+        assertFalse(FollowUpTools.continuesBookersConversation(schedule), "a blank booked id is no id");
+
+        schedule.getMetadata().put(FollowUpTools.METADATA_CONVERSATION, "fire-created");
+        assertTrue(FollowUpTools.continuesBookersConversation(schedule));
+    }
+
+    @Test
+    void stripCheckBackMarkers_dropsOnlyTheBookingMarkers() {
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE, FollowUpTools.METADATA_TARGET,
+                FollowUpTools.TARGET_CONVERSATION, FollowUpTools.METADATA_BOOKED_BY, "agent-1", "note", "kept"));
+
+        FollowUpTools.stripCheckBackMarkers(body);
+
+        assertEquals(Map.of("note", "kept"), body.getMetadata());
+    }
+
+    @Test
+    void carryCheckBackMarkers_ontoAScheduleThatIsNoCheckBack_dropsTheBodysMarkers() {
+        ScheduleConfiguration stored = new ScheduleConfiguration();
+        stored.setMetadata(Map.of("note", "stored"));
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE, FollowUpTools.METADATA_CONVERSATION,
+                "sched-own"));
+
+        FollowUpTools.carryCheckBackMarkers(stored, body);
+
+        assertFalse(body.getMetadata().containsKey(FollowUpTools.METADATA_TYPE_KEY));
+        body.setPersistentConversationId("sched-own");
+        assertFalse(FollowUpTools.continuesBookersConversation(body));
     }
 
     @Test

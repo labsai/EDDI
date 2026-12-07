@@ -289,6 +289,12 @@ public class RestScheduleStore implements IRestScheduleStore {
             // single-field write — never on create. Mirrors the import path, which
             // nulls it for the same reason.
             schedule.setPersistentConversationId(null);
+            // Nor may it declare the schedule an agent check-back: those markers tell
+            // delete and reset that the conversation is the user's and must be left
+            // alone, so only the booking (FollowUpTools, straight to the store) writes
+            // them. Dropped rather than refused, so an archive that carries a
+            // check-back still imports — as the plain schedule it otherwise is.
+            FollowUpTools.stripCheckBackMarkers(schedule);
 
             // Compute initial nextFire
             computeInitialNextFire(schedule);
@@ -1582,8 +1588,9 @@ public class RestScheduleStore implements IRestScheduleStore {
             // A check-back booked into a conversation continues the user's own chat: it
             // has no conversation of its own to reset, and detaching it would send the
             // check-back into a fresh conversation the user never sees. The one exception
-            // is the recovery the reset exists for, below: a failed run whose turn
-            // cannot reach that chat any more.
+            // is the recovery the reset exists for, below: a failed run — retrying
+            // (FAILED) or out of retries (DEAD_LETTERED) — whose turn cannot reach that
+            // chat any more.
             boolean usersConversation = FollowUpTools.continuesBookersConversation(stored);
             // Not while an occurrence may still land in the old conversation: a fire in
             // flight, or a pending retry whose turn is running there or already stored
@@ -1596,12 +1603,22 @@ public class RestScheduleStore implements IRestScheduleStore {
                     || (status == ScheduleConfiguration.FireStatus.FAILED && fireExecutor.occurrenceMayStillLandIn(stored))) {
                 return resetRefused();
             }
-            if (usersConversation && status != ScheduleConfiguration.FireStatus.FAILED) {
-                return Response.status(Response.Status.CONFLICT)
-                        .entity("This schedule is an agent check-back that continues the conversation it was booked in; that "
-                                + "conversation is not the schedule's to reset. It can be detached only after a run failed "
-                                + "without reaching it; otherwise delete the check-back instead.")
-                        .build();
+            if (usersConversation) {
+                boolean failedRun = status == ScheduleConfiguration.FireStatus.FAILED
+                        || status == ScheduleConfiguration.FireStatus.DEAD_LETTERED;
+                if (!failedRun) {
+                    return Response.status(Response.Status.CONFLICT)
+                            .entity("This schedule is an agent check-back that continues the conversation it was booked in; that "
+                                    + "conversation is not the schedule's to reset. It can be detached only after a run failed "
+                                    + "(or was dead-lettered) without reaching it; otherwise delete the check-back instead.")
+                            .build();
+                }
+                // A dead-lettered run gets the same check as a retrying one: its requeue
+                // would follow the detached pointer, so a turn still running in the chat,
+                // or one already stored there, must keep it.
+                if (status == ScheduleConfiguration.FireStatus.DEAD_LETTERED && fireExecutor.occurrenceMayStillLandIn(stored)) {
+                    return resetRefused();
+                }
             }
             // Detach first: the next fire must not meet the old conversation whatever
             // happens to it. Conditional on what was just read and judged, so a fire that

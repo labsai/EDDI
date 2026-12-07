@@ -88,7 +88,8 @@ public interface IRestScheduleStore {
     @APIResponse(responseCode = "409", description = "The schedule is firing, or a pending retry's turn is running or stored in "
             + "the conversation; reset it once that run is over. Also answered for an agent check-back that continues the "
             + "conversation it was booked in: that conversation is the user's, not the schedule's, so it is not reset — "
-            + "unless a run failed without reaching it, when the check-back is detached and the conversation left as it is.")
+            + "unless a run failed (retrying or dead-lettered) without reaching it, when the check-back is detached and the "
+            + "conversation left as it is.")
     Response resetPersistentConversation(@PathParam("scheduleId") String scheduleId);
 
     @POST

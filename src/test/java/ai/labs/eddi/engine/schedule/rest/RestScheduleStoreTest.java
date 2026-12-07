@@ -2443,6 +2443,129 @@ class RestScheduleStoreTest {
     }
 
     @Test
+    void resetConversation_ofADeadLetteredCheckBackWhoseRunNeverReachedTheUsersConversation_detachesItAndLeavesTheChat()
+            throws Exception {
+        // Retries exhausted because the booked chat cannot take a turn: the same
+        // detach-only recovery as while the run was FAILED, so a requeue does not meet
+        // that chat again.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbd");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.DEAD_LETTERED);
+        stored.setFireId("r-cbd_claim");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbd")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(false);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cbd").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cbd", "user-chat", FireStatus.DEAD_LETTERED, "r-cbd_claim");
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofADeadLetteredCheckBackWhoseRunMayStillLandInTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbdl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.DEAD_LETTERED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbdl")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(true);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbdl").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACompletedCheckBackInTheUsersConversation_isStillRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbc");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.COMPLETED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbc")).thenReturn(stored);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbc").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+    }
+
+    @Test
+    void resetConversation_ofARowWithACheckBackMarkerButNoBookedConversation_resetsAndEndsItsOwnConversation() throws Exception {
+        // The marker alone proves nothing: with no booked conversation recorded, the
+        // conversation it points at is the one the schedule's own fire created.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbm");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("sched-own");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation")));
+        when(scheduleStore.readSchedule("r-cbm")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cbm").getStatus());
+
+        verify(fireExecutor).endPersistentConversation(stored);
+    }
+
+    @Test
+    void create_dropsCheckBackMarkersFromTheBody_soNoWriterCanDeclareAConversationBorrowed() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("new-id");
+        var schedule = new ScheduleConfiguration();
+        schedule.setAgentId("agent-1");
+        schedule.setCronExpression("0 9 * * *");
+        schedule.setMessage("Good morning");
+        schedule.setName("Forged check-back");
+        schedule.setConversationStrategy("persistent");
+        schedule.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "bookedByAgentId",
+                "agent-1", "note", "kept")));
+
+        assertEquals(201, rest.createSchedule(schedule).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createSchedule(written.capture());
+        Map<String, Object> metadata = written.getValue().getMetadata();
+        assertFalse(metadata.containsKey("followupType"));
+        assertFalse(metadata.containsKey("followupTarget"));
+        assertFalse(metadata.containsKey("bookedByAgentId"));
+        assertEquals("kept", metadata.get("note"));
+        assertNull(written.getValue().getPersistentConversationId());
+    }
+
+    @Test
+    void update_ofAScheduleThatIsNoCheckBack_cannotTurnItIntoOne() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-plain");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("sched-own");
+        stored.setMetadata(new HashMap<>(Map.of("note", "stored")));
+        when(scheduleStore.readSchedule("u-plain")).thenReturn(stored);
+        var body = makeCronSchedule("u-plain");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "bookedByAgentId",
+                "agent-1", "conversationId", "sched-own")));
+
+        assertEquals(200, rest.updateSchedule("u-plain", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-plain"), written.capture());
+        assertFalse(written.getValue().getMetadata().containsKey("followupType"));
+        assertFalse(written.getValue().getMetadata().containsKey("followupTarget"));
+        assertFalse(written.getValue().getMetadata().containsKey("bookedByAgentId"));
+    }
+
+    @Test
     void update_ofAConversationTargetCheckBack_cannotRelabelItAsAgentTarget() throws Exception {
         // The marker that lets a reset through must not be forgeable by an edit:
         // relabelled, the user's chat would be reset and ended.

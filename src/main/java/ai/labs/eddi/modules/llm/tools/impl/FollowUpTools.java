@@ -78,16 +78,17 @@ public class FollowUpTools {
      * Whether {@code schedule} is a check-back booked into the conversation it
      * still points at: the booker's own conversation, which the schedule continues
      * but does not own. Deleting or resetting such a schedule must never end that
-     * conversation. A check-back whose recorded conversation is unknown counts as
-     * booked into it (fail safe); one the fire path has since moved to a
-     * conversation of its own (a rollover) does not, and neither does one booked
-     * with target {@value #TARGET_AGENT} and no booked conversation: it was booked
-     * into no conversation, so any conversation it points at is one its own fire
-     * created (an update cannot set {@code persistentConversationId}, and a create
-     * clears it). The target alone is not trusted when a booked conversation is
-     * recorded: a genuine {@value #TARGET_AGENT} booking never records one, so such
-     * a row (relabelled by an edit made before the markers were carried over) is
-     * judged by its booked conversation like any other.
+     * conversation.
+     * <p>
+     * Only proof counts: the row must carry the check-back marker and a booked
+     * conversation id equal to the conversation it points at. Both are written by
+     * the booking alone — a REST create drops the markers
+     * ({@link #stripCheckBackMarkers}), and an update keeps the stored ones
+     * ({@link #carryCheckBackMarkers}) — so a schedule writer cannot make the
+     * scheduler's own conversation pass for a borrowed one. A check-back with no
+     * booked conversation (target {@value #TARGET_AGENT}) was booked into none, and
+     * one the fire path has since moved to a conversation of its own (a rollover)
+     * no longer points at it: both own what they point at.
      */
     public static boolean continuesBookersConversation(ScheduleConfiguration schedule) {
         if (schedule == null || schedule.getMetadata() == null
@@ -95,14 +96,37 @@ public class FollowUpTools {
             return false;
         }
         Object booked = schedule.getMetadata().get(METADATA_CONVERSATION);
-        if (booked == null && TARGET_AGENT.equals(schedule.getMetadata().get(METADATA_TARGET))) {
-            return false;
-        }
         String current = schedule.getPersistentConversationId();
-        if (current == null || current.isBlank()) {
+        if (booked == null || String.valueOf(booked).isBlank() || current == null || current.isBlank()) {
             return false;
         }
-        return booked == null || current.equals(String.valueOf(booked));
+        return current.equals(String.valueOf(booked));
+    }
+
+    /**
+     * The markers only a booking may write. Dropped from every schedule body that
+     * does not continue a stored check-back, so no API caller can declare a
+     * schedule to be one.
+     */
+    private static final List<String> BOOKING_MARKERS = List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY);
+
+    /**
+     * Removes the check-back markers ({@code followupType}, {@code followupTarget},
+     * {@code bookedByAgentId}) from a schedule an API caller sent. A check-back is
+     * written only by {@link #scheduleFollowup}, straight to the store; a body that
+     * claims to be one (a forged create, or an archive exported from an older
+     * build) is created as the plain schedule it otherwise is. Without the type
+     * marker the remaining metadata means nothing to
+     * {@link #continuesBookersConversation} or to an agent's own check-back list.
+     */
+    public static void stripCheckBackMarkers(ScheduleConfiguration schedule) {
+        Map<String, Object> metadata = schedule != null ? schedule.getMetadata() : null;
+        if (metadata == null || BOOKING_MARKERS.stream().noneMatch(metadata::containsKey)) {
+            return;
+        }
+        Map<String, Object> stripped = new LinkedHashMap<>(metadata);
+        BOOKING_MARKERS.forEach(stripped::remove);
+        schedule.setMetadata(stripped);
     }
 
     /**
@@ -118,10 +142,17 @@ public class FollowUpTools {
      * clear it (that would launder the fire past the escalation guard), and a
      * check-back booked by an untainted turn does not take one from an edit either:
      * only the booking turn decides it.
+     * <p>
+     * An update of a schedule that is not a stored check-back cannot turn it into
+     * one: the body's markers are dropped ({@link #stripCheckBackMarkers}).
      */
     public static void carryCheckBackMarkers(ScheduleConfiguration stored, ScheduleConfiguration updated) {
+        if (updated == null) {
+            return;
+        }
         Map<String, Object> storedMetadata = stored != null ? stored.getMetadata() : null;
-        if (updated == null || storedMetadata == null || !METADATA_TYPE_VALUE.equals(storedMetadata.get(METADATA_TYPE_KEY))) {
+        if (storedMetadata == null || !METADATA_TYPE_VALUE.equals(storedMetadata.get(METADATA_TYPE_KEY))) {
+            stripCheckBackMarkers(updated);
             return;
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();

@@ -2758,15 +2758,16 @@ class ScheduleFireExecutorTest {
     }
 
     @Test
-    void endPersistentConversation_checkBackWithoutRecordedConversation_isNotEnded() throws Exception {
-        storedConversation("user-chat", ConversationState.READY, 3);
-        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
-        var checkBack = makeCheckBack("cb-2", "user-chat");
+    void endPersistentConversation_checkBackMarkerWithoutBookedConversation_endsTheScheduleOwnConversation() throws Exception {
+        // No booked conversation recorded: nothing proves the conversation is
+        // borrowed, so it is the one the schedule's own fire created, and it ends.
+        // (The marker alone used to count as proof; a schedule writer could supply it.)
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-2", "fire-created");
         checkBack.getMetadata().remove("conversationId");
 
-        assertFalse(executor.endPersistentConversation(checkBack));
-
-        verify(conversationService, never()).endInTurnOrder(any(), any());
+        assertTrue(executor.endPersistentConversation(checkBack));
     }
 
     @Test

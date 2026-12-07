@@ -332,21 +332,31 @@ target `conversation`, metadata `followupType: agent_followup`) points at the us
 which it continues but did not create. While the check-back still points at that booked
 conversation, deleting it never ends the conversation, and `reset-conversation` refuses it with
 `409` — except after a run failed without reaching that chat (it outgrew the document limit,
-say) and has stopped: then the reset detaches the check-back, under the same conditions as any
-other reset, and leaves the user's chat as it is; the retry and later fires go to a conversation
-of the check-back's own. A fire can move it off that conversation: when the booked chat has ended, or when a
+say) and has stopped, whether it is still retrying (`FAILED`) or out of retries
+(`DEAD_LETTERED`): then the reset detaches the check-back, under the same conditions as any
+other reset, and leaves the user's chat as it is; the retry, a requeue and later fires go to a
+conversation of the check-back's own. A dead-lettered check-back gets the same check as a
+retrying one: while a turn of that run is still running in the chat, or already stored there,
+the reset answers `409`. A fire can move it off that conversation: when the booked chat has ended, or when a
 rollover (`eddi.schedule.persistent-conversation-max-steps` above `0`) finds the chat idle at
 the step limit — the rollover **ends the user's chat**, as it ends any persistent conversation,
 and continues in a new one. From then on the check-back points at a conversation its own fire
 created, which a delete ends and `reset-conversation` resets like any other schedule's.
-A check-back booked with target `agent` (metadata `followupTarget: agent`, and no booked
-`conversationId`) never points at the user's chat: should an edit switch it to `persistent`, the conversation its fire creates is its
-own, under the same rules. A row labelled `agent` that also records a booked `conversationId`
-(relabelled by an edit made before the markers were carried over) is judged by that booked
-conversation instead, like a `conversation` check-back. A `PUT` whose body brings its own `metadata` keeps the stored
-check-back markers — `followupType`, `followupTarget`, `bookedByAgentId`, `conversationId` and
-the email origin taint `turnOrigin` — whatever the body says about them: an edit can neither
-drop the taint of a check-back a mail-started turn booked nor add one.
+A conversation counts as the user's only on proof the server wrote itself: the check-back
+marker and a booked `conversationId` equal to the conversation the schedule points at. A
+check-back booked with target `agent` (metadata `followupTarget: agent`) records no booked
+`conversationId`, so it never points at the user's chat: should an edit switch it to
+`persistent`, the conversation its fire creates is its own, under the same rules.
+
+Only `schedule_followup` writes check-back markers. A `POST /schedulestore/schedules` (and so
+an MCP `create_schedule` or a ZIP import) drops `followupType`, `followupTarget` and
+`bookedByAgentId` from the body and creates the plain schedule that is left, and a `PUT` cannot
+add them to a schedule that is not already a check-back: otherwise a schedule writer could make
+the conversation the scheduler created for that schedule pass for a borrowed one, and a delete
+or reset would leave it open. A `PUT` to a check-back keeps the stored markers —
+`followupType`, `followupTarget`, `bookedByAgentId`, `conversationId` and the email origin taint
+`turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
+check-back a mail-started turn booked nor add one.
 
 ### Who Can See and Manage a Schedule
 
