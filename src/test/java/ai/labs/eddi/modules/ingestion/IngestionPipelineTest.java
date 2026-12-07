@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -100,6 +101,7 @@ class IngestionPipelineTest {
 
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any()))
                 .thenReturn(embeddingModel);
         when(embeddingModel.embedAll(any())).thenAnswer(invocation -> {
@@ -1974,7 +1976,8 @@ class IngestionPipelineTest {
             pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
             assertFalse(embeddingStore.segments().isEmpty());
 
-            assertTrue(pipeline.removeSourceVectors(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+            assertTrue(pipeline.removeSourceVectors(KB_RESOURCE_ID, knowledgeBase(), pipeline.pinDestination(KB_RESOURCE_ID, knowledgeBase()),
+                    uploadSource()));
 
             assertTrue(embeddingStore.segments().isEmpty());
             assertTrue(stateStore.lookup(SOURCE_KEY, stored.fileId()).isPresent(), "the state is not this removal's");
@@ -2026,6 +2029,102 @@ class IngestionPipelineTest {
             renamed.setStoreParameters(Map.of("host", "qdrant.internal"));
             assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, named), pipeline.destinationOf(KB_RESOURCE_ID, renamed),
                     "in the name layout the name picks the collection");
+        }
+
+        private RagConfiguration pgvector(String host, String table) {
+            var config = knowledgeBase();
+            config.setStoreType("pgvector");
+            config.setStoreParameters(Map.of("host", host, "table", table));
+            return config;
+        }
+
+        @Test
+        @DisplayName("a pgvector table named with and without a schema is not taken for one table, nor for two (#1179)")
+        void anUnqualifiedTableIsAmbiguous() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            String bare = pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "docs"));
+            String inPublic = pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "public.docs"));
+            String inTenant = pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "tenant.docs"));
+
+            // Which schema "docs" is depends on the login's search_path: tenant.docs for a
+            // login whose own schema has one.
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(bare, inPublic));
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(inTenant, bare));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(inTenant, inPublic),
+                    "two explicit schemas are two tables");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(bare,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", " DOCS "))), "spelled alike, it is the same table");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(inPublic,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "Public.Docs"))));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(bare,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg-other.internal", "public.docs"))), "another server");
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(bare,
+                    pipeline.destinationOf(KB_RESOURCE_ID, pgvector("pg.internal", "public.other_docs"))), "another table");
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(null, bare),
+                    "an unknown destination is never the same one");
+        }
+
+        @Test
+        @DisplayName("a run at another destination than its state was written at embeds everything again, under a new generation (#1179)")
+        void aRunAtAnotherDestinationStartsANewGeneration() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            var first = stateStore.stateGeneration(SOURCE_KEY).orElseThrow();
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, knowledgeBase()), first.destination());
+
+            // The knowledge base now writes elsewhere (in the name layout, its name picks
+            // the location), and nothing cleared the state that describes the old place.
+            var moved = knowledgeBase();
+            moved.setName("product-docs-2024");
+            IngestionReport atB = pipeline.run(KB_RESOURCE_ID, moved, uploadSource(), Mode.INGEST);
+
+            assertEquals(1, atB.documentsIngested(), "the hash describes vectors at the old location, not here");
+            assertEquals(0, atB.documentsUnchanged());
+            var second = stateStore.stateGeneration(SOURCE_KEY).orElseThrow();
+            assertNotEquals(first.generation(), second.generation());
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, moved), second.destination());
+
+            // From now on the new generation's state is trusted there.
+            IngestionReport again = pipeline.run(KB_RESOURCE_ID, moved, uploadSource(), Mode.INGEST);
+            assertEquals(1, again.documentsUnchanged());
+            assertEquals(second, stateStore.stateGeneration(SOURCE_KEY).orElseThrow());
+        }
+
+        @Test
+        @DisplayName("state from before generations is adopted where it is, without embedding it again")
+        void stateWithoutAGenerationIsAdopted() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            stateStore.forgetStateGeneration(SOURCE_KEY);
+
+            IngestionReport report = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+
+            assertEquals(1, report.documentsUnchanged());
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, knowledgeBase()),
+                    stateStore.stateGeneration(SOURCE_KEY).orElseThrow().destination());
+        }
+
+        @Test
+        @DisplayName("state from before generations is not trusted while a removal of its source is owed elsewhere (#1179)")
+        void stateWithoutAGenerationIsNotTrustedWhileARemovalIsOwedElsewhere() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            stateStore.forgetStateGeneration(SOURCE_KEY);
+            // The source was removed while the knowledge base was at another location, and
+            // that removal is still owed: the state may describe vectors there.
+            stateStore.recordPendingCleanup(new IIngestionStateStore.PendingCleanup(SOURCE_KEY + "@elsewhere", KB_RESOURCE_ID, "{}", "{}",
+                    Instant.now(), "sha256:elsewhere", 0, null, false, "record-1", null));
+
+            IngestionReport report = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+
+            assertEquals(1, report.documentsIngested());
+            assertEquals(0, report.documentsUnchanged());
+            assertTrue(stateStore.stateGeneration(SOURCE_KEY).isPresent());
         }
 
         @Test

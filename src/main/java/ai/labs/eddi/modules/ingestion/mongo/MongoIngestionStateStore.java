@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -88,6 +89,13 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_ATTEMPTS = "attempts";
     private static final String FIELD_LAST_ATTEMPT_AT = "lastAttemptAt";
     private static final String FIELD_VECTORS_REMOVED = "vectorsRemoved";
+    private static final String FIELD_RECORD_ID = "recordId";
+    /** On a pending cleanup: the state generation its vectors belong to. */
+    private static final String FIELD_CLEANUP_STATE_GENERATION = "stateGeneration";
+    /** On the per-source row: the generation of the source's state. */
+    private static final String FIELD_STATE_GENERATION = "stateGeneration";
+    /** On the per-source row: where that generation's vectors are. */
+    private static final String FIELD_STATE_DESTINATION = "stateDestination";
 
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
@@ -345,6 +353,74 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public Optional<StateGeneration> stateGeneration(String sourceId) {
+        return translating("read a source's state generation", () -> {
+            Document found = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            if (found == null || found.getString(FIELD_STATE_GENERATION) == null) {
+                return Optional.<StateGeneration>empty();
+            }
+            return Optional.of(new StateGeneration(found.getString(FIELD_STATE_GENERATION), found.getString(FIELD_STATE_DESTINATION)));
+        });
+    }
+
+    @Override
+    public void recordStateGeneration(String sourceId, StateGeneration generation) {
+        translating("record a source's state generation", () -> sources.updateOne(
+                Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.combine(
+                        Updates.set(FIELD_STATE_GENERATION, generation.generation()),
+                        Updates.set(FIELD_STATE_DESTINATION, generation.destination()),
+                        Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
+                new UpdateOptions().upsert(true)));
+    }
+
+    /**
+     * Statement by statement, in the order the interface gives, each one fenced on
+     * its own: MongoDB cannot make them one transaction on a standalone server (see
+     * the class comment).
+     *
+     * <p>
+     * The claim is read first and again before the last statement. A claim reaped
+     * in between costs nothing a newer claim owns: the document delete carries the
+     * claim in its filter and the run delete stops below the claim's sequence
+     * number. The one thing such a race can take is the per-source record of a
+     * replacement run that claimed the source in that window <em>at the same
+     * location</em> and kept the generation — its fingerprint and generation go,
+     * which makes its next run treat its state as unrecorded: an in-memory store
+     * re-embeds, an external one adopts the state as it is. The window is between
+     * two statements of one call, after the claim's deadline has passed.
+     */
+    @Override
+    public PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
+        return translating("purge a generation of a source's state", () -> {
+            Document claim = runningClaim(sourceId, claimId);
+            if (claim == null) {
+                return PurgeOutcome.CLAIM_LOST;
+            }
+            Document row = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            String current = row == null ? null : row.getString(FIELD_STATE_GENERATION);
+            if (!Objects.equals(current, expectedGeneration)) {
+                return PurgeOutcome.NOT_CURRENT;
+            }
+            Number claimSequence = claim.get(FIELD_GENERATION, Number.class);
+            documents.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, claimId)));
+            runs.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Filters.lt(FIELD_GENERATION, claimSequence == null ? 0L : claimSequence.longValue())));
+            if (runningClaim(sourceId, claimId) == null) {
+                return PurgeOutcome.CLAIM_LOST;
+            }
+            // Matches a missing field too, which is what a null generation means.
+            sources.deleteOne(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_STATE_GENERATION, expectedGeneration)));
+            return PurgeOutcome.PURGED;
+        });
+    }
+
+    private Document runningClaim(String sourceId, String claimId) {
+        return runs.find(Filters.and(Filters.eq(FIELD_RUN_ID, claimId), Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name()))).first();
+    }
+
+    @Override
     public void recordPendingCleanup(PendingCleanup cleanup) {
         translating("record a pending cleanup", () -> pendingCleanups.updateOne(
                 Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()),
@@ -356,23 +432,59 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_DESTINATION, cleanup.destination()),
                         Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
                         Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
-                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved())),
+                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved()),
+                        Updates.set(FIELD_RECORD_ID, cleanup.recordId()),
+                        Updates.set(FIELD_CLEANUP_STATE_GENERATION, cleanup.stateGeneration())),
                 new UpdateOptions().upsert(true)));
     }
 
+    /**
+     * The record's identity: its key and its id. {@code eq(null)} also matches a
+     * missing field, which is how a record written before ids reads.
+     */
+    private static Bson sameRecord(PendingCleanup cleanup) {
+        return Filters.and(Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()), Filters.eq(FIELD_RECORD_ID, cleanup.recordId()));
+    }
+
     @Override
-    public boolean updatePendingCleanup(PendingCleanup cleanup) {
-        // No upsert: a record another retry cleared stays cleared.
-        return translating("update a pending cleanup", () -> pendingCleanups.updateOne(
-                Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()),
-                Updates.combine(
-                        Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
-                        Updates.set(FIELD_SOURCE, cleanup.source()),
-                        Updates.set(FIELD_DESTINATION, cleanup.destination()),
-                        Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
-                        Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
-                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved())))
-                .getMatchedCount() > 0);
+    public Optional<PendingCleanup> pendingCleanup(String cleanupKey) {
+        return translating("read a pending cleanup", () -> readPendingCleanups(Filters.eq(FIELD_CLEANUP_KEY, cleanupKey),
+                Sorts.ascending(FIELD_CLEANUP_KEY), 1).stream().findFirst());
+    }
+
+    @Override
+    public boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at) {
+        // No upsert: a record another retry cleared stays cleared. $inc, so two retries
+        // noting at once both count; and never vectorsRemoved, which only goes to true.
+        return translating("note an attempt at a pending cleanup", () -> {
+            boolean matched = pendingCleanups.updateOne(sameRecord(cleanup),
+                    Updates.combine(
+                            Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
+                            Updates.set(FIELD_SOURCE, cleanup.source()),
+                            Updates.inc(FIELD_ATTEMPTS, 1),
+                            Updates.set(FIELD_LAST_ATTEMPT_AT, Date.from(at))))
+                    .getMatchedCount() > 0;
+            pinDestination(cleanup);
+            return matched;
+        });
+    }
+
+    @Override
+    public boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
+        return translating("acknowledge a pending cleanup's vectors", () -> {
+            boolean matched = pendingCleanups.updateOne(sameRecord(cleanup), Updates.set(FIELD_VECTORS_REMOVED, true))
+                    .getMatchedCount() > 0;
+            pinDestination(cleanup);
+            return matched;
+        });
+    }
+
+    /** Pins the destination of a record that has none — never over a pinned one. */
+    private void pinDestination(PendingCleanup cleanup) {
+        if (cleanup.destination() != null) {
+            pendingCleanups.updateOne(Filters.and(sameRecord(cleanup), Filters.eq(FIELD_DESTINATION, null)),
+                    Updates.set(FIELD_DESTINATION, cleanup.destination()));
+        }
     }
 
     @Override
@@ -406,14 +518,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     row.getString(FIELD_KNOWLEDGE_BASE), row.getString(FIELD_SOURCE),
                     recordedAt != null ? recordedAt.toInstant() : null, row.getString(FIELD_DESTINATION),
                     attempts == null ? 0 : attempts.intValue(), lastAttemptAt != null ? lastAttemptAt.toInstant() : null,
-                    Boolean.TRUE.equals(row.getBoolean(FIELD_VECTORS_REMOVED))));
+                    Boolean.TRUE.equals(row.getBoolean(FIELD_VECTORS_REMOVED)), row.getString(FIELD_RECORD_ID),
+                    row.getString(FIELD_CLEANUP_STATE_GENERATION)));
         }
         return found;
     }
 
     @Override
-    public void clearPendingCleanup(String cleanupKey) {
-        translating("clear a pending cleanup", () -> pendingCleanups.deleteOne(Filters.eq(FIELD_CLEANUP_KEY, cleanupKey)));
+    public void clearPendingCleanup(String cleanupKey, String recordId) {
+        translating("clear a pending cleanup", () -> pendingCleanups.deleteOne(
+                Filters.and(Filters.eq(FIELD_CLEANUP_KEY, cleanupKey), Filters.eq(FIELD_RECORD_ID, recordId))));
     }
 
     @Override

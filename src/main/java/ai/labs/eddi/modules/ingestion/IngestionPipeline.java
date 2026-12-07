@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -67,6 +69,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -332,6 +335,7 @@ public class IngestionPipeline {
         // page are each enough.
         try {
             reconcileStoreFingerprint(mode, ragConfigId, knowledgeBase, knowledgeBaseId, source, sourceKey, collector);
+            reconcileStateGeneration(mode, ragConfigId, knowledgeBase, knowledgeBaseId, source, sourceKey, collector);
             reconcileExtractionPolicy(mode, knowledgeBaseId, source, sourceKey, collector);
             if (mode == Mode.INGEST) {
                 markForSweepIfFresh(source, sourceKey, runId);
@@ -456,6 +460,91 @@ public class IngestionPipeline {
                 recorded == null ? "an unrecorded" : "a different");
         stateStore.invalidateContent(sourceKey);
         stateStore.recordStoreFingerprint(sourceKey, current);
+    }
+
+    /**
+     * Makes sure the document state this run is about to trust was written against
+     * the vector destination it writes to — and opens a new generation of state
+     * when it was not.
+     *
+     * <p>
+     * A content hash says what a document was embedded as, not where; the store
+     * fingerprint above says it only for an in-memory store. A source whose
+     * knowledge base moved to another external store kept its hashes, so its first
+     * run there reported every document "unchanged" and wrote nothing where
+     * retrieval now looks. The usual move clears the state when it is saved; but a
+     * source removed while its removal was refused, and added back after the move,
+     * kept the old location's hashes and validators until the owed removal was
+     * retried — and the retry must not purge what a run at the new location has
+     * written since (#1179). So the state carries its generation and destination
+     * ({@link IIngestionStateStore#stateGeneration}):
+     * <ul>
+     * <li>recorded, at this destination — trusted, as before;</li>
+     * <li>recorded, elsewhere (or not decidably here) — the hashes and validators
+     * are invalidated, every document is embedded again, and a new generation
+     * begins. An owed removal remembers the generation it owes, so it purges the
+     * old one and never this one;</li>
+     * <li>none recorded — state written before generations existed, or none. It is
+     * adopted as written here, which is what every run assumed before, unless a
+     * removal is owed for this source somewhere else or its vectors were already
+     * removed: then nothing says this state's vectors are here, and it is
+     * invalidated first.</li>
+     * </ul>
+     * Invalidated first, recorded second, as for the store fingerprint. A preview
+     * writes nothing.
+     */
+    private void reconcileStateGeneration(Mode mode, String ragConfigId, RagConfiguration knowledgeBase, String knowledgeBaseId,
+                                          IngestionSource source, String sourceKey, Collector collector) {
+        String destination;
+        try {
+            // The run's own binding: the destination of the store it holds, not of a
+            // second expansion that a variable edit may have moved meanwhile.
+            destination = destinationOf(ragConfigId, knowledgeBase,
+                    mode == Mode.INGEST ? collector.storeBinding : embeddingStoreFactory.credentialBinding(knowledgeBase));
+        } catch (RuntimeException e) {
+            if (mode == Mode.INGEST) {
+                throw e;
+            }
+            return;
+        }
+        Optional<StateGeneration> recorded = stateStore.stateGeneration(sourceKey);
+        boolean trusted = recorded.isPresent()
+                ? compareDestinations(recorded.get().destination(), destination) == DestinationMatch.SAME
+                : !owedElsewhere(ragConfigId, sourceKey, destination);
+        if (trusted && recorded.isPresent()) {
+            return;
+        }
+        if (!trusted) {
+            collector.reembedAll = true;
+        }
+        if (mode != Mode.INGEST) {
+            return;
+        }
+        if (!trusted) {
+            LOGGER.infof("Source '%s' of knowledge base '%s' has document state that was not written where it writes now; "
+                    + "every document is embedded again", LogSanitizer.sanitize(source.getName()),
+                    LogSanitizer.sanitize(knowledgeBaseId));
+            stateStore.invalidateContent(sourceKey);
+        }
+        stateStore.recordStateGeneration(sourceKey, new StateGeneration(UUID.randomUUID().toString(), destination));
+    }
+
+    /**
+     * Whether a removal is owed for this source key that says its state may not
+     * describe vectors at {@code destination}: one owed at another destination, or
+     * one whose vectors are already gone.
+     */
+    private boolean owedElsewhere(String ragConfigId, String sourceKey, String destination) {
+        String prefix = sourceKey + "@";
+        for (PendingCleanup cleanup : stateStore.pendingCleanups(ragConfigId)) {
+            if (cleanup.cleanupKey() == null || !cleanup.cleanupKey().startsWith(prefix)) {
+                continue;
+            }
+            if (cleanup.vectorsRemoved() || compareDestinations(cleanup.destination(), destination) != DestinationMatch.SAME) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -805,6 +894,14 @@ public class IngestionPipeline {
         embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
     }
 
+    /**
+     * {@link #requireCanForget(RagConfiguration)} against the parameters a removal
+     * was pinned to, so the grant checked is the one the removal will use.
+     */
+    public void requireCanForget(RagConfiguration knowledgeBase, PinnedDestination pinned) {
+        embeddingStoreFactory.requireGranted(knowledgeBase, pinned.binding(), RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+    }
+
     private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         String sourceKey = stateKey(ragConfigId, source);
         VectorRemoval removal = removeVectors(ragConfigId, knowledgeBase, source);
@@ -827,14 +924,22 @@ public class IngestionPipeline {
      * the new location shares the state key, so its state and files are its own
      * now, while the vectors at the old location are owed still.
      *
+     * <p>
+     * At the destination {@code pinned} names: the store is opened, and the grant
+     * checked, with the parameters the caller verified (see
+     * {@link #pinDestination}), never with a fresh expansion of the global
+     * variables — which a repointed {@code ${vars:...}} would send to another
+     * store, deleting there and acknowledging a removal still owed here.
+     *
      * @return whether the chunks are gone — false when the store cannot delete by
      *         metadata or failed
      * @throws SecretResolver.SecretNotGrantedException
      *             when the vault grant withholds the store's key from
      *             knowledge-base work
      */
-    public boolean removeSourceVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
-        return removeVectors(ragConfigId, knowledgeBase, source) == VectorRemoval.REMOVED;
+    public boolean removeSourceVectors(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned,
+                                       IngestionSource source) {
+        return removeVectors(ragConfigId, knowledgeBase, source, pinned.binding()) == VectorRemoval.REMOVED;
     }
 
     private enum VectorRemoval {
@@ -842,12 +947,24 @@ public class IngestionPipeline {
     }
 
     private VectorRemoval removeVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return removeVectors(ragConfigId, knowledgeBase, source, null);
+    }
+
+    /**
+     * @param binding
+     *            the store parameters to act with, from {@link #pinDestination};
+     *            {@code null} for the configuration as it expands now
+     */
+    private VectorRemoval removeVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                        Map<String, String> binding) {
         String sourceKey = stateKey(ragConfigId, source);
         // Thrown, not swallowed: the caller must not delete the source's files when its
         // chunks could not be removed for want of a grant (#1179).
-        embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+        embeddingStoreFactory.requireGranted(knowledgeBase, binding, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
         try {
-            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+            (binding == null
+                    ? embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+                    : embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, binding, RagIngestionService.KNOWLEDGE_BASE_INGESTION))
                     .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
             return VectorRemoval.REMOVED;
         } catch (UnsupportedFeatureException e) {
@@ -891,11 +1008,30 @@ public class IngestionPipeline {
      *             when the global variables cannot be expanded
      */
     public String destinationOf(String ragConfigId, RagConfiguration knowledgeBase) {
+        return destinationOf(ragConfigId, knowledgeBase, embeddingStoreFactory.credentialBinding(knowledgeBase));
+    }
+
+    /**
+     * {@link #destinationOf(String, RagConfiguration)} for store parameters already
+     * expanded — a binding taken once, so the digest describes the very parameters
+     * the caller will act with.
+     *
+     * <p>
+     * The digest has three parts — {@code sha256:<name>:
+     * <table>
+     * :<q|u>} — so that {@link #compareDestinations} can tell "the same table" from
+     * "possibly the same table". A pgvector table named without a schema lands in
+     * whichever schema the connection's {@code search_path} gives first;
+     * {@code docs} is {@code public.docs} only for a login whose own schema has no
+     * {@code docs}. The schema is therefore kept as written, not dropped as
+     * {@link KnowledgeBaseStorage#vectorSpaceLocation} drops {@code public.} — and
+     * the live connection is not asked, because the destination is decided before
+     * any store is opened, and opening one needs the very grant a removal waits
+     * for.
+     */
+    public String destinationOf(String ragConfigId, RagConfiguration knowledgeBase, Map<String, String> binding) {
         // Empty for in-memory, whose location does not depend on parameters.
-        Map<String, String> expanded = embeddingStoreFactory.credentialBinding(knowledgeBase);
-        if (expanded == null) {
-            expanded = knowledgeBase.getStoreParameters();
-        }
+        Map<String, String> expanded = binding != null ? binding : knowledgeBase.getStoreParameters();
         var probe = new RagConfiguration();
         probe.setName(knowledgeBase.getName());
         probe.setStoreType(knowledgeBase.getStoreType());
@@ -904,14 +1040,95 @@ public class IngestionPipeline {
         // The physical place where there is one — server, database or tenant, and the
         // table or collection — so two names or layouts that resolve to one table are
         // one destination. The layout key only for a store without one (in-memory).
-        String physical = KnowledgeBaseStorage.vectorSpaceLocation(ragConfigId, probe);
-        String identity = physical != null ? "space:" + physical : "location:" + KnowledgeBaseStorage.locationKey(ragConfigId, probe);
+        KnowledgeBaseStorage.SpaceAddress address = KnowledgeBaseStorage.vectorSpaceAddress(ragConfigId, probe);
+        if (address == null) {
+            String identity = "location:" + KnowledgeBaseStorage.locationKey(ragConfigId, probe);
+            return DESTINATION_PREFIX + sha256(identity) + ":" + sha256(identity) + ":" + QUALIFIED;
+        }
+        String table = "space:" + address.server() + "|" + address.name();
+        String named = address.schema() == null ? table : "space:" + address.server() + "|" + address.schema() + "." + address.name();
+        return DESTINATION_PREFIX + sha256(named) + ":" + sha256(table) + ":" + (address.schema() == null ? UNQUALIFIED : QUALIFIED);
+    }
+
+    private static final String DESTINATION_PREFIX = "sha256:";
+    /** The name says exactly which table it is. */
+    private static final String QUALIFIED = "q";
+    /** A pgvector table without a schema: which one depends on the connection. */
+    private static final String UNQUALIFIED = "u";
+
+    private static String sha256(String text) {
         try {
-            return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(identity.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
+    }
+
+    /** How two destinations from {@link #destinationOf} relate. */
+    public enum DestinationMatch {
+        /** One table or collection on one server. */
+        SAME,
+        /** Certainly not the same. */
+        DIFFERENT,
+        /**
+         * Undecidable without the database: one table on one server, named once with a
+         * schema and once without — or a destination that is not known at all. A caller
+         * must neither delete as if they were different nor hand over as if they were
+         * the same.
+         */
+        AMBIGUOUS
+    }
+
+    /**
+     * Compares two destinations from {@link #destinationOf}. An unknown
+     * ({@code null}) destination is {@link DestinationMatch#AMBIGUOUS}, never equal
+     * to anything; a value of another shape is compared as an opaque string.
+     */
+    public static DestinationMatch compareDestinations(String first, String second) {
+        if (first == null || second == null) {
+            return DestinationMatch.AMBIGUOUS;
+        }
+        if (first.equals(second)) {
+            return DestinationMatch.SAME;
+        }
+        String[] a = first.split(":", -1);
+        String[] b = second.split(":", -1);
+        if (a.length != 4 || b.length != 4 || !first.startsWith(DESTINATION_PREFIX) || !second.startsWith(DESTINATION_PREFIX)) {
+            return DestinationMatch.DIFFERENT;
+        }
+        if (!a[2].equals(b[2])) {
+            // Another server, or another table whatever its schema.
+            return DestinationMatch.DIFFERENT;
+        }
+        // One table name on one server, written differently: two explicit schemas are
+        // two tables; a name without a schema could be either.
+        return QUALIFIED.equals(a[3]) && QUALIFIED.equals(b[3]) ? DestinationMatch.DIFFERENT : DestinationMatch.AMBIGUOUS;
+    }
+
+    /**
+     * A destination and the store parameters it was computed from: what an owed
+     * removal verifies and then acts with, so that the two cannot come from two
+     * expansions of the global variables.
+     *
+     * @param destination
+     *            the digest, as {@link #destinationOf}
+     * @param binding
+     *            the store parameters, variables expanded and vault references not,
+     *            as {@link EmbeddingStoreFactory#credentialBinding}
+     */
+    public record PinnedDestination(String destination, Map<String, String> binding) {
+    }
+
+    /**
+     * Expands the store parameters once and returns the destination they address
+     * together with the expansion — see {@link PinnedDestination}.
+     *
+     * @throws RuntimeException
+     *             when the global variables cannot be expanded
+     */
+    public PinnedDestination pinDestination(String ragConfigId, RagConfiguration knowledgeBase) {
+        Map<String, String> binding = embeddingStoreFactory.credentialBinding(knowledgeBase);
+        return new PinnedDestination(destinationOf(ragConfigId, knowledgeBase, binding), binding);
     }
 
     /**

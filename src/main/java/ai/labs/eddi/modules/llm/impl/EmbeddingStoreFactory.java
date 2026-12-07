@@ -451,16 +451,45 @@ public class EmbeddingStoreFactory {
         if (isInMemory(config)) {
             return inMemoryStores.computeIfAbsent(inMemoryKey(ragConfigId, config), key -> newInMemoryStore(config, key)).store();
         }
+        // One expansion of the global variables serves the check, the key and the
+        // build, so a variable repointed to another secret is another key rather than
+        // a hit on the old store.
+        return getOrCreateBound(ragConfigId, config, expandedStoreParams(config), access, forWrite);
+    }
+
+    /**
+     * {@link #getOrCreate(String, RagConfiguration, SecretAccess)} — a read — for a
+     * binding taken earlier with {@link #credentialBinding}, not a fresh expansion
+     * of the global variables: the store opened, and the grant checked, are the
+     * ones {@code binding} names even if a {@code ${vars:...}} in the configuration
+     * has been repointed since.
+     *
+     * <p>
+     * For a caller that has decided <em>where</em> to act before it acts — an owed
+     * removal verifies the destination it is pinned to, and must then delete there,
+     * not wherever the variables point by the time the store is opened (#1179).
+     */
+    public EmbeddingStore<TextSegment> getOrCreate(String ragConfigId, RagConfiguration config, Map<String, String> binding,
+                                                   SecretAccess access) {
+        requireId(ragConfigId);
+        if (isInMemory(config)) {
+            return getOrCreate(ragConfigId, config, access, false);
+        }
+        if (binding == null) {
+            throw new IllegalArgumentException("A store bound to earlier parameters needs those parameters");
+        }
+        return getOrCreateBound(ragConfigId, config, binding, access, false);
+    }
+
+    private EmbeddingStore<TextSegment> getOrCreateBound(String ragConfigId, RagConfiguration config, Map<String, String> expanded,
+                                                         SecretAccess access, boolean forWrite) {
         // Include storeParameters in cache key (different connection params = different
         // store). A structural key, not a concatenated string: TreeMap.toString() has
         // no unambiguous entry boundaries ({a='x, b=y'} renders like {a='x', b='y'}),
         // so two configurations could share one store.
         // Before the cache, which is keyed on the configuration and so shared by every
         // agent using it: a store one agent opened with its secret must not serve
-        // another the secret's grant leaves out (#1179). One expansion of the global
-        // variables serves the check, the key and the build, so a variable repointed
-        // to another secret is another key rather than a hit on the old store.
-        Map<String, String> expanded = expandedStoreParams(config);
+        // another the secret's grant leaves out (#1179).
         secretResolver.requireGranted(expanded, access, "vector store '" + config.getStoreType() + "'");
         var cacheKey = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expanded);
         if (!forWrite && "pgvector".equals(config.getStoreType()) && cache.getIfPresent(cacheKey) == null

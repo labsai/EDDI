@@ -22,6 +22,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -91,6 +92,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             CREATE TABLE IF NOT EXISTS rag_ingestion_sources (
                 source_id TEXT PRIMARY KEY,
                 store_fingerprint TEXT,
+                state_generation TEXT,
+                state_destination TEXT,
                 updated_at TIMESTAMP
             )
             """;
@@ -110,7 +113,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 destination TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 last_attempt_at TIMESTAMP,
-                vectors_removed BOOLEAN NOT NULL DEFAULT FALSE
+                vectors_removed BOOLEAN NOT NULL DEFAULT FALSE,
+                record_id TEXT,
+                state_generation TEXT
             )
             """;
 
@@ -155,7 +160,17 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS destination TEXT",
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMP",
-            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS vectors_removed BOOLEAN NOT NULL DEFAULT FALSE"};
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS vectors_removed BOOLEAN NOT NULL DEFAULT FALSE",
+            // A record's identity within its key, and the state generation its vectors
+            // belong to. NULL on a row written before them: no id, and no generation,
+            // which a purge reads as "state with no generation recorded".
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS record_id TEXT",
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS state_generation TEXT",
+            // The generation of a source's state and where its vectors are. NULL on a
+            // source whose state predates them — see IngestionPipeline for what a run
+            // makes of that.
+            "ALTER TABLE rag_ingestion_sources ADD COLUMN IF NOT EXISTS state_generation TEXT",
+            "ALTER TABLE rag_ingestion_sources ADD COLUMN IF NOT EXISTS state_destination TEXT"};
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
@@ -458,11 +473,127 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public Optional<StateGeneration> stateGeneration(String sourceId) {
+        String sql = "SELECT state_generation, state_destination FROM rag_ingestion_sources WHERE source_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next() || resultSet.getString(1) == null) {
+                    return Optional.empty();
+                }
+                return Optional.of(new StateGeneration(resultSet.getString(1), resultSet.getString(2)));
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read a source's state generation", e);
+        }
+    }
+
+    @Override
+    public void recordStateGeneration(String sourceId, StateGeneration generation) {
+        String sql = """
+                INSERT INTO rag_ingestion_sources (source_id, state_generation, state_destination, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (source_id) DO UPDATE SET
+                    state_generation = EXCLUDED.state_generation,
+                    state_destination = EXCLUDED.state_destination,
+                    updated_at = EXCLUDED.updated_at
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, generation.generation());
+            statement.setString(3, generation.destination());
+            statement.setTimestamp(4, Timestamp.from(Instant.now()));
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record a source's state generation", e);
+        }
+    }
+
+    /**
+     * One transaction. The claim's run row is locked first ({@code FOR UPDATE}), so
+     * the reaper cannot fail it — and no replacement can claim the source — until
+     * the purge has committed or rolled back; the per-source row is locked before
+     * its generation is compared. The statements are the same, and in the same
+     * order, as on MongoDB.
+     */
+    @Override
+    public PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                PurgeOutcome outcome = purgeGeneration(connection, sourceId, expectedGeneration, claimId);
+                if (outcome == PurgeOutcome.PURGED) {
+                    connection.commit();
+                } else {
+                    connection.rollback();
+                }
+                return outcome;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to purge a generation of a source's state", e);
+        }
+    }
+
+    private static PurgeOutcome purgeGeneration(Connection connection, String sourceId, String expectedGeneration, String claimId)
+            throws SQLException {
+        long claimSequence;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT generation FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR UPDATE")) {
+            statement.setString(1, claimId);
+            statement.setString(2, sourceId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    return PurgeOutcome.CLAIM_LOST;
+                }
+                claimSequence = resultSet.getLong(1);
+            }
+        }
+        String current = null;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT state_generation FROM rag_ingestion_sources WHERE source_id = ? FOR UPDATE")) {
+            statement.setString(1, sourceId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    current = resultSet.getString(1);
+                }
+            }
+        }
+        if (!Objects.equals(current, expectedGeneration)) {
+            return PurgeOutcome.NOT_CURRENT;
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "DELETE FROM rag_ingestion_documents WHERE source_id = ? AND fencing_run_id = ?")) {
+            statement.setString(1, sourceId);
+            statement.setString(2, claimId);
+            statement.executeUpdate();
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "DELETE FROM rag_ingestion_runs WHERE source_id = ? AND generation < ?")) {
+            statement.setString(1, sourceId);
+            statement.setLong(2, claimSequence);
+            statement.executeUpdate();
+        }
+        try (PreparedStatement statement = connection.prepareStatement(
+                "DELETE FROM rag_ingestion_sources WHERE source_id = ? AND state_generation IS NOT DISTINCT FROM ?")) {
+            statement.setString(1, sourceId);
+            statement.setString(2, expectedGeneration);
+            statement.executeUpdate();
+        }
+        return PurgeOutcome.PURGED;
+    }
+
+    @Override
     public void recordPendingCleanup(PendingCleanup cleanup) {
         String sql = """
                 INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, knowledge_base, source, recorded_at,
-                    destination, attempts, last_attempt_at, vectors_removed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    destination, attempts, last_attempt_at, vectors_removed, record_id, state_generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (cleanup_key) DO UPDATE SET
                     rag_config_id = EXCLUDED.rag_config_id,
                     knowledge_base = EXCLUDED.knowledge_base,
@@ -471,7 +602,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     destination = EXCLUDED.destination,
                     attempts = EXCLUDED.attempts,
                     last_attempt_at = EXCLUDED.last_attempt_at,
-                    vectors_removed = EXCLUDED.vectors_removed
+                    vectors_removed = EXCLUDED.vectors_removed,
+                    record_id = EXCLUDED.record_id,
+                    state_generation = EXCLUDED.state_generation
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, cleanup.cleanupKey());
@@ -483,6 +616,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setInt(7, cleanup.attempts());
             statement.setTimestamp(8, cleanup.lastAttemptAt() == null ? null : Timestamp.from(cleanup.lastAttemptAt()));
             statement.setBoolean(9, cleanup.vectorsRemoved());
+            statement.setString(10, cleanup.recordId());
+            statement.setString(11, cleanup.stateGeneration());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a pending cleanup", e);
@@ -490,24 +625,55 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public boolean updatePendingCleanup(PendingCleanup cleanup) {
+    public Optional<PendingCleanup> pendingCleanup(String cleanupKey) {
+        String sql = "SELECT * FROM rag_ingestion_pending_cleanups WHERE cleanup_key = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, cleanupKey);
+            return readPendingCleanups(statement).stream().findFirst();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read a pending cleanup", e);
+        }
+    }
+
+    @Override
+    public boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at) {
         // An UPDATE, never an upsert: a record another retry cleared stays cleared.
+        // attempts + 1, so two retries noting at once both count; vectors_removed is
+        // not written, so a retry that read the record before another acknowledged
+        // the vectors cannot take the acknowledgment back.
         String sql = """
                 UPDATE rag_ingestion_pending_cleanups
-                   SET knowledge_base = ?, source = ?, destination = ?, attempts = ?, last_attempt_at = ?, vectors_removed = ?
-                 WHERE cleanup_key = ?
+                   SET knowledge_base = ?, source = ?, destination = COALESCE(destination, ?), attempts = attempts + 1,
+                       last_attempt_at = ?
+                 WHERE cleanup_key = ? AND record_id IS NOT DISTINCT FROM ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, cleanup.knowledgeBase());
             statement.setString(2, cleanup.source());
             statement.setString(3, cleanup.destination());
-            statement.setInt(4, cleanup.attempts());
-            statement.setTimestamp(5, cleanup.lastAttemptAt() == null ? null : Timestamp.from(cleanup.lastAttemptAt()));
-            statement.setBoolean(6, cleanup.vectorsRemoved());
-            statement.setString(7, cleanup.cleanupKey());
+            statement.setTimestamp(4, Timestamp.from(at));
+            statement.setString(5, cleanup.cleanupKey());
+            statement.setString(6, cleanup.recordId());
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
-            throw new IngestionStateStoreException("Failed to update a pending cleanup", e);
+            throw new IngestionStateStoreException("Failed to note an attempt at a pending cleanup", e);
+        }
+    }
+
+    @Override
+    public boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
+        String sql = """
+                UPDATE rag_ingestion_pending_cleanups
+                   SET vectors_removed = TRUE, destination = COALESCE(destination, ?)
+                 WHERE cleanup_key = ? AND record_id IS NOT DISTINCT FROM ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, cleanup.destination());
+            statement.setString(2, cleanup.cleanupKey());
+            statement.setString(3, cleanup.recordId());
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to acknowledge a pending cleanup's vectors", e);
         }
     }
 
@@ -544,17 +710,19 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                         resultSet.getString("knowledge_base"), resultSet.getString("source"),
                         toInstant(resultSet.getTimestamp("recorded_at")), resultSet.getString("destination"),
                         resultSet.getInt("attempts"), toInstant(resultSet.getTimestamp("last_attempt_at")),
-                        resultSet.getBoolean("vectors_removed")));
+                        resultSet.getBoolean("vectors_removed"), resultSet.getString("record_id"),
+                        resultSet.getString("state_generation")));
             }
         }
         return found;
     }
 
     @Override
-    public void clearPendingCleanup(String cleanupKey) {
-        String sql = "DELETE FROM rag_ingestion_pending_cleanups WHERE cleanup_key = ?";
+    public void clearPendingCleanup(String cleanupKey, String recordId) {
+        String sql = "DELETE FROM rag_ingestion_pending_cleanups WHERE cleanup_key = ? AND record_id IS NOT DISTINCT FROM ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, cleanupKey);
+            statement.setString(2, recordId);
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to clear a pending cleanup", e);

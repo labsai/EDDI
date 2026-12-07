@@ -281,6 +281,14 @@ public final class KnowledgeBaseStorage {
         if (physical == null) {
             return null;
         }
+        return serverOf(config) + '|' + spaceLocationName(config.getStoreType(), physical);
+    }
+
+    /**
+     * The store type and its server parameters, as {@link #vectorSpaceLocation}
+     * writes them.
+     */
+    private static String serverOf(RagConfiguration config) {
         Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
         StringBuilder location = new StringBuilder(config.getStoreType());
         new TreeMap<>(SERVER_PARAMETERS.getOrDefault(config.getStoreType(), Map.of())).forEach((key, fallback) -> {
@@ -288,7 +296,56 @@ public final class KnowledgeBaseStorage {
             location.append('|').append(key).append('=')
                     .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim()));
         });
-        return location.append('|').append(spaceLocationName(config.getStoreType(), physical)).toString();
+        return location.toString();
+    }
+
+    /**
+     * Where a store's vectors are, with a pgvector table's schema kept apart from
+     * the table: {@code schema} is what the configuration wrote, or {@code null}
+     * when it wrote none.
+     *
+     * <p>
+     * {@link #vectorSpaceLocation} reads {@code public.docs} and {@code docs} as
+     * one table, which is right only while the connection's {@code search_path}
+     * starts with {@code public}: for a login whose own schema holds a {@code docs}
+     * table, the bare name is that table. A caller that would <em>delete</em> on
+     * the strength of two names being one table cannot assume either reading, and
+     * needs to see which name was qualified.
+     *
+     * @param server
+     *            the store type and server parameters, as in
+     *            {@link #vectorSpaceLocation}
+     * @param schema
+     *            the pgvector schema as written (lower-cased, as PostgreSQL folds
+     *            an unquoted identifier); {@code null} for an unqualified name and
+     *            for every other store type
+     * @param name
+     *            the table or collection, compared as {@link #vectorSpaceLocation}
+     *            compares it but without the schema
+     */
+    public record SpaceAddress(String server, String schema, String name) {
+    }
+
+    /**
+     * {@link SpaceAddress} of a configuration, or {@code null} exactly when
+     * {@link #vectorSpaceLocation} is.
+     */
+    public static SpaceAddress vectorSpaceAddress(String ragConfigId, RagConfiguration config) {
+        if (config == null || config.getStoreType() == null || physicalNameParameter(config.getStoreType()) == null) {
+            return null;
+        }
+        String physical = physicalNameOrNull(ragConfigId, config);
+        if (physical == null) {
+            return null;
+        }
+        String folded = "mongodb-atlas".equals(config.getStoreType()) ? physical.trim() : physical.trim().toLowerCase(Locale.ROOT);
+        if ("pgvector".equals(config.getStoreType())) {
+            int dot = folded.lastIndexOf('.');
+            if (dot >= 0) {
+                return new SpaceAddress(serverOf(config), folded.substring(0, dot).trim(), folded.substring(dot + 1).trim());
+            }
+        }
+        return new SpaceAddress(serverOf(config), null, folded);
     }
 
     /**
