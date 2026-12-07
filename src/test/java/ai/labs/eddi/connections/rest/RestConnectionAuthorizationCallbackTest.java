@@ -688,6 +688,57 @@ class RestConnectionAuthorizationCallbackTest {
         assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation());
     }
 
+    private void providerIssuesNoRefreshToken() {
+        doReturn(new TokenResponse("access-token-value", null, Duration.ofHours(1), List.of("read"))).when(tokenClient)
+                .authorizationCode(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an unconfirmed credential with no refresh token refuses the link: an unbound grant could never be renewed")
+    void unconfirmedWithoutRefreshTokenIsRefused() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-b");
+        providerIssuesNoRefreshToken();
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        assertEquals(URI.create("/manage/connections?error=exchange_failed"), response.getLocation(),
+                "reporting success would send the user away with a grant that fails on its first use");
+        assertEquals(List.of(), grantsStoredFor);
+    }
+
+    @Test
+    @DisplayName("a confirmed credential with no refresh token links: the access token is served, bound, until it expires")
+    void confirmedWithoutRefreshTokenLinks() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-a");
+        providerIssuesNoRefreshToken();
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation());
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), any(), isNull(), eq("v1:binding-a"));
+    }
+
+    @Test
+    @DisplayName("an unreadable fingerprint with no refresh token refuses the link too")
+    void unreadableFingerprintWithoutRefreshTokenIsRefused() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenThrow(new IllegalStateException("vault sealed"));
+        providerIssuesNoRefreshToken();
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        assertEquals(URI.create("/manage/connections?error=exchange_failed"), response.getLocation());
+        assertEquals(List.of(), grantsStoredFor);
+    }
+
     // ── the browser binding ──────────────────────────────────────────────────
 
     @Test

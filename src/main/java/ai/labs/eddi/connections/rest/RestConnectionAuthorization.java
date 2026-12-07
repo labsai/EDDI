@@ -490,6 +490,17 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
             return redirect(oauthState.getReturnTo(), "error", "mailbox_is_own", expiredBindingCookie(state));
         }
 
+        return redeemAndStore(oauthState, connection, code, state);
+    }
+
+    /**
+     * Redeems the authorization code of a claimed, verified state and stores the
+     * grant: the part of {@link #callback} after every refusal that needs no
+     * provider call. {@code code} is non-blank and {@code connection} is the one
+     * the state was issued for, still taking grants of its kind; every outcome is a
+     * redirect.
+     */
+    private Response redeemAndStore(OAuthState oauthState, ConnectionConfiguration connection, String code, String state) {
         try {
             // The client credential with its fingerprint, from one resolution: the grant
             // is bound to it, so a token obtained with a credential that is later
@@ -504,11 +515,22 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
                     return redirect(oauthState.getReturnTo(), "error", refusal, expiredBindingCookie(state));
                 }
             }
+            String binding = confirmedBinding(connection, credentialBinding);
+            if (binding == null && (token.refreshToken() == null || token.refreshToken().isBlank())) {
+                // Unbound, a grant is renewed on its first use, and renewing needs a
+                // refresh token. Without one it would be stored only to fail that first
+                // use as REFRESH_FAILED, after the user was told the link succeeded.
+                increment("eddi.connection.oauth.callback.count", "outcome", "exchange_failed", connection);
+                LOGGER.warnf("The client credential of connection '%s' changed, or could not be read, while an authorization code was "
+                        + "redeemed, and the provider issued no refresh token to renew the token with; nothing is stored and the user "
+                        + "must link again", sanitize(connection.getName()));
+                return redirect(oauthState.getReturnTo(), "error", "exchange_failed", expiredBindingCookie(state));
+            }
             // The principal comes from the CLAIMED ROW. Reading it from a query
             // parameter would let anyone who obtains a state install a grant under
             // somebody else's name.
             ConnectionGrant stored = tokenService.persistNew(connection, oauthState.getTenantId(), grantPrincipal(oauthState), token,
-                    token.refreshToken(), confirmedBinding(connection, credentialBinding));
+                    token.refreshToken(), binding);
             if (!connectionStillTakesTheGrant(oauthState) || !principalNotErasedMeanwhile(oauthState)) {
                 // An update changed the connection's authType or binding after the
                 // check above, or the user was erased during the exchange. See
@@ -954,6 +976,9 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
      * leaves the grant unbound rather than failing the link: the user's consent is
      * kept, and the first use refreshes the token under the current credential. A
      * read that fails afterwards does the same, since the code is already spent.
+     * Only when the provider issued a refresh token: without one an unbound grant
+     * cannot be renewed, and the link is refused instead (see
+     * {@link #redeemAndStore}).
      */
     private String confirmedBinding(ConnectionConfiguration connection, String before) {
         if (before == null) {
