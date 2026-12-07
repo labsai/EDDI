@@ -94,12 +94,17 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * start, so an outcome evaluation (bounded by the wait above) or a slow
  * self-heal delays the pass's end instead of starving the drain. The whole pass
  * stays within {@code eddi.schedule.fire-timeout} (the poller interrupts a fire
- * after it plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}: the drain stops
- * there even when that cuts its reserved time, and with a fire timeout too
- * short for both budgets the outcome evaluation gets half of what the timeout
- * leaves. The self-heal before the drain is synchronous and the drain checks
- * the time only between store calls, so a single blocked call of either can
- * still run into the poller's interrupt.
+ * after it plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}. The wait for the
+ * outcome evaluation always ends {@link #DRAIN_MIN_BUDGET} before that bound —
+ * or half of the pass before it, when the pass is shorter than twice that
+ * ({@link #outcomeWaitUntil}) — so the drain keeps that much however the
+ * evaluation blocks, less only what the self-heal takes; with a fire timeout
+ * too short for both budgets the outcome evaluation gets half of the pass and
+ * the wait loses its slack. The bound is a deadline the drain checks between
+ * store calls, not a guaranteed end: the self-heal before the drain is
+ * synchronous and a daily-row store call is not interrupted, so a single
+ * blocked call of either can run past it, up to the poller's interrupt. The
+ * evaluation's own thread bounds only the wait for the outcome evaluation.
  */
 @ApplicationScoped
 public class HealthRollupService {
@@ -256,9 +261,9 @@ public class HealthRollupService {
         int sessions = 0;
         if (outcomeEvaluator != null && outcomeEvaluator.isResolvable()) {
             Instant outcomeDeadline = outcomeDeadline(started, bound, outcomeBudget);
-            Instant waitUntil = outcomeDeadline.plus(outcomeWaitSlack);
+            Instant waitUntil = outcomeWaitUntil(started, outcomeDeadline, bound, outcomeWaitSlack, drainMinBudget);
             try {
-                sessions = evaluateOutcomes(outcomeEvaluator.get(), outcomeDeadline, waitUntil.isBefore(bound) ? waitUntil : bound);
+                sessions = evaluateOutcomes(outcomeEvaluator.get(), outcomeDeadline, waitUntil);
             } catch (InterruptedException e) {
                 // The fire is being cut off (the poller's watchdog, or shutdown): end the
                 // pass; the dirty days wait for the next one.
@@ -269,9 +274,9 @@ public class HealthRollupService {
         }
         selfHeal(clock.instant());
         // The drain gets drainMinBudget of its own: an outcome evaluation or a
-        // self-heal
-        // that ran long must not leave the dirty days unrolled pass after pass. The
-        // fire timeout's bound still ends the pass.
+        // self-heal that ran long must not leave the dirty days unrolled pass after
+        // pass. The fire timeout's bound still ends the pass; the wait above stopped
+        // early enough to leave the drain its reserve before it.
         Instant deadline = drainDeadline(started, clock.instant(), outcomeBudget, drainMinBudget, bound);
         LocalDate oldestRollable = LocalDate.ofInstant(started, ZoneOffset.UTC).minusDays(settings.factsRetentionDays());
         int days = 0;
@@ -390,6 +395,23 @@ public class HealthRollupService {
         Instant half = started.plus(Duration.between(started, bound).dividedBy(2));
         Instant budgeted = started.plus(budget);
         return budgeted.isBefore(half) ? budgeted : half;
+    }
+
+    /**
+     * How long a pass waits for the outcome evaluation: {@code slack} past its
+     * deadline, but never into the drain's reserve before {@code bound} —
+     * {@code drainMinBudget}, or half of the pass when the pass is shorter than
+     * twice that (a fire timeout under two minutes with the defaults). Then the
+     * slack shrinks, down to none: the pass waits no longer than the evaluation's
+     * deadline (at most half of the pass, {@link #outcomeDeadline}), so a blocked
+     * evaluation can never use up the time the drain keeps.
+     */
+    static Instant outcomeWaitUntil(Instant started, Instant outcomeDeadline, Instant bound, Duration slack, Duration drainMinBudget) {
+        Duration half = Duration.between(started, bound).dividedBy(2);
+        Duration reserve = drainMinBudget.compareTo(half) < 0 ? drainMinBudget : half;
+        Instant latest = bound.minus(reserve);
+        Instant wanted = outcomeDeadline.plus(slack);
+        return wanted.isBefore(latest) ? wanted : latest;
     }
 
     /**
