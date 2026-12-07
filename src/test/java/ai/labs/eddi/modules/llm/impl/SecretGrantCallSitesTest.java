@@ -12,6 +12,11 @@ import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
+import ai.labs.eddi.modules.llm.tools.ToolCacheService;
+import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
+import ai.labs.eddi.modules.llm.tools.ToolInvocation;
+import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretCapture;
@@ -34,6 +39,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -308,10 +314,55 @@ class SecretGrantCallSitesTest {
             var request = ToolExecutionRequest.builder().name("weather_now").arguments("{}").build();
 
             assertEquals("sunny", manager.grantChecked(executors, config, SecretAccess.agent(AGENT_A)).get("weather_now").execute(request, "m"));
-            String refused = manager.grantChecked(executors, config, SecretAccess.agent(AGENT_B)).get("weather_now").execute(request, "m");
+            var refused = assertThrows(McpToolProviderManager.McpGrantRefusedException.class,
+                    () -> manager.grantChecked(executors, config, SecretAccess.agent(AGENT_B)).get("weather_now").execute(request, "m"));
 
-            assertTrue(refused.startsWith("Error:"), refused);
+            // Thrown, so neither caller can take it for a result; its text is still the
+            // one the LLM tool loop hands the model.
+            assertTrue(refused.getMessage().startsWith("Error: the MCP server 'weather' cannot be used by this agent"), refused.getMessage());
             assertEquals(1, calls.get(), "the shared executor never ran for the agent the grant leaves out");
+        }
+
+        @Test
+        @DisplayName("in the LLM tool loop a refused MCP call reaches the model as text, is not cached, and the loop goes on")
+        void llmToolLoopTellsTheModel() throws Exception {
+            var manager = new McpToolProviderManager(variables, secretResolver);
+            var config = new McpServerConfig();
+            config.setName("weather");
+            config.setUrl("https://mcp.example.com/mcp");
+            config.setApiKey(REF);
+            var calls = new AtomicInteger();
+            Map<String, ToolExecutor> executors = Map.of("weather_now", (request, memoryId) -> {
+                calls.incrementAndGet();
+                return "sunny";
+            });
+            ToolExecutor refusedForB = manager.grantChecked(executors, config, SecretAccess.agent(AGENT_B)).get("weather_now");
+            var request = ToolExecutionRequest.builder().name("weather_now").arguments("{}").build();
+
+            var cache = mock(ToolCacheService.class);
+            var rateLimiter = mock(ToolRateLimiter.class);
+            when(rateLimiter.tryAcquire(anyString(), anyString(), anyInt())).thenReturn(true);
+            var service = new ToolExecutionService();
+            setField(service, "cacheService", cache);
+            setField(service, "rateLimiter", rateLimiter);
+            setField(service, "costTracker", mock(ToolCostTracker.class));
+            setField(service, "meterRegistry", new SimpleMeterRegistry());
+            service.init();
+
+            // What ToolLoopRunner does with an MCP executor: a result string, never a
+            // throw.
+            String result = service.executeToolWrapped("weather_now", "{}", "scope", "conv-1", () -> refusedForB.execute(request, null), true,
+                    true, true, 60);
+
+            assertTrue(result.startsWith("Error: the MCP server 'weather' cannot be used by this agent"), result);
+            verify(cache, never()).put(any(), any(ToolInvocation.class), any(), any());
+            assertEquals(0, calls.get());
+        }
+
+        private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {
+            Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(target, value);
         }
 
         @Test

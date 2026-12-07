@@ -207,6 +207,41 @@ class McpCallsTaskFailurePathTest {
         }
 
         @Test
+        @DisplayName("a grant revoked after discovery → one attempt, error entry, postResponse 500, never a 200 response")
+        void grantRefusalIsANonRetryableFailure() throws Exception {
+            meteringSwallowsExceptions();
+            // "timeout" in the server name: a refusal classified by its wording would be
+            // retried, and a retried refusal is still a refusal.
+            when(executor.execute(any(), any())).thenThrow(new McpToolProviderManager.McpGrantRefusedException(
+                    "Error: the MCP server 'timeout-gateway' cannot be used by this agent: vault secret 'k' is not granted"));
+            var config = configWithOneCall(false, 3);
+
+            var thrown = assertThrows(LifecycleException.class, () -> task.execute(memory, config));
+            assertTrue(thrown.getMessage().contains("cannot be used by this agent"), thrown.getMessage());
+
+            verify(executor, times(1)).execute(any(), any());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("cannot be used by this agent"));
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), eq(200), eq(false));
+        }
+
+        @Test
+        @DisplayName("a grant refusal with continueOnError=true → the turn goes on, the failure still recorded")
+        void grantRefusalHonoursContinueOnError() throws Exception {
+            meteringSwallowsExceptions();
+            when(executor.execute(any(), any())).thenThrow(new McpToolProviderManager.McpGrantRefusedException(
+                    "Error: the MCP server 'timeout-gateway' cannot be used by this agent: vault secret 'k' is not granted"));
+            var config = configWithOneCall(true, 3);
+
+            task.execute(memory, config);
+
+            verify(executor, times(1)).execute(any(), any());
+            assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("cannot be used by this agent"));
+            verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
+        }
+
+        @Test
         @DisplayName("retryable transport error → retried up to maxAttempts")
         void transportErrorIsRetried() throws Exception {
             meteringSwallowsExceptions();
