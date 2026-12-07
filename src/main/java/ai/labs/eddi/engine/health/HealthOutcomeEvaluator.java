@@ -453,6 +453,7 @@ public class HealthOutcomeEvaluator {
                 }
                 if (firstInPass(activity, seen, retriedCaptures)) {
                     failedAt = evaluateInFeed(activity, done, failedAt);
+                    rememberFailedCapture(activity, retriedCaptures);
                 }
                 replayAt = activity.lastUpdatedAt();
                 replayAfter = activity.conversationId();
@@ -483,6 +484,7 @@ public class HealthOutcomeEvaluator {
                 }
                 if (firstInPass(activity, seen, retriedCaptures)) {
                     failedAt = evaluateInFeed(activity, done, failedAt);
+                    rememberFailedCapture(activity, retriedCaptures);
                 }
                 forwardAt = activity.lastUpdatedAt();
                 forwardAfter = activity.conversationId();
@@ -578,6 +580,19 @@ public class HealthOutcomeEvaluator {
             return true;
         }
         return false;
+    }
+
+    /**
+     * A capture the feed just failed to evaluate (or gave up on) is recorded as
+     * tried, as the direct retries record theirs: a strictly newer capture of the
+     * same conversation read later in the pass — by the forward feed after the
+     * replay — still reaches {@link #evaluateInFeed}, instead of being skipped as
+     * seen while the cursor moves past it.
+     */
+    private void rememberFailedCapture(ConversationActivity activity, Map<String, Instant> retriedCaptures) {
+        if (feedFailures.asMap().containsKey(activity.conversationId())) {
+            retriedCaptures.put(activity.conversationId(), activity.lastUpdatedAt());
+        }
     }
 
     private record FeedFailure(Instant first, boolean givenUp, Instant capturedAt) {

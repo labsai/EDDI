@@ -591,6 +591,30 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a capture the replay failed on does not hide a newer capture of the same conversation the forward feed reads in the "
+                + "same pass")
+        void newerCaptureAfterAFailedReplay() {
+            Instant watermark = NOW.minus(Duration.ofMinutes(10));
+            cursor = HealthFeedCursor.at(watermark);
+            List<ConversationActivity> feed = new ArrayList<>(List.of(new ConversationActivity("bad", watermark.minus(Duration.ofMinutes(5)))));
+            List<String> evaluated = new ArrayList<>();
+            fakeFeed(feed, evaluated, Set.of("bad"));
+            // While the replay evaluates it, the conversation gets a newer turn, which
+            // the forward feed then reads past the watermark.
+            Instant newer = watermark.plus(Duration.ofMinutes(2));
+            doAnswer(inv -> {
+                evaluated.add("bad");
+                feed.set(0, new ConversationActivity("bad", newer));
+                throw new HealthStoreException("down", null);
+            }).when(outcomes).findByConversation("bad");
+
+            evaluator.run(NOW.plusSeconds(60));
+
+            assertEquals(2, evaluated.stream().filter("bad"::equals).count(), "the replay's capture and the newer one: " + evaluated);
+            assertEquals(watermark.minus(Duration.ofMinutes(5)), cursor.replayAt(), "retried from its first failed capture: " + cursor);
+        }
+
+        @Test
         @DisplayName("M4: due sessions are judged before the feed, so a backfill cannot starve them")
         void dueFirst() {
             HealthOutcome due = stored("c1", 0, NOW.minus(Duration.ofDays(2)));
