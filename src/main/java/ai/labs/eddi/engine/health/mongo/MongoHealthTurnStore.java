@@ -489,7 +489,10 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
         if (toStep != null) {
             filters.add(lt(FIELD_STEP, toStep));
         }
-        return find(and(filters), Sorts.ascending(FIELD_STEP, FIELD_TIMESTAMP), limit, "Could not read the health turns of a conversation");
+        // From what has committed, on the primary: the outcome evaluation reads an
+        // empty range as history undone and deletes the sessions stored for it.
+        return find(committed(), and(filters), Sorts.ascending(FIELD_STEP, FIELD_TIMESTAMP), limit,
+                "Could not read the health turns of a conversation");
     }
 
     @Override
@@ -505,7 +508,9 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
         pipeline.add(Aggregates.sort(Sorts.ascending("last", "_id")));
         pipeline.add(Aggregates.limit(Math.max(1, limit)));
         List<ConversationActivity> found = new ArrayList<>();
-        try (MongoCursor<Document> cursor = turns.aggregate(pipeline).allowDiskUse(true).iterator()) {
+        // On the primary, like the range read it feeds: a lagging secondary would
+        // skip conversations the evaluator then never judges for this window.
+        try (MongoCursor<Document> cursor = committed().aggregate(pipeline).allowDiskUse(true).iterator()) {
             while (cursor.hasNext()) {
                 Document d = cursor.next();
                 Date last = d.getDate("last");
@@ -659,9 +664,10 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
      * committed. For the reads whose answer decides what an erasure or the rollup
      * does: the erasure counts (a lagging secondary could answer "0 left" while a
      * row is still stored), the days a write touched and the days of rows about to
-     * be deleted, the self-heal and orphan-sweep window scans, and the rows the
-     * rollup recomputes a day from. The client default ({@code nearest}) may be a
-     * lagging secondary.
+     * be deleted, the self-heal and orphan-sweep window scans, the rows the rollup
+     * recomputes a day from, and the outcome evaluation's feed and step ranges (an
+     * empty range deletes the sessions stored for it). The client default
+     * ({@code nearest}) may be a lagging secondary.
      */
     private MongoCollection<Document> committed() {
         return turns.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY);
@@ -718,9 +724,13 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
     }
 
     private List<HealthTurn> find(Bson filter, Bson sort, int limit, String failure) {
+        return find(turns, filter, sort, limit, failure);
+    }
+
+    private static List<HealthTurn> find(MongoCollection<Document> collection, Bson filter, Bson sort, int limit, String failure) {
         try {
             List<HealthTurn> found = new ArrayList<>();
-            for (Document document : turns.find(filter).sort(sort).limit(Math.max(1, limit))) {
+            for (Document document : collection.find(filter).sort(sort).limit(Math.max(1, limit))) {
                 found.add(fromDocument(document));
             }
             return found;
