@@ -433,12 +433,15 @@ public class ChatModelRegistry {
 
         var filteredParams = filterParams(processedParams);
         var timeoutMs = filteredParams.get(KEY_TIMEOUT);
-        var logReq = processedParams.get(KEY_LOG_REQUESTS);
-        var logResp = processedParams.get(KEY_LOG_RESPONSES);
 
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
+        // The logging flags as the cache key sees them: a "${vars:…}" flag and the
+        // literal it expands to share one cached model, so the model must honour the
+        // expanded value, not the raw reference (which parses as false).
+        var logReq = expandedParams.get(KEY_LOG_REQUESTS);
+        var logResp = expandedParams.get(KEY_LOG_RESPONSES);
 
         ChatModel cached = modelCache.get(cacheKey);
         if (cached != null) {
@@ -500,13 +503,13 @@ public class ChatModelRegistry {
     StreamingChatModel getOrCreateStreaming(String type, Map<String, String> processedParams, SecretAccess access)
             throws UnsupportedLlmTaskException {
 
-        var logReq = processedParams.get(KEY_LOG_REQUESTS);
-        var logResp = processedParams.get(KEY_LOG_RESPONSES);
-
         var filteredParams = filterParams(processedParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
+        // Expanded, as on the sync path, so the wrapper matches the cache key.
+        var logReq = expandedParams.get(KEY_LOG_REQUESTS);
+        var logResp = expandedParams.get(KEY_LOG_RESPONSES);
 
         StreamingChatModel cached = streamingModelCache.get(cacheKey);
         if (cached != null) {
