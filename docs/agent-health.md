@@ -253,10 +253,12 @@ They are recomputed, never incremented:
    daily rows with the result, and clears the entry **only if it was not marked
    again meanwhile** (a token per mark). A turn written while its day was being
    recomputed therefore keeps the day dirty for the next pass. A pass stops after
-   90 seconds and leaves the rest for the next — but the drain always gets at
-   least 45 seconds of its own, so an outcome evaluation that overran its share
-   (a store call that blocked) delays the pass's end rather than starving the
-   drain. A day whose rollup fails moves
+   90 seconds and leaves the rest for the next — but the drain gets at least
+   45 seconds from its own start. The outcome evaluation runs on its own thread,
+   and the pass stops waiting for it 5 seconds after its deadline, so one blocked
+   store call cannot starve the drain; no new evaluation starts on that node
+   until it has returned. The whole pass ends 30 seconds (at most a quarter of
+   the timeout) before `eddi.schedule.fire-timeout`. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
    retried every pass, with a WARN once it has failed five times.
@@ -792,7 +794,9 @@ conversations of the rows (and discard markers) captured within
 `eddi.health.orphan-sweep-window` (48 hours) — and of the session outcomes
 evaluated within it, since an evaluation that read a conversation's rows just
 before its delete can write its sessions after it — asks the conversation store
-which of them still exist — one projected read per 500 ids — and deletes the
+which of them still exist — one read of the ids per 500, from the
+authoritative copy (on MongoDB the primary, never a secondary that may not
+have seen a new conversation yet) — and deletes the
 rows (turns and sessions) of those that do not, counted (in rows) as
 `eddi_health_dropped_total{reason="orphaned"}`. Only a definite "does not
 exist" deletes: a batch the conversation store cannot answer keeps its rows,

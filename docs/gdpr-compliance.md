@@ -359,7 +359,11 @@ each of their conversations, and every node drains its asynchronous writers — 
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's
     outcome and its evidence, and the action names of its last turn — no text. Rows also go when
-    their conversation is deleted, and expire with the turn rows (`eddi.health.facts-retention`).
+    their conversation is deleted, together with the conversation's pending rating mark (a
+    conversation id and a time a graceful shutdown kept for the next outcome pass), which the
+    delete's verification counts too; a shutdown never keeps a mark of a tombstoned conversation,
+    and its write is drained like an evaluation. Rows expire with the turn rows
+    (`eddi.health.facts-retention`).
     They are derived from turn rows, which the erasure deletes too, and are guarded by
     [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data) as rows of
     the same async writer (`agentHealthTurns`): the outcome evaluations in flight are drained,
@@ -615,10 +619,19 @@ consequence of a deployment condition the guarantee states it relies on:
    record from the older node: the erased-subject record keeps one-way tokens and
    cannot be listed, and a returning user's newer conversations still exist, so
    they are never touched. What remains is the delay: the rows stay until the scan
-   reaches them — at most about (conversations with sessions ÷
-   `eddi.health.orphan-sweep-max`) days, never past `eddi.health.facts-retention`
-   — and the older node's "complete" was premature for that long. Re-running such
-   an erasure on an upgraded node removes them at once.
+   reaches them — about (conversations with sessions ÷
+   `eddi.health.orphan-sweep-max`) days. That is an estimate, not a deadline: the
+   scan runs once a day, a failed run or an unanswered existence check delays it
+   further, and the retention, which is the outer bound, deletes only rows whose
+   UTC day is *before* its cutoff, so a row can outlive
+   `eddi.health.facts-retention` by a day or two even when every run succeeds,
+   and longer when the retention run fails. The older node's "complete" was premature
+   for that long. Re-running such an erasure on an upgraded node removes the
+   user's sessions and turn rows at once. A pending rating mark is the exception:
+   it carries no user id, so the re-run cannot find it, and once the
+   conversation's last session is gone the scan cannot either. It is removed when
+   a later outcome pass replays it — which marks no session, since the
+   conversation is gone — and it holds only the conversation id and a time.
    **Upgrade every node before relying on the guarantee**, and re-run erasures
    made during the rollout (or after such a rollback) on an upgraded node where
    they must complete immediately.
