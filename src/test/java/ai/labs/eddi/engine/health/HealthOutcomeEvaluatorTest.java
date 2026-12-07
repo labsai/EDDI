@@ -1001,11 +1001,11 @@ class HealthOutcomeEvaluatorTest {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             ConversationRating negative = new ConversationRating("r", "c1", 1, "agent", 1, "production", "api", "user", null, 0, 0.0, List.of(),
                     null, NOW, NOW);
-            when(ratings.readByConversation("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
 
             evaluator.evaluate("c1", null);
 
-            verify(ratings, times(2)).readByConversation("c1");
+            verify(ratings, times(2)).readByConversationCommitted("c1");
             verify(outcomes).markDue("c1", List.of(0), NOW);
         }
 
@@ -1016,7 +1016,7 @@ class HealthOutcomeEvaluatorTest {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             ConversationRating negative = new ConversationRating("r", "c1", 1, "agent", 1, "production", "api", "user", null, 0, 0.0, List.of(),
                     null, NOW, NOW);
-            when(ratings.readByConversation("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
             when(outcomes.markDue(eq("c1"), anyCollection(), any())).thenThrow(new HealthStoreException("down", null));
 
             assertEquals(1, evaluator.evaluate("c1", null));
@@ -1030,15 +1030,15 @@ class HealthOutcomeEvaluatorTest {
         @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark survives the upsert): no extra mark")
         void ratingsUnchangedNoMark() {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
-            when(ratings.readByConversation("c1")).thenReturn(List.of());
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of());
             evaluator.evaluate("c1", null);
             verify(outcomes, never()).markDue(anyString(), any(), any());
 
             when(outcomes.findByConversation("c2")).thenReturn(List.of(stored("c2", 0, NOW.minus(Duration.ofDays(2)))));
             when(turns.findByConversationSteps("c2", 0, null, LIMIT)).thenReturn(closedConversation("c2"));
-            when(ratings.readByConversation("c2")).thenReturn(List.of());
+            when(ratings.readByConversationCommitted("c2")).thenReturn(List.of());
             evaluator.evaluate("c2", null);
-            verify(ratings, times(1)).readByConversation("c2");
+            verify(ratings, times(1)).readByConversationCommitted("c2");
             verify(outcomes, never()).markDue(anyString(), any(), any());
         }
 
@@ -1281,14 +1281,14 @@ class HealthOutcomeEvaluatorTest {
                     NOW, NOW);
             ConversationRating positive = new ConversationRating("r3", "c1", 3, "agent", 1, "production", "api", "user", null, 1, 1.0, List.of(),
                     null, NOW, NOW);
-            when(ratings.readByConversation("c1")).thenReturn(List.of(conversation, reply, positive));
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of(conversation, reply, positive));
             HealthSessionEvaluator.Ratings lazy = evaluator.new LazyRatings("c1");
             assertTrue(lazy.negative(0, 2, from, until), "the conversation rating fell into this session");
             assertFalse(lazy.negative(3, 5, until, until.plusSeconds(60)), "positive reply, conversation rating elsewhere");
             assertTrue(lazy.negative(6, 8, until, until.plusSeconds(60)), "the thumbs-down on step 7");
-            verify(ratings, times(1)).readByConversation("c1");
+            verify(ratings, times(1)).readByConversationCommitted("c1");
 
-            when(ratings.readByConversation("c2")).thenThrow(new RuntimeException("down"));
+            when(ratings.readByConversationCommitted("c2")).thenThrow(new RuntimeException("down"));
             assertThrows(HealthStoreException.class, () -> evaluator.new LazyRatings("c2").negative(0, 9, from, until),
                     "unknown is not \"not negative\": the evaluation fails and is retried");
         }

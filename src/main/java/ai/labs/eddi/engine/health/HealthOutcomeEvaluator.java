@@ -887,7 +887,9 @@ public class HealthOutcomeEvaluator {
 
     private List<ConversationRating> readRatings(String conversationId) {
         try {
-            return ratingStore == null ? List.of() : new ArrayList<>(ratingStore.readByConversation(conversationId));
+            // Committed: a rating saved just before its mark is never missed on a lagging
+            // secondary, which would judge the session as silence and clear the mark.
+            return ratingStore == null ? List.of() : new ArrayList<>(ratingStore.readByConversationCommitted(conversationId));
         } catch (RuntimeException e) {
             throw new HealthStoreException("Could not read the ratings of a conversation", e);
         }
