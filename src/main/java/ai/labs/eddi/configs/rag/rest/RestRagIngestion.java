@@ -1024,6 +1024,11 @@ public class RestRagIngestion implements IRestRagIngestion {
                             + "gone already: search and ingest stay refused until a re-embed completes. Re-embed again once the "
                             + "vector store is reachable. " + RagFailures.clientMessage(e.getCause()), "code", "REEMBED_INCOMPLETE"))
                     .build();
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // A vault grant that withholds the store's credential from knowledge-base work
+            // (#1179), found before anything was removed: its own reason and status (403,
+            // or 503 while the secret is changing), not "try again".
+            return secretRefused(e);
         } catch (RuntimeException e) {
             LOGGER.errorf("Re-embedding knowledge base %s failed before anything was removed: %s", sanitize(ragConfigId),
                     failureLog(resolved.knowledgeBase(), e));

@@ -214,7 +214,7 @@ public class EmbeddingStoreFactory {
      * Removing a knowledge base's vectors or dropping its table for a re-embed:
      * knowledge-base work, which runs for no agent, like ingestion (#1179).
      */
-    private static final SecretAccess KNOWLEDGE_BASE_MAINTENANCE = SecretAccess.withoutAgent("knowledge base re-embed");
+    public static final SecretAccess KNOWLEDGE_BASE_MAINTENANCE = SecretAccess.withoutAgent("knowledge base re-embed");
 
     /**
      * In-memory stores, keyed by knowledge base id. Never evicted — the class
@@ -1254,6 +1254,11 @@ public class EmbeddingStoreFactory {
         }
         try {
             return dropPgVectorTableIfEmpty(ragConfigId, config);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            // As below: a grant refusal reads "nothing was removed" to a caller (the
+            // refusal comes before a removal everywhere else), and the chunks are gone.
+            throw new IllegalStateException("The knowledge base's chunks were deleted, but its emptied table could not be "
+                    + "dropped: " + e.getMessage(), e);
         } catch (IllegalArgumentException e) {
             // The chunks are deleted already. "Not an EDDI table" means "nothing was
             // removed" to a caller, which would then restore what the record said before
