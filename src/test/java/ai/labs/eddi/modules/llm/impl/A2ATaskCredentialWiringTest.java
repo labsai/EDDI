@@ -36,8 +36,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -46,6 +48,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -226,7 +229,28 @@ class A2ATaskCredentialWiringTest {
                     "this request is the whole defect: it used to go out carrying the literal ${connection:…} text as its bearer token");
             verify(connectionResolver).resolve(eq("${connection:sf}"), any(URI.class), isNull(), eq(AGENT_A));
             verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any(), eq(A2AToolProviderManager.A2A_SESSION));
+            // The discovery's grant check is the calling agent's; only the shared card
+            // fetch below it resolves as the peer session.
+            verify(connectionResolver, atLeastOnce()).requireGrantedBinding(eq("${connection:sf}"), eq(AGENT_A));
+            verify(connectionResolver, never()).requireGrantedBinding(anyString(), eq(A2AToolProviderManager.A2A_SESSION));
             verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), eq(A2AToolProviderManager.A2A_SESSION));
+        }
+
+        @Test
+        @DisplayName("an A2A tool tells the result cache when the calling agent's grant is revoked, without sending anything")
+        void executorReportsARevokedGrantToTheCache() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+            var gated = assertInstanceOf(GrantCheckedToolExecutor.class, executor);
+            int sentAtDiscovery = sent.size();
+
+            assertDoesNotThrow(gated::requireGrant);
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A)))
+                    .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "revoked"));
+
+            assertThrows(ConnectionException.class, gated::requireGrant);
+            assertEquals(sentAtDiscovery, sent.size(), "the grant check sends nothing");
         }
 
         @Test

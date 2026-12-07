@@ -341,7 +341,7 @@ class A2ACredentialTest {
     }
 
     @Test
-    @DisplayName("a discovery with no credential change reads the grant once and keeps the tools")
+    @DisplayName("a discovery with no credential change reads the grant on both sides of its revision read, and keeps the tools")
     void unchangedCredentialIsCheckedOnce() {
         var manager = manager();
         String key = A2AToolProviderManager.cardCacheKey(AGENT_URL, "${vault:peer-key}");
@@ -351,7 +351,9 @@ class A2ACredentialTest {
         var result = manager.discoverTools(List.of(config("${vault:peer-key}")), SecretAccess.agent("agent-a"));
 
         assertEquals(1, result.toolSpecs().size());
-        verify(secretResolver, times(1)).requireGranted(any(Iterable.class), any(), anyString());
+        // Twice: the revisions the card is matched against are read between the two,
+        // so they are the ones the check read. No re-check after the card.
+        verify(secretResolver, times(2)).requireGranted(any(Iterable.class), any(), anyString());
     }
 
     @Test
@@ -407,7 +409,9 @@ class A2ACredentialTest {
         assertEquals(1, result.toolSpecs().size(), "the fixture serves a card, so the refusal test below rolls something back");
         assertEquals(1, result.executors().size());
         assertEquals(1, result.requestResolvers().size());
-        verify(secretResolver, times(2)).requireGranted(any(Iterable.class), any(), anyString());
+        // Twice before the fetch (on both sides of the revision read), twice again
+        // after it, since an eviction was running.
+        verify(secretResolver, times(4)).requireGranted(any(Iterable.class), any(), anyString());
     }
 
     @Test
@@ -418,7 +422,7 @@ class A2ACredentialTest {
         assertTrue(result.toolSpecs().isEmpty(), "the card fetched during the eviction reached an agent the new grant refuses");
         assertTrue(result.executors().isEmpty(), "its dispatch entry is rolled back too");
         assertTrue(result.requestResolvers().isEmpty());
-        verify(secretResolver, times(2)).requireGranted(any(Iterable.class), any(), anyString());
+        verify(secretResolver, times(3)).requireGranted(any(Iterable.class), any(), anyString());
     }
 
     /**
@@ -444,9 +448,10 @@ class A2ACredentialTest {
             peer.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
             peer.setTimeoutMs(5000L);
             if (refuseRecheck) {
-                // The first grant read passes (the old binding's); the one after the fetch
-                // refuses.
-                doNothing().doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:peer-key} is not resolved for agent-a"))
+                // The grant reads before the fetch pass (the old binding's); the one after
+                // the fetch refuses.
+                doNothing().doNothing()
+                        .doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:peer-key} is not resolved for agent-a"))
                         .when(secretResolver).requireGranted(any(Iterable.class), any(), anyString());
             }
             var result = new AtomicReference<A2AToolProviderManager.A2AToolsResult>();
@@ -511,7 +516,8 @@ class A2ACredentialTest {
         assertTrue(result.toolSpecs().isEmpty(), "B's card reached an agent granted only A: " + toolNames(result));
         assertTrue(result.executors().isEmpty());
         assertNull(manager.cachedCard(peer.cardKey("A")), "B's card is never cached under A's binding");
-        assertNotNull(manager.cachedCard(peer.cardKey("B")), "it is cached under the binding its request carried");
+        assertNull(manager.cachedCard(peer.cardKey("B")),
+                "nor under B's: no revision of B's secrets was read before its request, so none can label it");
 
         // Bound to A throughout: A's own card is fetched, never B's cached one.
         when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A");
@@ -524,21 +530,25 @@ class A2ACredentialTest {
     }
 
     @Test
-    @DisplayName("a card fetched after a rebind without an eviction is cached under the binding it was fetched with, not the one checked first (#1179)")
+    @DisplayName("a card fetched after a rebind without an eviction is neither cached nor handed out on that turn (#1179)")
     void cardFetchedAfterARebindIsCachedUnderItsOwnBinding() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
         // Checked for A; the registry entry expired and reloaded bound to B before
-        // the fetch, with no eviction. The re-check is on B, which this agent holds.
-        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A", "B");
+        // the fetch, with no eviction. The re-check is on B, which this agent holds,
+        // but the revisions of B's secrets when its request was sent were never read:
+        // a read taken after the request would label it with whatever B has now.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A", "A", "B");
         when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-b", "B"));
 
         var result = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-b"));
 
-        assertEquals(List.of("peer_b_skill"), toolNames(result), "the grant read again covers B, the binding the card came with");
-        verify(connectionResolver, times(2)).requireGrantedBinding(eq(CONNECTION), any());
+        assertTrue(result.toolSpecs().isEmpty(), toolNames(result).toString());
         assertNull(manager.cachedCard(peer.cardKey("A")), "B's card under A's key would be served to the next A-granted agent");
-        assertNotNull(manager.cachedCard(peer.cardKey("B")));
+        assertNull(manager.cachedCard(peer.cardKey("B")), "B's card is not labelled with a revision read after its request");
+
+        // A discovery that checks B and fetches with B hands B's card out.
+        assertEquals(List.of("peer_b_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-b"))));
 
         // The next discovery, bound to A, misses the cache and fetches A's card.
         when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A");
@@ -547,7 +557,7 @@ class A2ACredentialTest {
         var next = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
 
         assertEquals(List.of("peer_a_skill"), toolNames(next));
-        assertEquals(2, peer.received.size(), "a second fetch, not a cache hit on B's card");
+        assertEquals(3, peer.received.size(), "a fetch, not a cache hit on B's card");
     }
 
     @Test
@@ -567,7 +577,7 @@ class A2ACredentialTest {
     }
 
     @Test
-    @DisplayName("control: a discovery whose fetch carried the binding checked reads the grant once and keeps the tools")
+    @DisplayName("control: a discovery whose fetch carried the binding checked reads the grant twice, not again after the card, and keeps the tools")
     void unchangedBindingIsCheckedOnce() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
@@ -577,7 +587,8 @@ class A2ACredentialTest {
         assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
         assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
 
-        verify(connectionResolver, times(2)).requireGrantedBinding(eq(CONNECTION), any());
+        // Twice per discovery, on both sides of the revision read; no re-check.
+        verify(connectionResolver, times(4)).requireGrantedBinding(eq(CONNECTION), any());
         assertEquals(1, peer.received.size(), "the second discovery is served from the cache under A's binding");
     }
 
@@ -624,23 +635,24 @@ class A2ACredentialTest {
     }
 
     @Test
-    @DisplayName("a card whose secret changed revision while it was fetched is used for that call and not cached")
+    @DisplayName("a card whose secret changed revision while it was fetched is neither cached nor handed out on that turn")
     void cardFetchedAcrossARevisionChangeIsNotCached() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
         when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
         when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-a", VAULT_BINDING));
-        // Read before the fetch, then after it.
-        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1", "r2");
+        // Read on both sides of the grant check, then after the fetch.
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenReturn("r1", "r1", "r2");
 
+        assertEquals(List.of(), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))),
+                "the revision the card came from is unknown, so no grant check covers it");
         assertEquals(List.of("peer_a_skill"), toolNames(manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"))));
-        manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
 
         assertEquals(2, peer.received.size(), "nothing was cached under a revision the fetch may not have used");
     }
 
     @Test
-    @DisplayName("a revision that cannot be read matches no cached card")
+    @DisplayName("a revision that cannot be read matches no cached card, and hands out no tools")
     void unreadableRevisionIsAMiss() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
@@ -651,9 +663,36 @@ class A2ACredentialTest {
 
         when(secretResolver.grantRevision("${vault:peer-key}"))
                 .thenThrow(new SecretResolver.CredentialBindingUnavailableException("vault down", new IllegalStateException()));
-        manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
+        var result = manager.discoverTools(List.of(peer.config()), SecretAccess.agent("agent-a"));
 
-        assertEquals(2, peer.received.size());
+        assertTrue(result.toolSpecs().isEmpty(), "no revision the grant check read, so no card matches it");
+        assertEquals(1, peer.received.size(), "nothing is fetched for a check that is not bound to a revision");
+    }
+
+    @Test
+    @DisplayName("a secret replaced right after the grant check: the new revision's card is not handed to an agent checked under the old one")
+    void secretReplacedBetweenTheGrantCheckAndTheRevisionRead() {
+        var peer = new BindingAwarePeer();
+        var manager = peer.manager();
+        var agentA = SecretAccess.agent("agent-a");
+        var revision = new AtomicReference<>("r1");
+        when(secretResolver.grantRevision("${vault:peer-key}")).thenAnswer(inv -> revision.get());
+        // r1 is granted to agent-a; r2, which replaces it on another node right after
+        // this node's first check read r1, is granted to agent-b only.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenAnswer(inv -> {
+            if ("r2".equals(revision.get()) && inv.getArgument(1) == agentA) {
+                throw new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "r2 is granted to agent-b only");
+            }
+            revision.set("r2");
+            return VAULT_BINDING;
+        });
+        when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any())).thenReturn(bound("token-b", VAULT_BINDING));
+
+        var result = manager.discoverTools(List.of(peer.config()), agentA);
+
+        assertTrue(result.toolSpecs().isEmpty(), "r2's card reached an agent whose grant was checked under r1: " + toolNames(result));
+        assertTrue(peer.received.isEmpty(), "r2's credential was sent for an agent r2 does not admit");
+        assertNull(manager.cachedCard(peer.cardKey(VAULT_BINDING)));
     }
 
     private static ConnectionResolver.DiscoveryCredential bound(String token, String fingerprint) {

@@ -27,6 +27,7 @@ import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.utils.LogSanitizer;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -380,25 +381,31 @@ public class A2AToolProviderManager {
                 long generation = cardGeneration();
                 // The binding the grant is checked for, read from the same connection
                 // document as the check itself: a connection whose registry entry expired
-                // reloads another binding without any eviction (#1179).
-                String bindingChecked = requireSecretGranted(config, access);
+                // reloads another binding without any eviction (#1179). And the vault
+                // revisions that check read: a cached card is used, and a fetched one
+                // handed out, only for those.
+                boolean governed = revisionGoverned(access);
+                GrantChecked checked = checkGrant(config, access, governed);
                 int specsBefore = toolSpecs.size();
                 Set<String> executorsBefore = new HashSet<>(executors.keySet());
                 Set<String> resolversBefore = new HashSet<>(requestResolvers.keySet());
                 try {
-                    String bindingFetched = discoverAgentTools(config, bindingChecked, toolSpecs, executors, requestResolvers, access);
-                    if (bindingFetched != null && (generation < 0 || cardGeneration() != generation
-                            || !Objects.equals(bindingChecked, bindingFetched))) {
-                        // The card came with another binding than the one checked, or a
-                        // credential changed while it was looked up or fetched: the grant is
-                        // read again, and the tools are handed out only if the binding it
-                        // covers now is the one the card was actually fetched with. Comparing
-                        // the binding before and after the fetch would pass a connection
-                        // rebound and rebound back during it, and hand out the card the
-                        // other binding fetched (#1179).
-                        String bindingNow = requireSecretGranted(config, access);
-                        if (!Objects.equals(bindingNow, bindingFetched)) {
-                            throw new IllegalStateException("the credential binding of the A2A agent at " + config.getUrl()
+                    FetchedCard fetched = discoverAgentTools(config, checked, toolSpecs, executors, requestResolvers, access);
+                    if (fetched != null && (generation < 0 || cardGeneration() != generation
+                            || !Objects.equals(checked.binding(), fetched.binding())
+                            || (governed && !Objects.equals(checked.revisions(), fetched.revisions())))) {
+                        // The card came with another binding than the one checked, under other
+                        // vault revisions than the check read, or a credential changed while it
+                        // was looked up or fetched: the grant is read again, and the tools are
+                        // handed out only if the binding and revisions it covers now are the
+                        // ones the card was actually fetched with. Comparing the binding before
+                        // and after the fetch would pass a connection rebound and rebound back
+                        // during it, and hand out the card the other binding fetched; a card
+                        // whose revisions are unknown matches no check (#1179).
+                        GrantChecked now = checkGrant(config, access, governed);
+                        if (!Objects.equals(now.binding(), fetched.binding())
+                                || (governed && (fetched.revisions() == null || !fetched.revisions().equals(now.revisions())))) {
+                            throw new IllegalStateException("the credential of the A2A agent at " + config.getUrl()
                                     + " changed while its agent card was fetched, so its tools are not handed out on this turn");
                         }
                     }
@@ -431,6 +438,64 @@ public class A2AToolProviderManager {
 
         return new A2AToolsResult(toolSpecs, executors, requestResolvers);
     }
+
+    /**
+     * The binding a grant check covered ({@link #requireSecretGranted}) and the
+     * vault revisions ({@link #vaultRevisions}) of the secrets behind it that the
+     * check read; {@code revisions} is {@code null} when they are unknown, which
+     * matches no card.
+     */
+    record GrantChecked(String binding, String revisions) {
+    }
+
+    /**
+     * Whether the revisions a card was fetched under must be the ones the agent's
+     * grant was checked under: for an access the grant governs, unless grants are
+     * not checked at all.
+     */
+    private boolean revisionGoverned(SecretAccess access) {
+        return access != null && access.checksGrant()
+                && (secretResolver == null || secretResolver.grantEnforcement() != VaultGrantGate.Mode.OFF);
+    }
+
+    /**
+     * Checks the grant ({@link #requireSecretGranted}) together with the vault
+     * revisions it was read under.
+     * <p>
+     * The revisions are read from the same grant cache the check reads, but in a
+     * separate step, so a single read on either side of the check names a revision
+     * the check need not have read: a secret replaced in between on a node whose
+     * invalidation has not reached this one would pair the old revision's grant
+     * with the new revision's card. So the check is made between two reads of the
+     * revisions, for an access the grant governs, and the pair is taken only when
+     * the binding and both reads agree; a secret that keeps changing refuses the
+     * peer for this turn rather than guessing (#1179).
+     *
+     * @throws IllegalStateException
+     *             when no settled pair could be read; kept away from the circuit
+     *             breaker by the caller, like a refused grant
+     */
+    GrantChecked checkGrant(A2AAgentConfig config, SecretAccess access, boolean governed) {
+        String binding = requireSecretGranted(config, access);
+        String revisions = vaultRevisions(binding);
+        if (!governed) {
+            return new GrantChecked(binding, revisions);
+        }
+        for (int attempt = 0; attempt < GRANT_REVISION_ATTEMPTS; attempt++) {
+            String bindingAgain = requireSecretGranted(config, access);
+            String revisionsAgain = vaultRevisions(bindingAgain);
+            if (revisions != null && Objects.equals(binding, bindingAgain) && revisions.equals(revisionsAgain)) {
+                return new GrantChecked(binding, revisions);
+            }
+            binding = bindingAgain;
+            revisions = revisionsAgain;
+        }
+        throw new IllegalStateException("the credential of the A2A agent at " + config.getUrl() + " changed while its grant was "
+                + "checked, or the revision of a secret behind it could not be read, so its tools are not handed out on this turn");
+    }
+
+    /** Re-reads {@link #checkGrant} makes before a changing credential refuses. */
+    static final int GRANT_REVISION_ATTEMPTS = 2;
 
     /**
      * Refuses {@code access} a peer whose apiKey names a vault secret, directly,
@@ -513,15 +578,17 @@ public class A2AToolProviderManager {
     /**
      * Adds the tools of the peer {@code config} names.
      *
-     * @param bindingChecked
-     *            the card key material the agent's grant was checked for: the card
-     *            cached under it is the one used
-     * @return the card key material the card used was fetched with, or null when
-     *         there is no card
+     * @param checked
+     *            the card key material the agent's grant was checked for and the
+     *            vault revisions it was checked under: the card cached under that
+     *            binding is used only for those revisions
+     * @return the card used, with the binding and revisions it was fetched with, or
+     *         null when there is no card
      */
     @SuppressWarnings("unchecked")
-    private String discoverAgentTools(A2AAgentConfig config, String bindingChecked, List<ToolSpecification> toolSpecs,
-                                      Map<String, ToolExecutor> executors, Map<String, ToolRequestResolver> requestResolvers, SecretAccess access)
+    private FetchedCard discoverAgentTools(A2AAgentConfig config, GrantChecked checked, List<ToolSpecification> toolSpecs,
+                                           Map<String, ToolExecutor> executors, Map<String, ToolRequestResolver> requestResolvers,
+                                           SecretAccess access)
             throws Exception {
 
         // Warn once at discovery time if raw key is used
@@ -531,7 +598,7 @@ public class A2AToolProviderManager {
 
         String agentUrl = config.getUrl().endsWith("/") ? config.getUrl().substring(0, config.getUrl().length() - 1) : config.getUrl();
 
-        FetchedCard fetched = fetchAgentCard(agentUrl, config, bindingChecked);
+        FetchedCard fetched = fetchAgentCard(agentUrl, config, checked);
         if (fetched == null) {
             LOGGER.warnf("No Agent Card found at %s", agentUrl);
             return null;
@@ -559,7 +626,7 @@ public class A2AToolProviderManager {
             String toolName = toolName(agentName);
             if (claimedByAnotherPeer(toolName, executors)) {
                 warnClaimed(agentName, 1);
-                return fetched.binding();
+                return fetched;
             }
             String desc = (String) agentCard.getOrDefault("description", "Remote A2A agent: " + agentName);
 
@@ -568,12 +635,12 @@ public class A2AToolProviderManager {
                     .build();
             spec = governSchema(spec, agentName, schemaBudget);
             if (spec == null) {
-                return fetched.binding();
+                return fetched;
             }
             toolSpecs.add(spec);
             executors.put(toolName, createA2AToolExecutor(endpoint, config, access));
             requestResolvers.put(toolName, RemoteToolRequestResolvers.forA2A(endpoint.url(), !isNullOrEmpty(config.getApiKey())));
-            return fetched.binding();
+            return fetched;
         }
 
         // Create a tool for each skill
@@ -644,7 +711,7 @@ public class A2AToolProviderManager {
         if (claimed > 0) {
             warnClaimed(agentName, claimed);
         }
-        return fetched.binding();
+        return fetched;
     }
 
     /**
@@ -813,17 +880,24 @@ public class A2AToolProviderManager {
     }
 
     /**
-     * An agent card and the card key material ({@link #cardKeyMaterial}) of the
-     * credential binding it was fetched with.
+     * An agent card, the card key material ({@link #cardKeyMaterial}) of the
+     * credential binding it was fetched with, and the vault revisions
+     * ({@link #vaultRevisions}) of the secrets that binding names as they were when
+     * it was fetched; {@code null} revisions when they are not known, which matches
+     * no grant check and is never cached.
      */
-    record FetchedCard(Map<String, Object> card, String binding) {
+    record FetchedCard(Map<String, Object> card, String binding, String revisions) {
     }
 
     /**
-     * The card for {@code agentUrl}: the one cached under {@code bindingChecked},
-     * else one fetched now, cached under the binding its request actually carried,
-     * which need not be {@code bindingChecked} when the connection was rebound in
-     * between (#1179).
+     * The card for {@code agentUrl}: the one cached under the binding
+     * {@code checked} covers, else one fetched now. A fetched card is cached only
+     * when its request carried that same binding and the secrets behind it kept the
+     * revisions the grant check read: the revisions the credential sent came from
+     * are then known, because the check's read is the one before the request and
+     * the read after it agrees. A card fetched with another binding (the connection
+     * was rebound in between) has no revision read before its request, so it is
+     * neither cached nor labelled with a read taken after it (#1179).
      * <p>
      * A cached card is used only while the vault secrets behind its binding have
      * the revisions it was fetched with. The binding names a secret by reference,
@@ -835,14 +909,14 @@ public class A2AToolProviderManager {
      * again on a later revision's grant. A grant-only edit keeps the revision, and
      * the card.
      */
-    private FetchedCard fetchAgentCard(String agentUrl, A2AAgentConfig config, String bindingChecked) throws Exception {
+    private FetchedCard fetchAgentCard(String agentUrl, A2AAgentConfig config, GrantChecked checked) throws Exception {
 
         // Check cache (5 min TTL)
         long generation = cardGeneration();
-        String revisions = vaultRevisions(bindingChecked);
-        CachedAgentInfo cached = cachedCard(cardCacheKey(agentUrl, bindingChecked));
+        String revisions = checked.revisions();
+        CachedAgentInfo cached = cachedCard(cardCacheKey(agentUrl, checked.binding()));
         if (cached != null && revisions != null && revisions.equals(cached.revisions())) {
-            return new FetchedCard(cached.agentCard(), bindingChecked);
+            return new FetchedCard(cached.agentCard(), checked.binding(), cached.revisions());
         }
 
         FetchedCard fetched = null;
@@ -856,18 +930,21 @@ public class A2AToolProviderManager {
             return null;
         }
 
-        // The revisions the card was fetched with: read on both sides of the fetch
-        // for the binding checked; a card whose secrets changed meanwhile is used for
-        // this call and not cached. A card fetched with another binding is tagged
-        // with that binding's revisions as read now.
-        String revisionsAfter = vaultRevisions(fetched.binding());
-        boolean settled = revisionsAfter != null
-                && (!Objects.equals(fetched.binding(), bindingChecked) || revisionsAfter.equals(revisions));
-        if (settled) {
-            publishCard(cardCacheKey(agentUrl, fetched.binding()), new CachedAgentInfo(fetched.card(), System.currentTimeMillis(), 0, revisionsAfter),
-                    generation);
+        // The revisions the card was fetched with: the ones the grant check read before
+        // the request, when the request carried the binding checked and the same
+        // secrets still have them after it. Otherwise they are unknown: the card is
+        // not cached, and is handed out only if the agent's grant re-check happens to
+        // cover it (see discoverTools).
+        String revisionsFetched = null;
+        if (revisions != null && Objects.equals(fetched.binding(), checked.binding())) {
+            String revisionsAfter = vaultRevisions(fetched.binding());
+            revisionsFetched = revisions.equals(revisionsAfter) ? revisions : null;
         }
-        return fetched;
+        if (revisionsFetched != null) {
+            publishCard(cardCacheKey(agentUrl, fetched.binding()),
+                    new CachedAgentInfo(fetched.card(), System.currentTimeMillis(), 0, revisionsFetched), generation);
+        }
+        return new FetchedCard(fetched.card(), fetched.binding(), revisionsFetched);
     }
 
     /**
@@ -1085,7 +1162,7 @@ public class A2AToolProviderManager {
             LOGGER.warnf("Agent Card from %s missing 'name' field — rejecting", cardUrl);
             return null;
         }
-        return new FetchedCard(card, binding);
+        return new FetchedCard(card, binding, null);
     }
 
     /** Which wire dialect a remote agent is called in. */

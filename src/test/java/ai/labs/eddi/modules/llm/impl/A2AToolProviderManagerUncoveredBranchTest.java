@@ -582,9 +582,10 @@ class A2AToolProviderManagerUncoveredBranchTest {
 
         private Map<String, Object> invokeFetchAgentCard(String url, A2AAgentConfig config) throws Exception {
             Method method = A2AToolProviderManager.class.getDeclaredMethod(
-                    "fetchAgentCard", String.class, A2AAgentConfig.class, String.class);
+                    "fetchAgentCard", String.class, A2AAgentConfig.class, A2AToolProviderManager.GrantChecked.class);
             method.setAccessible(true);
-            var fetched = (A2AToolProviderManager.FetchedCard) method.invoke(manager, url, config, config.getApiKey());
+            var checked = new A2AToolProviderManager.GrantChecked(config.getApiKey(), manager.vaultRevisions(config.getApiKey()));
+            var fetched = (A2AToolProviderManager.FetchedCard) method.invoke(manager, url, config, checked);
             return fetched == null ? null : fetched.card();
         }
     }
