@@ -5504,12 +5504,12 @@
 {
 "id":485,
 "type":"timeseries",
-"title":"Configuration change log: rows, unbound writes, failed appends",
+"title":"Configuration change log: rows, unbound writes, failed appends, failed erasure checks",
 "datasource":{
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_config_changes_recorded_total`: rows appended to the configuration change log (one per configuration write). `eddi_config_changes_unbound_total`: rows written with no change context in effect, recorded as `SYSTEM`; non-zero means a writer path that binds none. `eddi_config_changes_append_failures_total`: rows that could not be written while the configuration write itself succeeded; alert on it. See docs/config-change-history.md.",
+"description":"`eddi_config_changes_recorded_total`: rows appended to the configuration change log (one per configuration write). `eddi_config_changes_unbound_total`: rows written with no change context in effect, recorded as `SYSTEM`; non-zero means a writer path that binds none. `eddi_config_changes_append_failures_total`: rows that could not be written while the configuration write itself succeeded; alert on it. `eddi_config_changes_erasure_check_failures_total`: erasure checks after an append that could not be completed; the row is pseudonymised (fail closed). See docs/config-change-history.md.",
 "gridPos":{
 "h":7,
 "w":12,
@@ -5549,6 +5549,17 @@
 "editorMode":"code",
 "range":true,
 "legendFormat":"append failures"
+},
+{
+"refId":"D",
+"expr":"sum(rate(eddi_config_changes_erasure_check_failures_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+"datasource":{
+"type":"prometheus",
+"uid":"${datasource}"
+},
+"editorMode":"code",
+"range":true,
+"legendFormat":"erasure check failures"
 }
 ],
 "fieldConfig":{

@@ -108,3 +108,5 @@ CodeRabbit's review of `948c3e418d`, fixed on the same branch:
 | 2026-12-07 | A change-log actor with U+0000 or an unpaired surrogate is refused on both backends, not encoded | PostgreSQL's sanitising data source makes such a name collide with another principal's; refusing matches the connection grant and OAuth state stores and keeps both backends' rows equal | An injective encoding of every actor; refusing on PostgreSQL only |
 | 2026-12-07 | A config write that lands during an erasure of its actor scrubs its own row after an `ErasedSubjects` check, failing closed | The approval projector's ordering argument applies unchanged and needs no async-writer drain; a row losing its attribution is the safe side | Registering the recorder as an `AsyncErasureWriter`; failing open on an unreadable check |
 ```
+
+- **Metrics coverage:** `eddi.config.changes.erasure_check_failures` is charted in the Full Metrics Reference (with the other change-log meters) and listed in [metrics.md](../metrics.md).
