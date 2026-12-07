@@ -690,7 +690,7 @@ class MongoConnectionGrantStoreTest {
     // ==================== updateSealedTokens ====================
 
     @Test
-    @DisplayName("updateSealedTokens — writes the five ciphertext columns and nothing else")
+    @DisplayName("updateSealedTokens — writes the five ciphertext columns and the binding tied to them, nothing else")
     void updateSealedTokensWritesOnlyCiphertext() {
         updateOneMatches(1L);
 
@@ -699,7 +699,7 @@ class MongoConnectionGrantStoreTest {
         BsonDocument update = capturedUpdateOneUpdate();
         assertEquals(Set.of("$set"), update.keySet(),
                 "a re-seal that bumped the version would fail a concurrent refresh that had nothing wrong with it");
-        assertEquals(Set.of("encryptedAccessToken", "accessTokenIv", "encryptedRefreshToken", "refreshTokenIv", "dekId"),
+        assertEquals(Set.of("encryptedAccessToken", "accessTokenIv", "encryptedRefreshToken", "refreshTokenIv", "dekId", "credentialBinding"),
                 update.getDocument("$set").keySet(), "updatedAt or a lease column here would make a rotation visible to a refresh in flight");
     }
 

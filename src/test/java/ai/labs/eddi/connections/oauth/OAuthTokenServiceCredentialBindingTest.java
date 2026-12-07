@@ -90,7 +90,7 @@ class OAuthTokenServiceCredentialBindingTest {
         secretResolver = mock(SecretResolver.class);
         lenient().when(secretResolver.resolveValue(anyString(), any())).thenReturn("client-secret-value");
         lenient().when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenAnswer(i -> currentBinding.get());
-        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
                 secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
@@ -134,7 +134,7 @@ class OAuthTokenServiceCredentialBindingTest {
         grant.setLastRefreshAt(Instant.now());
         grant.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
         grant.setStatus(ConnectionGrant.Status.ACTIVE);
-        grant.setCredentialBinding(binding);
+        grant.bindTo(binding);
         grantStore.seed(grant);
     }
 
@@ -149,14 +149,14 @@ class OAuthTokenServiceCredentialBindingTest {
         when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("token-1", null), token("token-2", null));
 
         assertEquals("token-1", service.accessToken(connection, PRINCIPAL));
-        assertEquals("binding-A", stored().getCredentialBinding());
+        assertEquals("binding-A", stored().boundFingerprint());
         assertEquals("token-1", service.accessToken(connection, PRINCIPAL), "an unchanged credential keeps serving its token");
 
         currentBinding.set("binding-B"); // the secret's value was rotated
         assertEquals("token-2", service.accessToken(connection, PRINCIPAL));
 
         verify(tokenClient, times(2)).clientCredentials(any(), anyString());
-        assertEquals("binding-B", stored().getCredentialBinding());
+        assertEquals("binding-B", stored().boundFingerprint());
     }
 
     @Test
@@ -172,7 +172,7 @@ class OAuthTokenServiceCredentialBindingTest {
         // the user's consent is carried over by a refresh, not thrown away
         verify(tokenClient).refresh(any(), eq("client-secret-value"), eq("old-refresh"));
         ConnectionGrant grant = stored();
-        assertEquals("binding-B", grant.getCredentialBinding());
+        assertEquals("binding-B", grant.boundFingerprint());
         assertEquals(ConnectionGrant.Status.ACTIVE, grant.getStatus());
     }
 
@@ -216,7 +216,7 @@ class OAuthTokenServiceCredentialBindingTest {
         assertEquals("bound-token", service.accessToken(connection, PRINCIPAL));
 
         verify(tokenClient, times(1)).clientCredentials(any(), anyString());
-        assertEquals("binding-A", stored().getCredentialBinding());
+        assertEquals("binding-A", stored().boundFingerprint());
     }
 
     @Test
@@ -257,7 +257,7 @@ class OAuthTokenServiceCredentialBindingTest {
 
         assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
         ConnectionGrant grant = stored();
-        assertNull(grant.getCredentialBinding(), "unbound, so the next use refreshes again under the settled credential");
+        assertNull(grant.boundFingerprint(), "unbound, so the next use refreshes again under the settled credential");
         assertEquals("sealed#rotated-refresh", grant.getEncryptedRefreshToken(), "the provider may already have retired the old one");
     }
 
@@ -276,7 +276,7 @@ class OAuthTokenServiceCredentialBindingTest {
         assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason());
         ConnectionGrant grant = stored();
         assertEquals(ConnectionGrant.Status.ACTIVE, grant.getStatus(), "no provider rejected anything");
-        assertNull(grant.getCredentialBinding(), "unbound, so the next use renews it");
+        assertNull(grant.boundFingerprint(), "unbound, so the next use renews it");
         assertEquals("sealed#rotated-refresh", grant.getEncryptedRefreshToken(), "the provider may already have retired the old one");
 
         // The vault is back: the next request refreshes with the refresh token the
@@ -284,7 +284,7 @@ class OAuthTokenServiceCredentialBindingTest {
         doReturn("binding-A").when(secretResolver).credentialBinding(eq(CLIENT_SECRET), anyBoolean());
         assertEquals("newer-access", service.accessToken(connection, PRINCIPAL));
         verify(tokenClient).refresh(any(), eq("client-secret-value"), eq("rotated-refresh"));
-        assertEquals("binding-A", stored().getCredentialBinding());
+        assertEquals("binding-A", stored().boundFingerprint());
     }
 
     @Test
@@ -313,6 +313,6 @@ class OAuthTokenServiceCredentialBindingTest {
         } finally {
             releaser.join();
         }
-        assertEquals("binding-B", stored().getCredentialBinding());
+        assertEquals("binding-B", stored().boundFingerprint());
     }
 }

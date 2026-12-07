@@ -90,16 +90,34 @@ public interface ConnectionGrantCredentialBindingContract {
     }
 
     @Test
-    @DisplayName("a re-seal under a new DEK keeps the binding: it changes the key, not the credential")
-    default void resealKeepsTheBinding() {
-        grants().upsert(grant("a", "v1:binding-a"));
+    @DisplayName("a re-seal under a new DEK writes the binding re-tied to the re-sealed token: it changes the key, not the credential")
+    default void resealCarriesTheBinding() {
+        ConnectionGrant original = grant("a", null);
+        original.bindTo("v1:binding-a");
+        grants().upsert(original);
         ConnectionGrant resealed = grant("a-resealed", null);
         resealed.setDekId("dek-2");
+        resealed.bindTo(stored().boundFingerprint());
 
         assertTrue(grants().updateSealedTokens(resealed, stored().getVersion()));
 
         ConnectionGrant after = stored();
         assertEquals("dek-2", after.getDekId());
-        assertEquals("v1:binding-a", after.getCredentialBinding());
+        assertEquals("v1:binding-a", after.boundFingerprint());
+    }
+
+    @Test
+    @DisplayName("tokens replaced by a writer that leaves the binding as it was read as unbound")
+    default void tokensReplacedWithoutTheBindingReadAsUnbound() {
+        ConnectionGrant original = grant("a", null);
+        original.bindTo("v1:binding-a");
+        grants().upsert(original);
+        // What a node of an earlier version writes on a refresh: new tokens, and the
+        // binding it never knew about carried over unchanged.
+        ConnectionGrant olderWriter = grant("b", stored().getCredentialBinding());
+
+        assertTrue(grants().completeRefresh(olderWriter, stored().getVersion()));
+
+        assertNull(stored().boundFingerprint(), "a binding written with other tokens must not vouch for these");
     }
 }

@@ -29,6 +29,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -93,7 +94,7 @@ class OAuthTokenServiceMailboxRecheckTest {
         // The client credential fingerprint every grant obtained here is bound to
         // (#1179).
         lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
-        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
                 secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         IConnectionStore connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
@@ -145,6 +146,7 @@ class OAuthTokenServiceMailboxRecheckTest {
         ConnectionGrant stored = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
         assertEquals("sealed:ya29.refreshed", stored.getEncryptedAccessToken());
         assertTrue(stored.getExpiresAt().isAfter(Instant.now().plusSeconds(600)));
+        assertEquals("binding-1", stored.boundFingerprint());
     }
 
     @Test
@@ -173,6 +175,7 @@ class OAuthTokenServiceMailboxRecheckTest {
         assertEquals(ConnectionGrant.Status.ACTIVE, kept.getStatus());
         assertEquals("sealed:1//rotated", kept.getEncryptedRefreshToken(), "a rotated refresh token must not be lost");
         assertFalse(kept.isAccessTokenUsable(Instant.now(), Duration.ZERO), "the unchecked access token must not be usable");
+        assertNull(kept.boundFingerprint(), "unbound as well as expired: a replica whose clock runs behind would still serve it");
 
         // The next request refreshes and checks again rather than serving it.
         when(accountCheck.check(any(), any(), any())).thenReturn(MailboxAccountCheck.Outcome.MATCH);
@@ -229,6 +232,7 @@ class OAuthTokenServiceMailboxRecheckTest {
         assertEquals(ConnectionGrant.Status.ACTIVE, kept.getStatus());
         assertEquals("sealed:1//rotated", kept.getEncryptedRefreshToken(), "a rotated refresh token must not be lost");
         assertFalse(kept.isAccessTokenUsable(Instant.now(), Duration.ZERO), "the unchecked access token must not be usable");
+        assertNull(kept.boundFingerprint(), "unbound as well as expired: a replica whose clock runs behind would still serve it");
     }
 
     @Test

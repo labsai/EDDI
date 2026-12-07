@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -79,7 +80,7 @@ class ConnectionResolverSmimeSigningTest {
         when(secretResolver.resolveValue(eq("${vault:smime-cert}"), any())).thenReturn(RESOLVED_MATERIAL);
         when(secretResolver.resolveValue(eq("${vault:smime-password}"), any())).thenReturn("fixturefixture");
         resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secretResolver, globals), mock(CallerIdentityContext.class),
-                new SimpleMeterRegistry(), mock(AccessTokenSupplier.class), true);
+                new SimpleMeterRegistry(), mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS), true);
     }
 
     void register(ConnectionConfiguration connection) {

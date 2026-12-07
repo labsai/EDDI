@@ -1038,7 +1038,36 @@ lost and the next use renews it again. A refreshed grant whose fingerprint canno
 read after the provider answered (the vault briefly unavailable) is stored unbound
 the same way and the request fails with `503`. An authorization-code callback whose
 credential changed during the exchange, or could not be read after it, completes the
-link and stores the grant unbound.
+link and stores the grant unbound, provided the provider issued a refresh token: an
+unbound grant is renewed on its first use, and without a refresh token it could not
+be, so the link is refused instead (`error=exchange_failed`) and the user links again.
+A refreshed mailbox grant whose account could not be verified is stored unbound as
+well as already expired, so no replica serves it before it is checked again, whatever
+its clock says.
+
+The secret's `allowedHosts` is checked on the same reads: on the stored state read
+before the value, so nothing is decrypted for a token endpoint the list refuses, and
+on the state read after it, so a list narrowed while the value was read is not
+missed (the revision checksum does not cover the list). A list that cannot be read
+there is a vault outage (`503`, retried), not a refusal.
+
+The check made after the token is obtained compares the token's fingerprint with the
+fingerprint of the credential whose grant it has just checked, expanded once for
+both. A grant check alone reads the credential the connection names at that moment:
+a `${vars:…}` client secret repointed to a secret the agent is not granted while the
+token was minted, and pointed back before the check, would pass it with a token
+minted from the other secret. A token whose fingerprint differs is withheld and
+obtained once more (the token service renews a token whose credential is no longer
+the current one); a credential that keeps changing fails with `503`. This applies
+under `eddi.vault.grant-enforcement=enforce`, for an access the grant governs.
+
+The binding is stored tied to the access token it was written with (the fingerprint
+followed by that token's seal IV). A node that replaces the tokens without writing a
+binding, such as a node of an earlier version during a rolling upgrade or a
+rollback, leaves the binding of the previous tokens on the row; the tie no longer
+matches, so the row reads as unbound and is renewed once, rather than as bound to a
+credential its new tokens were perhaps not obtained with. A DEK rotation sweep
+re-ties the binding to the re-sealed token.
 
 The comparison reads the secret's state as this node has cached it, the same state
 the agent's grant check just read, and confirms a difference against the vault
@@ -1062,6 +1091,8 @@ connection now uses another client credential than the one the grant was obtaine
 with, the provider can refuse the refresh (`invalid_client`, `invalid_grant`), the
 grant is marked `REFRESH_FAILED`, and the user authorizes again. A DEK rotation sweep that upgrades a secret's
 legacy checksum changes its fingerprint the same way, and costs the same one renewal.
+A binding written by an earlier build of this release, before it was tied to its
+access token, reads as unbound and costs the same one renewal.
 
 ---
 

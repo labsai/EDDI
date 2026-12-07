@@ -239,8 +239,9 @@ public class ConnectionResolver {
             refuseMailbox(connection, "an HTTP header (httpcalls, MCP, A2A, ingestion)");
             requireTargetAllowed(connection, targetUrl);
             requireCredentialsGranted(connection, access);
+            // An OAuth token is checked against the grant once more as it is acquired
+            // (see acquireToken); no other credential is minted.
             ResolvedCredential credential = resolveCredential(connection, principalOverride, targetUrl, access);
-            requireMintingCredentialStillGranted(connection, access);
             record(connection, "success", sample);
             return credential;
         } catch (ConnectionException e) {
@@ -300,8 +301,7 @@ public class ConnectionResolver {
             requireBareTokenAvailable(connection);
             requireTargetAllowed(connection, targetUrl);
             requireCredentialsGranted(connection, access);
-            String accessToken = accessTokenSupplier.accessToken(connection, resolvePrincipal(connection, principalOverride));
-            requireMintingCredentialStillGranted(connection, access);
+            String accessToken = acquireToken(connection, resolvePrincipal(connection, principalOverride), access);
             if (accessToken == null || accessToken.isBlank()) {
                 // The supplier contract says never null — but a blank token handed to
                 // XOAUTH2 fails as an authentication error at the mail server, with
@@ -376,7 +376,7 @@ public class ConnectionResolver {
             requireCredentialsGranted(connection, access);
             String accessToken;
             try {
-                accessToken = accessTokenSupplier.accessToken(connection, principal);
+                accessToken = acquireToken(connection, principal, access);
             } catch (ConnectionException e) {
                 if (e.getReason() != ConnectionException.Reason.NOT_CONNECTED && e.getReason() != ConnectionException.Reason.GRANT_UNUSABLE) {
                     throw e;
@@ -388,7 +388,6 @@ public class ConnectionResolver {
                                 + "/mailbox-grants/authorize, or Manager → Connections → Mailbox grants.",
                         e);
             }
-            requireMintingCredentialStillGranted(connection, access);
             if (accessToken == null || accessToken.isBlank()) {
                 throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE,
                         "Connection '" + connection.getName() + "' produced an empty access token.");
@@ -848,19 +847,56 @@ public class ConnectionResolver {
      * mint used or a later one, so the token is released only for a credential the
      * agent is granted (#1179). A no-op for a connection that mints no OAuth token.
      * <p>
-     * This check reads the credential the connection names now; it does not by
-     * itself establish which credential minted the token. That is the token's own
-     * credential binding: the supplier hands out a stored token only while the
-     * credential still has the fingerprint (reference, revision and grant) the
-     * token was obtained under, and renews it otherwise (see
-     * {@code OAuthTokenService}). Together the two release a token only to an agent
-     * granted the credential that actually minted it.
+     * The grant check reads the credential the connection names now, which by
+     * itself does not establish which credential minted the token: a variable
+     * repointed during the acquisition and pointed back before this check would
+     * pass it with a token from the other secret. So the token's own credential
+     * binding (the fingerprint of reference, revision and grant it was obtained
+     * under, {@code tokenBinding}) must also be the fingerprint of the expansion
+     * this check read; see
+     * {@link CredentialReferenceResolver#requireGrantedVaultBackedFor}. Together
+     * the two release a token only to an agent granted the credential that actually
+     * minted it.
      */
-    private void requireMintingCredentialStillGranted(ConnectionConfiguration connection, SecretAccess access) {
+    private void requireMintingCredentialStillGranted(ConnectionConfiguration connection, SecretAccess access, String tokenBinding) {
         if (!mintsTokens(connection) || access == null || !access.checksGrant()) {
             return;
         }
-        requireMintingCredentialGranted(connection, access);
+        AuthType authType = connection.getAuthType();
+        if (authType != null && authType.isOAuth()) {
+            credentialReferenceResolver.requireGrantedVaultBackedFor(connection.getOauth().clientCredentialReference(authType), access,
+                    connection.getName(), connection.getOauth().clientCredentialDescription(authType), tokenBinding);
+        } else {
+            requireMintingCredentialGranted(connection, access);
+        }
+    }
+
+    /**
+     * Acquisitions {@link #acquireToken} makes before a changing credential is
+     * reported.
+     */
+    private static final int TOKEN_ATTEMPTS = 2;
+
+    /**
+     * An OAuth access token for {@code principal}, released only to an agent
+     * granted the credential that minted it (see
+     * {@link #requireMintingCredentialStillGranted}). A token minted under a
+     * credential that changed during the acquisition is withheld and acquired
+     * again: the supplier renews a token whose credential is no longer the current
+     * one. A credential that keeps changing is a transient failure.
+     */
+    private String acquireToken(ConnectionConfiguration connection, String principal, SecretAccess access) {
+        for (int attempt = 1;; attempt++) {
+            AccessTokenSupplier.BoundAccessToken token = accessTokenSupplier.boundAccessToken(connection, principal);
+            try {
+                requireMintingCredentialStillGranted(connection, access, token == null ? null : token.credentialBinding());
+                return token == null ? null : token.value();
+            } catch (CredentialReferenceResolver.CredentialNotTheTokens e) {
+                if (attempt >= TOKEN_ATTEMPTS) {
+                    throw e;
+                }
+            }
+        }
     }
 
     private ResolvedCredential resolveCredential(ConnectionConfiguration connection, String principalOverride, URI targetUrl,
@@ -879,7 +915,7 @@ public class ConnectionResolver {
             // secret; its client secret goes to the token endpoint, not here.
             case STATIC -> staticCredential(connection, targetUrl, access);
             case BASIC -> basicCredential(connection, targetUrl, access);
-            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride);
+            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride, access);
             // A signing key is never a header value: resolving one here would put the
             // private key into an outbound request.
             case SMIME_SIGNING -> throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
@@ -1093,9 +1129,9 @@ public class ConnectionResolver {
         return new ResolvedCredential(staticAuth.getHeaderName(), "Basic " + encoded);
     }
 
-    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride) {
+    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride, SecretAccess access) {
         String principal = resolvePrincipal(connection, principalOverride);
-        String accessToken = accessTokenSupplier.accessToken(connection, principal);
+        String accessToken = acquireToken(connection, principal, access);
         return new ResolvedCredential("Authorization", "Bearer " + accessToken);
     }
 

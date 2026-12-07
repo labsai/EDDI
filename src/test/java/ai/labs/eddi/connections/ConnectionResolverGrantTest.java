@@ -23,6 +23,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.net.URI;
 import java.time.Instant;
@@ -36,8 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -62,8 +66,16 @@ class ConnectionResolverGrantTest {
     @BeforeEach
     void setUp() throws Exception {
         registry = mock(ConnectionRegistry.class);
-        tokens = mock(AccessTokenSupplier.class);
+        tokens = mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS);
         when(tokens.accessToken(any(), any())).thenReturn("cached-access-token");
+        // Handed out bound to the credential the connection names when the token is
+        // handed out, as OAuthTokenService does.
+        doAnswer(inv -> {
+            ConnectionConfiguration connection = inv.getArgument(0);
+            String token = tokens.accessToken(connection, inv.getArgument(1));
+            return new AccessTokenSupplier.BoundAccessToken(token,
+                    secrets.credentialBinding(connection.getOauth().clientCredentialReference(connection.getAuthType()), true));
+        }).when(tokens).boundAccessToken(any(), any());
         provider = mock(ISecretProvider.class);
         when(provider.isAvailable()).thenReturn(true);
         when(provider.getMetadata(new SecretReference("default", "rotated-secret")))
@@ -321,6 +333,8 @@ class ConnectionResolverGrantTest {
             pointsAt.set("${vault:rotated-secret}");
             return "minted-with-rotated-secret";
         });
+        doAnswer(inv -> new AccessTokenSupplier.BoundAccessToken(tokens.accessToken(inv.getArgument(0), inv.getArgument(1)),
+                secrets.credentialBinding(pointsAt.get(), true))).when(tokens).boundAccessToken(any(), any());
 
         var header = assertThrows(ConnectionException.class,
                 () -> repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
@@ -335,6 +349,56 @@ class ConnectionResolverGrantTest {
         // The agent the new secret admits gets the token.
         assertEquals("Bearer minted-with-rotated-secret",
                 repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)).headerValue());
+    }
+
+    @Test
+    @DisplayName("a token minted while the credential variable pointed elsewhere and back is withheld: the grant check read the other secret")
+    void credentialRepointedAndRestoredDuringTheMintIsWithheld() {
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:exo-secret}");
+        register(connection);
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> {
+            String value = inv.getArgument(0);
+            return value.equals("${vars:exo-secret}") ? "${vault:client-secret}" : value;
+        });
+        var repointing = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables), mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        repointing.resolutionPrincipalContext = principals;
+        // Both grant checks read client-secret, which admits AGENT_A; the token came
+        // from rotated-secret, which does not, during a repoint that was undone.
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-with-rotated-secret", secrets.credentialBinding("${vault:rotated-secret}", true)))
+                .when(tokens).boundAccessToken(any(), any());
+
+        var refused = assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
+                () -> repointing.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason(), "transient: the next request renews it");
+        verify(tokens, times(2)).boundAccessToken(any(), any());
+        assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
+                () -> repointing.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+    }
+
+    @Test
+    @DisplayName("a token withheld for another credential is acquired again, and the renewed one is handed out")
+    void tokenOfAnotherCredentialIsAcquiredAgain() {
+        register(oauthService());
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-with-rotated-secret", secrets.credentialBinding("${vault:rotated-secret}", true)),
+                new AccessTokenSupplier.BoundAccessToken("renewed", secrets.credentialBinding("${vault:client-secret}", true))).when(tokens)
+                .boundAccessToken(any(), any());
+
+        assertEquals("Bearer renewed", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)).headerValue());
+    }
+
+    @Test
+    @DisplayName("a token whose credential is unknown is not handed to an agent the grant governs")
+    void tokenWithoutBindingIsWithheld() {
+        register(oauthService());
+        doReturn(new AccessTokenSupplier.BoundAccessToken("unbound", null)).when(tokens).boundAccessToken(any(), any());
+
+        assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class,
+                () -> resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        // Outside agent grants there is no grant the binding would protect.
+        assertEquals("Bearer unbound", resolver.resolve("${connection:exo}", GRAPH, null, SecretAccess.outsideAgentGrants("test")).headerValue());
     }
 
     @Test

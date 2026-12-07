@@ -458,20 +458,23 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         createSchema();
         // Neither version nor the lease columns appear in the SET clause: a re-seal
         // must be invisible to a refresh that is mid-flight, or it turns a rotation
-        // into a lost token. Nor credential_binding: a re-seal changes the DEK, not
-        // the credential the tokens were obtained with.
+        // into a lost token. credential_binding is written because it is tied to the
+        // access token's IV, which a re-seal changes; the credential it names does
+        // not change (see ConnectionGrantResealer).
         String sql = "UPDATE connection_grants SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, "
-                + "refresh_token_iv = ?, dek_id = ? WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ?";
+                + "refresh_token_iv = ?, dek_id = ?, credential_binding = ? WHERE tenant_id = ? AND connection_name = ? AND principal = ? "
+                + "AND version = ?";
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, grant.getEncryptedAccessToken());
             statement.setString(2, grant.getAccessTokenIv());
             statement.setString(3, grant.getEncryptedRefreshToken());
             statement.setString(4, grant.getRefreshTokenIv());
             statement.setString(5, grant.getDekId());
-            statement.setString(6, grant.getTenantId());
-            statement.setString(7, grant.getConnectionName());
-            statement.setString(8, grant.getPrincipal());
-            statement.setLong(9, expectedVersion);
+            statement.setString(6, grant.getCredentialBinding());
+            statement.setString(7, grant.getTenantId());
+            statement.setString(8, grant.getConnectionName());
+            statement.setString(9, grant.getPrincipal());
+            statement.setLong(10, expectedVersion);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write re-sealed connection grant tokens", e);

@@ -205,6 +205,9 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
         stored.setEncryptedRefreshToken(grant.getEncryptedRefreshToken());
         stored.setRefreshTokenIv(grant.getRefreshTokenIv());
         stored.setDekId(grant.getDekId());
+        // Tied to the access token's IV, which the re-seal changes (see
+        // ConnectionGrant#bindTo); both real stores write it.
+        stored.setCredentialBinding(grant.getCredentialBinding());
         // No version bump, no updatedAt, no lease field: neither real store touches
         // them, and a re-seal that moved any of them would be visible to a refresh
         // that is mid-flight.

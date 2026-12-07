@@ -687,6 +687,15 @@ public class SecretResolver {
         if (grantEnforcement == VaultGrantGate.Mode.ENFORCE && access.checksGrant()) {
             return cached == null ? resolveBound(ref, fullMatch, access) : resolveHit(ref, fullMatch, access, cached);
         }
+        // Not only a grant-checked access needs the value of the current revision: a
+        // rotation must reach a caller outside agent grants too (an A2A session, a
+        // token endpoint). This node may have missed the rotation's invalidation while
+        // its grant cache has since learned the new revision, from any fresh read of
+        // the row; a cached value of another revision is then read again.
+        if (cached != null && !revisionStillCurrent(ref, cached)) {
+            cache.asMap().remove(cacheKey, cached);
+            cached = null;
+        }
         String resolved = cached != null ? cached.value() : null;
 
         // The grant before anything is released: the cache is keyed on the secret, not
@@ -709,11 +718,17 @@ public class SecretResolver {
         }
         cacheMissCounter.increment();
         long generationBefore = invalidations.get();
+        // The row's revision on both sides of the value, so the entry records the
+        // revision it holds (see revisionStillCurrent); unknown when the two differ or
+        // either read fails, and such an entry is read again on its next hit.
+        SecretMetadata before = metadataOrNull(ref);
         resolved = resolveFromProvider(ref, fullMatch);
         if (resolved == null) {
             // Leave the original reference in place if resolution failed
             return fullMatch;
         }
+        SecretMetadata after = before == null ? null : metadataOrNull(ref);
+        boolean bound = after != null && Objects.equals(before.checksum(), after.checksum());
         // Only cache successful resolutions — never cache failures. And not a value
         // read while an invalidation (a delete or rotation) ran: it may be the old one,
         // and would otherwise live for the whole TTL. The check and the insertion are
@@ -721,8 +736,41 @@ public class SecretResolver {
         // key waits for; the invalidation bumps the counter BEFORE evicting, so either
         // the check sees it or the eviction lands after the insertion. A put followed
         // by a check left the entry readable in between.
-        putUnlessInvalidated(cache, cacheKey, new CachedValue(resolved, false, null), generationBefore);
+        putUnlessInvalidated(cache, cacheKey, new CachedValue(resolved, bound, bound ? after.checksum() : null), generationBefore);
         return resolved;
+    }
+
+    /**
+     * Whether {@code cached} holds the revision the grant cache knows as current:
+     * recorded with its value, and the same checksum. The grant cache is the state
+     * this node learned last, from an invalidation or a fresh read of the row, so
+     * this costs no vault read on a warm entry.
+     *
+     * @return {@code true} when the current revision cannot be read: as before, the
+     *         cached value is served rather than a vault outage turning into an
+     *         unresolved reference; {@code false} when the secret is gone
+     */
+    private boolean revisionStillCurrent(SecretReference ref, CachedValue cached) {
+        CachedGrant known;
+        try {
+            known = grantEntry(ref, false);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return false;
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            return true;
+        }
+        return cached.bound() && Objects.equals(cached.revision(), known.revision());
+    }
+
+    /**
+     * The row's metadata from the provider, or {@code null} when it cannot be read.
+     */
+    private SecretMetadata metadataOrNull(SecretReference ref) {
+        try {
+            return freshMetadata(ref);
+        } catch (ISecretProvider.SecretNotFoundException | ISecretProvider.SecretProviderException | RuntimeException e) {
+            return null;
+        }
     }
 
     /**
@@ -1101,6 +1149,23 @@ public class SecretResolver {
      *             the secret kept changing during each attempt
      */
     public BoundValue resolveWithBinding(String reference, SecretAccess access) {
+        return resolveWithBinding(reference, access, null);
+    }
+
+    /**
+     * {@link #resolveWithBinding(String, SecretAccess)}, holding each metadata read
+     * to {@code revisionCheck} as well as to the grant: before the value is read,
+     * so nothing is decrypted for a revision the check refuses, and after it, so
+     * the revision the value and its fingerprint come from is the one checked. For
+     * a check over metadata the checksum does not cover, such as the secret's
+     * {@code allowedHosts}: a list narrowed while the value was read is seen here,
+     * where a check made before this call would have passed the value on.
+     *
+     * @param revisionCheck
+     *            throws to refuse the revision whose metadata it is given;
+     *            {@code null} checks nothing
+     */
+    public BoundValue resolveWithBinding(String reference, SecretAccess access, Consumer<SecretMetadata> revisionCheck) {
         if (reference == null || !secretProvider.isAvailable()) {
             return new BoundValue(resolveValue(reference, access), null);
         }
@@ -1124,6 +1189,9 @@ public class SecretResolver {
             if (checksGrant) {
                 admitOrRefuse(ref, asking, before);
             }
+            if (revisionCheck != null) {
+                revisionCheck.accept(before);
+            }
             String value = resolveFromProvider(ref, reference);
             if (value == null) {
                 return new BoundValue(reference, null);
@@ -1139,6 +1207,9 @@ public class SecretResolver {
             }
             if (checksGrant) {
                 admitOrRefuse(ref, asking, after);
+            }
+            if (revisionCheck != null) {
+                revisionCheck.accept(after);
             }
             return new BoundValue(value, fingerprint(ref, after.checksum(), SecretMetadata.canonicalGrant(after.allowedAgents())));
         }

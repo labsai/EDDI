@@ -146,7 +146,7 @@ class OAuthTokenServiceRefreshTest {
         // The client credential fingerprint every grant obtained here is bound to
         // (#1179).
         lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
-        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
                 secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         return new OAuthTokenService(grantStore, tokenClient, secretProvider, new CredentialReferenceResolver(secretResolver, globalVariableResolver),
                 new SimpleMeterRegistry(), connectionStore);
@@ -265,7 +265,7 @@ class OAuthTokenServiceRefreshTest {
         grant.setDekId(STORED_DEK);
         grant.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
         grant.setStatus(ConnectionGrant.Status.ACTIVE);
-        grant.setCredentialBinding("binding-1");
+        grant.bindTo("binding-1");
         grantStore.seed(grant);
 
         assertEquals("still-good", service().accessToken(connection(), PRINCIPAL));
@@ -587,7 +587,7 @@ class OAuthTokenServiceRefreshTest {
             refreshedElsewhere.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
             refreshedElsewhere.setLastRefreshAt(Instant.now());
             refreshedElsewhere.setStatus(ConnectionGrant.Status.ACTIVE);
-            refreshedElsewhere.setCredentialBinding("binding-1");
+            refreshedElsewhere.bindTo("binding-1");
             store.seed(refreshedElsewhere);
         });
         seedExpiredGrant();
@@ -618,7 +618,7 @@ class OAuthTokenServiceRefreshTest {
         grant.setDekId(STORED_DEK);
         grant.setExpiresAt(Instant.now().plus(Duration.ofHours(1)));
         grant.setStatus(ConnectionGrant.Status.ACTIVE);
-        grant.setCredentialBinding("binding-1");
+        grant.bindTo("binding-1");
         grantStore.seed(grant);
         doAnswer(i -> {
             throw new ISecretProvider.SecretProviderException("vault sealed");
@@ -764,7 +764,7 @@ class OAuthTokenServiceRefreshTest {
         // The client credential fingerprint every grant obtained here is bound to
         // (#1179).
         lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
-        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
                 secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         return new OAuthTokenService(grantStore, tokenClient, secretProvider, new CredentialReferenceResolver(secretResolver, globalVariableResolver),
                 registry, connectionStore);

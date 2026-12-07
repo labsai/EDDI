@@ -12,6 +12,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -138,9 +139,6 @@ class SecretResolverCredentialBindingTest {
         stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
         storedValue(KEY, "new-secret");
         String newBinding = resolver.credentialBinding(REF, true);
-        assertEquals("old-secret", resolver.resolveValue(REF, tokenEndpoint),
-                "the hazard: this access is served from the cache without comparing revisions");
-
         SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, tokenEndpoint);
 
         assertEquals("new-secret", bound.value(), "read from the vault, not the cache");
@@ -205,6 +203,86 @@ class SecretResolverCredentialBindingTest {
         when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("vault sealed"));
         assertThrows(SecretResolver.CredentialBindingUnavailableException.class,
                 () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test")));
+    }
+
+    @Test
+    @DisplayName("a resolution outside agent grants gets the rotated value once this node knows the new revision")
+    void rotatedValueReachesAnAccessOutsideGrants() throws Exception {
+        SecretAccess a2aSession = SecretAccess.outsideAgentGrants("A2A session");
+        storedValue(KEY, "R1");
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession));
+
+        // Rotated on another node whose invalidation this node missed; any fresh read
+        // of the row here (a grant check, a binding read) learns the new revision.
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+        storedValue(KEY, "R2");
+        resolver.credentialBinding(REF, true);
+
+        assertEquals("R2", resolver.resolveValue(REF, a2aSession), "a cached value of a superseded revision must not be sent");
+    }
+
+    @Test
+    @DisplayName("a value of the current revision is served from the cache, outside agent grants too")
+    void currentRevisionIsServedFromTheCache() throws Exception {
+        SecretAccess a2aSession = SecretAccess.outsideAgentGrants("A2A session");
+        storedValue(KEY, "R1");
+
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession));
+        assertEquals("R1", resolver.resolveValue(REF, a2aSession));
+
+        verify(provider, times(1)).resolve(KEY);
+    }
+
+    @Test
+    @DisplayName("the rotated value reaches an access outside grants under warn and off as well")
+    void rotatedValueReachesItInEveryMode() throws Exception {
+        for (String mode : List.of("warn", "off")) {
+            var other = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, mode);
+            other.init();
+            stored(KEY, "h1:checksum-1", List.of(AGENT_A, AGENT_B));
+            storedValue(KEY, "R1");
+            assertEquals("R1", other.resolveValue(REF, SecretAccess.agent(AGENT_A)), mode);
+
+            stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+            storedValue(KEY, "R2");
+            other.credentialBinding(REF, true);
+
+            assertEquals("R2", other.resolveValue(REF, SecretAccess.agent(AGENT_A)), mode);
+        }
+    }
+
+    private static SecretMetadata withHosts(SecretReference key, List<String> allowedHosts) {
+        return new SecretMetadata(key.tenantId(), key.keyName(), Instant.now(), null, null, "h1:checksum-1", null, List.of(AGENT_A, AGENT_B),
+                allowedHosts);
+    }
+
+    @Test
+    @DisplayName("the revision check sees the metadata read after the value: a host list narrowed during the read refuses")
+    void revisionCheckSeesTheMetadataAfterTheRead() throws Exception {
+        // Same checksum both times: allowedHosts is not covered by it, so only the
+        // check on the second read can see the narrowing.
+        when(provider.getMetadata(KEY)).thenReturn(withHosts(KEY, List.of("idp.example.com")), withHosts(KEY, List.of("other.example.com")));
+        storedValue(KEY, "secret");
+        List<List<String>> checked = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test"), metadata -> {
+            checked.add(metadata.allowedHosts());
+            if (!metadata.allowedHosts().contains("idp.example.com")) {
+                throw new IllegalStateException("not on allowedHosts");
+            }
+        }));
+        assertEquals(List.of(List.of("idp.example.com"), List.of("other.example.com")), checked);
+    }
+
+    @Test
+    @DisplayName("a revision the check refuses before the read is never decrypted")
+    void revisionRefusedBeforeTheReadIsNotDecrypted() throws Exception {
+        storedValue(KEY, "secret");
+
+        assertThrows(IllegalStateException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test"), metadata -> {
+            throw new IllegalStateException("refused");
+        }));
+        verify(provider, never()).resolve(KEY);
     }
 
     private static SecretMetadata metadata(SecretReference key, String checksum) {

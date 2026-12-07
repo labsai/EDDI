@@ -97,8 +97,22 @@ public class ConnectionGrant {
      * rotation, a repointed {@code ${vars:…}} or a grant change it is minted or
      * refreshed again under the current one. A {@code null} row is unbound and is
      * renewed once on its next use.
+     * <p>
+     * Stored tied to the access token it was written with: the fingerprint, then
+     * {@link #BINDING_TIE} and the IV that token was sealed with (see
+     * {@link #bindTo}). A writer that replaces the tokens without knowing about
+     * bindings — a node of an earlier version during a rolling upgrade or a
+     * rollback, updating the row in place — leaves the binding but changes the IV,
+     * and the row then reads as unbound ({@link #boundFingerprint}) rather than as
+     * bound to a credential its new tokens may not have been obtained with.
      */
     private String credentialBinding;
+
+    /**
+     * Separates the fingerprint from the access-token IV in
+     * {@link #credentialBinding}.
+     */
+    static final char BINDING_TIE = '@';
 
     public String getId() {
         return id;
@@ -264,6 +278,32 @@ public class ConnectionGrant {
 
     public void setCredentialBinding(String credentialBinding) {
         this.credentialBinding = credentialBinding;
+    }
+
+    /**
+     * Binds the tokens on this row to the client credential with
+     * {@code fingerprint}, tied to the access token as sealed now: call it after
+     * the tokens are set, and again after they are re-sealed. {@code null} leaves
+     * the row unbound.
+     */
+    public void bindTo(String fingerprint) {
+        this.credentialBinding = fingerprint == null || accessTokenIv == null ? null : fingerprint + BINDING_TIE + accessTokenIv;
+    }
+
+    /**
+     * The fingerprint the tokens on this row are bound to, or {@code null} when the
+     * row is unbound — including when its binding was written with other tokens
+     * than the ones it holds now (see {@link #getCredentialBinding}).
+     */
+    public String boundFingerprint() {
+        if (credentialBinding == null || accessTokenIv == null) {
+            return null;
+        }
+        String tie = BINDING_TIE + accessTokenIv;
+        if (!credentialBinding.endsWith(tie) || credentialBinding.length() == tie.length()) {
+            return null;
+        }
+        return credentialBinding.substring(0, credentialBinding.length() - tie.length());
     }
 
     /**
