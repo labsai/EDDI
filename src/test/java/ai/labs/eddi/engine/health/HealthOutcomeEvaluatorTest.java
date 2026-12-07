@@ -1098,6 +1098,60 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a graceful shutdown stores the rating marks it accepted: the queued one, and the one it had to interrupt")
+        void shutdownKeepsAcceptedMarks() throws Exception {
+            ThreadPoolExecutor executor = HealthOutcomeEvaluator.newRatingExecutor(10);
+            evaluator.ownRatingExecutor(executor);
+            evaluator.shutdownGrace(Duration.ofMillis(200));
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            when(outcomes.findByConversation("busy")).thenAnswer(inv -> {
+                started.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    // Interrupted by the shutdown: as if the store call was cut off.
+                    throw new HealthStoreException("interrupted", e);
+                }
+                return List.of(stored("busy", 0, NOW));
+            });
+            when(outcomes.findByConversation("queued")).thenReturn(List.of(stored("queued", 0, NOW)));
+            try {
+                evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("busy", 3));
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+                // Accepted while the thread is busy: queued, not deferred.
+                evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("queued", 3));
+                verify(outcomes, never()).markDue(eq("queued"), any(), any());
+
+                evaluator.stop();
+
+                assertTrue(executor.isShutdown());
+                verify(outcomes, atLeastOnce()).markDue(eq("queued"), isNull(), eq(NOW));
+                verify(outcomes, atLeastOnce()).markDue(eq("busy"), isNull(), eq(NOW));
+            } finally {
+                release.countDown();
+                executor.shutdownNow();
+            }
+        }
+
+        @Test
+        @DisplayName("a graceful shutdown lets the queue run out first, and a rating arriving after it began is still stored")
+        void shutdownRunsTheQueueOut() {
+            ThreadPoolExecutor executor = HealthOutcomeEvaluator.newRatingExecutor(10);
+            evaluator.ownRatingExecutor(executor);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored("c1", 0, NOW)));
+            evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("c1", 3));
+            evaluator.stop();
+            verify(outcomes).markDue("c1", List.of(0), NOW);
+            assertTrue(executor.isTerminated());
+
+            // Refused by the stopped queue: deferred, and stored by the next drain.
+            evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("late", 3));
+            evaluator.drainDeferredRatings();
+            verify(outcomes).markDue(eq("late"), isNull(), eq(NOW));
+        }
+
+        @Test
         @DisplayName("the production hand-off refuses a task when its queue is full, rather than discarding it unseen")
         void productionExecutorRefusesWhenFull() throws Exception {
             ThreadPoolExecutor executor = HealthOutcomeEvaluator.newRatingExecutor(1);

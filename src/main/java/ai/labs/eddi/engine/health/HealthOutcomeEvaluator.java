@@ -178,6 +178,11 @@ public class HealthOutcomeEvaluator {
     static final int MAX_DEFERRED_RATINGS = 10_000;
     /** At most one WARN about lost rating marks per this long. */
     static final Duration RATING_WARN_INTERVAL = Duration.ofMinutes(1);
+    /**
+     * How long a graceful shutdown waits for the hand-off queue to run out, and
+     * then for the marks it could not run to be stored.
+     */
+    static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
 
     /**
      * Where rating events are handed off: the rating request must never wait for
@@ -202,6 +207,10 @@ public class HealthOutcomeEvaluator {
     private final AtomicLong ratingsLostSinceWarn = new AtomicLong();
     private final AtomicReference<Instant> lastRatingWarn = new AtomicReference<>();
     private ExecutorService ownedExecutor;
+    /** The conversation whose mark the hand-off thread is storing, if any. */
+    private volatile String markInFlight;
+    /** {@link #SHUTDOWN_GRACE}, shortened by tests. */
+    private Duration shutdownGrace = SHUTDOWN_GRACE;
     /**
      * When the feed first failed to evaluate a conversation, by this node's clock:
      * the retry limit runs from then, not from the turn's capture, so a backfilled
@@ -263,6 +272,17 @@ public class HealthOutcomeEvaluator {
         this.ratingExecutor = executor;
     }
 
+    /** For tests: a hand-off executor this evaluator owns, and stops. */
+    void ownRatingExecutor(ExecutorService executor) {
+        this.ownedExecutor = executor;
+        this.ratingExecutor = executor;
+    }
+
+    /** For tests: how long a graceful shutdown waits. */
+    void shutdownGrace(Duration grace) {
+        this.shutdownGrace = grace;
+    }
+
     /** For tests: the most turn rows read for one range. */
     void maxRangeTurns(int max) {
         this.maxRangeTurns = max;
@@ -278,10 +298,54 @@ public class HealthOutcomeEvaluator {
         this.maxConversations = max;
     }
 
+    /**
+     * A graceful shutdown keeps the rating marks it accepted: a mark still queued
+     * is not in {@link #deferredRatings}, and a final session it would have marked
+     * has no due time to be judged again by. The queue gets {@link #SHUTDOWN_GRACE}
+     * to run out; what it could not run (and the mark interrupted, if any) is
+     * deferred, and every deferred mark is then stored — for at most another
+     * {@link #SHUTDOWN_GRACE}, stopping at the first store failure. A mark that
+     * still could not be stored is lost with the process: the session keeps its
+     * outcome until it is judged again.
+     */
     @PreDestroy
     void stop() {
-        if (ownedExecutor != null) {
-            ownedExecutor.shutdownNow();
+        if (ownedExecutor == null) {
+            return;
+        }
+        ownedExecutor.shutdown();
+        boolean drained = false;
+        try {
+            drained = ownedExecutor.awaitTermination(shutdownGrace.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (!drained) {
+            for (Runnable pending : ownedExecutor.shutdownNow()) {
+                if (pending instanceof RatingMark mark) {
+                    deferRating(mark.conversationId());
+                }
+            }
+            String interrupted = markInFlight;
+            if (interrupted != null) {
+                deferRating(interrupted);
+            }
+        }
+        drainDeferredRatings(clock.instant().plus(shutdownGrace));
+        if (!deferredRatings.isEmpty()) {
+            LOGGER.warnf("Agent Health stopped with %d rating mark(s) it could not store; those sessions keep their outcome until they are "
+                    + "judged again", deferredRatings.size());
+        }
+    }
+
+    /**
+     * A queued rating mark, with the conversation it marks: what a shutdown that
+     * cannot wait for it defers.
+     */
+    private record RatingMark(String conversationId, Runnable task) implements Runnable {
+        @Override
+        public void run() {
+            task.run();
         }
     }
 
@@ -831,15 +895,18 @@ public class HealthOutcomeEvaluator {
             return;
         }
         try {
-            ratingExecutor.execute(() -> {
-                task.run();
+            ratingExecutor.execute(new RatingMark(conversationId, () -> {
+                markInFlight = conversationId;
+                try {
+                    task.run();
+                } finally {
+                    markInFlight = null;
+                }
                 drainDeferredRatings();
-            });
+            }));
         } catch (RejectedExecutionException e) {
-            if (ownedExecutor != null && ownedExecutor.isShutdown()) {
-                // The application stops; the queue's own marks go with it.
-                return;
-            }
+            // The queue is full — or the application stops, and the shutdown stores
+            // what is deferred before it ends.
             deferRating(conversationId);
         }
     }
