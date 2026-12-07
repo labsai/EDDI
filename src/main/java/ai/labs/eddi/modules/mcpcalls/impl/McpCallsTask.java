@@ -261,6 +261,15 @@ public class McpCallsTask implements ILifecycleTask {
             mcpTools = mcpToolProviderManager.discoverTools(List.of(serverConfig), SecretAccess.agent(memory.getAgentId()));
 
             if (mcpTools == null || mcpTools.toolSpecs().isEmpty()) {
+                if (mcpTools != null && !mcpTools.failures().isEmpty()) {
+                    // Discovery failed (a credential refused, an unreachable server, an open
+                    // breaker): every call this turn triggers failed, and fails as a call
+                    // does. Skipping it silently stored no error entry, ran no postResponse
+                    // and ignored continueOnError, so the turn went on without the call's
+                    // output and with nothing but a log line saying why.
+                    failTriggeredCalls(memory, currentStep, config, actions, mcpTools.failures().getFirst());
+                    return;
+                }
                 LOGGER.warnf("No tools discovered from MCP server '%s' — skipping", forLog(config.getMcpServerUrl()));
                 return;
             }
@@ -274,15 +283,40 @@ public class McpCallsTask implements ILifecycleTask {
 
         // Match actions and execute calls
         for (McpCall mcpCall : config.getMcpCalls()) {
-            if (mcpCall.getActions() == null) {
-                continue;
-            }
-
-            boolean triggered = mcpCall.getActions().contains("*") || mcpCall.getActions().stream().anyMatch(actions::contains);
-
-            if (triggered) {
+            if (isTriggered(mcpCall, actions)) {
                 executeMcpCall(memory, currentStep, config, mcpCall, mcpTools, allowedToolNames, templateDataObjects);
             }
+        }
+    }
+
+    /** Whether {@code mcpCall} is triggered by one of {@code actions}. */
+    private static boolean isTriggered(McpCall mcpCall, List<String> actions) {
+        return mcpCall.getActions() != null && (mcpCall.getActions().contains("*") || mcpCall.getActions().stream().anyMatch(actions::contains));
+    }
+
+    /**
+     * Takes every call {@code actions} trigger down the failure path of a call
+     * whose execution failed, because discovering the server's tools failed: the
+     * {@code <name>Error} entry, {@code postResponse} with 500, and the step fails
+     * unless the call says {@code continueOnError}. Nothing was sent to the server,
+     * so nothing is retried.
+     */
+    private void failTriggeredCalls(IConversationMemory memory, IWritableConversationStep currentStep, McpCallsConfiguration config,
+                                    List<String> actions, McpToolProviderManager.McpServerFailure failure)
+            throws LifecycleException {
+        LOGGER.warnf("Tool discovery failed for MCP server '%s' (%s) — the calls it triggers fail", forLog(config.getMcpServerUrl()),
+                failure.kind());
+        Map<String, Object> templateDataObjects = null;
+        for (McpCall mcpCall : config.getMcpCalls()) {
+            if (!isTriggered(mcpCall, actions)) {
+                continue;
+            }
+            if (templateDataObjects == null) {
+                templateDataObjects = memoryItemConverter.convert(memory);
+            }
+            var discoveryFailed = new LifecycleException("Tool discovery failed for MCP server '" + failure.serverName() + "' ("
+                    + failure.kind() + "): " + failure.message());
+            handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
         }
     }
 
@@ -437,28 +471,38 @@ public class McpCallsTask implements ILifecycleTask {
             throw e;
         } catch (LifecycleException e) {
             // Retry exhaustion or non-retryable error from RetryConfiguration
-            // Store error data, then check continueOnError
-            String errorCallName = mcpCall.getName() != null ? mcpCall.getName() : mcpCall.getToolName();
-            LOGGER.errorf(e, "MCP tool execution failed for '%s': %s", errorCallName, sanitize(e.getMessage()));
-            String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-            String truncated = errorMsg.length() > 500 ? errorMsg.substring(0, 500) : errorMsg;
-            String errorObjName = (mcpCall.getResponseObjectName() != null
-                    ? mcpCall.getResponseObjectName()
-                    : errorCallName + "Response") + "Error";
-            prePostUtils.createMemoryEntry(currentStep, truncated, errorObjName, KEY_MCP_CALLS);
-            if (mcpCall.getPostResponse() != null) {
-                try {
-                    prePostUtils.runPostResponse(memory, mcpCall.getPostResponse(), templateDataObjects, 500, true);
-                } catch (Exception postEx) {
-                    LOGGER.warnf("Post-response processing failed during error handling for '%s': %s",
-                            errorCallName, postEx.getMessage());
-                }
-            }
-            if (!Boolean.TRUE.equals(mcpCall.getContinueOnError())) {
-                throw e;
-            }
-            LOGGER.warnf("MCP call '%s' failed but continueOnError=true, proceeding", errorCallName);
+            handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, e);
         }
+    }
+
+    /**
+     * The failure path of one call: the {@code <name>Error} entry,
+     * {@code postResponse} with 500, then {@code e} rethrown unless the call says
+     * {@code continueOnError}.
+     */
+    private void handleCallFailure(IConversationMemory memory, IWritableConversationStep currentStep, McpCall mcpCall,
+                                   Map<String, Object> templateDataObjects, LifecycleException e)
+            throws LifecycleException {
+        String errorCallName = mcpCall.getName() != null ? mcpCall.getName() : mcpCall.getToolName();
+        LOGGER.errorf(e, "MCP tool execution failed for '%s': %s", errorCallName, sanitize(e.getMessage()));
+        String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        String truncated = errorMsg.length() > 500 ? errorMsg.substring(0, 500) : errorMsg;
+        String errorObjName = (mcpCall.getResponseObjectName() != null
+                ? mcpCall.getResponseObjectName()
+                : errorCallName + "Response") + "Error";
+        prePostUtils.createMemoryEntry(currentStep, truncated, errorObjName, KEY_MCP_CALLS);
+        if (mcpCall.getPostResponse() != null) {
+            try {
+                prePostUtils.runPostResponse(memory, mcpCall.getPostResponse(), templateDataObjects, 500, true);
+            } catch (Exception postEx) {
+                LOGGER.warnf("Post-response processing failed during error handling for '%s': %s",
+                        errorCallName, postEx.getMessage());
+            }
+        }
+        if (!Boolean.TRUE.equals(mcpCall.getContinueOnError())) {
+            throw e;
+        }
+        LOGGER.warnf("MCP call '%s' failed but continueOnError=true, proceeding", errorCallName);
     }
 
     /**
