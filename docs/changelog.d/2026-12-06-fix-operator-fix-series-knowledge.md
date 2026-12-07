@@ -23,7 +23,7 @@
 
 Left out on purpose, as docs-only detail with no symptom the operator needs to recognise: streaming contract fields, the cascade `judge_model` confidence parsing, parser `preserveInput` / `passThrough`, `property(...)` leaf typing, MCP result bounds, built-in tool answers, the strict `eddi.datastore.type`, Slack thread participation and the HITL cluster timeout re-arm.
 
-**Size** (`buildOperatorSystemPrompt`, longest allowed brand name): read_write 119,428 and read_only 98,527 characters, against `main`'s 114,340 and 94,003 after #1607. That is about 5,100 of the roughly 10,700 characters #1607 freed below the 125,000 cost budget.
+**Size** (`buildOperatorSystemPrompt`, longest allowed brand name): read_write 119,926 and read_only 99,023 characters after the review round, against `main`'s 114,340 and 94,003 after #1607. That is about 5,600 of the roughly 10,700 characters #1607 freed below the 125,000 cost budget.
 
 **Operator revision:** 93 → 94, fingerprint refreshed. The prompt lineage was regenerated through revision 94 and unioned with the list on `main`. The generator rendered 159 commits in this checkout against the 185 behind `main`'s list, so on its own it would have dropped 70 lines that earlier branches' defaults shipped. The union keeps them counted as shipped, as the revision-92 regeneration did.
 
