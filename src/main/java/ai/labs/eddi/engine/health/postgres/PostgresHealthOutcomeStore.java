@@ -24,6 +24,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -143,11 +144,22 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             + "AND at_ms <= ?";
     static final String DELETE_PENDING_OF_CONVERSATION = "DELETE FROM health_pending_marks WHERE conversation_id = ?";
     /**
-     * Removes every mark beyond the newest {@code ?} by (time, conversation): one
-     * statement, so the rows it keeps are one consistent set.
+     * Holds off every other write to the pending marks — saves, replay deletes, a
+     * conversation delete — for the trim's transaction (they wait; reads do not),
+     * so the rows it ranks are the rows it deletes. {@code SHARE ROW EXCLUSIVE}
+     * conflicts with itself, so two trims run one after the other.
      */
-    static final String TRIM_PENDING = "DELETE FROM health_pending_marks WHERE conversation_id IN (SELECT conversation_id FROM "
-            + "health_pending_marks ORDER BY at_ms DESC, conversation_id DESC OFFSET ?)";
+    static final String LOCK_PENDING = "LOCK TABLE health_pending_marks IN SHARE ROW EXCLUSIVE MODE";
+    /**
+     * Removes every mark beyond the newest {@code ?} by (time, conversation), each
+     * only while it is the row ranked — the same time and revision ({@code NULL}
+     * included). Run under {@link #LOCK_PENDING}, where no row changes between the
+     * ranking and the delete; the row match keeps a refreshed row should it ever
+     * run without.
+     */
+    static final String TRIM_PENDING = "DELETE FROM health_pending_marks p USING (SELECT conversation_id, at_ms, revision FROM "
+            + "health_pending_marks ORDER BY at_ms DESC, conversation_id DESC OFFSET ?) s WHERE p.conversation_id = s.conversation_id "
+            + "AND p.at_ms = s.at_ms AND p.revision IS NOT DISTINCT FROM s.revision";
     /** The step of {@link PostgresSchema#runOnce} for the outcomes table. */
     static final String SCHEMA_STEP = "PostgresHealthOutcomeStore";
     /** The step of {@link PostgresSchema#runOnce} for the pending marks. */
@@ -549,7 +561,29 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
 
     @Override
     public long trimPendingMarks(int max) {
-        return update(TRIM_PENDING, "Could not trim the pending health rating marks", (c, s) -> s.setInt(1, Math.max(0, max)));
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                try (Statement lock = connection.createStatement()) {
+                    lock.execute(LOCK_PENDING);
+                }
+                long removed;
+                try (PreparedStatement s = connection.prepareStatement(TRIM_PENDING)) {
+                    s.setInt(1, Math.max(0, max));
+                    removed = s.executeUpdate();
+                }
+                connection.commit();
+                return removed;
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not trim the pending health rating marks", e);
+        }
     }
 
     @Override

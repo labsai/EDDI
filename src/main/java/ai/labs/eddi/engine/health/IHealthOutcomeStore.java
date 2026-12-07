@@ -166,10 +166,13 @@ public interface IHealthOutcomeStore {
 
     /**
      * Keeps at most {@code max} pending rating marks: removes the oldest ones
-     * beyond it (ordered by their time, then their conversation id; the newest
+     * beyond it (ranked by their time, then their conversation id; the newest
      * {@code max} stay), so repeated shutdowns cannot grow the table without bound.
-     * A trim racing another node's save or replay may leave a few more or fewer
-     * than {@code max}; the next trim corrects it.
+     * A mark kept again while the trim runs is never removed by it. PostgreSQL
+     * holds other writers off for the trim, so it is exact; on MongoDB a trim
+     * racing another writer can leave a few more than {@code max} (corrected by the
+     * next trim) or, when a mark among the newest {@code max} is removed meanwhile,
+     * remove up to as many more than needed.
      *
      * @return how many were removed
      */

@@ -87,6 +87,11 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     static final String PENDING_COLLECTION = "healthpendingmarks";
     /** The most pending marks one delete of a trim removes. */
     static final int TRIM_BATCH = 1_000;
+    /**
+     * The most select-and-delete rounds one trim runs; what is left over is trimmed
+     * by the next.
+     */
+    static final int TRIM_ROUNDS = 100;
 
     static final String FIELD_CONVERSATION = "conversationId";
     static final String FIELD_SESSION = "sessionNo";
@@ -436,29 +441,43 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     /**
-     * Counts the marks, then removes the oldest surplus by ({@code at},
-     * {@code _id}) in batches of at most {@link #TRIM_BATCH}, each read and deleted
-     * by id.
+     * Selects by rank, not by a count taken first: each round reads the marks
+     * beyond the newest {@code max} (sorted by {@code at}, then {@code _id}, both
+     * descending, skipping {@code max}), at most {@link #TRIM_BATCH}, and deletes
+     * each only while it is still the entry read — the same revision and time
+     * ({@link #exactly}) — then selects again, for at most {@link #TRIM_ROUNDS}
+     * rounds. A replay removing the oldest marks meanwhile therefore makes no other
+     * mark surplus, and a mark kept again after the selection is never removed: it
+     * has a new revision (or, kept by an older node, a later time) and waits for
+     * the next round's ranking. What stays inexact: a mark among the newest
+     * {@code max} removed by another writer between a round's read and its delete
+     * (a conversation delete, or a replay of a table not much larger than
+     * {@code max}) makes the round remove up to as many marks more than needed; a
+     * mark kept again between the two is left and keeps the table above {@code max}
+     * until the next trim.
      */
     @Override
     public long trimPendingMarks(int max) {
         try {
-            long surplus = pending.countDocuments() - Math.max(0, max);
+            int keep = Math.max(0, max);
             long removed = 0;
-            while (surplus > 0) {
-                List<Object> oldest = new ArrayList<>();
-                for (Document d : pending.find().projection(Projections.include("_id")).sort(Sorts.ascending(FIELD_AT, "_id"))
-                        .limit((int) Math.min(surplus, TRIM_BATCH))) {
-                    oldest.add(d.get("_id"));
+            for (int round = 0; round < TRIM_ROUNDS; round++) {
+                List<WriteModel<Document>> deletes = new ArrayList<>();
+                for (Document d : pending.find().projection(Projections.include("_id", FIELD_AT, FIELD_REVISION))
+                        .sort(Sorts.descending(FIELD_AT, "_id")).skip(keep).limit(TRIM_BATCH)) {
+                    PendingMark mark = pendingMark(d);
+                    if (mark != null) {
+                        deletes.add(new DeleteOneModel<>(exactly(mark)));
+                    }
                 }
-                if (oldest.isEmpty()) {
+                if (deletes.isEmpty()) {
                     break;
                 }
-                long deleted = pending.deleteMany(in("_id", oldest)).getDeletedCount();
+                long deleted = pending.bulkWrite(deletes, new BulkWriteOptions().ordered(false)).getDeletedCount();
                 removed += deleted;
-                surplus -= oldest.size();
                 if (deleted == 0) {
-                    // Removed meanwhile (a replay): nothing left to trim here.
+                    // Every one selected was removed or kept again meanwhile: the next trim
+                    // ranks them afresh.
                     break;
                 }
             }
@@ -466,6 +485,14 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         } catch (MongoException e) {
             throw new HealthStoreException("Could not trim the pending health rating marks", e);
         }
+    }
+
+    /**
+     * Matches the pending mark only while it is exactly the entry read: the same
+     * revision ({@code null} also matching an absent one) and the same time.
+     */
+    static Bson exactly(PendingMark mark) {
+        return and(eq("_id", mark.conversationId()), eq(FIELD_REVISION, mark.revision()), eq(FIELD_AT, Date.from(mark.at())));
     }
 
     @Override

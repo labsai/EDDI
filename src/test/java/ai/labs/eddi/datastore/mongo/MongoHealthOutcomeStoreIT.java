@@ -83,4 +83,16 @@ class MongoHealthOutcomeStoreIT extends MongoTestBase implements HealthOutcomeSt
         assertEquals(at, left.getFirst().at());
         assertNotNull(left.getFirst().revision());
     }
+
+    @Test
+    @DisplayName("the trim removes the surplus marks of an older node too, which have no revision")
+    void trimRemovesMarksWithoutRevision() {
+        Instant at = Instant.parse("2026-11-10T10:00:00Z");
+        getDatabase().getCollection("healthpendingmarks").insertMany(List.of(new Document("_id", "old1").append("at", Date.from(at)),
+                new Document("_id", "old2").append("at", Date.from(at.plusSeconds(1)))));
+        store.savePendingMarks(Map.of("new", at.plusSeconds(2)));
+
+        assertEquals(2, store.trimPendingMarks(1));
+        assertEquals(List.of("new"), store.pendingMarks(10).stream().map(IHealthOutcomeStore.PendingMark::conversationId).toList());
+    }
 }

@@ -86,6 +86,20 @@ class PostgresHealthOutcomeStoreIT extends PostgresTestBase implements HealthOut
         assertNotNull(left.getFirst().revision());
     }
 
+    @Test
+    @DisplayName("the trim removes the surplus marks of an older node too, which have no revision")
+    void trimRemovesMarksWithoutRevision() throws Exception {
+        Instant at = Instant.parse("2026-11-10T10:00:00Z");
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("INSERT INTO health_pending_marks (conversation_id, at_ms) VALUES ('old1', " + at.toEpochMilli() + "), ('old2', "
+                    + at.plusSeconds(1).toEpochMilli() + ")");
+        }
+        store.savePendingMarks(Map.of("new", at.plusSeconds(2)));
+
+        assertEquals(2, store.trimPendingMarks(1));
+        assertEquals(List.of("new"), store.pendingMarks(10).stream().map(IHealthOutcomeStore.PendingMark::conversationId).toList());
+    }
+
     private static List<String> indexesOf(String table) throws Exception {
         List<String> indexes = new ArrayList<>();
         try (Connection conn = DATA_SOURCE.getConnection();
