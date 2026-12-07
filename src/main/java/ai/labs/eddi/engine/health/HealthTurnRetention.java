@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -188,55 +189,53 @@ public class HealthTurnRetention {
         // Conversation -> the agents of its recent rows, so an orphan whose days cannot
         // be read at delete time can still have its agents' days re-rolled.
         Map<String, Set<String>> agentsOf = new LinkedHashMap<>();
-        List<String> candidates = new ArrayList<>();
-        boolean overflowed = false;
         IHealthOutcomeStore sessions = outcomes();
-        try {
-            // One more than the cap, to tell "exactly the cap" from "more than it".
-            // With session outcomes the cap is shared fairly: evaluated conversations
-            // first fill up to half of it, the turn rows the rest, and evaluated ones
-            // fill whatever the turn rows leave unused. The turn limit counts
-            // (conversation, agent) pairs; nearly always one per conversation.
-            Set<String> unique = new LinkedHashSet<>();
-            List<String> evaluated = new ArrayList<>();
-            int share = Math.max(1, max / 2);
-            if (sessions != null) {
-                // An evaluation that read a conversation's rows before its delete can
-                // write its sessions after it.
-                sessions.forEachConversationEvaluatedSince(since, (int) Math.min(Integer.MAX_VALUE, max + 1L), evaluated::add);
-                unique.addAll(evaluated.subList(0, Math.min(evaluated.size(), share)));
+        // Both reads ask for one more conversation than the cap, to tell "exactly the
+        // cap" from "more than it". The turn read counts conversations, not
+        // (conversation, agent) pairs, so the ones it shares with the evaluated
+        // conversations cannot use up the capacity the cap leaves free: with more
+        // than the cap answered, more are left than can be checked.
+        int limit = (int) Math.min(Integer.MAX_VALUE, max + 1L);
+        List<String> evaluated = new ArrayList<>();
+        if (sessions != null) {
+            // An evaluation that read a conversation's rows before its delete can write
+            // its sessions after it. Read on its own: a failure here must not cost
+            // the turn rows their sweep.
+            try {
+                sessions.forEachConversationEvaluatedSince(since, limit, evaluated::add);
+            } catch (RuntimeException e) {
+                evaluated.clear();
+                LOGGER.warnf("Could not read the conversations of recent Agent Health session outcomes; this sweep checks the turn rows' "
+                        + "conversations only, the next daily sweep retries: %s", sanitize(e.getMessage()));
             }
-            int turnLimit = (int) Math.min(Integer.MAX_VALUE, max - unique.size() + 1L);
-            int[] pairs = {0};
-            store.forEachConversationAgentUpdatedSince(since, turnLimit, (conversationId, agentId) -> {
-                pairs[0]++;
+        }
+        try {
+            store.forEachConversationAgentUpdatedSince(since, limit, (conversationId, agentId) -> {
                 Set<String> agents = agentsOf.computeIfAbsent(conversationId, k -> new LinkedHashSet<>());
                 if (agentId != null) {
                     agents.add(agentId);
                 }
             });
-            overflowed = pairs[0] >= turnLimit;
-            for (String conversationId : agentsOf.keySet()) {
-                if (unique.size() > max) {
-                    break;
-                }
-                unique.add(conversationId);
-            }
-            // Capacity the turn rows left unused goes to the remaining evaluated ones.
-            for (int i = Math.min(evaluated.size(), share); i < evaluated.size() && unique.size() <= max; i++) {
-                unique.add(evaluated.get(i));
-            }
-            overflowed |= evaluated.size() > max;
-            candidates.addAll(unique);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read the conversations of recent Agent Health turn rows; the next daily sweep retries: %s",
                     sanitize(e.getMessage()));
             return 0L;
         }
-        if (candidates.size() > max || overflowed) {
+        // With session outcomes the cap is shared fairly: evaluated conversations first
+        // fill up to half of it, the turn rows the rest, and evaluated ones fill
+        // whatever the turn rows leave unused.
+        int share = Math.max(1, max / 2);
+        Set<String> unique = new LinkedHashSet<>();
+        boolean truncated = addUpTo(unique, evaluated.subList(0, Math.min(evaluated.size(), share)), max);
+        truncated |= addUpTo(unique, agentsOf.keySet(), max);
+        truncated |= addUpTo(unique, evaluated.subList(Math.min(evaluated.size(), share), evaluated.size()), max);
+        // A read cut at its limit has more behind it, even when duplicates in its
+        // answer left room here.
+        truncated |= evaluated.size() >= limit || agentsOf.size() >= limit;
+        List<String> candidates = new ArrayList<>(unique);
+        if (truncated) {
             LOGGER.warnf("The Agent Health orphan sweep checks %d conversations, not every conversation written since %s; the rest wait for "
                     + "the next daily sweep (raise eddi.health.orphan-sweep-max)", max, since);
-            candidates = candidates.subList(0, Math.min(candidates.size(), max));
         }
 
         IConversationMemoryStore conversationStore = conversations.get();
@@ -296,6 +295,25 @@ public class HealthTurnRetention {
                     + "eddi.health.facts-retention", unanswered, failedDeletes);
         }
         return removed;
+    }
+
+    /**
+     * Adds the {@code ids} not yet in {@code into} while it holds fewer than
+     * {@code max}.
+     *
+     * @return whether an id was left out for want of room
+     */
+    private static boolean addUpTo(Set<String> into, Collection<String> ids, int max) {
+        for (String id : ids) {
+            if (into.contains(id)) {
+                continue;
+            }
+            if (into.size() >= max) {
+                return true;
+            }
+            into.add(id);
+        }
+        return false;
     }
 
     private static final int NO_AGENT = 0;

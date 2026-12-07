@@ -71,7 +71,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * overwrites that day's rows with what it read earlier; the newer rollup
  * already cleared the dirty entry, so the day keeps the older counts until it
  * is next marked. A pass stops after {@link #TIME_BUDGET} and leaves the rest
- * for the next.
+ * for the next — but the drain always gets {@link #DRAIN_MIN_BUDGET}, so an
+ * outcome evaluation that overran its budget (a store call that blocked) delays
+ * the pass's end instead of starving the drain. The poller's
+ * {@code eddi.schedule.fire-timeout}, which the schedule's lease outlasts,
+ * still bounds the whole pass.
  */
 @ApplicationScoped
 public class HealthRollupService {
@@ -102,6 +106,15 @@ public class HealthRollupService {
 
     /** How much of a pass the outcome evaluation may take. */
     static final Duration OUTCOME_BUDGET = Duration.ofSeconds(45);
+
+    /**
+     * How long the drain may always run, however long the outcome evaluation and
+     * the self-heal took before it: the part of {@link #TIME_BUDGET} the outcome
+     * evaluation does not get. The evaluator checks its deadline only between store
+     * calls, so one call that blocks past it would otherwise use up the drain's
+     * time too.
+     */
+    static final Duration DRAIN_MIN_BUDGET = TIME_BUDGET.minus(OUTCOME_BUDGET);
 
     /**
      * What one pass did; {@link #isEmpty()} when nothing at all.
@@ -158,7 +171,10 @@ public class HealthRollupService {
             sessions = outcomeEvaluator.get().run(started.plus(OUTCOME_BUDGET)).sessions();
         }
         selfHeal(clock.instant());
-        Instant deadline = started.plus(TIME_BUDGET);
+        // The drain is guaranteed DRAIN_MIN_BUDGET of its own: an outcome store call
+        // that blocked past the pass's budget must not leave the dirty days unrolled
+        // pass after pass. The poller's fire timeout still bounds the whole pass.
+        Instant deadline = drainDeadline(started, clock.instant());
         LocalDate oldestRollable = LocalDate.ofInstant(started, ZoneOffset.UTC).minusDays(settings.factsRetentionDays());
         int days = 0;
         int rows = 0;
@@ -208,6 +224,16 @@ public class HealthRollupService {
             LOGGER.debugf("Could not count dirty Agent Health days: %s", e.getMessage());
         }
         return new Result(days, rows, skipped, failed, pending, sessions);
+    }
+
+    /**
+     * When the drain stops: {@link #TIME_BUDGET} after the pass started, but never
+     * sooner than {@link #DRAIN_MIN_BUDGET} after the drain itself starts.
+     */
+    static Instant drainDeadline(Instant passStarted, Instant drainStarted) {
+        Instant budgeted = passStarted.plus(TIME_BUDGET);
+        Instant reserved = drainStarted.plus(DRAIN_MIN_BUDGET);
+        return reserved.isAfter(budgeted) ? reserved : budgeted;
     }
 
     /**
