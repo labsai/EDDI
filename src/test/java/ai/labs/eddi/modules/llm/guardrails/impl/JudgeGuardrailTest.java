@@ -17,6 +17,7 @@ import ai.labs.eddi.modules.llm.guardrails.PaidCallGate;
 import ai.labs.eddi.modules.llm.guardrails.Reprompter;
 import ai.labs.eddi.modules.llm.impl.ChatModelRegistry;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.GuardrailConfig;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.data.message.AiMessage;
@@ -355,7 +356,7 @@ class JudgeGuardrailTest {
 
             @SuppressWarnings("unchecked")
             var captor = ArgumentCaptor.forClass(Map.class);
-            verify(registry).getOrCreate(eq("gemini"), captor.capture(), any());
+            verify(registry).getOrCreate(eq("gemini"), captor.capture(), eq(SecretAccess.agent(AGENT)));
             Map<String, String> sent = captor.getValue();
             assertEquals("gemini-3.7-flash", sent.get("modelName"));
             assertEquals("${vault:gemini-key}", sent.get("apiKey"));

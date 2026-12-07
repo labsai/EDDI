@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.guardrails.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
@@ -338,7 +339,7 @@ class ClassifierGuardrailTest {
 
         @SuppressWarnings("unchecked")
         var captor = ArgumentCaptor.forClass(Map.class);
-        verify(registry).getOrCreate(eq("ollama"), captor.capture(), any());
+        verify(registry).getOrCreate(eq("ollama"), captor.capture(), eq(SecretAccess.agent(AGENT)));
         Map<String, String> sent = captor.getValue();
         assertEquals("shieldgemma:2b", sent.get("model"));
         assertEquals("http://classifier.guardrails.svc:11434", sent.get("baseUrl"));
