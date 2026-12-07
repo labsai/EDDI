@@ -50,7 +50,8 @@ import java.util.stream.Collectors;
  * conversation (its id and a time). The schema is created on first use, never
  * at construction: on a MongoDB deployment the datasource bean is inactive. It
  * runs through {@link PostgresSchema#runOnce} — once per JVM, under an advisory
- * lock shared by every node — in two steps: the outcomes with their state rows,
+ * lock per step shared by every node — in three steps: the outcomes, the state
+ * table ({@link PostgresHealthRollupState}, shared with the dirty-day store)
  * and the pending marks.
  */
 @ApplicationScoped
@@ -99,15 +100,6 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_day ON health_outcomes (day)",
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_due ON health_outcomes (due_at_ms) WHERE due_at_ms IS NOT NULL",
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_evaluated ON health_outcomes (evaluated_at_ms)"};
-
-    /** The rollup's state table, shared with the dirty-day store. */
-    static final String CREATE_STATE = "CREATE TABLE IF NOT EXISTS health_rollup_state (name VARCHAR(64) PRIMARY KEY, at_ms BIGINT NOT NULL)";
-    /**
-     * The conversation a feed position was read up to, sized like
-     * {@code conversation_id}; nullable, so the dirty-day store's rows, which never
-     * set it, are unaffected — whichever store creates the table first.
-     */
-    static final String ADD_STATE_REF_COLUMN = "ALTER TABLE health_rollup_state ADD COLUMN IF NOT EXISTS ref VARCHAR(255)";
 
     /**
      * Rating marks a shutdown could not store, for the next pass to replay: the
@@ -263,11 +255,10 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 for (String index : CREATE_INDEXES) {
                     statement.execute(index);
                 }
-                statement.execute(CREATE_STATE);
-                if (PostgresSchema.columnMissing(statement, "health_rollup_state", "ref")) {
-                    statement.execute(ADD_STATE_REF_COLUMN);
-                }
             });
+            // The rollup's state table, shared with the dirty-day store: its own step, so
+            // both stores create it under the same schema lock.
+            PostgresHealthRollupState.ensure(dataSource);
             PostgresSchema.runOnce(dataSource, PENDING_SCHEMA_STEP, statement -> {
                 statement.execute(CREATE_PENDING);
                 statement.execute(CREATE_PENDING_INDEX);
