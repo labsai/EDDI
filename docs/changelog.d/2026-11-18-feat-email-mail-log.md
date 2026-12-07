@@ -45,8 +45,15 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   silent fallback to version 1; the mail log follows the integration's current type (case-insensitive). While that
   lookup runs the form is not seeded: the placeholder version 1 query is disabled but still returns cached data, and
   seeding from it replaced an unsaved edit of the current version on a versionless link to the same channel.
-- IMAP: a refused login names the server's own reply (e.g. Gmail's `[AUTHENTICATIONFAILED] Invalid credentials`)
-  in the poll failure.
+- IMAP: a refused login names the host, the connection, the mechanisms EDDI offered (`PLAIN LOGIN` or `XOAUTH2`)
+  and, when the server's reply carries one, its RFC 5530 response code (`[AUTHENTICATIONFAILED]`,
+  `[AUTHORIZATIONFAILED]`, `[EXPIRED]`, `[PRIVACYREQUIRED]`, `[CONTACTADMIN]`, `[UNAVAILABLE]`) in the poll failure.
+  The server's own text is not carried (review follow-up, CodeRabbit): the poller stores the message in the mailbox
+  state and writes it to the warning log, truncation and log sanitizing do not remove a credential, and a reply to a
+  failed login can echo what it was sent. Free text such as Gmail's "Application-specific password required" is
+  therefore no longer shown; the server's reply stays only on the exception's cause, which neither sink reads.
+  `ImapMailTransport.loginRefused` builds the message; `ImapMailTransportLoginTest` and `EmailMailboxPollerTest`
+  check that a fake password in the reply reaches neither the state nor the log.
 - Platform Operator: `GET /channelstore/channels/{id}/email-log` on the read allow-list and a "why didn't the
   platform answer my mail?" paragraph in the prompt (condensed to fit the prompt cost budget of #1481 when main was merged); revision 85. The `POST …/lookup` is deliberately not
   granted: it only reads, but the gate decides by method and `READ_ENDPOINTS` means GETs — the listing's filters
