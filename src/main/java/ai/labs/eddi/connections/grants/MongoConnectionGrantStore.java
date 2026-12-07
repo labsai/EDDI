@@ -54,6 +54,12 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     private static final String FIELD_VERSION = "version";
     private static final String FIELD_REFRESH_IN_PROGRESS = "refreshInProgress";
     private static final String FIELD_LEASE_EXPIRES = "refreshLeaseExpiresAt";
+    /**
+     * Added after the collection shipped; a document without it is an unbound
+     * grant, read as {@code null} (see
+     * {@link ConnectionGrant#getCredentialBinding}).
+     */
+    private static final String FIELD_CREDENTIAL_BINDING = "credentialBinding";
 
     private final MongoCollection<Document> grants;
 
@@ -87,7 +93,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
                 Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()), Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()),
                 Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()), Updates.set(FIELD_DEK, grant.getDekId()),
                 Updates.set(FIELD_EXPIRES, toDate(grant.getExpiresAt())), Updates.set(FIELD_SCOPES, grant.getScopes()),
-                Updates.set(FIELD_STATUS, grant.statusName()),
+                Updates.set(FIELD_STATUS, grant.statusName()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding()),
                 Updates.set(FIELD_UPDATED, Date.from(now)), Updates.setOnInsert(FIELD_CREATED, Date.from(now)),
                 Updates.set(FIELD_LAST_REFRESH, toDate(grant.getLastRefreshAt())),
                 // The lease is cleared on any upsert: a fresh grant written by the
@@ -149,8 +155,9 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
                 Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()), Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()),
                 Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()), Updates.set(FIELD_DEK, grant.getDekId()),
                 Updates.set(FIELD_EXPIRES, toDate(grant.getExpiresAt())), Updates.set(FIELD_SCOPES, grant.getScopes()),
-                Updates.set(FIELD_STATUS, grant.statusName()), Updates.set(FIELD_UPDATED, Date.from(now)),
-                Updates.set(FIELD_LAST_REFRESH, Date.from(now)), Updates.unset(FIELD_REFRESH_IN_PROGRESS), Updates.unset(FIELD_LEASE_EXPIRES),
+                Updates.set(FIELD_STATUS, grant.statusName()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding()),
+                Updates.set(FIELD_UPDATED, Date.from(now)), Updates.set(FIELD_LAST_REFRESH, Date.from(now)), Updates.unset(FIELD_REFRESH_IN_PROGRESS),
+                Updates.unset(FIELD_LEASE_EXPIRES),
                 Updates.inc(FIELD_VERSION, 1L));
         // matchedCount for the same reason as the claim above: a CAS that rewrites
         // identical values still won its version, and reporting a loss would send the
@@ -225,7 +232,8 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     public boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
         // No version bump and no lease field in the update: a re-seal must be
         // invisible to a refresh that is mid-flight, or it turns a rotation into a
-        // lost token.
+        // lost token. Nor the credential binding: a re-seal changes the DEK the
+        // tokens are sealed under, not the credential they were obtained with.
         var result = grants.updateOne(
                 Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
                         Filters.eq(FIELD_VERSION, expectedVersion)),
@@ -270,6 +278,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         grant.setVersion(version instanceof Number number ? number.longValue() : 0L);
         grant.setRefreshInProgress(document.getString(FIELD_REFRESH_IN_PROGRESS));
         grant.setRefreshLeaseExpiresAt(toInstant(document.getDate(FIELD_LEASE_EXPIRES)));
+        grant.setCredentialBinding(document.getString(FIELD_CREDENTIAL_BINDING));
         return grant;
     }
 

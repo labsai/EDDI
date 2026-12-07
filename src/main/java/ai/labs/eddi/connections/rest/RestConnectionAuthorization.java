@@ -490,6 +490,11 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
         }
 
         try {
+            // The client credential's fingerprint, read before the code is redeemed with
+            // it: the grant is bound to it, so a token obtained with a credential that is
+            // later rotated, repointed or re-granted is refreshed rather than served
+            // (#1179).
+            String credentialBinding = tokenService.credentialBinding(connection);
             TokenResponse token = tokenClient.authorizationCode(connection, resolveClientCredential(connection), code, oauthState.getCodeVerifier(),
                     oauthState.getRedirectUri());
             if (oauthState.isMailboxLink()) {
@@ -502,7 +507,7 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
             // parameter would let anyone who obtains a state install a grant under
             // somebody else's name.
             ConnectionGrant stored = tokenService.persistNew(connection, oauthState.getTenantId(), grantPrincipal(oauthState), token,
-                    token.refreshToken());
+                    token.refreshToken(), confirmedBinding(connection, credentialBinding));
             if (!connectionStillTakesTheGrant(oauthState) || !principalNotErasedMeanwhile(oauthState)) {
                 // An update changed the connection's authType or binding after the
                 // check above, or the user was erased during the exchange. See
@@ -940,6 +945,24 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
             throw new ForbiddenException("The principal name '" + name + "' is reserved for service grants.");
         }
         return name;
+    }
+
+    /**
+     * {@code before} if the client credential still has it after the exchange,
+     * otherwise {@code null}. A credential that changed while the code was redeemed
+     * leaves the grant unbound rather than failing the link: the user's consent is
+     * kept, and the first use refreshes the token under the current credential. A
+     * read that fails afterwards does the same, since the code is already spent.
+     */
+    private String confirmedBinding(ConnectionConfiguration connection, String before) {
+        if (before == null) {
+            return null;
+        }
+        try {
+            return before.equals(tokenService.credentialBinding(connection)) ? before : null;
+        } catch (ConnectionException e) {
+            return null;
+        }
     }
 
     /**

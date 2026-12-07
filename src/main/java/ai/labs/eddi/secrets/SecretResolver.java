@@ -23,6 +23,9 @@ import org.jboss.logging.Logger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -956,6 +959,89 @@ public class SecretResolver {
     /** The configured grant enforcement mode. */
     public VaultGrantGate.Mode grantEnforcement() {
         return grantEnforcement;
+    }
+
+    /**
+     * Version tag of {@link #credentialBinding}'s input; a change of what goes into
+     * the fingerprint changes it, so every token bound under the old scheme is
+     * renewed once rather than compared against a hash of something else.
+     */
+    private static final String CREDENTIAL_BINDING_SCHEME = "eddi.credential-binding.v1";
+
+    /**
+     * A fingerprint of the stored state of the one secret {@code reference} names:
+     * which secret it is, its revision (the row's checksum) and its agent grant.
+     * Nothing is decrypted, and the result reveals neither the value nor the
+     * checksum (it is a SHA-256 over them, and the checksum is a keyed HMAC).
+     * <p>
+     * For a cache that holds something derived from the secret outside this class:
+     * an OAuth access token minted with a client secret is bound to the fingerprint
+     * the secret had when the token was obtained, and handed out only while the
+     * secret still has it. A rotated value, a {@code ${vars:…}} repointed to
+     * another secret and a changed grant each change the fingerprint (#1179). So
+     * does a checksum rewritten for an unchanged value (a legacy checksum upgraded
+     * by a DEK rotation sweep), which costs one renewal and nothing else.
+     *
+     * @param reference
+     *            exactly one {@code ${vault:…}} reference, after {@code ${vars:…}}
+     *            expansion
+     * @param fresh
+     *            read the metadata from the provider rather than the grant cache;
+     *            the fresh read refreshes the cache. The cached read sees a change
+     *            made on another node when its invalidation event arrives here, or
+     *            when the cache entry expires
+     * @return the fingerprint, or {@code null} when there is none to take: the
+     *         vault is not available, {@code reference} is not one vault reference
+     *         or names a reserved key, or the secret does not exist. A caller
+     *         treats {@code null} as matching nothing
+     * @throws CredentialBindingUnavailableException
+     *             when the metadata could not be read
+     */
+    public String credentialBinding(String reference, boolean fresh) {
+        if (reference == null || !secretProvider.isAvailable()) {
+            return null;
+        }
+        SecretReference ref;
+        try {
+            ref = SecretReference.parse(reference.strip());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (SecretReference.isReservedKeyName(ref.keyName())) {
+            return null;
+        }
+        CachedGrant entry;
+        try {
+            entry = grantEntry(ref, fresh);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return null;
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            throw new CredentialBindingUnavailableException("The stored state of " + ref.toReferenceString()
+                    + " could not be read, so a credential derived from it cannot be checked against it: " + e.getClass().getSimpleName(), e);
+        }
+        List<String> grant = new ArrayList<>(entry.agents());
+        Collections.sort(grant);
+        StringBuilder input = new StringBuilder(CREDENTIAL_BINDING_SCHEME).append('\n').append(cacheKey(ref)).append('\n')
+                .append(entry.revision() == null ? "" : entry.revision()).append('\n');
+        for (String agent : grant) {
+            input.append(agent).append('\n');
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.toString().getBytes(StandardCharsets.UTF_8));
+            return "v1:" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * {@link #credentialBinding} could not read the secret's stored state.
+     * Transient for the caller: the binding is neither confirmed nor refuted.
+     */
+    public static class CredentialBindingUnavailableException extends IllegalStateException {
+        public CredentialBindingUnavailableException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /**

@@ -76,6 +76,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             )
             """;
 
+    /**
+     * Added after the table shipped (#1179). Nullable: NULL is a grant written
+     * before tokens were bound to their client credential, which is renewed once on
+     * its next use (see {@link ConnectionGrant#getCredentialBinding}).
+     */
+    private static final String ADD_CREDENTIAL_BINDING_COLUMN = "ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128)";
+
     private static final String CREATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_cg_tenant_principal ON connection_grants (tenant_id, principal)";
 
     /**
@@ -86,7 +93,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     private static final String SELECT_COLUMNS = """
             id, tenant_id, connection_name, principal, encrypted_access_token, access_token_iv,
             encrypted_refresh_token, refresh_token_iv, dek_id, expires_at, scopes, status,
-            created_at, updated_at, last_refresh_at, version, refresh_in_progress, refresh_lease_expires_at
+            created_at, updated_at, last_refresh_at, version, refresh_in_progress, refresh_lease_expires_at, credential_binding
             """;
 
     /**
@@ -131,9 +138,10 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return;
         }
         try {
-            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionGrantStore", "connection_grants", List.of(),
-                    statement -> {
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionGrantStore", "connection_grants",
+                    PostgresSchema.addedColumns(ADD_CREDENTIAL_BINDING_COLUMN), statement -> {
                         statement.execute(CREATE_TABLE);
+                        statement.execute(ADD_CREDENTIAL_BINDING_COLUMN);
                         statement.execute(CREATE_INDEX);
                         statement.execute(CREATE_PRINCIPAL_INDEX);
                     });
@@ -170,9 +178,9 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         String sql = """
                 INSERT INTO connection_grants (tenant_id, connection_name, principal, encrypted_access_token, access_token_iv,
                     encrypted_refresh_token, refresh_token_iv, dek_id, expires_at, scopes, status, created_at, updated_at, last_refresh_at,
-                    version, refresh_in_progress, refresh_lease_expires_at)
+                    version, refresh_in_progress, refresh_lease_expires_at, credential_binding)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
-                    ?, 1, NULL, NULL)
+                    ?, 1, NULL, NULL, ?)
                 ON CONFLICT (tenant_id, connection_name, principal) DO UPDATE SET
                     encrypted_access_token = EXCLUDED.encrypted_access_token,
                     access_token_iv = EXCLUDED.access_token_iv,
@@ -186,7 +194,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                     last_refresh_at = EXCLUDED.last_refresh_at,
                     version = connection_grants.version + 1,
                     refresh_in_progress = NULL,
-                    refresh_lease_expires_at = NULL
+                    refresh_lease_expires_at = NULL,
+                    credential_binding = EXCLUDED.credential_binding
                 """;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, grant.getTenantId());
@@ -201,6 +210,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             statement.setString(10, writeScopes(grant.getScopes()));
             statement.setString(11, grant.statusName());
             setUtc(statement, 12, grant.getLastRefreshAt());
+            statement.setString(13, grant.getCredentialBinding());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write connection grant", e);
@@ -269,7 +279,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                    SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, refresh_token_iv = ?,
                        dek_id = ?, expires_at = ?, scopes = ?::jsonb, status = ?, updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
                        last_refresh_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), version = version + 1,
-                       refresh_in_progress = NULL, refresh_lease_expires_at = NULL
+                       refresh_in_progress = NULL, refresh_lease_expires_at = NULL, credential_binding = ?
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ?
                 """;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -281,10 +291,11 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             setUtc(statement, 6, grant.getExpiresAt());
             statement.setString(7, writeScopes(grant.getScopes()));
             statement.setString(8, grant.statusName());
-            statement.setString(9, grant.getTenantId());
-            statement.setString(10, grant.getConnectionName());
-            statement.setString(11, grant.getPrincipal());
-            statement.setLong(12, expectedVersion);
+            statement.setString(9, grant.getCredentialBinding());
+            statement.setString(10, grant.getTenantId());
+            statement.setString(11, grant.getConnectionName());
+            statement.setString(12, grant.getPrincipal());
+            statement.setLong(13, expectedVersion);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to complete a refresh", e);
@@ -447,7 +458,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         createSchema();
         // Neither version nor the lease columns appear in the SET clause: a re-seal
         // must be invisible to a refresh that is mid-flight, or it turns a rotation
-        // into a lost token.
+        // into a lost token. Nor credential_binding: a re-seal changes the DEK, not
+        // the credential the tokens were obtained with.
         String sql = "UPDATE connection_grants SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, "
                 + "refresh_token_iv = ?, dek_id = ? WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ?";
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -517,6 +529,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         grant.setVersion(rows.getLong("version"));
         grant.setRefreshInProgress(rows.getString("refresh_in_progress"));
         grant.setRefreshLeaseExpiresAt(getUtc(rows, "refresh_lease_expires_at"));
+        grant.setCredentialBinding(rows.getString("credential_binding"));
         return grant;
     }
 

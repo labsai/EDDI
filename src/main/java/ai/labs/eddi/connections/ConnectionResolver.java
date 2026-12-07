@@ -847,6 +847,14 @@ public class ConnectionResolver {
      * its grant leaves out. Read after the supplier, the expansion is the one the
      * mint used or a later one, so the token is released only for a credential the
      * agent is granted (#1179). A no-op for a connection that mints no OAuth token.
+     * <p>
+     * This check reads the credential the connection names now; it does not by
+     * itself establish which credential minted the token. That is the token's own
+     * credential binding: the supplier hands out a stored token only while the
+     * credential still has the fingerprint (reference, revision and grant) the
+     * token was obtained under, and renews it otherwise (see
+     * {@code OAuthTokenService}). Together the two release a token only to an agent
+     * granted the credential that actually minted it.
      */
     private void requireMintingCredentialStillGranted(ConnectionConfiguration connection, SecretAccess access) {
         if (!mintsTokens(connection) || access == null || !access.checksGrant()) {

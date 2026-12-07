@@ -29,6 +29,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -76,6 +77,9 @@ class OAuthTokenServiceJwtBearerTest {
                 .thenAnswer(i -> ((ISecretProvider.SealedValue) i.getArgument(1)).ciphertext().substring("sealed:".length()));
         secretResolver = mock(SecretResolver.class);
         lenient().when(secretResolver.resolveValue(anyString(), any())).thenReturn(KEY_MATERIAL);
+        // The client credential fingerprint every grant obtained here is bound to
+        // (#1179).
+        lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
         GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
         service = new OAuthTokenService(grantStore, tokenClient, secretProvider,

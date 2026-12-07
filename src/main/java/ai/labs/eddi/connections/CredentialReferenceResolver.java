@@ -275,6 +275,39 @@ public class CredentialReferenceResolver {
     }
 
     /**
+     * The fingerprint of the one vault secret a client credential field names,
+     * after {@code ${vars:…}} expansion: see
+     * {@link SecretResolver#credentialBinding}. An OAuth token is bound to it when
+     * obtained and handed out only while the field still has it, so a rotated
+     * secret, a repointed variable or a changed grant renews the token instead of
+     * serving one minted under the old state (#1179).
+     *
+     * @param fresh
+     *            read the secret's metadata from the vault rather than the grant
+     *            cache
+     * @return the fingerprint, or {@code null} when the field is empty, does not
+     *         expand to exactly one vault reference, or names a secret that does
+     *         not exist; {@code null} matches no stored binding
+     * @throws ConnectionException
+     *             {@code TOKEN_ENDPOINT_UNAVAILABLE} when the secret's metadata
+     *             could not be read (transient: the binding is neither confirmed
+     *             nor refuted)
+     */
+    public String credentialBinding(String template, String connectionName, String what, boolean fresh) {
+        String expanded = expandVariables(template);
+        if (expanded == null || expanded.isBlank() || !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+            return null;
+        }
+        try {
+            return secretResolver.credentialBinding(expanded, fresh);
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The " + what + " for connection '"
+                    + connectionName + "' could not be read to check a stored token against it. The grant is unchanged; the next "
+                    + "request will retry.", e);
+        }
+    }
+
+    /**
      * {@code template} with its {@code ${vars:…}} expanded, as the grant check and
      * the resolution read it; references only, nothing is decrypted. {@code null}
      * stays {@code null}.

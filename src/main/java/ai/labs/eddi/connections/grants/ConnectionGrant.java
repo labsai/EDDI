@@ -82,6 +82,22 @@ public class ConnectionGrant {
     /** When the claim above expires and may be taken by somebody else. */
     private Instant refreshLeaseExpiresAt;
 
+    /**
+     * The fingerprint of the client credential the tokens on this row were obtained
+     * with, or {@code null} for a row written before tokens were bound (#1179).
+     * <p>
+     * An opaque hash over the vault reference the connection's client secret (or
+     * private key) expanded to, that secret's revision checksum and its agent
+     * grant, as {@code SecretResolver#credentialBinding} computes it. Never the
+     * secret, nor anything a secret could be recovered from: the checksum is
+     * already a keyed HMAC, and is hashed again here. A token is handed out only
+     * while the connection's credential still has this fingerprint; after a
+     * rotation, a repointed {@code ${vars:…}} or a grant change it is minted or
+     * refreshed again under the current one. A {@code null} row is unbound and is
+     * renewed once on its next use.
+     */
+    private String credentialBinding;
+
     public String getId() {
         return id;
     }
@@ -238,6 +254,14 @@ public class ConnectionGrant {
 
     public void setRefreshLeaseExpiresAt(Instant refreshLeaseExpiresAt) {
         this.refreshLeaseExpiresAt = refreshLeaseExpiresAt;
+    }
+
+    public String getCredentialBinding() {
+        return credentialBinding;
+    }
+
+    public void setCredentialBinding(String credentialBinding) {
+        this.credentialBinding = credentialBinding;
     }
 
     /**
