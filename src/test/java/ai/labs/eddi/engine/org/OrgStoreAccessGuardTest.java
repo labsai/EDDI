@@ -52,28 +52,30 @@ class OrgStoreAccessGuardTest {
             "PostgresConversationMemoryStore", "MongoConversationCheckpointStore", "PostgresConversationCheckpointStore", "AgentTriggerStore",
             "UserConversationStore", "HitlToolJournalStore", "PostgresAgentTriggerStore", "PostgresUserConversationStore",
             "PostgresHitlToolJournalStore", "MongoConnectionGrantStore", "PostgresConnectionGrantStore", "MongoConnectionNameClaimStore",
-            "PostgresConnectionNameClaimStore", "MongoConnectionSettingsStore", "PostgresConnectionSettingsStore");
+            "PostgresConnectionNameClaimStore", "MongoConnectionSettingsStore", "PostgresConnectionSettingsStore",
+            "MongoWorkspaceSettingsStore", "PostgresWorkspaceSettingsStore", "BrandingStore", "PostgresBrandingStore", "GlobalVariableStore",
+            "PostgresGlobalVariableStore");
 
-    private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "BrandingStore",
-            "ConversationRatingStore", "DatabaseLogs", "EmbeddingStoreFactory", "GlobalVariableStore", "GridFsAttachmentStore", "MigrationLogStore",
+    private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "ConversationRatingStore",
+            "DatabaseLogs", "EmbeddingStoreFactory", "GridFsAttachmentStore", "MigrationLogStore",
             "MigrationManager", "MongoApprovalDecisionStore", "MongoAuditSampleStore", "MongoAutonomyStateStore", "MongoDeploymentStorage",
             "MongoEmailMailboxStateStore",
             "MongoEmailMessageLedger", "MongoEmailSuppressionStore", "MongoIngestedFileStore", "MongoIngestionStateStore", "MongoLessonHistoryStore",
             "MongoModelPriceCatalogStore", "MongoOAuthStateStore", "MongoOutcomeEventStore", "MongoScheduleStore", "MongoSecretPersistence",
             "MongoSlackApprovalRecordStore", "MongoSpendControlChangeStore", "MongoSystemSettingStore", "MongoTeamBudgetStore",
             "MongoTenantQuotaStore", "MongoToolQuotaStore", "MongoUserDirectoryStore", "MongoUserMemoryStore", "MongoWorkspaceNotificationStore",
-            "MongoWorkspaceSettingsStore", "PgVectorConnectionPools", "PgVectorPoolHandle", "PostgresAlertEventStore", "PostgresAlertRuleStore",
+            "PgVectorConnectionPools", "PgVectorPoolHandle", "PostgresAlertEventStore", "PostgresAlertRuleStore",
             "PostgresApprovalDecisionStore", "PostgresAttachmentStore", "PostgresAuditSampleStore", "PostgresAuditStore",
-            "PostgresAutonomyStateStore", "PostgresBrandingStore", "PostgresConversationRatingStore", "PostgresDatabaseLogs",
+            "PostgresAutonomyStateStore", "PostgresConversationRatingStore", "PostgresDatabaseLogs",
             "PostgresDeploymentStorage",
             "PostgresEmailMailboxStateStore", "PostgresEmailMessageLedger", "PostgresEmailSuppressionStore", "PostgresFieldIndexSwaps",
-            "PostgresGlobalVariableStore", "PostgresHealthCheck", "PostgresIngestedFileStore", "PostgresIngestionStateStore",
+            "PostgresHealthCheck", "PostgresIngestedFileStore", "PostgresIngestionStateStore",
             "PostgresLessonHistoryStore", "PostgresMigrationLogStore", "PostgresModelPriceCatalogStore", "PostgresOAuthStateStore",
             "PostgresOutcomeEventStore", "PostgresResourceStorageFactory", "PostgresScheduleStore", "PostgresSecretPersistence",
             "PostgresSlackApprovalRecordStore", "PostgresSpendControlChangeStore", "PostgresStartupSchemaLock", "PostgresSubstringSearchIndexes",
             "PostgresSystemSettingStore", "PostgresTeamBudgetStore", "PostgresTenantQuotaStore", "PostgresToolQuotaStore",
-            "PostgresUserDirectoryStore", "PostgresUserMemoryStore", "PostgresWorkspaceNotificationStore", "PostgresWorkspaceSettingsStore",
-            "PropertiesMigrationService", "UserMemoryIdentityIndexes", "V6QuteMigration", "V6RenameMigration");
+            "PostgresUserDirectoryStore", "PostgresUserMemoryStore", "PostgresWorkspaceNotificationStore", "PropertiesMigrationService",
+            "UserMemoryIdentityIndexes", "V6QuteMigration", "V6RenameMigration");
 
     @Test
     void directDatabaseAccessGoesThroughTheOrgHelpers() throws IOException {

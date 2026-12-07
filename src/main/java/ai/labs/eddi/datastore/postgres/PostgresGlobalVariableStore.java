@@ -6,6 +6,7 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
+import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -67,6 +68,7 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
         try (Connection conn = dataSourceInstance.get().getConnection();
                 Statement stmt = conn.createStatement()) {
             stmt.execute(CREATE_TABLE);
+            OrgSql.ensureOrgColumn(conn, "global_variables");
             schemaInitialized = true;
             LOGGER.info("PostgresGlobalVariableStore initialized (table=global_variables)");
         } catch (SQLException e) {
@@ -78,10 +80,12 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
     public Map<String, String> getAll(String tenantId) {
         ensureSchema();
         Map<String, String> result = new LinkedHashMap<>();
-        String sql = "SELECT \"key\", \"value\" FROM global_variables WHERE tenant_id = ? ORDER BY \"key\"";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT \"key\", \"value\" FROM global_variables WHERE tenant_id = ?" + org.sql() + " ORDER BY \"key\"";
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, tenantId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     result.put(rs.getString("key"), rs.getString("value"));
@@ -96,11 +100,14 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
     @Override
     public GlobalVariable get(String tenantId, String key) {
         ensureSchema();
-        String sql = "SELECT tenant_id, \"key\", \"value\", description, exportable FROM global_variables WHERE tenant_id = ? AND \"key\" = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT tenant_id, \"key\", \"value\", description, exportable FROM global_variables WHERE tenant_id = ? AND \"key\" = ?"
+                + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, tenantId);
             ps.setString(2, key);
+            org.bind(ps, 3);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return toGlobalVariable(rs);
@@ -115,14 +122,15 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
     @Override
     public void upsert(GlobalVariable variable) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
-                INSERT INTO global_variables (tenant_id, "key", "value", description, exportable)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO global_variables (tenant_id, "key", "value", description, exportable, org_id)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (tenant_id, "key") DO UPDATE
                 SET "value" = EXCLUDED."value",
                     description = EXCLUDED.description,
                     exportable = EXCLUDED.exportable
-                """;
+                """ + org.conflictGuard("global_variables");
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, variable.tenantId());
@@ -130,7 +138,13 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
             ps.setString(3, variable.value());
             ps.setString(4, variable.description());
             ps.setBoolean(5, variable.exportable());
-            ps.executeUpdate();
+            ps.setString(6, OrgSql.stampValue());
+            // Before the marker an upsert always writes its row. After it, zero rows means
+            // the key's row is another org's: the conflict guard refused to overwrite it.
+            if (ps.executeUpdate() == 0 && org.active()) {
+                throw new IllegalStateException("[SECURITY] the global variable " + variable.tenantId() + "/" + variable.key()
+                        + " belongs to another org; it was not overwritten");
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to upsert global variable: " + variable.tenantId() + "/" + variable.key(), e);
         }
@@ -139,11 +153,13 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
     @Override
     public void delete(String tenantId, String key) {
         ensureSchema();
-        String sql = "DELETE FROM global_variables WHERE tenant_id = ? AND \"key\" = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM global_variables WHERE tenant_id = ? AND \"key\" = ?" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, tenantId);
             ps.setString(2, key);
+            org.bind(ps, 3);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete global variable: " + tenantId + "/" + key, e);
@@ -154,10 +170,13 @@ public class PostgresGlobalVariableStore implements IGlobalVariableStore {
     public List<GlobalVariable> listAll(String tenantId) {
         ensureSchema();
         List<GlobalVariable> result = new ArrayList<>();
-        String sql = "SELECT tenant_id, \"key\", \"value\", description, exportable FROM global_variables WHERE tenant_id = ? ORDER BY \"key\"";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT tenant_id, \"key\", \"value\", description, exportable FROM global_variables WHERE tenant_id = ?" + org.sql()
+                + " ORDER BY \"key\"";
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, tenantId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     result.add(toGlobalVariable(rs));
