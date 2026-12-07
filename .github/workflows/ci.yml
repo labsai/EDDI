@@ -4434,7 +4434,10 @@ jobs:
   notify-slack:
     name: Slack Notification
     runs-on: ubuntu-latest
-    if: always()
+    # Not for merge-queue entries: each is a throwaway ref the queue builds and
+    # deletes, and a red one is reported on the PR, which leaves the queue. The
+    # push to main that a passing entry turns into notifies as before.
+    if: always() && github.event_name != 'merge_group'
     needs:
       [detect-changes, build-and-test, integration-test, coverage-gate, ui-gate, build-image, e2e-fullstack, e2e-auth, docker, smoke-test, codeql, trivy-scan, gitleaks, preflight-check, preflight-push, post-release]
 
