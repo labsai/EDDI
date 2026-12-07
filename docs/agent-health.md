@@ -859,7 +859,11 @@ Turn rows are personal data about a user's use of an agent:
   [GDPR guide](gdpr-compliance.md#residual-limits-of-the-erasure-guarantee). The
   one delete outside it is the purge of an agent-test conversation (its user is
   synthetic): its rows are deleted best effort, and the daily
-  [orphan sweep](#retention) removes a row its queue wrote afterwards.
+  [orphan sweep](#retention) removes a row its queue wrote afterwards, but only
+  while the row's capture time (`updatedAt`) is inside
+  `eddi.health.orphan-sweep-window` and its conversation is within the run's
+  `eddi.health.orphan-sweep-max`; a row the sweep misses stays until
+  `eddi.health.facts-retention`.
 - **A turn whose snapshot was not stored** — a pause that lost its
   compare-and-store to a concurrent end or cancel, a write conflict, a fenced or
   failed write — is recorded unsettled: inserted only if absent, never as
