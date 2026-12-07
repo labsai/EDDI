@@ -160,6 +160,22 @@ public class DocumentSettings {
         return seconds > 0 ? Duration.ofSeconds(seconds) : PdfWindowReader.DEFAULT_WINDOW_DEADLINE;
     }
 
+    /**
+     * How long one whole read of a large PDF may take, all its windows and passes
+     * together ({@code eddi.documents.structure.read-deadline-seconds}, default
+     * 600). A turn's read; a background job sets a longer one of its own. Values
+     * below 1 fall back to the default. Explicit settings return the default.
+     */
+    public Duration readDeadline() {
+        if (bounds != null) {
+            return PdfWindowReader.DEFAULT_READ_DEADLINE;
+        }
+        long seconds = ConfigProvider.getConfig()
+                .getOptionalValue("eddi.documents.structure.read-deadline-seconds", Long.class)
+                .orElse(PdfWindowReader.DEFAULT_READ_DEADLINE.toSeconds());
+        return seconds > 0 ? Duration.ofSeconds(seconds) : PdfWindowReader.DEFAULT_READ_DEADLINE;
+    }
+
     // --- WP-6.1: the deployment's default document index ---
 
     /**

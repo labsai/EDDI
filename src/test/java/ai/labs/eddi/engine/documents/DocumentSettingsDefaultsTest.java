@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.ImageLimits;
+import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -157,6 +158,23 @@ class DocumentSettingsDefaultsTest {
         assertEquals(Duration.ofSeconds(90), DocumentSettings.none().windowDeadline());
         assertEquals(50, new DocumentSettings().windowPages(), "application.properties sets the default");
         assertEquals(Duration.ofSeconds(90), new DocumentSettings().windowDeadline());
+    }
+
+    @Test
+    @DisplayName("windowed reading: a whole read may take 600 seconds, from the deployment's configuration")
+    void readDeadline() {
+        assertEquals(Duration.ofSeconds(600), DocumentSettings.none().readDeadline());
+        assertEquals(PdfWindowReader.DEFAULT_READ_DEADLINE, DocumentSettings.none().readDeadline());
+        var cdi = new DocumentSettings();
+        assertEquals(Duration.ofSeconds(600), cdi.readDeadline(), "application.properties sets the default");
+        try {
+            System.setProperty("eddi.documents.structure.read-deadline-seconds", "7200");
+            assertEquals(Duration.ofHours(2), cdi.readDeadline());
+            System.setProperty("eddi.documents.structure.read-deadline-seconds", "0");
+            assertEquals(PdfWindowReader.DEFAULT_READ_DEADLINE, cdi.readDeadline(), "below 1: the default");
+        } finally {
+            System.clearProperty("eddi.documents.structure.read-deadline-seconds");
+        }
     }
 
     // --- WP-2b.2a ---

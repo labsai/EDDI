@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -144,14 +145,17 @@ class DocumentStructureServiceImagesTest {
     }
 
     @Test
-    @DisplayName("the same image on two draws resolves to one blob, whichever id asks")
+    @DisplayName("the same image on two draws is stored once, and both blocks name it")
     void sameImageTwice() {
         UnitBlocks blocks = service.blocks(pages("2-2"), OWNER, SplitConfig.defaults(), ON);
 
-        assertEquals(List.of("i-2-2", "i-2-5"), imageIds(blocks));
+        // The second draw is neither decoded nor handed to the sink again: it names
+        // the image the first draw stored.
+        assertEquals(List.of("i-2-2", "i-2-2"), imageIds(blocks));
         assertNotNull(blocks.imageRefs().get("i-2-2"));
-        assertEquals(blocks.imageRefs().get("i-2-2"), blocks.imageRefs().get("i-2-5"));
+        assertEquals(Set.of("i-2-2"), blocks.imageRefs().keySet());
         assertEquals(1, store.derivedRefs(PDF, Derivation.Kind.IMAGE).size());
+        assertEquals(1, count(DocumentStructureService.METER_IMAGES_EXTRACTED, "origin", "EMBEDDED"));
 
         UnitBlocks again = service.blocks(pages("2-2"), OWNER, SplitConfig.defaults(), ON);
         assertEquals(blocks.imageRefs(), again.imageRefs());
