@@ -199,10 +199,15 @@ public class RestSecretStore implements IRestSecretStore {
                     // than left to a persistence default.
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
-                // Advisory: the resolver refuses an agent the grant leaves out whatever
-                // this finds, so the creation goes ahead and the answer says who will be
-                // refused.
-                createWarning = grantImpactAnalyzer.warningOnCreate(ref, allowedAgents, grantEnforcement);
+                // Agents deployed while this secret was absent were never checked against
+                // its grant. Under enforce the create is refused (409) unless every node is
+                // known to enforce grants at resolution; then it is stored with a warning.
+                // This endpoint is for administrators, who may see every agent.
+                var check = grantImpactAnalyzer.checkCreate(ref, allowedAgents, grantEnforcement, agentId -> true);
+                if (check.refused()) {
+                    return Response.status(Response.Status.CONFLICT).entity(Map.of("error", check.message())).build();
+                }
+                createWarning = check.message();
             }
 
             secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);

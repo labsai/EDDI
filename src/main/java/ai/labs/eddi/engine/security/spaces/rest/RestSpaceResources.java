@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces.rest;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
@@ -22,6 +23,7 @@ import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
@@ -58,8 +60,8 @@ public class RestSpaceResources implements IRestSpaceResources {
     private final VaultGrantGate.Mode grantEnforcement;
 
     /**
-     * Warns about a new secret's grant leaving out agents already deployed with a
-     * reference to it (see {@link VaultGrantImpactAnalyzer#warningOnCreate}). Field
+     * Checks a new secret's grant against the agents already deployed with a
+     * reference to it (see {@link VaultGrantImpactAnalyzer#checkCreate}). Field
      * injected, as the REST layer's other optional collaborators are; null only in
      * tests that construct this class directly.
      */
@@ -136,9 +138,18 @@ public class RestSpaceResources implements IRestSpaceResources {
                     // warn / off: the convenience those modes opted into, said here.
                     allowedAgents = List.of(SecretMetadata.WILDCARD_AGENT);
                 }
-                // Advisory, as on RestSecretStore: the resolver refuses an agent the grant
-                // leaves out whatever this finds.
-                createWarning = grantImpactAnalyzer != null ? grantImpactAnalyzer.warningOnCreate(reference, allowedAgents, grantEnforcement) : null;
+                // As on RestSecretStore: refused (409) under enforce unless every node is
+                // known to enforce grants at resolution, otherwise stored with a warning.
+                // The caller is a member of this space, not necessarily of the spaces the
+                // deployed agents belong to, so the text names only the agents they may view.
+                if (grantImpactAnalyzer != null) {
+                    var check = grantImpactAnalyzer.checkCreate(reference, allowedAgents, grantEnforcement,
+                            agentId -> accessGuard.hasAccess(agentId, AccessLevel.VIEW));
+                    if (check.refused()) {
+                        throw new ClientErrorException(check.message(), Response.Status.CONFLICT);
+                    }
+                    createWarning = check.message();
+                }
             }
             secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
             // A model built with the old key, or with the unresolved reference, is cached

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -264,79 +265,182 @@ class VaultGrantImpactAnalyzerTest {
 
     // ─── creating a secret that deployed agents already reference ───
 
+    /** Every agent id visible: the administrator's endpoint. */
+    private static final Predicate<String> SEES_ALL = id -> true;
+
+    /** An analyzer whose create policy says every node enforces grants. */
+    private VaultGrantImpactAnalyzer warningOnly() {
+        VaultGrantCreatePolicy policy = mock(VaultGrantCreatePolicy.class);
+        when(policy.whyCreatesMustRefuse()).thenReturn(null);
+        return new VaultGrantImpactAnalyzer(checker, agentFactory, deploymentStore, policy);
+    }
+
     /**
      * The deploy gate lets a reference to an absent secret through (agent sync
      * deploys before the target holds the secret). Creating it later with a grant
-     * that leaves such an agent out is now only WARNED about: the resolver refuses
-     * the agent at resolution (#1179), so the create goes ahead.
+     * that leaves such an agent out is refused under enforce: a node that does not
+     * check grants at resolution would hand the agent the value.
      */
     @Test
-    @DisplayName("enforce: creating a secret whose grant leaves out a deployed agent referencing it warns, naming the agent")
+    @DisplayName("enforce: creating a secret whose grant leaves out a deployed agent referencing it is refused, naming the agent")
     void creationLeavingOutAReferencingAgentIsRefused() throws Exception {
         deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY));
         when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
 
-        String warning = analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE);
+        var check = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
 
-        assertNotNull(warning);
-        assertTrue(warning.contains("agentTwo"), warning);
-        assertTrue(warning.contains(SECRET.toReferenceString()), warning);
+        assertTrue(check.refused());
+        assertTrue(check.message().contains("agentTwo"), check.message());
+        assertTrue(check.message().contains(SECRET.toReferenceString()), check.message());
+        assertTrue(check.message().contains("undeploy them first"), check.message());
+    }
+
+    /**
+     * Review of #1618: a warning-only create is safe only where every node checks
+     * grants at resolution, so it needs the create policy's yes.
+     */
+    @Test
+    @DisplayName("enforce: with every node known to enforce, the create is stored with a warning naming the agent")
+    void creationWarnsWhenEveryNodeEnforces() throws Exception {
+        deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY));
+        when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
+
+        var check = warningOnly().checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
+
+        assertFalse(check.refused());
+        assertTrue(check.message().contains("agentTwo"), check.message());
+        assertTrue(check.message().contains("refused the secret when they resolve it"), check.message());
     }
 
     @Test
-    @DisplayName("no warning when the grant names every referencing agent, or is the wildcard")
+    @DisplayName("enforce: a create policy that cannot vouch for every node keeps the refusal")
+    void creationRefusedWhenThePolicySaysSo() throws Exception {
+        deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY));
+        when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
+        VaultGrantCreatePolicy policy = mock(VaultGrantCreatePolicy.class);
+        when(policy.whyCreatesMustRefuse()).thenReturn("cluster member(s) node-2=warn do not advertise grant enforcement 'enforce'");
+
+        var check = new VaultGrantImpactAnalyzer(checker, agentFactory, deploymentStore, policy).checkCreate(SECRET, List.of("agentOne"),
+                VaultGrantGate.Mode.ENFORCE, SEES_ALL);
+
+        assertTrue(check.refused());
+        // The reason names nodes: for the log, never for the caller.
+        assertFalse(check.message().contains("node-2"), check.message());
+    }
+
+    @Test
+    @DisplayName("nothing to say when the grant names every referencing agent, or is the wildcard")
     void creationNamingTheReferencingAgentsIsAllowed() throws Exception {
         deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY));
         when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
 
-        assertNull(analyzer.warningOnCreate(SECRET, List.of("agentOne", "agentTwo"), VaultGrantGate.Mode.ENFORCE));
-        assertNull(analyzer.warningOnCreate(SECRET, List.of("*"), VaultGrantGate.Mode.ENFORCE));
+        for (var sut : List.of(analyzer, warningOnly())) {
+            var named = sut.checkCreate(SECRET, List.of("agentOne", "agentTwo"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
+            assertFalse(named.refused());
+            assertNull(named.message());
+            var wildcard = sut.checkCreate(SECRET, List.of("*"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
+            assertFalse(wildcard.refused());
+            assertNull(wildcard.message());
+        }
     }
 
     @Test
-    @DisplayName("warn still warns; off does not even scan")
+    @DisplayName("warn stores and warns without asking the create policy; off does not even scan")
     void creationFollowsTheEnforcementMode() throws Exception {
         deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY));
         when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
 
-        assertNotNull(analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.WARN));
+        var warned = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.WARN, SEES_ALL);
+        assertFalse(warned.refused());
+        assertNotNull(warned.message());
         verify(checker).checkReferences(eq("agentTwo"), anyInt(), eq(SECRET));
 
-        assertNull(analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.OFF));
+        var off = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.OFF, SEES_ALL);
+        assertFalse(off.refused());
+        assertNull(off.message());
         verify(checker).checkReferences(eq("agentTwo"), anyInt(), eq(SECRET));
     }
 
     /**
      * An empty list from a scan that could not read an agent is "not known", not
-     * "nothing references it", and the warning says so.
+     * "nothing references it". Under enforce that refuses; and since whether the
+     * agent references the secret is unknown, it is counted, never named (review of
+     * #1618).
      */
     @Test
-    @DisplayName("an agent whose configuration cannot be read is named in the warning")
+    @DisplayName("an agent whose configuration cannot be read refuses the create, and is counted, not named")
     void unreadableAgentBlocksCreation() throws Exception {
         deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY));
         when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.UNKNOWN);
 
-        String warning = analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE);
+        var check = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
 
-        assertNotNull(warning);
-        assertTrue(warning.contains("agentTwo"), warning);
-        assertTrue(warning.contains("could not be read"), warning);
+        assertTrue(check.refused());
+        assertTrue(check.message().contains("the configuration of 1 deployed agent(s) could not be read"), check.message());
+        assertFalse(check.message().contains("agentTwo"), check.message());
+
+        var warned = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.WARN, SEES_ALL);
+        assertFalse(warned.refused());
+        assertFalse(warned.message().contains("agentTwo"), warned.message());
+
         // The agent on the grant needs no scan.
-        assertNull(analyzer.warningOnCreate(SECRET, List.of("agentOne", "agentTwo"), VaultGrantGate.Mode.ENFORCE));
-        assertNotNull(analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.WARN));
+        assertFalse(analyzer.checkCreate(SECRET, List.of("agentOne", "agentTwo"), VaultGrantGate.Mode.ENFORCE, SEES_ALL).refused());
     }
 
     @Test
-    @DisplayName("a registry that cannot be listed is said in the warning")
+    @DisplayName("a registry that cannot be listed refuses the create, and says why")
     void failedListingBlocksCreation() throws Exception {
         when(agentFactory.getAllDeployedAgents(any())).thenThrow(new RuntimeException("registry unavailable"));
 
-        String warning = analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE);
+        var check = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
 
-        assertNotNull(warning);
-        assertTrue(warning.contains("could not all be listed"), warning);
-        assertNotNull(analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.WARN));
-        assertNull(analyzer.warningOnCreate(SECRET, List.of("*"), VaultGrantGate.Mode.ENFORCE));
+        assertTrue(check.refused());
+        assertTrue(check.message().contains("could not all be listed"), check.message());
+        assertFalse(analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.WARN, SEES_ALL).refused());
+        assertFalse(analyzer.checkCreate(SECRET, List.of("*"), VaultGrantGate.Mode.ENFORCE, SEES_ALL).refused());
+        assertFalse(warningOnly().checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL).refused());
+    }
+
+    /**
+     * Review of #1618: the space endpoint's caller is a member of one space, and
+     * the scan reads every deployment. An agent they may not view is counted.
+     */
+    @Test
+    @DisplayName("names only the agents the caller may view, and counts the others")
+    void namesOnlyVisibleAgents() throws Exception {
+        deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY), agent("agentThree", 1, Deployment.Status.READY));
+        when(checker.checkReferences(any(), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
+
+        for (var sut : List.of(analyzer, warningOnly())) {
+            String some = sut.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, "agentThree"::equals).message();
+            assertTrue(some.contains("agentThree"), some);
+            assertFalse(some.contains("agentTwo"), some);
+            assertTrue(some.contains("1 other deployed agent(s) you may not view"), some);
+
+            String none = sut.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, id -> false).message();
+            assertFalse(none.contains("agentTwo") || none.contains("agentThree"), none);
+            assertTrue(none.contains("2 deployed agent(s) you may not view"), none);
+
+            // A visibility check that fails hides the id rather than naming it.
+            String failing = sut.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, id -> {
+                throw new IllegalStateException("descriptor store down");
+            }).message();
+            assertFalse(failing.contains("agentTwo") || failing.contains("agentThree"), failing);
+        }
+    }
+
+    @Test
+    @DisplayName("a named casualty and an unreadable agent: the first is named, the second only counted")
+    void namedCasualtyAndUnreadableAgent() throws Exception {
+        deployedInProduction(agent("agentTwo", 3, Deployment.Status.READY), agent("agentThree", 1, Deployment.Status.READY));
+        when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
+        when(checker.checkReferences(eq("agentThree"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.UNKNOWN);
+
+        String message = warningOnly().checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL).message();
+
+        assertTrue(message.contains("agentTwo"), message);
+        assertFalse(message.contains("agentThree"), message);
+        assertTrue(message.contains("others may be affected too"), message);
     }
 
     // ─── the fleet, not only this node ───
@@ -354,9 +458,9 @@ class VaultGrantImpactAnalyzerTest {
 
         assertEquals(List.of(new AffectedAgent("agentTwo", 3, "production")),
                 analyzer.agentsLosingAccess(SECRET, List.of("agentOne")).agentsLosingAccess());
-        String warning = analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE);
-        assertNotNull(warning);
-        assertTrue(warning.contains("agentTwo"), warning);
+        var check = analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL);
+        assertTrue(check.refused());
+        assertTrue(check.message().contains("agentTwo"), check.message());
     }
 
     @Test
@@ -381,7 +485,7 @@ class VaultGrantImpactAnalyzerTest {
 
         assertTrue(impact.agentsLosingAccess().isEmpty());
         assertFalse(impact.complete());
-        assertNotNull(analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE));
+        assertTrue(analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL).refused());
     }
 
     @Test
@@ -390,6 +494,6 @@ class VaultGrantImpactAnalyzerTest {
         deployedInProduction(agent("agentTwo", 3, Deployment.Status.IN_PROGRESS));
         when(checker.checkReferences(eq("agentTwo"), anyInt(), eq(SECRET))).thenReturn(ReferenceCheck.REFERENCES);
 
-        assertNotNull(analyzer.warningOnCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE));
+        assertTrue(analyzer.checkCreate(SECRET, List.of("agentOne"), VaultGrantGate.Mode.ENFORCE, SEES_ALL).refused());
     }
 }

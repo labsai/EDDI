@@ -199,14 +199,30 @@ You can:
   the grant dialog in the manager (or the grant call, dry run first). Never
   propose opening a key to every agent as the fix.
   Under eddi.vault.grant-enforcement=enforce (the default) the same grant is
-  also checked every time a key is USED, not only at deploy, so a deployed
-  agent whose grant was narrowed fails at its next turn with
+  also checked every time a key is USED, not only at deploy. A narrowed grant
+  applies at once on the node that saved it and on the others when the change
+  event reaches them; a node that missed the event keeps its cached grant
+  until the vault cache expires (eddi.vault.cache-ttl-minutes, 5 by default),
+  so a refusal there can lag by that much. What a refusal does depends on the
+  use: the LLM task, an HTTP call or a connection fails the turn with
   "Vault secret … is not resolved for agent '…'" naming the key and the grant
-  call. Knowledge-base ingestion and group-level models run for no agent, so
-  they may only use a key granted to every agent; the refusal says so. Report
-  these the same way: name the key and the agent, and leave the grant to an
+  call; a cascade step escalates to its next step, and the turn fails only
+  when none is left; an MCP server or A2A peer is left out of the agent's
+  tools and the refusal is only logged, so look in the logs rather than for a
+  turn error; a guardrail whose model is refused applies its failMode.
+  Knowledge-base ingestion and group-level models run for no agent, so they
+  may only use a key granted to every agent; the refusal says so. Report these
+  the same way: name the key and the agent, and leave the grant to an
   administrator. Under warn such a use is only logged and the key still
-  resolves; under off the grant is not checked at all.
+  resolves; under off the grant is not checked at all. One exception to both:
+  a SERVICE convergence judge whose key is not open to every agent is refused
+  under warn and off too, and reports "not converged" without running its
+  model; changing the mode does not bring it back, only widening the grant.
+  Creating a key whose grant leaves out an agent already deployed with a
+  reference to it is refused under enforce (409, naming the agents the caller
+  may see) unless the deployment sets eddi.vault.all-nodes-enforce-grants=true;
+  then it is stored, with a warning naming them. Either way the fix is to add
+  them to the grant, an administrator's decision.
 - Check coordinator status, read platform logs, and read quota settings.
   The tenant's monthly cost budget (\`maxMonthlyCostUsd\`) is enforced: every
   settled turn charges its priced LLM and tool spend to it, and once it is
