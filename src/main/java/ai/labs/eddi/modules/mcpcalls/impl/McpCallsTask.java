@@ -36,6 +36,7 @@ import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.exception.NonRetriableException;
 import dev.langchain4j.service.tool.ToolExecutor;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -491,6 +492,13 @@ public class McpCallsTask implements ILifecycleTask {
                     }
                 }, true, false, true, defaultRateLimit);
 
+        if (outcome.failure instanceof McpToolProviderManager.McpGrantRefusedException refused) {
+            // The agent is no longer granted the server's credential: nothing was sent,
+            // and asking again cannot change that. Typed as non-retryable, so the retry
+            // loop's classifier never reads the message (which names the server and the
+            // secret, and could contain "timeout") and goes straight to the error path.
+            throw new NonRetriableException(refused.getMessage(), refused);
+        }
         if (outcome.failure != null) {
             // The tool really failed — hand the ORIGINAL throwable back to the retry
             // loop so retryability detection and the error path see the real cause.

@@ -217,6 +217,19 @@ outruns scrubbing.
 
 Rotating a vault secret evicts cached MCP clients immediately, so the next call presents the new value.
 
+A vault secret behind the `apiKey` (directly, through `${vars:…}` or behind a
+`${connection:…}`) must be granted to the agent (`allowedAgents`, see
+[secrets-vault.md](secrets-vault.md)). The grant is checked when the agent's tools are
+assembled and again on every tool call, before anything is sent. A call refused because
+the grant was narrowed after discovery is a **failed** call: in an `mcpcalls` rule it is
+not retried, its `<responseObjectName>Error` entry is written, `postResponse` runs with
+status `500`, and the turn fails unless `continueOnError` is set; in an LLM tool loop the
+model is told the server cannot be used and the loop goes on. Neither caches the refusal.
+For a `${connection:…}` key the cached client and tool list are keyed on the connection's
+binding at the time of that check: a connection rebound to another credential gets a new
+session and a fresh tool list, and a handshake that finds the connection rebound since
+the check is refused rather than sent with the new credential.
+
 Clients run no background health-check ping. The `discover-tools` probe builds its
 client for the one listing and closes it — its client never enters the client
 cache, and it neither reads nor writes the tool cache, so it reports what the server
