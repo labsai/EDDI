@@ -16,6 +16,7 @@ import {
   grantsIngestionRunReads,
   grantsIngestionFileReads,
   grantsVectorSpaceReads,
+  grantsReembed,
   grantsKnowledgeBaseAuthoring,
   grantsKnowledgeBaseBinding,
   grantsRatingReads,
@@ -120,6 +121,8 @@ describe("tool-scopes", () => {
     it("can compare a knowledge base's stored and configured embedding space, in both scopes", () => {
       expect(READ_ENDPOINTS).toContain("GET /ragstore/rags/{id}/vector-space");
       expect(grantsVectorSpaceReads(endpointsForScope("read_only"))).toBe(true);
+      expect(grantsVectorSpaceReads(endpointsForScope("read_write"))).toBe(true);
+      expect(grantsReembed(endpointsForScope("read_write"))).toBe(false);
       expect(grantsVectorSpaceReads(["GET /ragstore/rags/{id}"])).toBe(false);
       expect(grantsKnowledgeBaseAuthoring(["POST /ragstore/rags/{id}/reembed"])).toBe(true);
     });

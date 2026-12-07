@@ -4,7 +4,7 @@
 
 **Why:** the fix series of November 2026 (PRs #1460–#1492) changed codes, statuses and refusals an administrator meets, and collected every Platform Operator change for one dedicated change at the end (see `2026-11-18-schedule-and-alert-defects.md`, "What is left"). That change was never made: the operator's prompt named none of `SCHEDULE_LIMIT`, `no-next-fire`, `reset-conversation`, `TURN_NOT_STORED`, the delete guards, the re-embed, `retryNotSent` or `outcomeReason`, so it answered questions about them from guesswork. Each item below was checked against the code on `main` and against the docs page the prompt now points at.
 
-**Allow-list** (`ui/manager/src/lib/operator/tool-scopes.ts`): one read added, in both scopes: `GET /ragstore/rags/{id}/vector-space` (VIEW, no side effect). It answers "retrieval fails after I changed the embedding model". The fix it points to, `POST …/reembed`, stays excluded: it removes every vector and re-runs every source, like the other ingestion writes. `grantsKnowledgeBaseAuthoring` now counts `reembed` too, so the "you cannot re-embed" sentence would drop on its own if it were ever granted. `reset-conversation` stays off for the reason its fragment gives (a write that needs its own review). The new endpoint raises the Manager's backend floor to a build with #1489, as `email-senders` did for its PR. The Manager ships in the same jar, so this only affects a Manager run against an older backend.
+**Allow-list** (`ui/manager/src/lib/operator/tool-scopes.ts`): one read added, in both scopes: `GET /ragstore/rags/{id}/vector-space` (VIEW, no side effect). It answers "retrieval fails after I changed the embedding model". The fix it points to, `POST …/reembed`, stays excluded: it removes every vector and re-runs every source, like the other ingestion writes. A new `grantsReembed` predicate decides both sentences that say the operator cannot re-embed: the read-only knowledge-base line (through `grantsKnowledgeBaseAuthoring`, which now counts `reembed`) and the re-embed line next to the vector-space text. Each drops on its own if the endpoint is ever granted. `reset-conversation` stays off for the reason its fragment gives (a write that needs its own review). The new endpoint raises the Manager's backend floor to a build with #1489, as `email-senders` did for its PR. The Manager ships in the same jar, so this only affects a Manager run against an older backend.
 
 **Prompt** (`system-prompt.ts`). Each item is a short symptom line with a pointer to its docs page and section:
 
@@ -30,3 +30,23 @@ Left out on purpose, as docs-only detail with no symptom the operator needs to r
 **Tests:** `tool-scopes.test.ts` asserts the new read in both scopes, that `reembed` counts as knowledge-base authoring and is never granted; `system-prompt.test.ts` asserts the vector-space line appears only when its endpoint is granted.
 
 **Verification:** `npx vitest run src/lib/operator` plus the activation tests that read the allow-list (`src/lib/api/__tests__/operator.test.ts`, `src/hooks/__tests__/use-operator-activation.test.tsx`) in `ui/manager`.
+
+### Review round (same branch, 2026-12-07)
+
+Every finding was checked against `src/main/java` before it was changed.
+
+- **Retrieval symptom.** The vector-space text claimed retrieval is refused with an error naming two models. It is not: an agent just gets no context from that knowledge base, and only a `rag:trace:*` entry, which is withheld from snapshots, says why (`RagContextProvider`). The visible symptoms are now named: `409 VECTOR_SPACE_MISMATCH` (`VectorSpaceMismatchException.CODE`) on search, `/ingest` and source runs; a failed run's error; and an ingestion status `failed: …`.
+- **The fix is not always a re-embed.** The read has a branch with a different `action`: when the location already holds vectors of another size, the fix is to configure that size or give the knowledge base its own location (`RestRagIngestion.readVectorSpace`). The operator is now told to quote `action`. A re-embed needs the latest version, or it answers `409 NOT_LATEST_VERSION`. It re-runs only enabled sources (`KnowledgeBaseReembedService`).
+- **"You cannot start it" was hard-coded.** The sentence is now its own constant (`BODY_KNOWLEDGE_BASES_NO_REEMBED`), added only while `POST …/reembed` is not granted (`grantsReembed`). `system-prompt.test.ts` grants the endpoint and asserts that both sentences are gone.
+- **`TURN_NOT_STORED`.**
+  - A stream's `error` event carries the kind in `reason`, where the REST body uses `errorType` (`RestAgentEngineStreaming.notStoredErrorEvent`).
+  - `CONVERSATION_TOO_LARGE` (also 507) is told apart from `conversation_too_large`: the stored conversation is already over the limit, the turn was refused at admission and never ran (`TurnNotStored.conversationFull`, `RestAgentEngine`).
+  - The status-by-status list was cut to what the operator acts on: `retryable`, the two 503 kinds that may have been stored, and the two 507s. The rest stays in `conversation-memory.md`.
+- **Delete guards.** Reworded so the 503 `IN_USE_CHECK_FAILED` no longer reads as a 409, with "retry after Retry-After".
+- **Deployment failure reasons.** "Kept in memory only, gone after a restart" now covers every code, `VAULT_GRANT_MISSING` included, and says a deploy recomputes them.
+- **Schedule caps.** The per-owner cap is not applied with authorization off (`RestScheduleStore.requireWithinScheduleCaps`). The defaults 200 and 10000 were dropped; they are on `scheduling.md`.
+- **Tool-argument refusals.** The seven reason tags and the metric name moved out of the prompt; `httpcalls.md` has them.
+- **Backend floor.** The new allow-list entry's comment now says it raises the floor to the first release carrying #1489, which no release has yet (newest tag 6.7.1).
+- **Tests and wrapping.** The vector-space test asserts the read_write scope too. Prompt lines this branch added that ran past the template's width were re-wrapped.
+
+Operator revision stays 94 (`main` is at 93); the fingerprint was refreshed, and the lineage regenerated and unioned with this branch's list as before.

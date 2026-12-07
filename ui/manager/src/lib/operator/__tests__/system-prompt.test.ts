@@ -430,6 +430,18 @@ describe("buildOperatorPromptBody", () => {
 
       const vectorSpace = buildOperatorPromptBody([...withoutRag(), ...configReads, "GET /ragstore/rags/{id}/vector-space"]);
       expect(vectorSpace).toContain("vector-space read");
+      expect(vectorSpace).toContain("You cannot start a re-embed");
+
+      // Derived, like the other "you cannot" lines: a granted re-embed drops it.
+      const withReembed = buildOperatorPromptBody([
+        ...withoutRag(),
+        ...configReads,
+        "GET /ragstore/rags/{id}/vector-space",
+        "POST /ragstore/rags/{id}/reembed",
+      ]);
+      expect(withReembed).toContain("vector-space read");
+      expect(withReembed).not.toContain("You cannot start a re-embed");
+      expect(withReembed).not.toContain("re-embed one or start");
     });
 
     it("names the rag step type so a workflow read is still interpretable", () => {
