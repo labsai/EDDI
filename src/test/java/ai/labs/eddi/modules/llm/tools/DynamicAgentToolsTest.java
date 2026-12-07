@@ -1551,8 +1551,25 @@ class DynamicAgentToolsTest {
 
             assertTrue(result.contains("✅"));
             assertTrue(result.contains("deleted"));
-            verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+            // Once before the delete, once after it (dropFromRuntimeAfterDelete).
+            verify(agentFactory, times(2)).undeployAgent(any(Environment.class), eq("created-1"), isNull());
             verify(agentStore).deleteAllPermanently("created-1");
+        }
+
+        @Test
+        @DisplayName("an agent a deployment sweep publishes while its configuration is being deleted is dropped from the runtime afterwards")
+        void teardownAgent_deleteDropsAnAgentPublishedDuringTheDelete() throws Exception {
+            Set<String> served = new HashSet<>(Set.of("created-1"));
+            doAnswer(inv -> served.remove((String) inv.getArgument(1))).when(agentFactory).undeployAgent(any(Environment.class), eq("created-1"),
+                    isNull());
+            // A sweep that claimed its slot after the undeploy and loaded the config just
+            // before it was deleted publishes the agent while the delete runs.
+            doAnswer(inv -> served.add("created-1")).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("deleted"), result);
+            assertFalse(served.contains("created-1"), "a deleted agent must not stay served");
         }
 
         @Test

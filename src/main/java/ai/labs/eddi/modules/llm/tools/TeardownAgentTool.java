@@ -180,6 +180,7 @@ public class TeardownAgentTool {
             if (Boolean.TRUE.equals(delete)) {
                 try {
                     agentStore.deleteAllPermanently(agentId);
+                    dropFromRuntimeAfterDelete(agentId);
                     retireDeploymentRecords(agentId);
                 } catch (Exception e) {
                     // Deliberately BEFORE forgetting the agent: an agent whose config
@@ -204,6 +205,23 @@ public class TeardownAgentTool {
             LOGGER.errorf("[TEARDOWN] Unexpected error tearing down agent '%s': %s",
                     agentId, e.getMessage());
             return "❌ Unexpected error: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Drops the agent from the runtime once more after its configuration is
+     * deleted: a deployment sweep that read its record as deployed before the flip
+     * can claim a fresh slot after the undeploy above and load the configuration
+     * before the delete, then publish an agent nothing would remove on a single
+     * node. Dropped here, such a deployment loses its slot (the factory publishes
+     * only over its own placeholder), and one claiming a slot later finds no
+     * configuration. Best effort: a failure is logged, the delete stands.
+     */
+    private void dropFromRuntimeAfterDelete(String agentId) {
+        try {
+            agentFactory.undeployAgent(DEFAULT_ENV, agentId, null);
+        } catch (Exception e) {
+            LOGGER.warnf("[TEARDOWN] Could not drop deleted agent '%s' from the runtime: %s", sanitize(agentId), sanitize(e.getMessage()));
         }
     }
 

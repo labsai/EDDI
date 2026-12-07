@@ -482,15 +482,23 @@ public class StandaloneDynamicAgents {
         /**
          * Failed loads so far: a later lookup retries until {@link #MAX_LOADS}, so a
          * store that recovers during the sweep still serves the conversations after it.
-         * A successful load is kept for the whole sweep.
+         * A complete load is kept for the whole sweep.
          */
         private int failedLoads;
+        /**
+         * Whether the last load listed the deployments but could not read some agent's
+         * origin. Such an index is used — it still serves every agent it could read —
+         * but counts as a failed load, so a later lookup reads again within
+         * {@link #MAX_LOADS}: an agent left out would otherwise stay out for the rest
+         * of the sweep, even after the store recovered.
+         */
+        private boolean incomplete;
 
         private OriginIndex() {
         }
 
         List<String> tagged(String conversationId, String owner) {
-            if (byConversation == null && failedLoads < MAX_LOADS) {
+            if ((byConversation == null || incomplete) && failedLoads < MAX_LOADS) {
                 load();
             }
             if (byConversation == null) {
@@ -513,13 +521,31 @@ public class StandaloneDynamicAgents {
         private void load() {
             Map<String, List<Map.Entry<String, DynamicOrigin>>> index = new HashMap<>();
             try {
+                int unreadable = 0;
                 for (String agentId : deployedAgentIds()) {
-                    DynamicOrigin origin = originOf(agentId);
+                    // Not originOf: its null would make an unreadable agent look like one
+                    // without an origin, and the index would leave it out for the whole sweep.
+                    // A gone agent (originForCount's null) is left out; a read failure marks
+                    // the index incomplete.
+                    DynamicOrigin origin;
+                    try {
+                        origin = originForCount(agentId);
+                    } catch (Exception e) {
+                        unreadable++;
+                        LOGGER.debugf("[DYNAMIC] Could not read agent '%s' for its origin: %s", sanitize(agentId), sanitize(e.getMessage()));
+                        continue;
+                    }
                     if (origin != null && origin.getCreatedInConversationId() != null && origin.getCreatedInGroupConversationId() == null) {
                         index.computeIfAbsent(origin.getCreatedInConversationId(), k -> new ArrayList<>()).add(Map.entry(agentId, origin));
                     }
                 }
                 byConversation = index;
+                incomplete = unreadable > 0;
+                if (incomplete) {
+                    failedLoads++;
+                    LOGGER.warnf("[DYNAMIC] Could not read the origin of %d deployed agent(s) for this sweep (attempt %d of %d)", unreadable,
+                            failedLoads, MAX_LOADS);
+                }
             } catch (Exception e) {
                 failedLoads++;
                 LOGGER.warnf("[DYNAMIC] Could not list the deployed sub-agents for this sweep (attempt %d of %d): %s", failedLoads,
@@ -813,6 +839,7 @@ public class StandaloneDynamicAgents {
             deleteStarted = true;
             agentStore.deleteAllPermanently(agentId);
             deleted = true;
+            dropFromRuntime(agentId);
             try {
                 deploymentStore.deleteDeploymentInfos(agentId);
             } catch (Exception e) {
@@ -831,6 +858,7 @@ public class StandaloneDynamicAgents {
                 // later cleanup could find it by its origin. The history delete is
                 // retried once here.
                 deleted = true;
+                dropFromRuntime(agentId);
                 finishPartialDelete(agentId);
                 countCleanup("deleted");
                 return true;
@@ -844,6 +872,29 @@ public class StandaloneDynamicAgents {
                 restoreRecords(agentId, flipped);
             }
             tearing.decrementAndGet();
+        }
+    }
+
+    /**
+     * Drops the agent from this node's runtime once more, after its current version
+     * is deleted. The undeploy before the delete is not enough on its own: a
+     * deployment sweep that read the agent's record as deployed before it was
+     * flipped can claim a fresh runtime slot after that undeploy and load the
+     * configuration before the delete, then publish the agent — whose configuration
+     * and records are then gone, so nothing on a single node would ever remove it.
+     * Dropped here, a deployment that claimed its slot before this call loses it
+     * (the factory publishes only over its own placeholder), and one that claims a
+     * slot after it loads after the delete and fails. Best effort: a failure is
+     * logged, the delete stands.
+     */
+    private void dropFromRuntime(String agentId) {
+        for (Environment environment : Environment.values()) {
+            try {
+                agentFactory.undeployAgent(environment, agentId, null);
+            } catch (Exception e) {
+                LOGGER.warnf("[DYNAMIC] Could not drop deleted sub-agent '%s' from the %s runtime: %s", sanitize(agentId), environment,
+                        sanitize(e.getMessage()));
+            }
         }
     }
 

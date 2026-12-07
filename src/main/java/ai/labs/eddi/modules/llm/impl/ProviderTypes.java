@@ -46,12 +46,26 @@ public final class ProviderTypes {
      */
     static String resolve(GlobalVariableResolver resolver, String raw) {
         String resolved = resolver.resolveValue(raw);
-        if (raw != null && resolved != null && !raw.equals(resolved) && isRestricted(resolved)) {
+        if (refuses(raw, resolved)) {
             LOGGER.warnf("LLM provider type '%s' resolves through a variable to the restricted provider '%s' — refused; "
                     + "name the provider literally", sanitize(raw), sanitize(resolved));
             return raw;
         }
         return resolved;
+    }
+
+    /**
+     * Whether {@link #resolve} refuses {@code raw}: it reaches a restricted
+     * provider only through a variable. For a caller that must tell this refusal
+     * apart from an ordinary build failure — the cascade judge, which otherwise
+     * degrades quietly.
+     */
+    static boolean refusedThroughVariable(GlobalVariableResolver resolver, String raw) {
+        return refuses(raw, resolver.resolveValue(raw));
+    }
+
+    private static boolean refuses(String raw, String resolved) {
+        return raw != null && resolved != null && !raw.equals(resolved) && isRestricted(resolved);
     }
 
     /** Whether {@code type}, trimmed and lower-cased, is a restricted provider. */

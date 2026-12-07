@@ -165,10 +165,29 @@ class StandaloneDynamicAgentsTest {
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1", "sub-kept"), Set.of("sub-kept")));
 
-        verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
+        // Once before the delete, once after it (dropFromRuntime).
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-1", null);
         verify(agentStore).deleteAllPermanently("sub-1");
         verify(deploymentStore).deleteDeploymentInfos("sub-1");
         verify(agentFactory, never()).undeployAgent(any(), eq("sub-kept"), any());
+    }
+
+    @Test
+    @DisplayName("an agent a deployment sweep publishes while its configuration is being deleted is dropped from the runtime afterwards")
+    void agentPublishedDuringTheDeleteIsDropped() throws Exception {
+        agent("sub-1", new DynamicOrigin("parent", CONVERSATION, null, "user-1"));
+        Set<String> served = ConcurrentHashMap.newKeySet();
+        served.add("sub-1");
+        doAnswer(inv -> served.remove((String) inv.getArgument(1))).when(agentFactory).undeployAgent(any(), eq("sub-1"), any());
+        // A sweep that read the record as deployed before the flip, claimed a fresh
+        // slot after the undeploy and loaded the config before the delete publishes
+        // the agent while the delete runs.
+        doAnswer(inv -> served.add("sub-1")).when(agentStore).deleteAllPermanently("sub-1");
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentStore).deleteAllPermanently("sub-1");
+        assertFalse(served.contains("sub-1"), "a deleted sub-agent must not stay served");
     }
 
     @Test
@@ -270,7 +289,7 @@ class StandaloneDynamicAgentsTest {
 
         service(20).cleanup(CONVERSATION);
 
-        verify(agentFactory).undeployAgent(Environment.production, "unstored", null);
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "unstored", null);
         verify(agentStore).deleteAllPermanently("unstored");
         verify(agentFactory, never()).undeployAgent(any(), eq("groups"), any());
         verify(agentFactory, never()).undeployAgent(any(), eq("someone-else"), any());
@@ -284,7 +303,7 @@ class StandaloneDynamicAgentsTest {
 
         assertNotNull(service(20).endedRefusal(CONVERSATION));
         assertTrue(service(20).tearDownIfEnded(CONVERSATION, "late"));
-        verify(agentFactory).undeployAgent(Environment.production, "late", null);
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "late", null);
         verify(agentStore).deleteAllPermanently("late");
 
         // A plain cancel leaves the conversation open: creation goes ahead.
@@ -385,7 +404,7 @@ class StandaloneDynamicAgentsTest {
         when(memoryStore.loadConversationMemorySnapshot(CONVERSATION)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
 
         assertTrue(standalone.tearDownIfEnded(CONVERSATION, "late"));
-        verify(agentFactory).undeployAgent(Environment.production, "late", null);
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "late", null);
         verify(agentStore).deleteAllPermanently("late");
         assertNotNull(standalone.endedRefusal(CONVERSATION), "a gone conversation creates no further agents");
     }
@@ -483,7 +502,7 @@ class StandaloneDynamicAgentsTest {
         // The stored memory still lists it as retained.
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("released"), Set.of("released")));
 
-        verify(agentFactory).undeployAgent(Environment.production, "released", null);
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "released", null);
         verify(agentStore).deleteAllPermanently("released");
     }
 
@@ -659,7 +678,7 @@ class StandaloneDynamicAgentsTest {
         order.verify(agentFactory).undeployAgent(Environment.test, "sub-1", null);
         order.verify(agentStore).deleteAllPermanently("sub-1");
         verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
-        verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-1", null);
     }
 
     @Test
@@ -796,7 +815,7 @@ class StandaloneDynamicAgentsTest {
 
         verify(agentFactory, never()).undeployAgent(any(), eq("sub-1"), any());
         verify(agentStore, never()).deleteAllPermanently("sub-1");
-        verify(agentFactory).undeployAgent(Environment.production, "sub-2", null);
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-2", null);
         assertEquals(Set.of(SubAgentLocks.LEASE_PREFIX + "sub-1"), held, "the other node's lease is untouched, ours released");
     }
 
@@ -940,6 +959,52 @@ class StandaloneDynamicAgentsTest {
     }
 
     @Test
+    @DisplayName("an agent whose origin could not be read is not cached out of the index: a later lookup of the same sweep reads it again")
+    void originIndexWithAnUnreadableAgentIsReadAgain() throws Exception {
+        String other = "fedcba9876543210fedcba98";
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(memoryStore.loadConversationMemorySnapshot(other))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(other, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed("second")));
+        agent("second", new DynamicOrigin("parent", other, null, "user-1"));
+        var configuration = agentStore.read("second", 1);
+        when(agentStore.read("second", 1)).thenThrow(new IResourceStore.ResourceStoreException("blip")).thenReturn(configuration);
+        var service = service(20);
+        var index = service.newOriginIndex();
+
+        service.cleanupInSweep(CONVERSATION, index);
+        service.cleanupInSweep(other, index);
+
+        verify(agentStore).deleteAllPermanently("second");
+    }
+
+    @Test
+    @DisplayName("an agent that stays unreadable does not cost the others: the index still serves every agent it could read, within the bounded reads")
+    void persistentlyUnreadableAgentLeavesTheRestOfTheIndex() throws Exception {
+        String other = "fedcba9876543210fedcba98";
+        when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(CONVERSATION, "parent", 1, "user-1")));
+        when(memoryStore.loadConversationMemorySnapshot(other))
+                .thenReturn(ConversationMemoryUtilities.convertConversationMemory(new ConversationMemory(other, "parent", 1, "user-1")));
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                .thenReturn(List.of(deployed("broken"), deployed("second")));
+        agent("broken", new DynamicOrigin("parent", CONVERSATION, null, "user-1"));
+        when(agentStore.read("broken", 1)).thenThrow(new IResourceStore.ResourceStoreException("corrupt"));
+        agent("second", new DynamicOrigin("parent", other, null, "user-1"));
+        var service = service(20);
+        var index = service.newOriginIndex();
+
+        for (int i = 0; i < 5; i++) {
+            service.cleanupInSweep(CONVERSATION, index);
+        }
+        service.cleanupInSweep(other, index);
+
+        verify(agentStore).deleteAllPermanently("second");
+        verify(deploymentStore, times(StandaloneDynamicAgents.OriginIndex.MAX_LOADS)).readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+    }
+
+    @Test
     @DisplayName("an origin index that keeps failing is given up after a bounded number of reads")
     void originIndexRetriesAreBounded() throws Exception {
         when(memoryStore.loadConversationMemorySnapshot(CONVERSATION))
@@ -984,6 +1049,9 @@ class StandaloneDynamicAgentsTest {
         verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
         verify(agentStore, times(2)).deleteAllPermanently("sub-1");
         verify(deploymentStore).deleteDeploymentInfos("sub-1");
+        // The current version is gone, so it is dropped from the runtime again, as
+        // after a full delete.
+        verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-1", null);
     }
 
     @Test
@@ -999,6 +1067,9 @@ class StandaloneDynamicAgentsTest {
 
         verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
         verify(agentStore, times(1)).deleteAllPermanently("sub-1");
+        // Not deleted: no second drop; the restored records let the sweep deploy it
+        // again.
+        verify(agentFactory, times(1)).undeployAgent(Environment.production, "sub-1", null);
     }
 
     @Test

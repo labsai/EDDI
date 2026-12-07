@@ -831,6 +831,75 @@ class CascadingModelExecutorCoverageTest {
         verify(registry, never()).getOrCreate(eq("judgeProvider"), anyMap());
     }
 
+    private ModelCascadeConfig cascadeJudgedThroughVariable(Boolean fallbackWhenJudgeUnavailable) {
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("judge_model");
+        var judge = new LlmConfiguration.JudgeModelConfig();
+        judge.setType("${vars:judgeProvider}");
+        cascade.setJudgeModel(judge);
+        if (fallbackWhenJudgeUnavailable != null) {
+            var heuristic = new LlmConfiguration.HeuristicConfig();
+            heuristic.setFallbackWhenJudgeUnavailable(fallbackWhenJudgeUnavailable);
+            cascade.setHeuristic(heuristic);
+        }
+        var step = new CascadeStep();
+        step.setType("openai");
+        cascade.setSteps(List.of(step));
+        return cascade;
+    }
+
+    private CascadingModelExecutor executorWithJudgeVariable(ChatModelRegistry registry, String judgeProvider) {
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(resolver.resolveValue("${vars:judgeProvider}")).thenReturn(judgeProvider);
+        return new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+    }
+
+    @Test
+    @DisplayName("a judge whose type reaches a restricted provider only through a variable fails the cascade instead of leaving every answer unjudged")
+    void judgeTypeRefusedThroughVariable_failsTheCascade() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        var failure = assertThrows(LifecycleException.class,
+                () -> executorWithJudgeVariable(registry, "bedrock").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+
+        assertTrue(failure.getMessage().contains("restricted provider"), failure.getMessage());
+        // Refused before any step ran: no answer was produced to go out unjudged.
+        verify(model, never()).chat(anyList());
+    }
+
+    @Test
+    @DisplayName("with heuristic.fallbackWhenJudgeUnavailable the operator chose the heuristic for an unavailable judge, so the refused judge does not fail the cascade")
+    void judgeTypeRefusedThroughVariable_heuristicFallbackRuns() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        var result = executorWithJudgeVariable(registry, "bedrock").execute(cascadeJudgedThroughVariable(true), messages(), "sys",
+                Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        assertEquals("answer", result.response());
+        verify(registry, never()).getOrCreate(eq("bedrock"), anyMap());
+    }
+
+    @Test
+    @DisplayName("a judge whose variable names an ordinary provider is built as before")
+    void judgeTypeThroughVariableToOrdinaryProvider_isBuilt() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        verify(registry).getOrCreate(eq("ollama"), anyMap());
+    }
+
     @Test
     @DisplayName("step params — a TemplateEngineException falls back to the raw parameter value")
     void templateParams_templateEngineException_fallsBackToRawValue() throws Exception {
