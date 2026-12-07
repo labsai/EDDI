@@ -33,6 +33,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -92,6 +93,7 @@ class UpgradeExecutorSyncTest {
     private static final String SRC_OUT = "d9d9d9d9d9d9d9d9d9d9d9d9";
     private static final String SRC_SNIPPET = "a9a9a9a9a9a9a9a9a9a9a9a9";
     private static final String CREATED_SNIPPET = "a1a1a1a1a1a1a1a1a1a1a1a1";
+    private static final String VALID_HEALTH = "{\"healthConfig\":{\"outcomes\":{\"order_done\":\"RESOLVED\"}}}";
     private static final String INVALID_HEALTH = "{\"healthConfig\":{\"outcomes\":{\"order_done\":\"NOT_AN_OUTCOME\"}}}";
     private static final String OUTPUT_JSON = "{\"outputSet\":[]}";
     private static final String LLM_JSON = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"parameters\":{\"systemMessage\":\"new\"}}]}";
@@ -598,6 +600,98 @@ class UpgradeExecutorSyncTest {
         verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
     }
 
+    @Test
+    @DisplayName("an upgrade checked first proceeds when the target is as the check saw it")
+    void checkedUpgradeOfAnUnchangedTargetProceeds() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, check(source)));
+
+        assertTrue(result.agentUpdated(), result.failures().toString());
+        verify(snippetStore).createSnippet(any());
+        verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
+        verify(agentStore).updateAgent(eq(AGENT), eq(5), any(), eq(false));
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 and writes nothing when the target agent moved on after the check")
+    void checkedUpgradeOfAChangedTargetIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        assertEquals(new UpgradeExecutor.AdoptionCheck(5, true), checked);
+        // Another save of the target between the check and the upgrade.
+        givenPreviewAgentAt(6, DiffAction.UPDATE, VALID_HEALTH);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("version 5, now 6"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade refuses with 409 when it would no longer decide as the check did about the agent's settings")
+    void checkedUpgradeWhoseAdoptionChangedIsAConflict() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        // Same version, but the agent row now reads as a local change that is not
+        // adopted unless named.
+        givenPreviewAgentAt(5, DiffAction.CONFLICT, VALID_HEALTH);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("no longer adopt"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
+    @DisplayName("an upgrade without a precondition does not compare, as before")
+    void uncheckedUpgradeIsNotCompared() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        inCdi(() -> check(source));
+        givenPreviewAgentAt(6, DiffAction.UPDATE, VALID_HEALTH);
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, null));
+
+        // Not refused up front: the run reaches its writes, and the agent write itself
+        // is still held to the version its own preview saw (v6, the store is at v5).
+        verify(snippetStore).createSnippet(any());
+        verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
+        verify(agentStore, never()).updateAgent(any(), any(), any(), any());
+        assertTrue(result.failures().stream().anyMatch(f -> "agent".equals(f.resourceType())), result.failures().toString());
+    }
+
+    private void verifyNothingWritten() throws Exception {
+        verify(snippetStore, never()).createSnippet(any());
+        verify(outputDocuments, never()).create(any());
+        verify(workflowStore, never()).updateWorkflow(any(), any(), any());
+        verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
+        verify(agentStore, never()).updateAgent(any(), any(), any(), any());
+        verify(descriptorStore, never()).updateDescriptor(any(), any(), any());
+    }
+
+    /**
+     * {@link #givenEverySourceResourceWouldBeWritten}, its agent row at
+     * {@code version}.
+     */
+    private void givenPreviewAgentAt(int version, DiffAction agentAction, String settings) throws Exception {
+        var adopted = mapper.readValue(settings, AgentConfiguration.class);
+        adopted.setWorkflows(new ArrayList<>(List.of(uri("workflow", WF, 2))));
+        givenPreview(new ResourceDiff("src-agent", "agent", "Agent", agentAction, AGENT, version, "targetAgent",
+                mapper.writeValueAsString(adopted), null, -1),
+                row(SRC_SNIPPET, "snippet", DiffAction.CREATE, null, null, -1),
+                row(SRC_WF, "workflow", DiffAction.UPDATE, WF, 2, 0),
+                row(SRC_LLM, "langchain", DiffAction.SKIP, LLM, 3, -1),
+                row(SRC_OUT, "output", DiffAction.CREATE, null, null, -1));
+    }
+
     /**
      * A preview in which the run would create a snippet and an output, update the
      * workflow and, when {@code agentAction} is UPDATE, adopt {@code settings}.
@@ -709,9 +803,9 @@ class UpgradeExecutorSyncTest {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void check(IResourceSource source) {
+    private UpgradeExecutor.AdoptionCheck check(IResourceSource source) {
         try {
-            executor.checkAdoptedSettings(source, AGENT, null);
+            return executor.checkAdoptedSettings(source, AGENT, null);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
