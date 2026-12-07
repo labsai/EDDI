@@ -183,7 +183,9 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   mechanism selected the endpoint but the catch-all `authenticated` rule refused the anonymous request.
   `RestTeamsAppPackageTest.permitAndMechanismAgreeUnderARootPath` reads the shipped property and runs it through the
   Quarkus matcher with and without a root path. The other `quarkus.http.auth.permission.*.paths` (Slack, webhook,
-  `/v1`, MCP) have the same leading slash; that is a separate change.
+  `/v1`, MCP) have the same leading slash; that is a separate change. `A2aEndpointPermissionsTest`, which runs every
+  shipped permission through the same matcher, now gives it the root path (`/`) Quarkus always sets, without which
+  the builder refuses a relative path.
 - **The answer wait ends at the stamped deadline.** `sendAndWait` waits only for the time left until
   `callerGivesUpAtEpochMs`, so time spent inside `say()` counts, and a turn finishing after the deadline is not posted.
 - **A refused webhook request is logged at WARN at most once a minute** (DEBUG otherwise); every refusal is still
