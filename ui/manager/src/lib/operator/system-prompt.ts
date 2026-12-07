@@ -408,19 +408,22 @@ const BODY_CAPACITY = `Turn capacity — "why was my turn refused?", "why do my 
   \`errorType\`; a stream instead ends with an \`error\` event, code
   turn_not_stored, the kind in \`reason\`) means the turn RAN but is not, or not
   verifiably, in the conversation: its answer was withheld, and other surfaces
-  see the turn as ERROR. Every kind RAN the turn, so any tool call it made (a
-  message sent, a record created) already happened, and resending repeats it.
-  \`retryable\` (only conflict / fenced, 409) says just that the turn is
-  certainly not stored, so a resend cannot store it twice; resend only if
-  repeating its tool calls is harmless, otherwise check their effects first.
-  store_failure / outcome_unknown (503): the turn MAY have been stored, so read
-  the conversation before anyone sends the message again.
-  conversation_too_large (507): storing the turn would
-  exceed eddi.conversations.max-document-bytes; nothing changed. Not the same
-  as \`CONVERSATION_TOO_LARGE\` (also 507): the stored conversation is already
-  over that limit, so the turn was refused at admission and never ran — start
-  a new conversation. Every kind and status: docs "conversation-memory", "When
-  a turn is not stored".
+  see the turn as ERROR. A missing turn is not a rollback: every kind RAN the
+  turn, so any tool call it made (a message sent, a record created) already
+  happened, and resending repeats it. For EVERY kind, check the affected
+  system before advising a resend; resend only if repeating those calls is
+  harmless. \`retryable\` (only conflict / fenced, 409) says just that the turn
+  is certainly not stored, so a resend cannot store it twice.
+  store_failure / outcome_unknown (503): the turn MAY have been stored, and a
+  first read that shows it missing does not rule out a late commit — read the
+  conversation AND check the affected system before anyone sends it again.
+  conversation_too_large (507): storing the turn would exceed
+  eddi.conversations.max-document-bytes; the stored conversation is unchanged,
+  but the turn's effects stand. Only an admission refusal means "never ran":
+  \`CONVERSATION_TOO_LARGE\` (also 507: the stored conversation is already over
+  that limit — start a new conversation) and the 503 / 409 refusals above.
+  Every kind and status: docs "conversation-memory", "When a turn is not
+  stored".
 - HTTP 408 Request Timeout (empty body, no \`Retry-After\`) is not a refusal:
   the turn was accepted but its caller's time ran out. 503 means "refused at
   the door, retry shortly"; 408 means "too slow". The time is
