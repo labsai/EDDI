@@ -362,6 +362,20 @@ that is still or again deployed, counts against its user's
 sub-agents are accumulating. The log names each one; the counter carries no conversation or user
 label.
 
+```text
+eddi_subagents_pending_delete_total{outcome}  # Permanent deletes of dynamic sub-agents that removed the configuration but left the version history or deployment records behind: recorded, record_failed, cleared, retry_failed, exhausted, abandoned
+```
+
+The automatic teardown and `teardown_agent(delete=true)` count such a delete as deleted and write a
+pending-delete marker (`recorded`), which a sweep on every node retries
+([Group Conversations](group-conversations.md#sub-agents-outside-a-group-discussion)). `cleared`
+is a marker whose leftovers were all removed. `retry_failed` is a retry that left something behind;
+the marker is tried again after a backoff. `exhausted` is a marker given up on after
+`eddi.dynamic-agents.pending-delete.max-attempts` retries, and `record_failed` one that could not
+be written at all: both leave data for an administrator to remove by hand, and the ERROR log names
+the agent. `abandoned` is a marker dropped because its agent id has a configuration again, with
+nothing deleted. No agent, conversation or user label.
+
 ### Standing Team (Cadence) Metrics
 
 ```text

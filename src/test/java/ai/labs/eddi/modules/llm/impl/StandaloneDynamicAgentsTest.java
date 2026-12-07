@@ -30,6 +30,7 @@ import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.SetupResult;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
@@ -1186,5 +1187,80 @@ class StandaloneDynamicAgentsTest {
         assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "deleted").count());
         assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "retained").count());
         assertEquals(1, registry.find(StandaloneDynamicAgents.CLEANUP_METRIC).counter().getId().getTags().size());
+    }
+
+    private StandaloneDynamicAgents serviceWithPendingDeletes(PendingSubAgentDeletes pending) {
+        StandaloneDynamicAgents service = service(20);
+        service.pendingDeletes = pending;
+        return service;
+    }
+
+    @Test
+    @DisplayName("a partial delete whose history retry also fails is still deleted, and records a pending delete for the history")
+    void partialDeleteWithFailedHistoryRetryRecordsAPendingDelete() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            when(agentStore.getCurrentResourceId("sub-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            throw new IllegalStateException("history delete failed");
+        }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("sub-1");
+        var registry = new SimpleMeterRegistry();
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+        service.meterRegistry = registry;
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(pending).record("sub-1", true, false);
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "deleted").count());
+    }
+
+    @Test
+    @DisplayName("a partial delete whose records cannot be cleared records a pending delete for both leftovers")
+    void partialDeleteWithFailedRecordsRecordsBoth() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            when(agentStore.getCurrentResourceId("sub-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            throw new IllegalStateException("history delete failed");
+        }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("sub-1");
+        doAnswer(invocation -> {
+            throw new IllegalStateException("records down");
+        }).when(deploymentStore).deleteDeploymentInfos("sub-1");
+
+        serviceWithPendingDeletes(pending).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(pending).record("sub-1", true, true);
+    }
+
+    @Test
+    @DisplayName("a full delete whose deployment records cannot be cleared records a pending delete for the records")
+    void fullDeleteWithFailedRecordClearRecordsAPendingDelete() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            throw new IllegalStateException("records down");
+        }).when(deploymentStore).deleteDeploymentInfos("sub-1");
+
+        serviceWithPendingDeletes(pending).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentStore).deleteAllPermanently("sub-1");
+        verify(pending).record("sub-1", false, true);
+    }
+
+    @Test
+    @DisplayName("a clean delete records no pending delete")
+    void cleanDeleteRecordsNothing() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+
+        serviceWithPendingDeletes(pending).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentStore).deleteAllPermanently("sub-1");
+        verify(pending, never()).record(anyString(), eq(true), anyBoolean());
+        verify(pending, never()).record(anyString(), anyBoolean(), eq(true));
     }
 }

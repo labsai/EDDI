@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -62,7 +63,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * default 20), the backstop for conversations that never end.</li>
  * </ul>
  * Never throws: a cleanup that fails is logged and leaves the agent deployed,
- * as it was before.
+ * as it was before. A permanent delete that removed the agent's current version
+ * but left its version history or deployment records behind still counts as
+ * {@code deleted}, and records a durable pending-delete marker that
+ * {@link PendingSubAgentDeletes} retries until the leftovers are gone.
  */
 @ApplicationScoped
 public class StandaloneDynamicAgents {
@@ -132,6 +136,31 @@ public class StandaloneDynamicAgents {
     private void countCleanup(String outcome) {
         if (meterRegistry != null) {
             meterRegistry.counter(CLEANUP_METRIC, "outcome", outcome).increment();
+        }
+    }
+
+    /**
+     * Records and retries what a partly successful permanent delete left behind.
+     * Field-injected like {@link #meterRegistry}; {@code null} where this bean is
+     * constructed directly, and then a leftover is only logged.
+     */
+    @Inject
+    PendingSubAgentDeletes pendingDeletes;
+
+    /**
+     * The pending-delete recorder {@code teardown_agent} shares, or {@code null}.
+     */
+    public PendingSubAgentDeletes pendingDeletes() {
+        return pendingDeletes;
+    }
+
+    /**
+     * Hands what a permanent delete left behind to {@link #pendingDeletes}; without
+     * one, the caller's log line is all there is.
+     */
+    private void recordPendingDelete(String agentId, boolean historyLeft, boolean recordsLeft) {
+        if (pendingDeletes != null) {
+            pendingDeletes.record(agentId, historyLeft, recordsLeft);
         }
     }
 
@@ -857,6 +886,7 @@ public class StandaloneDynamicAgents {
                 deploymentStore.deleteDeploymentInfos(agentId);
             } catch (Exception e) {
                 LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
+                recordPendingDelete(agentId, false, true);
             }
             LOGGER.infof("[DYNAMIC] Tore down sub-agent '%s' when conversation %s ended", sanitize(agentId), sanitize(conversationId));
             countCleanup("deleted");
@@ -927,22 +957,28 @@ public class StandaloneDynamicAgents {
 
     /**
      * After a permanent delete that removed the current version and then failed:
-     * retries the delete (idempotent: it removes what is left of the history) and
-     * clears the deployment records. A second failure is logged for an operator;
-     * the records stay undeployed either way.
+     * retries the delete once (idempotent: it removes what is left of the history)
+     * and clears the deployment records. What still fails is recorded as a pending
+     * delete ({@link PendingSubAgentDeletes}), which a later sweep retries; the
+     * records stay undeployed either way.
      */
     private void finishPartialDelete(String agentId) {
+        boolean historyLeft = false;
+        boolean recordsLeft = false;
         try {
             agentStore.deleteAllPermanently(agentId);
         } catch (Exception e) {
+            historyLeft = true;
             LOGGER.errorf("[DYNAMIC] Sub-agent '%s' is deleted, but its version history could not be removed: %s", sanitize(agentId),
                     sanitize(e.getMessage()));
         }
         try {
             deploymentStore.deleteDeploymentInfos(agentId);
         } catch (Exception e) {
+            recordsLeft = true;
             LOGGER.warnf("[DYNAMIC] Could not clear the deployment record(s) of sub-agent '%s': %s", sanitize(agentId), sanitize(e.getMessage()));
         }
+        recordPendingDelete(agentId, historyLeft, recordsLeft);
     }
 
     /** A deployment record {@link #markRecordsUndeployed} flipped. */

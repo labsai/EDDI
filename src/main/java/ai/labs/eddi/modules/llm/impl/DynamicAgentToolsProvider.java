@@ -552,7 +552,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 && agentFactory != null && agentStore != null) {
             tools.add(new TeardownAgentTool(agentFactory, agentStore, deploymentStore, sharedCreatedIds, sharedRetainedIds,
                     sharedTornDownIds, callerConversationId, groupConversationId,
-                    standaloneAgents != null ? standaloneAgents.leaseManager() : null));
+                    standaloneAgents != null ? standaloneAgents.leaseManager() : null,
+                    standaloneAgents != null ? standaloneAgents.pendingDeletes() : null));
             LOGGER.debugf("[DYNAMIC] TeardownAgentTool enabled for agent='%s'", sanitize(parentAgentId));
             anyDynamicToolAdded = true;
         }

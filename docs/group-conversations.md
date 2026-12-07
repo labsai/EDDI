@@ -1577,6 +1577,26 @@ A teardown skipped at purge time (the lease could not be taken) is not retried: 
 the retention check reads, so a non-retained agent left behind stays deployed, and counts against its owner's cap,
 until an administrator undeploys and deletes it.
 
+A permanent delete can also succeed only in part. On MongoDB it removes the
+agent's current version and then its version history, with no transaction between
+the two, and the teardown then deletes the agent's deployment records. Once the
+current version is gone the agent cannot run, so the teardown counts it as
+deleted — the automatic one and `teardown_agent(delete=true)` alike, which then
+answers that some stored data is still being removed. The history delete is
+retried once on the spot; whatever is still left (the history, the records or
+both) is written to a durable **pending-delete marker** that holds the agent id
+and what was left, and nothing else: no user or conversation id. Every node
+retries due markers every `eddi.dynamic-agents.pending-delete.sweep-interval`
+(default 5m), at most `max-per-sweep` per pass; each marker is claimed by one
+node at a time, and removed only once every leftover is gone. Failed retries
+back off (1, 2, 4 … minutes, at most 6 hours), and after `max-attempts` (default
+10) the marker stays, marked exhausted, with an ERROR naming the agent for an
+administrator. An id that has a configuration again by then (an import that kept
+the id) is never touched: its marker is dropped with a warning. Outcomes are
+counted on `eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)). A
+process that stops between the two steps of the delete writes no marker; that
+history stays until an administrator removes it.
+
 ### Tenant Quota Enforcement
 
 If tenant quotas are enabled, `QuotaExceededException` is propagated regardless of the group's `onAgentFailure` policy — quota violations always abort the discussion to prevent runaway resource consumption.

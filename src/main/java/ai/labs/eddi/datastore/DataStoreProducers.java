@@ -102,6 +102,9 @@ import ai.labs.eddi.engine.spendcontrol.mongo.MongoSpendControlChangeStore;
 import ai.labs.eddi.engine.groups.budget.ITeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.MongoTeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.IPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.MongoPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PostgresPendingSubAgentDeleteStore;
 import ai.labs.eddi.modules.llm.tools.quota.IToolQuotaStore;
 import ai.labs.eddi.modules.llm.tools.quota.MongoToolQuotaStore;
 import ai.labs.eddi.modules.llm.tools.quota.PostgresToolQuotaStore;
@@ -328,6 +331,13 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IToolQuotaStore toolQuotaStore(Instance<MongoToolQuotaStore> mongo, Instance<PostgresToolQuotaStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IPendingSubAgentDeleteStore pendingSubAgentDeleteStore(Instance<MongoPendingSubAgentDeleteStore> mongo,
+                                                                  Instance<PostgresPendingSubAgentDeleteStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

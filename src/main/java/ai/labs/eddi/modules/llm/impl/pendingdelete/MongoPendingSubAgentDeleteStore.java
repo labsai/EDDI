@@ -1,0 +1,139 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.llm.impl.pendingdelete;
+
+import com.mongodb.MongoException;
+import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
+import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Indexes;
+import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.Updates;
+import io.quarkus.arc.DefaultBean;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.bson.Document;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+import static com.mongodb.client.model.Filters.and;
+import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.lte;
+
+/**
+ * MongoDB implementation of {@link IPendingSubAgentDeleteStore}: one document
+ * per agent, the agent id as {@code _id}.
+ * <p>
+ * {@link #record} OR-s the leftover flags with {@code $max} (in BSON order
+ * {@code false < true}), so a second partial delete never clears what the first
+ * left. {@link #claimDue} is one {@code findOneAndUpdate} per marker: the
+ * server matches "due and not exhausted" and moves the due time out under the
+ * document's lock, so two nodes never claim the same marker.
+ */
+@ApplicationScoped
+@DefaultBean
+public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteStore {
+
+    static final String COLLECTION = "subagentpendingdeletes";
+
+    private static final String FIELD_HISTORY = "historyLeft";
+    private static final String FIELD_RECORDS = "recordsLeft";
+    private static final String FIELD_ATTEMPTS = "attempts";
+    private static final String FIELD_NEXT = "nextAttemptAt";
+    private static final String FIELD_EXHAUSTED = "exhausted";
+    private static final String FIELD_CLAIM = "claimId";
+    private static final String FIELD_RECORDED = "recordedAt";
+
+    private final MongoCollection<Document> markers;
+
+    @Inject
+    public MongoPendingSubAgentDeleteStore(MongoDatabase database) {
+        this.markers = database.getCollection(COLLECTION);
+        this.markers.createIndex(Indexes.ascending(FIELD_EXHAUSTED, FIELD_NEXT),
+                new IndexOptions().name("idx_subagent_pending_due").background(true));
+    }
+
+    @Override
+    public void record(String agentId, boolean historyLeft, boolean recordsLeft, Instant firstAttemptAt) {
+        try {
+            markers.updateOne(eq("_id", agentId),
+                    Updates.combine(Updates.max(FIELD_HISTORY, historyLeft), Updates.max(FIELD_RECORDS, recordsLeft), Updates.set(FIELD_ATTEMPTS, 0),
+                            Updates.set(FIELD_NEXT, firstAttemptAt.toEpochMilli()), Updates.set(FIELD_EXHAUSTED, false),
+                            Updates.set(FIELD_CLAIM, null), Updates.setOnInsert(FIELD_RECORDED, Instant.now().toEpochMilli())),
+                    new UpdateOptions().upsert(true));
+        } catch (MongoException e) {
+            throw new StoreException("Could not record a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public List<PendingSubAgentDelete> claimDue(Instant now, Instant claimUntil, String claimId, int max) {
+        List<PendingSubAgentDelete> claimed = new ArrayList<>();
+        try {
+            for (int i = 0; i < max; i++) {
+                Document marker = markers.findOneAndUpdate(and(eq(FIELD_EXHAUSTED, false), lte(FIELD_NEXT, now.toEpochMilli())),
+                        Updates.combine(Updates.set(FIELD_NEXT, claimUntil.toEpochMilli()), Updates.set(FIELD_CLAIM, claimId)),
+                        new FindOneAndUpdateOptions().sort(Sorts.ascending(FIELD_NEXT)).returnDocument(ReturnDocument.AFTER));
+                if (marker == null) {
+                    break;
+                }
+                claimed.add(toMarker(marker));
+            }
+            return claimed;
+        } catch (MongoException e) {
+            if (!claimed.isEmpty()) {
+                // What was claimed is worked on; the rest waits for the next sweep.
+                return claimed;
+            }
+            throw new StoreException("Could not claim pending sub-agent deletes", e);
+        }
+    }
+
+    @Override
+    public boolean complete(String agentId, String claimId) {
+        try {
+            return markers.deleteOne(and(eq("_id", agentId), eq(FIELD_CLAIM, claimId))).getDeletedCount() > 0;
+        } catch (MongoException e) {
+            throw new StoreException("Could not clear a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public boolean reschedule(String agentId, String claimId, boolean historyLeft, boolean recordsLeft, int attempts, Instant nextAttemptAt,
+                              boolean exhausted) {
+        try {
+            return markers.updateOne(and(eq("_id", agentId), eq(FIELD_CLAIM, claimId)),
+                    Updates.combine(Updates.set(FIELD_HISTORY, historyLeft), Updates.set(FIELD_RECORDS, recordsLeft),
+                            Updates.set(FIELD_ATTEMPTS, attempts),
+                            Updates.set(FIELD_NEXT, nextAttemptAt.toEpochMilli()), Updates.set(FIELD_EXHAUSTED, exhausted),
+                            Updates.set(FIELD_CLAIM, null)))
+                    .getModifiedCount() > 0;
+        } catch (MongoException e) {
+            throw new StoreException("Could not reschedule a pending sub-agent delete", e);
+        }
+    }
+
+    @Override
+    public PendingSubAgentDelete find(String agentId) {
+        try {
+            Document marker = markers.find(eq("_id", agentId)).first();
+            return marker == null ? null : toMarker(marker);
+        } catch (MongoException e) {
+            throw new StoreException("Could not read a pending sub-agent delete", e);
+        }
+    }
+
+    private static PendingSubAgentDelete toMarker(Document marker) {
+        Number next = marker.get(FIELD_NEXT, Number.class);
+        return new PendingSubAgentDelete(marker.getString("_id"), Boolean.TRUE.equals(marker.getBoolean(FIELD_HISTORY)),
+                Boolean.TRUE.equals(marker.getBoolean(FIELD_RECORDS)), marker.getInteger(FIELD_ATTEMPTS, 0), next == null ? 0L : next.longValue(),
+                Boolean.TRUE.equals(marker.getBoolean(FIELD_EXHAUSTED)), marker.getString(FIELD_CLAIM));
+    }
+}

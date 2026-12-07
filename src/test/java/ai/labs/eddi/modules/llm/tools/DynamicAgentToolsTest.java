@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.setup.AgentSetupService;
@@ -1596,6 +1597,60 @@ class DynamicAgentToolsTest {
 
             assertTrue(result.contains("deletion failed"));
             verify(deploymentStore, never()).deleteDeploymentInfos(any());
+        }
+
+        private TeardownAgentTool toolWithPendingDeletes(PendingSubAgentDeletes pending) {
+            return new TeardownAgentTool(agentFactory, agentStore, deploymentStore, createdAgentIds, retainedAgentIds,
+                    ConcurrentHashMap.newKeySet(), TEARDOWN_CONVERSATION_ID, null, null, pending);
+        }
+
+        @Test
+        @DisplayName("a delete that removed the configuration but not the history is reported deleted, forgotten, and leaves a pending delete")
+        void teardownAgent_partialDeleteRecordsAPendingDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            when(pending.record("created-1", true, false)).thenReturn(true);
+            doAnswer(invocation -> {
+                // MongoDB: the current version went, the history delete failed.
+                when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+                throw new IllegalStateException("history delete failed");
+            }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertTrue(result.contains("permanently deleted"), result);
+            assertTrue(result.contains("background cleanup"), result);
+            verify(pending).record("created-1", true, false);
+            // Configuration gone: the records are cleared and the id is no longer tracked.
+            verify(deploymentStore).deleteDeploymentInfos("created-1");
+            assertFalse(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
+        @DisplayName("a partial delete whose retry succeeds leaves nothing pending")
+        void teardownAgent_partialDeleteWhoseRetrySucceeds() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doAnswer(invocation -> {
+                when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+                throw new IllegalStateException("history delete failed");
+            }).doNothing().when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertEquals("✅ Agent 'created-1' has been undeployed and permanently deleted.", result);
+            verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a delete whose deployment records cannot be cleared leaves a pending delete for the records")
+        void teardownAgent_failedRecordClearRecordsAPendingDelete() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doThrow(new IllegalStateException("records down")).when(deploymentStore).deleteDeploymentInfos("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            verify(pending).record("created-1", false, true);
+            // The recorder answered false (a mock): an administrator has to clean up.
+            assertTrue(result.contains("administrator"), result);
         }
 
         @Test

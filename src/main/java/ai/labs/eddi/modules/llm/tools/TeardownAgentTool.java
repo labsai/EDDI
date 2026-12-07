@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -80,6 +81,11 @@ public class TeardownAgentTool {
      * Guards each agent's retain flag cluster-wide; {@code null}: this node only.
      */
     private final IConversationLeaseManager leaseManager;
+    /**
+     * Records what a partly successful permanent delete left behind, for a later
+     * sweep to finish; {@code null}: leftovers are only logged.
+     */
+    private final PendingSubAgentDeletes pendingDeletes;
 
     /**
      * {@code deploymentStore} may be null; teardown then leaves the deployment
@@ -117,6 +123,28 @@ public class TeardownAgentTool {
             String conversationId,
             String groupConversationId,
             IConversationLeaseManager leaseManager) {
+        this(agentFactory, agentStore, deploymentStore, createdAgentIds, retainedAgentIds, tornDownAgentIds, conversationId,
+                groupConversationId, leaseManager, null);
+    }
+
+    /**
+     * @param pendingDeletes
+     *            records the leftovers of a permanent delete that removed the
+     *            agent's current version but not its version history or deployment
+     *            records, so a background sweep finishes it; {@code null} only logs
+     *            them
+     */
+    public TeardownAgentTool(IAgentFactory agentFactory,
+            IAgentStore agentStore,
+            IDeploymentStore deploymentStore,
+            List<String> createdAgentIds,
+            Set<String> retainedAgentIds,
+            Set<String> tornDownAgentIds,
+            String conversationId,
+            String groupConversationId,
+            IConversationLeaseManager leaseManager,
+            PendingSubAgentDeletes pendingDeletes) {
+        this.pendingDeletes = pendingDeletes;
         this.leaseManager = leaseManager;
         this.conversationId = conversationId;
         this.groupConversationId = groupConversationId;
@@ -178,23 +206,40 @@ public class TeardownAgentTool {
 
             // --- Optional: delete agent configuration ---
             if (Boolean.TRUE.equals(delete)) {
+                boolean historyLeft = false;
                 try {
                     agentStore.deleteAllPermanently(agentId);
-                    dropFromRuntimeAfterDelete(agentId);
-                    retireDeploymentRecords(agentId);
                 } catch (Exception e) {
-                    // Deliberately BEFORE forgetting the agent: an agent whose config
-                    // survives must stay tracked, or the ephemeral cleanup at the end of
-                    // the discussion will never retry it and the config plus its
-                    // deployment record are orphaned. The old code removed it from
-                    // createdAgentIds up front and then reported the failure, which is
-                    // exactly the leak this ordering prevents.
-                    LOGGER.warnf("[TEARDOWN] Delete failed for agent '%s': %s", agentId, e.getMessage());
-                    return "⚠️ Agent '%s' was undeployed but deletion failed: %s"
-                            .formatted(agentId, e.getMessage());
+                    if (!currentVersionGone(agentId)) {
+                        // Deliberately BEFORE forgetting the agent: an agent whose config
+                        // survives must stay tracked, or the ephemeral cleanup at the end of
+                        // the discussion will never retry it and the config plus its
+                        // deployment record are orphaned. The old code removed it from
+                        // createdAgentIds up front and then reported the failure, which is
+                        // exactly the leak this ordering prevents.
+                        LOGGER.warnf("[TEARDOWN] Delete failed for agent '%s': %s", agentId, e.getMessage());
+                        return "⚠️ Agent '%s' was undeployed but deletion failed: %s"
+                                .formatted(agentId, e.getMessage());
+                    }
+                    // A partial delete: the current version is gone (MongoDB removes it
+                    // before the history, with no transaction between them), so the agent
+                    // can no longer run, and with no configuration left no later cleanup
+                    // could verify its origin. It counts as deleted; the delete is retried
+                    // once here, and what is still left goes to the pending-delete sweep.
+                    LOGGER.warnf("[TEARDOWN] Delete of agent '%s' removed its configuration but then failed: %s", sanitize(agentId),
+                            sanitize(e.getMessage()));
+                    historyLeft = !retryHistoryDelete(agentId);
                 }
+                dropFromRuntimeAfterDelete(agentId);
+                boolean recordsLeft = !retireDeploymentRecords(agentId);
                 forget(agentId);
                 LOGGER.infof("[TEARDOWN] Permanently deleted agent '%s'", agentId);
+                if (historyLeft || recordsLeft) {
+                    boolean pending = pendingDeletes != null && pendingDeletes.record(agentId, historyLeft, recordsLeft);
+                    return ("✅ Agent '%s' has been undeployed and permanently deleted. Some of its stored data could not be removed yet; "
+                            + (pending ? "a background cleanup will retry." : "an administrator has to remove it."))
+                            .formatted(agentId);
+                }
                 return "✅ Agent '%s' has been undeployed and permanently deleted.".formatted(agentId);
             }
 
@@ -381,14 +426,45 @@ public class TeardownAgentTool {
      * doomed redeploy. Never fatal — the agent is gone either way, and the sweep in
      * AgentDeploymentManagement retires anything missed here.
      */
-    private void retireDeploymentRecords(String agentId) {
+    private boolean retireDeploymentRecords(String agentId) {
         if (deploymentStore == null) {
-            return;
+            return true;
         }
         try {
             deploymentStore.deleteDeploymentInfos(agentId);
+            return true;
         } catch (Exception e) {
             LOGGER.warnf("[TEARDOWN] Could not clear deployment record(s) for agent '%s': %s", agentId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Whether the agent's current version is confirmed gone — not merely
+     * unreadable.
+     */
+    private boolean currentVersionGone(String agentId) {
+        try {
+            return agentStore.getCurrentResourceId(agentId) == null;
+        } catch (IResourceStore.ResourceNotFoundException gone) {
+            return true;
+        } catch (Exception unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * Retries a permanent delete that removed the current version but not the
+     * history (idempotent). {@code true} when it succeeded.
+     */
+    private boolean retryHistoryDelete(String agentId) {
+        try {
+            agentStore.deleteAllPermanently(agentId);
+            return true;
+        } catch (Exception e) {
+            LOGGER.errorf("[TEARDOWN] Agent '%s' is deleted, but its version history could not be removed: %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
+            return false;
         }
     }
 
