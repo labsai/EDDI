@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -46,6 +47,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -279,7 +281,9 @@ class HealthOutcomeEvaluatorPendingMarksTest {
 
         // The trim runs after the keep was reported; the barrier waits for it.
         assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
-        verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
+        InOrder order = inOrder(outcomes);
+        order.verify(outcomes).savePendingMarks(anyMap());
+        order.verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
         assertEquals(7.0, overflow(HealthMetrics.RESULT_TRIMMED));
         assertEquals(Map.of("c0", NOW), kept());
     }
