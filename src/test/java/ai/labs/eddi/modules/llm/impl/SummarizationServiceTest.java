@@ -63,16 +63,19 @@ class SummarizationServiceTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> paramsCaptor = ArgumentCaptor.forClass(Map.class);
-        when(chatModelRegistry.getOrCreate(eq("openai"), paramsCaptor.capture(), any())).thenReturn(chatModel);
+        var access = SecretAccess.agent("agent-a");
+        when(chatModelRegistry.getOrCreate(eq("openai"), paramsCaptor.capture(), eq(access))).thenReturn(chatModel);
 
         var aiMessage = AiMessage.from("summary");
         var chatResponse = ChatResponse.builder().aiMessage(aiMessage).build();
         when(chatModel.chat(any(ChatRequest.class))).thenReturn(chatResponse);
 
         // When
-        service.summarize("text", "instructions", "openai", "gpt-4o-mini", SecretAccess.outsideAgentGrants("test"));
+        String result = service.summarize("text", "instructions", "openai", "gpt-4o-mini", access);
 
-        // Then
+        // Then — the model is built for the caller's agent, not any other access
+        assertEquals("summary", result);
+        verify(chatModelRegistry).getOrCreate(eq("openai"), any(), eq(access));
         Map<String, String> params = paramsCaptor.getValue();
         assertEquals("gpt-4o-mini", params.get("modelName"));
     }

@@ -112,6 +112,16 @@ public class ObservableChatModel implements ChatModel {
     private final String modelType;
     private final List<ChatModelListener> listeners;
 
+    /** Whether requests are logged; for tests of the registry's wiring. */
+    boolean logsRequests() {
+        return logRequests;
+    }
+
+    /** Whether responses are logged; for tests of the registry's wiring. */
+    boolean logsResponses() {
+        return logResponses;
+    }
+
     ObservableChatModel(ChatModel delegate, String modelType, Duration timeout, boolean logRequests, boolean logResponses,
             ChatModelListener telemetryListener) {
         this(delegate, modelType, timeout, logRequests, logResponses, telemetryListener, null);

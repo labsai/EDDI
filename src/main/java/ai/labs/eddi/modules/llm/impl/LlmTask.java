@@ -2731,11 +2731,16 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         AgentOrchestrator.ExecutionResult result = null;
         try {
+            // Neither refusal reaches ToolLoopResumer, which is what restores the calls
+            // completed before the pause (an ungated write among them) into the turn's
+            // trace. They ride on the refusal instead, so the failed-phase handling below
+            // stores them uncommitted, as for a resumed loop that fails (#1179). Only the
+            // trace: the pre-pause spend was recorded when the pause passed through.
             if (spendRefusal != null) {
-                throw new LlmSpendGate.SpendRefusedException(spendRefusal);
+                throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), batch.getTraceSoFar());
             }
             if (modelRefused != null) {
-                throw modelRefused;
+                throw UnrecordedToolTrace.attach(modelRefused, batch.getTraceSoFar());
             }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
                     toolHitlEnabled, jsonPolicy);
