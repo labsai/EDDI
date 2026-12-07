@@ -9,21 +9,26 @@ import ai.labs.eddi.engine.health.IHealthOutcomeStore;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import com.mongodb.ErrorCategory;
+import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
+import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.DeleteOneModel;
+import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.InsertOneModel;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.ReplaceOptions;
@@ -50,6 +55,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 
 import static com.mongodb.client.model.Filters.and;
@@ -64,13 +71,14 @@ import static com.mongodb.client.model.Filters.ne;
 /**
  * MongoDB implementation of {@link IHealthOutcomeStore}: collection
  * {@code healthoutcomes}, one document per session, {@code _id}
- * {@code <conversationId>|<sessionNo>}, written by {@code replaceOne(upsert)}.
- * {@code day} is an ISO {@code yyyy-MM-dd} string, as in {@code healthturns}.
- * The incremental feed's cursor (its watermark and the overlap replay's
- * position) lives in {@code healthrollupstate} (the rollup's own state
- * collection) as the one document {@value #WATERMARK_ID}. Rating marks a
- * shutdown could not store wait in {@code healthpendingmarks}, one document per
- * conversation ({@code _id} the conversation id, {@code at} its time).
+ * {@code <conversationId>|<sessionNo>}, written by an update conditional on its
+ * {@code revision} (an insert for a new session). {@code day} is an ISO
+ * {@code yyyy-MM-dd} string, as in {@code healthturns}. The incremental feed's
+ * cursor (its watermark and the overlap replay's position) lives in
+ * {@code healthrollupstate} (the rollup's own state collection) as the one
+ * document {@value #WATERMARK_ID}. Rating marks a shutdown could not store wait
+ * in {@code healthpendingmarks}, one document per conversation ({@code _id} the
+ * conversation id, {@code at} its time).
  */
 @ApplicationScoped
 @DefaultBean
@@ -110,6 +118,11 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      * when none is pending.
      */
     static final String FIELD_RATING_MARK = "ratingMarkAt";
+    /**
+     * The store-internal revision ({@link IHealthOutcomeStore#upsert}); absent on a
+     * document written before it existed, read as {@code 0}.
+     */
+    static final String FIELD_REVISION = "revision";
     static final String FIELD_AT = "at";
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
@@ -148,49 +161,129 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public void upsert(Collection<HealthOutcome> rows, Instant writtenAt) {
-        if (rows == null || rows.isEmpty()) {
-            return;
-        }
+    public Map<Integer, HealthOutcomeRevision> revisions(String conversationId) {
         try {
-            List<WriteModel<Document>> writes = new ArrayList<>(rows.size());
-            for (HealthOutcome row : rows) {
-                writes.add(new UpdateOneModel<>(eq("_id", id(row.conversationId(), row.sessionNo())), replacePipeline(row, writtenAt),
-                        new UpdateOptions().upsert(true)));
+            Map<Integer, HealthOutcomeRevision> found = new LinkedHashMap<>();
+            for (Document d : committed().find(eq(FIELD_CONVERSATION, conversationId))
+                    .projection(Projections.include(FIELD_SESSION, FIELD_REVISION, FIELD_RATING_MARK))) {
+                found.put(intValue(d.get(FIELD_SESSION)),
+                        new HealthOutcomeRevision(number(d.get(FIELD_REVISION)), instant(d.getDate(FIELD_RATING_MARK))));
             }
-            outcomes.bulkWrite(writes);
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the health outcome revisions of a conversation", e);
+        }
+    }
+
+    /**
+     * An observed session: one conditional update on its id, revision and rating
+     * mark, never an upsert (a row deleted meanwhile stays deleted). A new one: an
+     * insert, which a row stored meanwhile refuses with a duplicate key. A session
+     * that lost is made due by a third write.
+     */
+    @Override
+    public Set<Integer> upsert(Collection<HealthOutcome> rows, Map<Integer, HealthOutcomeRevision> observed) {
+        if (rows == null || rows.isEmpty()) {
+            return Set.of();
+        }
+        oneConversation(rows);
+        try {
+            Set<Integer> lost = new TreeSet<>();
+            List<HealthOutcome> inserts = new ArrayList<>();
+            for (HealthOutcome row : rows) {
+                HealthOutcomeRevision seen = observed == null ? null : observed.get(row.sessionNo());
+                if (seen == null) {
+                    inserts.add(row);
+                } else if (outcomes.updateOne(and(eq("_id", id(row.conversationId(), row.sessionNo())), unchangedSince(seen)), replacePipeline(row))
+                        .getMatchedCount() == 0) {
+                    lost.add(row.sessionNo());
+                }
+            }
+            lost.addAll(insertNew(inserts));
+            for (HealthOutcome row : rows) {
+                if (lost.contains(row.sessionNo())) {
+                    Date due = date(row.evaluatedAt() == null ? Instant.now() : row.evaluatedAt());
+                    // $min skips a missing due time: a row without one takes this one.
+                    outcomes.updateOne(eq("_id", id(row.conversationId(), row.sessionNo())),
+                            List.of(new Document("$set", new Document(FIELD_DUE, new Document("$min", List.of("$" + FIELD_DUE, due))))));
+                }
+            }
+            return lost;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not store health outcomes", e);
         }
     }
 
+    /** Inserts the new sessions; returns those a row stored meanwhile refused. */
+    private Set<Integer> insertNew(List<HealthOutcome> rows) {
+        if (rows.isEmpty()) {
+            return Set.of();
+        }
+        List<WriteModel<Document>> writes = new ArrayList<>(rows.size());
+        for (HealthOutcome row : rows) {
+            Document d = toDocument(row);
+            d.put("_id", id(row.conversationId(), row.sessionNo()));
+            d.put(FIELD_REVISION, 1L);
+            writes.add(new InsertOneModel<>(d));
+        }
+        try {
+            outcomes.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+            return Set.of();
+        } catch (MongoBulkWriteException e) {
+            Set<Integer> refused = new TreeSet<>();
+            for (BulkWriteError error : e.getWriteErrors()) {
+                if (ErrorCategory.fromErrorCode(error.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+                refused.add(rows.get(error.getIndex()).sessionNo());
+            }
+            return refused;
+        }
+    }
+
+    static void oneConversation(Collection<HealthOutcome> rows) {
+        String conversationId = rows.iterator().next().conversationId();
+        for (HealthOutcome row : rows) {
+            if (!Objects.equals(conversationId, row.conversationId())) {
+                throw new IllegalArgumentException("upsert takes the sessions of one conversation");
+            }
+        }
+    }
+
+    /**
+     * The stored row still holds the observed revision ({@code 0} when it has none)
+     * and rating mark (none when it has none).
+     */
+    static Bson unchangedSince(HealthOutcomeRevision seen) {
+        Document revision = new Document("$eq", Arrays.asList(new Document("$ifNull", Arrays.asList("$" + FIELD_REVISION, 0L)), seen.number()));
+        Document mark = new Document("$eq",
+                Arrays.asList(new Document("$ifNull", Arrays.asList("$" + FIELD_RATING_MARK, null)), date(seen.ratingMarkAt())));
+        return Filters.expr(new Document("$and", List.of(revision, mark)));
+    }
+
     /**
      * Every value {@code $set} as a literal (an action named {@code "$x"} stays a
-     * string). A rating mark at or after this evaluation's start, and at most
-     * {@link IHealthOutcomeStore#MARK_WINDOW_MS} after {@code writtenAt}, is kept,
-     * and the row is due at the earlier of it and the row's own due time; otherwise
-     * the mark is removed and {@code dueAt} is the row's — removed, not nulled,
-     * when there is none (the index is sparse). One {@code $set} stage: every
-     * expression reads the stored document as it was before the update.
+     * string); {@code dueAt} is the row's — removed, not nulled, when there is none
+     * (the index is sparse) — the rating mark is removed (the evaluation observed
+     * it) and the revision moves on. One {@code $set} stage: every expression reads
+     * the stored document as it was before the update.
      */
-    static List<Bson> replacePipeline(HealthOutcome row, Instant writtenAt) {
+    static List<Bson> replacePipeline(HealthOutcome row) {
         Document set = new Document();
         toDocument(row).forEach((field, value) -> {
             if (!FIELD_DUE.equals(field)) {
                 set.put(field, new Document("$literal", value));
             }
         });
-        Date evaluated = date(row.evaluatedAt() == null ? Instant.EPOCH : row.evaluatedAt());
-        String mark = "$" + FIELD_RATING_MARK;
-        Document markKept = new Document("$and",
-                List.of(new Document("$ne", Arrays.asList(new Document("$ifNull", Arrays.asList(mark, null)), null)),
-                        new Document("$gte", List.of(mark, evaluated)),
-                        new Document("$lte", List.of(mark, new Date(writtenAt.toEpochMilli() + MARK_WINDOW_MS)))));
-        Object fresh = row.dueAt() == null ? "$$REMOVE" : date(row.dueAt());
-        Object kept = row.dueAt() == null ? mark : new Document("$min", List.of(mark, date(row.dueAt())));
-        set.put(FIELD_DUE, new Document("$cond", Arrays.asList(markKept, kept, fresh)));
-        set.put(FIELD_RATING_MARK, new Document("$cond", Arrays.asList(markKept, mark, "$$REMOVE")));
+        set.put(FIELD_DUE, row.dueAt() == null ? "$$REMOVE" : new Document("$literal", date(row.dueAt())));
+        set.put(FIELD_RATING_MARK, "$$REMOVE");
+        set.put(FIELD_REVISION, nextRevision());
         return List.of(new Document("$set", set));
+    }
+
+    /** The stored revision ({@code 0} when it has none) plus one. */
+    private static Document nextRevision() {
+        return new Document("$add", Arrays.asList(new Document("$ifNull", Arrays.asList("$" + FIELD_REVISION, 0L)), 1L));
     }
 
     /**
@@ -233,8 +326,10 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
             // $min and $max skip a missing field: a session without a due time or a mark
             // takes this one. The mark only ever moves on, so an older mark stored after
             // a newer one leaves the newer one.
+            // The revision moves on: an evaluation that observed the row before this mark
+            // loses its write (IHealthOutcomeStore#upsert).
             List<Bson> update = List.of(new Document("$set", new Document(FIELD_DUE, new Document("$min", List.of("$" + FIELD_DUE, when)))
-                    .append(FIELD_RATING_MARK, new Document("$max", List.of("$" + FIELD_RATING_MARK, when)))));
+                    .append(FIELD_RATING_MARK, new Document("$max", List.of("$" + FIELD_RATING_MARK, when))).append(FIELD_REVISION, nextRevision())));
             return outcomes.updateMany(sessions(conversationId, sessionNos), update).getMatchedCount();
         } catch (MongoException e) {
             throw new HealthStoreException("Could not mark health outcomes due", e);
@@ -634,8 +729,17 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
     }
 
+    /**
+     * A conditional replace on every field of the expected cursor (a missing field
+     * matches {@code null}); from none stored, an upsert on "no cursor" that loses
+     * to another node's insert with a duplicate key.
+     */
     @Override
-    public void setFeedCursor(HealthFeedCursor cursor) {
+    public boolean setFeedCursor(HealthFeedCursor expected, HealthFeedCursor cursor) {
+        Bson current = expected == null
+                ? and(eq("_id", WATERMARK_ID), eq(FIELD_AT, null))
+                : and(eq("_id", WATERMARK_ID), eq(FIELD_AT, Date.from(expected.watermark())), eq(FIELD_AFTER, expected.afterId()),
+                        eq(FIELD_REPLAY_AT, date(expected.replayAt())), eq(FIELD_REPLAY_AFTER, expected.replayAfterId()));
         try {
             // One document, replaced whole: both positions change together.
             Document d = new Document("_id", WATERMARK_ID).append(FIELD_AT, Date.from(cursor.watermark()));
@@ -648,7 +752,14 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
                     d.append(FIELD_REPLAY_AFTER, cursor.replayAfterId());
                 }
             }
-            state.replaceOne(eq("_id", WATERMARK_ID), d, new ReplaceOptions().upsert(true));
+            var result = state.replaceOne(current, d, new ReplaceOptions().upsert(expected == null));
+            return result.getMatchedCount() > 0 || result.getUpsertedId() != null;
+        } catch (MongoWriteException e) {
+            if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                // Another pass stored a cursor first.
+                return false;
+            }
+            throw new HealthStoreException("Could not store the health outcome feed cursor", e);
         } catch (MongoException e) {
             throw new HealthStoreException("Could not store the health outcome feed cursor", e);
         }

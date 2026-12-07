@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.health.IHealthOutcomeStore;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
@@ -35,15 +36,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
  * PostgreSQL implementation of {@link IHealthOutcomeStore}: table
  * {@code health_outcomes}, primary key {@code (conversation_id, session_no)},
- * written by {@code INSERT ... ON CONFLICT DO UPDATE} of every column. The
- * incremental feed's cursor is two rows of {@code health_rollup_state}: the
- * forward position in {@value #WATERMARK} ({@code at_ms}, {@code ref} the last
+ * written by an {@code UPDATE} conditional on the row's {@code revision} (an
+ * {@code INSERT ... ON CONFLICT DO NOTHING} for a new session). The incremental
+ * feed's cursor is two rows of {@code health_rollup_state}: the forward
+ * position in {@value #WATERMARK} ({@code at_ms}, {@code ref} the last
  * conversation read at it) and the overlap replay's in {@value #REPLAY}, absent
  * when none is pending — written together in one transaction. Rating marks a
  * shutdown could not store wait in {@code health_pending_marks}, one row per
@@ -85,6 +89,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 last_actions TEXT[],
                 evaluated_at_ms BIGINT,
                 rating_mark_ms BIGINT,
+                revision BIGINT NOT NULL DEFAULT 0,
                 PRIMARY KEY (conversation_id, session_no)
             )
             """;
@@ -94,6 +99,11 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
      * to a table created before it existed.
      */
     static final String ADD_RATING_MARK_COLUMN = "ALTER TABLE health_outcomes ADD COLUMN IF NOT EXISTS rating_mark_ms BIGINT";
+    /**
+     * The store-internal revision ({@link IHealthOutcomeStore#upsert}), added to a
+     * table created before it existed: its rows read {@code 0}.
+     */
+    static final String ADD_REVISION_COLUMN = "ALTER TABLE health_outcomes ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0";
 
     static final String[] CREATE_INDEXES = {"CREATE INDEX IF NOT EXISTS idx_health_outcomes_agent_day ON health_outcomes (agent_id, day)",
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_user ON health_outcomes (user_id)",
@@ -129,29 +139,29 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             "started_at_ms", "ended_at_ms", "turns", "cost_usd", "failures", "outcome", "evidence", "provisional", "day", "due_at_ms",
             "first_output_step", "last_actions", "evaluated_at_ms");
 
-    /**
-     * Whether the stored rating mark postdates the start of the evaluation being
-     * written — it observed no rating behind it — and is not further ahead of the
-     * write ({@code ?}, the write time in epoch millis) than
-     * {@link IHealthOutcomeStore#MARK_WINDOW_MS}.
-     */
-    private static final String MARK_KEPT = "health_outcomes.rating_mark_ms IS NOT NULL AND health_outcomes.rating_mark_ms >= "
-            + "EXCLUDED.evaluated_at_ms AND health_outcomes.rating_mark_ms <= CAST(? AS BIGINT) + " + MARK_WINDOW_MS;
+    /** The {@link #COLUMNS} but the key, in their order. */
+    static final List<String> VALUE_COLUMNS = COLUMNS.subList(2, COLUMNS.size());
 
     /**
-     * Binds the {@link #COLUMNS}, then the write time twice (once per
-     * {@link #MARK_KEPT}).
+     * Replaces an observed session: only while the row still holds the observed
+     * revision and rating mark. Clears the mark (the evaluation observed it) and
+     * moves the revision on. Binds the {@link #VALUE_COLUMNS}, then the key, the
+     * observed revision and the observed mark.
      */
-    static final String UPSERT = "INSERT INTO health_outcomes (" + String.join(", ", COLUMNS) + ") VALUES ("
-            + COLUMNS.stream().map(c -> "?").collect(Collectors.joining(", ")) + ") ON CONFLICT (conversation_id, session_no) DO UPDATE SET "
-            + COLUMNS.stream().filter(c -> !c.equals("conversation_id") && !c.equals("session_no") && !c.equals("due_at_ms"))
-                    .map(c -> c + " = EXCLUDED." + c).collect(Collectors.joining(", "))
-            // A rating mark set at or after this evaluation started is kept, and the row
-            // is due at the earlier of it and its own due time; every SET expression reads
-            // the row as it was before the update.
-            + ", due_at_ms = CASE WHEN " + MARK_KEPT + " THEN LEAST(health_outcomes.rating_mark_ms, "
-            + "COALESCE(EXCLUDED.due_at_ms, health_outcomes.rating_mark_ms)) ELSE EXCLUDED.due_at_ms END"
-            + ", rating_mark_ms = CASE WHEN " + MARK_KEPT + " THEN health_outcomes.rating_mark_ms ELSE NULL END";
+    static final String REPLACE = "UPDATE health_outcomes SET " + VALUE_COLUMNS.stream().map(c -> c + " = ?").collect(Collectors.joining(", "))
+            + ", rating_mark_ms = NULL, revision = revision + 1 WHERE conversation_id = ? AND session_no = ? AND revision = ? "
+            + "AND rating_mark_ms IS NOT DISTINCT FROM CAST(? AS BIGINT)";
+    /**
+     * Inserts a new session: only where none is stored. Binds the {@link #COLUMNS}.
+     */
+    static final String INSERT_NEW = "INSERT INTO health_outcomes (" + String.join(", ", COLUMNS) + ", revision) VALUES ("
+            + COLUMNS.stream().map(c -> "?").collect(Collectors.joining(", ")) + ", 1) ON CONFLICT (conversation_id, session_no) DO NOTHING";
+    /**
+     * Makes a session whose write lost due at the earlier of its due time and the
+     * given one (LEAST skips a NULL).
+     */
+    static final String DUE_AFTER_LOSS = "UPDATE health_outcomes SET due_at_ms = LEAST(due_at_ms, ?) WHERE conversation_id = ? AND session_no = ?";
+    static final String REVISIONS = "SELECT session_no, revision, rating_mark_ms FROM health_outcomes WHERE conversation_id = ?";
 
     private static final String SELECT = "SELECT " + String.join(", ", COLUMNS) + " FROM health_outcomes ";
 
@@ -161,8 +171,8 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
      * LEAST and GREATEST skip a NULL: a session without a due time or a mark takes
      * this one; the mark only ever moves on.
      */
-    static final String MARK_DUE = "UPDATE health_outcomes SET due_at_ms = LEAST(due_at_ms, ?), rating_mark_ms = GREATEST(rating_mark_ms, ?) "
-            + "WHERE conversation_id = ?";
+    static final String MARK_DUE = "UPDATE health_outcomes SET due_at_ms = LEAST(due_at_ms, ?), rating_mark_ms = GREATEST(rating_mark_ms, ?), "
+            + "revision = revision + 1 WHERE conversation_id = ?";
     static final String MARK_DUE_SESSIONS = MARK_DUE + " AND session_no = ANY(?)";
     static final String SCHEDULE_DUE = "UPDATE health_outcomes SET due_at_ms = ? WHERE conversation_id = ?";
     static final String SCHEDULE_DUE_SESSIONS = SCHEDULE_DUE + " AND session_no = ANY(?)";
@@ -171,6 +181,14 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     static final String READ_CURSOR = "SELECT name, at_ms, ref FROM health_rollup_state WHERE name IN (?, ?)";
     static final String WRITE_CURSOR = "INSERT INTO health_rollup_state (name, at_ms, ref) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET "
             + "at_ms = EXCLUDED.at_ms, ref = EXCLUDED.ref";
+    /** The first cursor: only where none is stored. */
+    static final String START_CURSOR = "INSERT INTO health_rollup_state (name, at_ms, ref) VALUES (?, ?, ?) ON CONFLICT (name) DO NOTHING";
+    /**
+     * The forward position, locked for the rest of the transaction: every cursor
+     * write locks it first, so the two rows are compared and written as one.
+     */
+    static final String LOCK_CURSOR = "SELECT at_ms, ref FROM health_rollup_state WHERE name = ? FOR UPDATE";
+    static final String READ_CURSOR_ROW = "SELECT at_ms, ref FROM health_rollup_state WHERE name = ?";
     static final String DELETE_CURSOR = "DELETE FROM health_rollup_state WHERE name = ?";
     /** The orphan sweep's full-scan position: a {@code health_rollup_state} row. */
     static final String ORPHAN_SCAN = "outcomes.orphan-scan";
@@ -252,6 +270,9 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 if (PostgresSchema.columnMissing(statement, TABLE, "rating_mark_ms")) {
                     statement.execute(ADD_RATING_MARK_COLUMN);
                 }
+                if (PostgresSchema.columnMissing(statement, TABLE, "revision")) {
+                    statement.execute(ADD_REVISION_COLUMN);
+                }
                 for (String index : CREATE_INDEXES) {
                     statement.execute(index);
                 }
@@ -275,28 +296,108 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public void upsert(Collection<HealthOutcome> rows, Instant writtenAt) {
-        if (rows == null || rows.isEmpty()) {
-            return;
-        }
-        long written = writtenAt.toEpochMilli();
-        try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(UPSERT)) {
-            for (HealthOutcome row : rows) {
-                bind(connection, s, row);
-                s.setLong(COLUMNS.size() + 1, written);
-                s.setLong(COLUMNS.size() + 2, written);
-                s.addBatch();
+    public Map<Integer, HealthOutcomeRevision> revisions(String conversationId) {
+        try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(REVISIONS)) {
+            s.setString(1, conversationId);
+            Map<Integer, HealthOutcomeRevision> found = new LinkedHashMap<>();
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    found.put(r.getInt(1), new HealthOutcomeRevision(r.getLong(2), instant(r, "rating_mark_ms")));
+                }
             }
-            s.executeBatch();
+            return found;
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not read the health outcome revisions of a conversation", e);
+        }
+    }
+
+    /**
+     * The observed sessions in one batch of conditional updates, the new ones in
+     * one of inserts that skip a stored row; each update count tells whether its
+     * session was written. The losers are then made due in a third batch.
+     */
+    @Override
+    public Set<Integer> upsert(Collection<HealthOutcome> rows, Map<Integer, HealthOutcomeRevision> observed) {
+        if (rows == null || rows.isEmpty()) {
+            return Set.of();
+        }
+        String conversationId = rows.iterator().next().conversationId();
+        List<HealthOutcome> replaces = new ArrayList<>();
+        List<HealthOutcome> inserts = new ArrayList<>();
+        for (HealthOutcome row : rows) {
+            if (!Objects.equals(conversationId, row.conversationId())) {
+                throw new IllegalArgumentException("upsert takes the sessions of one conversation");
+            }
+            (observed != null && observed.containsKey(row.sessionNo()) ? replaces : inserts).add(row);
+        }
+        try (Connection connection = connection()) {
+            Set<Integer> lost = new TreeSet<>();
+            if (!replaces.isEmpty()) {
+                try (PreparedStatement s = connection.prepareStatement(REPLACE)) {
+                    for (HealthOutcome row : replaces) {
+                        HealthOutcomeRevision seen = observed.get(row.sessionNo());
+                        int i = bindValues(connection, s, row, 1);
+                        s.setString(i++, row.conversationId());
+                        s.setInt(i++, row.sessionNo());
+                        s.setLong(i++, seen.number());
+                        setLong(s, i, millis(seen.ratingMarkAt()));
+                        s.addBatch();
+                    }
+                    collectLost(s.executeBatch(), replaces, lost);
+                }
+            }
+            if (!inserts.isEmpty()) {
+                try (PreparedStatement s = connection.prepareStatement(INSERT_NEW)) {
+                    for (HealthOutcome row : inserts) {
+                        bind(connection, s, row);
+                        s.addBatch();
+                    }
+                    collectLost(s.executeBatch(), inserts, lost);
+                }
+            }
+            if (!lost.isEmpty()) {
+                try (PreparedStatement s = connection.prepareStatement(DUE_AFTER_LOSS)) {
+                    for (HealthOutcome row : rows) {
+                        if (lost.contains(row.sessionNo())) {
+                            s.setLong(1, (row.evaluatedAt() == null ? Instant.now() : row.evaluatedAt()).toEpochMilli());
+                            s.setString(2, row.conversationId());
+                            s.setInt(3, row.sessionNo());
+                            s.addBatch();
+                        }
+                    }
+                    s.executeBatch();
+                }
+            }
+            return lost;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not store health outcomes", e);
         }
     }
 
+    /** The sessions whose statement changed no row. */
+    private static void collectLost(int[] counts, List<HealthOutcome> rows, Set<Integer> lost) {
+        for (int i = 0; i < counts.length && i < rows.size(); i++) {
+            // SUCCESS_NO_INFO (a driver that does not report counts) counts as written.
+            if (counts[i] == 0) {
+                lost.add(rows.get(i).sessionNo());
+            }
+        }
+    }
+
+    /** Binds the {@link #COLUMNS}. */
     static void bind(Connection connection, PreparedStatement s, HealthOutcome o) throws SQLException {
-        int i = 1;
-        s.setString(i++, o.conversationId());
-        s.setInt(i++, o.sessionNo());
+        s.setString(1, o.conversationId());
+        s.setInt(2, o.sessionNo());
+        bindValues(connection, s, o, 3);
+    }
+
+    /**
+     * Binds the {@link #VALUE_COLUMNS} from {@code start}.
+     *
+     * @return the next index
+     */
+    static int bindValues(Connection connection, PreparedStatement s, HealthOutcome o, int start) throws SQLException {
+        int i = start;
         s.setString(i++, o.agentId());
         setInteger(s, i++, o.agentVersion());
         s.setString(i++, o.userId());
@@ -314,7 +415,8 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         setLong(s, i++, millis(o.dueAt()));
         setInteger(s, i++, o.firstOutputStep());
         s.setArray(i++, connection.createArrayOf("text", o.lastActions().toArray(new String[0])));
-        setLong(s, i, millis(o.evaluatedAt()));
+        setLong(s, i++, millis(o.evaluatedAt()));
+        return i;
     }
 
     @Override
@@ -679,17 +781,40 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         }
     }
 
+    /**
+     * In one transaction: from none stored, the forward row inserted only where
+     * none is; else the forward row locked and both rows compared with the expected
+     * cursor; then both written.
+     */
     @Override
-    public void setFeedCursor(HealthFeedCursor cursor) {
+    public boolean setFeedCursor(HealthFeedCursor expected, HealthFeedCursor cursor) {
         try (Connection connection = connection()) {
             boolean autoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
-                try (PreparedStatement s = connection.prepareStatement(WRITE_CURSOR)) {
-                    s.setString(1, WATERMARK);
-                    s.setLong(2, cursor.watermark().toEpochMilli());
-                    s.setString(3, cursor.afterId());
-                    s.executeUpdate();
+                if (expected == null) {
+                    try (PreparedStatement s = connection.prepareStatement(START_CURSOR)) {
+                        s.setString(1, WATERMARK);
+                        s.setLong(2, cursor.watermark().toEpochMilli());
+                        s.setString(3, cursor.afterId());
+                        if (s.executeUpdate() == 0) {
+                            // Another pass stored a cursor first.
+                            connection.rollback();
+                            return false;
+                        }
+                    }
+                } else {
+                    if (!cursorRowIs(connection, LOCK_CURSOR, WATERMARK, expected.watermark(), expected.afterId())
+                            || !cursorRowIs(connection, READ_CURSOR_ROW, REPLAY, expected.replayAt(), expected.replayAfterId())) {
+                        connection.rollback();
+                        return false;
+                    }
+                    try (PreparedStatement s = connection.prepareStatement(WRITE_CURSOR)) {
+                        s.setString(1, WATERMARK);
+                        s.setLong(2, cursor.watermark().toEpochMilli());
+                        s.setString(3, cursor.afterId());
+                        s.executeUpdate();
+                    }
                 }
                 if (cursor.replayAt() == null) {
                     try (PreparedStatement s = connection.prepareStatement(DELETE_CURSOR)) {
@@ -705,6 +830,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                     }
                 }
                 connection.commit();
+                return true;
             } catch (SQLException e) {
                 connection.rollback();
                 throw e;
@@ -713,6 +839,22 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             }
         } catch (SQLException e) {
             throw new HealthStoreException("Could not store the health outcome feed cursor", e);
+        }
+    }
+
+    /**
+     * Whether the cursor row {@code name} is as expected: absent for an expected
+     * {@code null} time, else that time and reference.
+     */
+    private static boolean cursorRowIs(Connection connection, String sql, String name, Instant at, String ref) throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(sql)) {
+            s.setString(1, name);
+            try (ResultSet r = s.executeQuery()) {
+                if (!r.next()) {
+                    return at == null;
+                }
+                return at != null && r.getLong(1) == at.toEpochMilli() && Objects.equals(r.getString(2), ref);
+            }
         }
     }
 

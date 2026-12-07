@@ -462,11 +462,22 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    the session it was in before is not known). The rating request never waits
    for this: the mark is handed to a worker thread. Besides its due time, a
    session holds the time of the latest rating mark not yet judged, which only
-   ever moves forward — an older mark stored late never replaces a newer one. An
-   evaluation's write clears only a mark older than the evaluation's start (the
-   ratings it read, on MongoDB from the primary, include that rating); a later
-   mark survives the write and keeps the session due, even when the session was
-   already overdue. A session the evaluation creates did not exist to take a mark, so when
+   ever moves forward — an older mark stored late never replaces a newer one —
+   and a store-internal **revision**, which every mark and every write of the
+   session moves on (a back-off does not). An evaluation observes the revisions
+   (and marks) of the conversation's sessions **before** it reads anything, and
+   its write of a session is conditional on both being unchanged — checked by
+   the database at the write, not by any clock. So the write clears only a mark
+   the evaluation observed (it read the ratings after it); a session marked
+   while it ran, even by a node whose clock runs behind, or written meanwhile by
+   another node's evaluation (one that outlived its schedule claim, say), is not
+   overwritten: it keeps what is stored and becomes due at once, so the next
+   pass judges it with what changed. Sessions the evaluation would have deleted
+   (see below) are then left to the due pass too, and a session deleted
+   meanwhile is not written back. During a rolling upgrade a node that predates
+   revisions writes without this check, as before, and its marks do not move a
+   revision; the stored mark is compared as well, so such a mark is still
+   caught unless the session already held a later one. A session the evaluation creates did not exist to take a mark, so when
    such a new row is written final from ratings it read, the ratings are read
    once more after the write, and a change makes the row due. A mark that cannot
    be stored when it arrives — the worker's queue (1,000) is full, or the store
@@ -507,7 +518,9 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    paged by each conversation's newest capture (then its id), oldest first.
    Where it stands is a **cursor** of two such (capture, conversation) pairs
    (`healthrollupstate` document `outcomes` / `health_rollup_state` rows
-   `outcomes` and `outcomes.replay`, written together), so a pass can stop
+   `outcomes` and `outcomes.replay`, written together, and only while they are
+   still what the pass read at its start — a pass that ran past its schedule
+   claim never sets back a cursor a later pass moved on), so a pass can stop
    anywhere — even inside a run of more than a page, or more than a pass, of
    conversations sharing one capture millisecond — and the next resumes right
    after the last conversation read. Each pass has two parts:

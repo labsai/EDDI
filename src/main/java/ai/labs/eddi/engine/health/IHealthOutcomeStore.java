@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
@@ -17,6 +18,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -26,41 +28,49 @@ import java.util.function.Consumer;
  * <p>
  * One row per ({@code conversationId}, {@code sessionNo}), written by the
  * outcome evaluation by <b>replace</b>: the row is a function of the turn rows
- * (and ratings) it was computed from, so writing it again is harmless. Every
- * method throws {@link HealthStoreException} when the store fails.
+ * (and ratings) it was computed from, so writing it again is harmless — but
+ * only from what the evaluation observed: each row carries a store-internal
+ * revision, and {@link #upsert} replaces a row only while it is unchanged since
+ * then. Every method throws {@link HealthStoreException} when the store fails.
  */
 public interface IHealthOutcomeStore {
 
     /**
-     * How far after the <em>write</em> of an evaluation a stored rating mark still
-     * counts as one made during it (see {@link #upsert}) — a bound against a node
-     * whose clock runs far ahead, whose mark would otherwise outlive every
-     * evaluation until the clocks met. Anchored to the write, not to the
-     * evaluation's start: an evaluation that runs longer than this window must
-     * still keep a rating change that arrived while it ran.
+     * The store-internal revision of each stored session of a conversation, by
+     * session number — what an evaluation observes <em>before</em> it reads the
+     * rows, turns and ratings it judges, and hands to {@link #upsert}. Read from
+     * what has committed, as {@link #findByConversation}.
      */
-    long MARK_WINDOW_MS = 10 * 60 * 1000L;
+    Map<Integer, HealthOutcomeRevision> revisions(String conversationId);
 
     /**
-     * Inserts or replaces each row by its key — except the due state. Besides its
-     * {@code dueAt}, each row holds a store-internal <em>rating mark</em>
-     * ({@link #markDue}): the time of the latest rating change not yet judged. The
-     * upsert clears only a mark its evaluation observed — one older than the row's
-     * {@code evaluatedAt}: the rating behind it was stored before the evaluation
-     * started, so before it read the ratings. A mark at or after
-     * {@code evaluatedAt} and at most {@link #MARK_WINDOW_MS} after
-     * {@code writtenAt} is kept, and the row is due at the earlier of the mark and
-     * its own {@code dueAt}, so a rating change is never lost to an evaluation that
-     * read the ratings before it — however long that evaluation ran. Only a mark
-     * further ahead of the write than the window (a node whose clock runs far
-     * ahead) is cleared. Without a kept mark the row's {@code dueAt} is stored as
-     * given (none when it has none).
+     * Writes the sessions of <b>one</b> conversation, each only if the stored row
+     * is still the one its evaluation observed ({@code observed}, from
+     * {@link #revisions} taken before the evaluation read anything): a write fenced
+     * at commit time, by the row's revision rather than by any clock.
+     * <ul>
+     * <li>A session with an observed revision replaces the stored row only while
+     * that row still holds the observed revision and rating mark. The replace
+     * stores the row's {@code dueAt} as given (none when it has none), clears the
+     * rating mark — the evaluation read the ratings after observing it — and moves
+     * the revision on.</li>
+     * <li>A session without one is inserted only where none is stored.</li>
+     * <li>A session that loses — the row changed since it was observed (a rating
+     * mark, another evaluation's write, a row inserted meanwhile) — is not written:
+     * the stored row becomes due at the earlier of its due time and the session's
+     * {@code evaluatedAt}, so the next due pass judges it again with what changed.
+     * An observed row deleted meanwhile (an undo, the retention, an erasure) is not
+     * written back.</li>
+     * </ul>
+     * A row written by a node that predates revisions holds none, read as
+     * {@code 0}. Such a node's own writes ignore the revision; its rating mark is
+     * still caught, because the stored mark is compared too.
      *
-     * @param writtenAt
-     *            when the writer writes the rows, by its clock — the clock that
-     *            gave their {@code evaluatedAt}
+     * @return the sessions not written
+     * @throws IllegalArgumentException
+     *             when the sessions are not all of one conversation
      */
-    void upsert(Collection<HealthOutcome> outcomes, Instant writtenAt);
+    Set<Integer> upsert(Collection<HealthOutcome> outcomes, Map<Integer, HealthOutcomeRevision> observed);
 
     /** A conversation's sessions, oldest first. */
     List<HealthOutcome> findByConversation(String conversationId);
@@ -81,11 +91,11 @@ public interface IHealthOutcomeStore {
      * A rating change (saved or withdrawn) that may change sessions of a
      * conversation: marks the given sessions, or every one when {@code sessionNos}
      * is {@code null}, at {@code at} — a time taken after the rating was stored.
-     * Each becomes due at the earlier of its due time and {@code at}, and its
-     * rating mark moves to the later of the stored mark and {@code at}, never back:
-     * a slow handler storing an older mark after a newer one leaves the newer one,
-     * so an evaluation that read the ratings before the newer change cannot clear
-     * it ({@link #upsert}).
+     * Each becomes due at the earlier of its due time and {@code at}, its rating
+     * mark moves to the later of the stored mark and {@code at} (never back), and
+     * its revision moves on — so an evaluation that observed the row before this
+     * mark loses its write ({@link #upsert}) whatever the clocks of the two nodes
+     * say, and the session stays due.
      *
      * @return the sessions marked (matched, whether or not a value changed)
      */
@@ -97,7 +107,8 @@ public interface IHealthOutcomeStore {
      * evaluation failed back in the due order (a back-off), and what makes a
      * session an evaluation is about to delete due first, so a delete that fails
      * leaves it to the due pass. A back-off never replaces a rating change: the
-     * mark stays until an evaluation that observed it is stored.
+     * mark stays until an evaluation that observed it is stored. The revision does
+     * not move.
      *
      * @return the sessions scheduled
      */
@@ -235,8 +246,16 @@ public interface IHealthOutcomeStore {
      */
     Optional<HealthFeedCursor> feedCursor();
 
-    /** Records where the incremental feed stands, both positions at once. */
-    void setFeedCursor(HealthFeedCursor cursor);
+    /**
+     * Records where the incremental feed stands, both positions at once — only
+     * while the stored cursor still is {@code expected} ({@code null}: none
+     * stored), so a pass that outlived its schedule claim cannot set the cursor
+     * back after another node's pass moved it on.
+     *
+     * @return whether the cursor was written; {@code false} when another pass moved
+     *         it first
+     */
+    boolean setFeedCursor(HealthFeedCursor expected, HealthFeedCursor next);
 
     /**
      * How far the incremental feed has read once — the cursor's watermark — if it

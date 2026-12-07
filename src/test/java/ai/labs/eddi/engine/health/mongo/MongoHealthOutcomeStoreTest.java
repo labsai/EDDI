@@ -48,4 +48,27 @@ class MongoHealthOutcomeStoreTest {
         verify(committed).find(any(Bson.class));
         verify(collection, never()).find(any(Bson.class));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the revisions an evaluation fences its write on are read from the primary at majority: a lagging secondary would hand "
+            + "out an older revision, and the write would lose for nothing")
+    void revisionsAreCommitted() {
+        MongoCollection<Document> collection = mock(MongoCollection.class);
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        MongoCollection<Document> committed = mock(MongoCollection.class);
+        when(collection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.withReadConcern(ReadConcern.MAJORITY)).thenReturn(committed);
+        FindIterable<Document> found = mock(FindIterable.class);
+        MongoCursor<Document> rows = mock(MongoCursor.class);
+        when(committed.find(any(Bson.class))).thenReturn(found);
+        when(found.projection(any())).thenReturn(found);
+        when(found.iterator()).thenReturn(rows);
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
+
+        assertTrue(store.revisions("c1").isEmpty());
+
+        verify(committed).find(any(Bson.class));
+        verify(collection, never()).find(any(Bson.class));
+    }
 }
