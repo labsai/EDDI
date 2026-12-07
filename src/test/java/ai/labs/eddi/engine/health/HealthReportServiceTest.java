@@ -261,6 +261,24 @@ class HealthReportServiceTest {
     }
 
     @Test
+    @DisplayName("the session views' default origins come from the report's rows (window and baseline)")
+    void effectiveOriginsMatchTheReport() {
+        Window window = last(3);
+        LocalDate inBaseline = window.baseline().from();
+        // Interactive traffic in the baseline only, automated traffic in the window.
+        when(daily.find("agent", inBaseline, TODAY)).thenReturn(List.of(row(inBaseline, 1, "api", 10), row(TODAY, 1, "schedule", 30)));
+
+        AgentHealth report = service.report(new Scope("agent", window, null, null), "Support", false);
+        List<String> origins = service.effectiveOrigins("agent", window, null);
+
+        assertEquals("support", report.preset());
+        assertEquals(report.origins(), origins);
+        assertFalse(origins.contains("schedule"));
+        assertEquals(List.of("schedule"), service.effectiveOrigins("agent", window, List.of("schedule")));
+        verify(daily, never()).find("agent", window.from(), TODAY);
+    }
+
+    @Test
     @DisplayName("series: a failed rating read is unavailable, not a measured zero; a day without ratings in a good read is zero")
     void seriesRatingReadFailure() {
         when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(row(TODAY, 1, "api", 40)));
