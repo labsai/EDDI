@@ -1006,6 +1006,49 @@ public class SecretResolver {
     }
 
     /**
+     * The revision (the stored row's checksum) of the one secret {@code reference}
+     * names, as the grant cache holds it: the revision of the grant a grant check
+     * reads now, the same one a cached value is matched against before it is
+     * released ({@link #resolveHit}).
+     * <p>
+     * For a cache outside this class that holds something fetched with the secret,
+     * and must not hand it to an agent granted a later revision only: the A2A agent
+     * card. A grant-only edit keeps the checksum, so it keeps the revision.
+     *
+     * @param reference
+     *            exactly one {@code ${vault:…}} reference, after {@code ${vars:…}}
+     *            expansion
+     * @return the revision, or {@code null} when there is none to take: the vault
+     *         is not available, {@code reference} is not one vault reference or
+     *         names a reserved key, the secret does not exist, or its row carries
+     *         no checksum
+     * @throws CredentialBindingUnavailableException
+     *             when the metadata could not be read
+     */
+    public String grantRevision(String reference) {
+        if (reference == null || !secretProvider.isAvailable()) {
+            return null;
+        }
+        SecretReference ref;
+        try {
+            ref = SecretReference.parse(reference.strip());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        if (SecretReference.isReservedKeyName(ref.keyName())) {
+            return null;
+        }
+        try {
+            return grantEntry(ref, false).revision();
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return null;
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            throw new CredentialBindingUnavailableException("The stored state of " + ref.toReferenceString()
+                    + " could not be read, so something fetched with it cannot be checked against it: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    /**
      * {@link #credentialBinding} could not read the secret's stored state.
      * Transient for the caller: the binding is neither confirmed nor refuted.
      */
