@@ -137,6 +137,15 @@ public class CredentialReferenceResolver {
             throw new ConnectionException(reasonOf(e),
                     "The " + what + " for connection '" + connectionName + "': " + e.getMessage(), e);
         }
+        requireUsable(resolved, connectionName, what);
+        return resolved;
+    }
+
+    /**
+     * Refuses a resolved value that is empty or still carries a reference; see
+     * {@link #resolveRequired(String, String, String, SecretAccess)}.
+     */
+    private static void requireUsable(String resolved, String connectionName, String what) {
         if (resolved == null || resolved.isBlank()) {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' resolved to an empty value. Check that the referenced vault key "
@@ -148,7 +157,6 @@ public class CredentialReferenceResolver {
                             + "variable is missing, or the vault is inactive. Refusing rather than sending the literal text, which the "
                             + "provider would reject as a bad credential and which is indistinguishable from a revoked grant.");
         }
-        return resolved;
     }
 
     /**
@@ -179,6 +187,36 @@ public class CredentialReferenceResolver {
      */
     public String resolveVaultBackedFor(String template, String destination, String connectionName, String what, SecretAccess access) {
         return resolveVaultBacked(template, connectionName, what, destination == null ? null : URI.create(destination), access);
+    }
+
+    /**
+     * {@link #resolveVaultBackedFor}, returning with the value the fingerprint
+     * ({@link #credentialBinding}) of the revision it was read from: see
+     * {@link SecretResolver#resolveWithBinding}. For an OAuth client credential,
+     * whose tokens are stored under that fingerprint (#1179); the value never comes
+     * from the plaintext cache, so it cannot be an older revision than the
+     * fingerprint names. {@code ${vars:…}} is expanded once, for both.
+     *
+     * @throws ConnectionException
+     *             as {@link #resolveVaultBackedFor}, and
+     *             {@code TOKEN_ENDPOINT_UNAVAILABLE} when the secret's metadata
+     *             could not be read
+     */
+    public SecretResolver.BoundValue resolveVaultBackedWithBindingFor(String template, String destination, String connectionName, String what,
+                                                                      SecretAccess access) {
+        String expanded = vaultBackedExpansion(template, connectionName, what);
+        requireDestinationAllowed(expanded, destination == null ? null : URI.create(destination), connectionName, what);
+        SecretResolver.BoundValue bound;
+        try {
+            bound = secretResolver.resolveWithBinding(expanded, access);
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new ConnectionException(reasonOf(e), "The " + what + " for connection '" + connectionName + "': " + e.getMessage(), e);
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The " + what + " for connection '"
+                    + connectionName + "' could not be read from the vault. The next request will retry.", e);
+        }
+        requireUsable(bound.value(), connectionName, what);
+        return bound;
     }
 
     /**
@@ -394,6 +432,14 @@ public class CredentialReferenceResolver {
      * {@link #resolveRequired(String, String, String, URI)}.
      */
     public String resolveVaultBacked(String template, String connectionName, String what, URI destination, SecretAccess access) {
+        return resolveRequired(vaultBackedExpansion(template, connectionName, what), connectionName, what, destination, access);
+    }
+
+    /**
+     * {@code template} with its {@code ${vars:…}} expanded, refused unless that is
+     * exactly one vault reference.
+     */
+    private String vaultBackedExpansion(String template, String connectionName, String what) {
         if (template == null || template.isBlank()) {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' is empty. Re-save the connection with a ${vault:…} reference.");
@@ -403,7 +449,7 @@ public class CredentialReferenceResolver {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "The " + what + " for connection '" + connectionName + "' " + notVaultBacked(template, expanded));
         }
-        return resolveRequired(expanded, connectionName, what, destination, access);
+        return expanded;
     }
 
     /**

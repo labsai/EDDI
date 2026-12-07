@@ -146,6 +146,8 @@ class OAuthTokenServiceRefreshTest {
         // The client credential fingerprint every grant obtained here is bound to
         // (#1179).
         lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+                secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         return new OAuthTokenService(grantStore, tokenClient, secretProvider, new CredentialReferenceResolver(secretResolver, globalVariableResolver),
                 new SimpleMeterRegistry(), connectionStore);
     }
@@ -762,6 +764,8 @@ class OAuthTokenServiceRefreshTest {
         // The client credential fingerprint every grant obtained here is bound to
         // (#1179).
         lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+                secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         return new OAuthTokenService(grantStore, tokenClient, secretProvider, new CredentialReferenceResolver(secretResolver, globalVariableResolver),
                 registry, connectionStore);
     }

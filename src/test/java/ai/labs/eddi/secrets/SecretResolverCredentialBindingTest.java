@@ -120,6 +120,97 @@ class SecretResolverCredentialBindingTest {
         verify(provider, never()).getMetadata(KEY);
     }
 
+    // ── resolveWithBinding: the value and the fingerprint of the revision it was
+    // read from ──
+
+    private void storedValue(SecretReference key, String value) throws Exception {
+        when(provider.resolve(key)).thenReturn(value);
+    }
+
+    @Test
+    @DisplayName("a value cached before a replacement on another node is never paired with the new revision's fingerprint")
+    void staleCachedValueIsNotBoundToTheNewRevision() throws Exception {
+        SecretAccess tokenEndpoint = SecretAccess.outsideAgentGrants("OAuth token endpoint of a connection");
+        storedValue(KEY, "old-secret");
+        assertEquals("old-secret", resolver.resolveValue(REF, tokenEndpoint)); // cached on this node, revision unrecorded
+
+        // Replaced on another node; this node has not received the invalidation.
+        stored(KEY, "h1:checksum-2", List.of(AGENT_A, AGENT_B));
+        storedValue(KEY, "new-secret");
+        String newBinding = resolver.credentialBinding(REF, true);
+        assertEquals("old-secret", resolver.resolveValue(REF, tokenEndpoint),
+                "the hazard: this access is served from the cache without comparing revisions");
+
+        SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, tokenEndpoint);
+
+        assertEquals("new-secret", bound.value(), "read from the vault, not the cache");
+        assertEquals(newBinding, bound.binding(), "and bound to the revision it was read from");
+    }
+
+    @Test
+    @DisplayName("the fingerprint returned with a value is the one credentialBinding gives for the same state")
+    void boundFingerprintEqualsTheStandaloneOne() throws Exception {
+        storedValue(KEY, "secret");
+
+        SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, SecretAccess.agent(AGENT_A));
+
+        assertEquals("secret", bound.value());
+        assertEquals(resolver.credentialBinding(REF, true), bound.binding());
+        assertEquals(resolver.credentialBinding(REF, false), bound.binding());
+    }
+
+    @Test
+    @DisplayName("a value replaced under the read is read again, and bound to the revision of the value finally read")
+    void replacedUnderTheReadIsReadAgain() throws Exception {
+        when(provider.getMetadata(KEY)).thenReturn(metadata(KEY, "h1:checksum-1"), metadata(KEY, "h1:checksum-2"),
+                metadata(KEY, "h1:checksum-2"), metadata(KEY, "h1:checksum-2"));
+        when(provider.resolve(KEY)).thenReturn("old-secret", "new-secret");
+
+        SecretResolver.BoundValue bound = resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test"));
+
+        assertEquals("new-secret", bound.value());
+        assertEquals(resolver.credentialBinding(REF, true), bound.binding());
+        verify(provider, times(2)).resolve(KEY);
+    }
+
+    @Test
+    @DisplayName("a secret that keeps changing during every attempt is refused as transient, not bound to a guess")
+    void keepsChangingIsRefused() throws Exception {
+        when(provider.getMetadata(KEY)).thenReturn(metadata(KEY, "h1:a"), metadata(KEY, "h1:b"), metadata(KEY, "h1:c"),
+                metadata(KEY, "h1:d"), metadata(KEY, "h1:e"), metadata(KEY, "h1:f"));
+        storedValue(KEY, "secret");
+
+        assertThrows(SecretResolver.SecretChangingException.class,
+                () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test")));
+    }
+
+    @Test
+    @DisplayName("the grant is checked as resolveValue checks it: an agent it leaves out gets nothing")
+    void grantIsChecked() throws Exception {
+        stored(KEY, "h1:checksum-1", List.of(AGENT_B));
+        storedValue(KEY, "secret");
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveWithBinding(REF, SecretAccess.agent(AGENT_A)));
+        verify(provider, never()).resolve(KEY);
+    }
+
+    @Test
+    @DisplayName("a missing secret is left unresolved and bound to nothing; unreadable metadata fails")
+    void missingAndUnreadable() throws Exception {
+        when(provider.getMetadata(OTHER_KEY)).thenThrow(new ISecretProvider.SecretNotFoundException("gone"));
+        SecretResolver.BoundValue missing = resolver.resolveWithBinding(OTHER_REF, SecretAccess.outsideAgentGrants("test"));
+        assertEquals(OTHER_REF, missing.value());
+        assertNull(missing.binding());
+
+        when(provider.getMetadata(KEY)).thenThrow(new ISecretProvider.SecretProviderException("vault sealed"));
+        assertThrows(SecretResolver.CredentialBindingUnavailableException.class,
+                () -> resolver.resolveWithBinding(REF, SecretAccess.outsideAgentGrants("test")));
+    }
+
+    private static SecretMetadata metadata(SecretReference key, String checksum) {
+        return new SecretMetadata(key.tenantId(), key.keyName(), Instant.now(), null, null, checksum, null, List.of(AGENT_A, AGENT_B));
+    }
+
     @Test
     @DisplayName("metadata that cannot be read is neither a match nor a mismatch: it fails")
     void unreadableMetadataFails() throws Exception {

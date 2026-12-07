@@ -26,6 +26,7 @@ import ai.labs.eddi.connections.oauth.OAuthTokenClient;
 import ai.labs.eddi.connections.oauth.OAuthTokenService;
 import ai.labs.eddi.connections.oauth.TokenResponse;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
@@ -490,12 +491,12 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
         }
 
         try {
-            // The client credential's fingerprint, read before the code is redeemed with
-            // it: the grant is bound to it, so a token obtained with a credential that is
-            // later rotated, repointed or re-granted is refreshed rather than served
-            // (#1179).
-            String credentialBinding = tokenService.credentialBinding(connection);
-            TokenResponse token = tokenClient.authorizationCode(connection, resolveClientCredential(connection), code, oauthState.getCodeVerifier(),
+            // The client credential with its fingerprint, from one resolution: the grant
+            // is bound to it, so a token obtained with a credential that is later
+            // rotated, repointed or re-granted is refreshed rather than served (#1179).
+            SecretResolver.BoundValue clientCredential = resolveClientCredential(connection);
+            String credentialBinding = clientCredential.binding();
+            TokenResponse token = tokenClient.authorizationCode(connection, clientCredential.value(), code, oauthState.getCodeVerifier(),
                     oauthState.getRedirectUri());
             if (oauthState.isMailboxLink()) {
                 String refusal = refuseUnverifiedMailbox(connection, oauthState, token);
@@ -960,7 +961,9 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
         }
         try {
             return before.equals(tokenService.credentialBinding(connection)) ? before : null;
-        } catch (ConnectionException e) {
+        } catch (RuntimeException e) {
+            // Not only a ConnectionException: whatever the read throws, the code is
+            // spent and the tokens are to be kept.
             return null;
         }
     }
@@ -972,10 +975,12 @@ public class RestConnectionAuthorization implements IRestConnectionAuthorization
      */
     private static final SecretAccess TOKEN_ENDPOINT = SecretAccess.outsideAgentGrants("OAuth authorization of a connection");
 
-    private String resolveClientCredential(ConnectionConfiguration connection) {
+    private SecretResolver.BoundValue resolveClientCredential(ConnectionConfiguration connection) {
         // Checked against the token endpoint, where the client secret — or an
-        // assertion signed by the private key — is sent.
-        return credentialReferenceResolver.resolveVaultBackedFor(connection.getOauth().clientCredentialReference(connection.getAuthType()),
+        // assertion signed by the private key — is sent. Read with its fingerprint
+        // from the vault, not from the plaintext cache: see
+        // CredentialReferenceResolver#resolveVaultBackedWithBindingFor.
+        return credentialReferenceResolver.resolveVaultBackedWithBindingFor(connection.getOauth().clientCredentialReference(connection.getAuthType()),
                 connection.getOauth().getTokenUrl(), connection.getName(),
                 connection.getOauth().clientCredentialDescription(connection.getAuthType()), TOKEN_ENDPOINT);
     }

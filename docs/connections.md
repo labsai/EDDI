@@ -1011,9 +1011,14 @@ key) the connection names **now**. That check alone would not say which credenti
 repointed to another secret, or the secret's agent grant was changed, a token
 obtained under the old state could still be handed out until it expired. So every
 grant records a **credential binding**: a fingerprint (a SHA-256, never the secret
-or anything it could be recovered from) of the vault secret the client credential
-expanded to, that secret's revision checksum and its agent grant, taken when the
-tokens were obtained. A token is handed out only while the connection's credential
+itself) of the vault secret the client credential expanded to, that secret's revision
+checksum and its agent grant, taken when the tokens were obtained. Over a keyed
+checksum (`h1:`) the fingerprint cannot be tested against a guessed secret without
+the vault's checksum key. A **legacy** checksum is an unkeyed SHA-256 of the value,
+so a fingerprint derived from one supports offline guessing of a low-entropy secret
+by whoever can read the grant row, as the legacy checksum itself does, until the
+checksum is upgraded to the keyed form (on the secret's next read or a DEK rotation
+sweep). A token is handed out only while the connection's credential
 still has that fingerprint. Otherwise it is renewed first, through the same claim as
 an expiry:
 
@@ -1022,12 +1027,18 @@ an expiry:
 | Service account (`OAUTH2_CLIENT_CREDENTIALS`, `OAUTH2_JWT_BEARER`) | A new token is minted with the current credential and bound to it. |
 | Per-user or mailbox (`OAUTH2_AUTHORIZATION_CODE`) | The stored refresh token is presented **with the current client credential**, and the result is bound to it. The grant is never deleted for a changed credential: the user's consent is carried over by the refresh. A provider that refuses it (`invalid_client`, `invalid_grant` — say the secret now belongs to another client) marks the grant `REFRESH_FAILED`, and the user authorizes again. A grant without a refresh token cannot be carried over and needs the same. |
 
-The fingerprint is read on both sides of the token request. If the credential changed
-while the request was in flight, the token is not handed out (`503`,
-`SECRET_CHANGING`; retry): a service token is discarded, and a refreshed grant is
-stored unbound, so the refresh token a provider may have rotated is not lost and the
-next use renews it again. An authorization-code callback whose credential changed
-during the exchange completes the link and stores the grant unbound.
+The fingerprint is taken in the same resolution as the credential sent to the
+provider: the value is read from the vault, not from this node's plaintext cache,
+between two reads of the secret's stored state, and the fingerprint names the
+revision the value was read from. It is read again after the token request. If the
+credential changed while the request was in flight, the token is not handed out
+(`503`, `SECRET_CHANGING`; retry): a service token is discarded, and a refreshed
+grant is stored unbound, so the refresh token a provider may have rotated is not
+lost and the next use renews it again. A refreshed grant whose fingerprint cannot be
+read after the provider answered (the vault briefly unavailable) is stored unbound
+the same way and the request fails with `503`. An authorization-code callback whose
+credential changed during the exchange, or could not be read after it, completes the
+link and stores the grant unbound.
 
 The comparison reads the secret's state as this node has cached it, the same state
 the agent's grant check just read, and confirms a difference against the vault
@@ -1035,9 +1046,10 @@ before renewing anything. A rotation, a variable write or a grant edit therefore
 takes effect the way every grant change does: on the node that made it at once, on
 the others when the secret-changed event reaches them (or when their cache entry
 expires). No token is deleted eagerly; a token bound to an old state is simply never
-handed out again. The token request itself resolves the secret's value through the
-same cache, so on a node that has not yet seen another node's rotation the value and
-the fingerprint converge the same way.
+handed out again. The token request itself does not use that cache for the value:
+on a node that has not yet seen another node's rotation, a cached value could be the
+old one while the vault already reports the new revision, and the token minted with
+it would be stored as the new revision's.
 
 **Upgrading.** A grant stored before this release has no binding (MongoDB: no
 `credentialBinding` field; PostgreSQL: `credential_binding` is `NULL` — the column
@@ -1045,7 +1057,10 @@ is added to an existing `connection_grants` table at startup with
 `ADD COLUMN IF NOT EXISTS`). Each such grant is renewed **once**, on its next use: a
 service account mints a new token, a per-user grant refreshes. Nothing has to be
 re-linked, except a per-user grant that holds no refresh token, which could not have
-been renewed at its expiry either. A DEK rotation sweep that upgrades a secret's
+been renewed at its expiry either, and one whose renewal the provider rejects: if the
+connection now uses another client credential than the one the grant was obtained
+with, the provider can refuse the refresh (`invalid_client`, `invalid_grant`), the
+grant is marked `REFRESH_FAILED`, and the user authorizes again. A DEK rotation sweep that upgrades a secret's
 legacy checksum changes its fingerprint the same way, and costs the same one renewal.
 
 ---

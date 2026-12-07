@@ -93,6 +93,8 @@ class OAuthTokenServiceMailboxRecheckTest {
         // The client credential fingerprint every grant obtained here is bound to
         // (#1179).
         lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+                secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         IConnectionStore connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
         var service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
@@ -213,6 +215,20 @@ class OAuthTokenServiceMailboxRecheckTest {
         ConnectionGrant kept = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
         assertEquals("sealed:1//rotated", kept.getEncryptedRefreshToken());
         assertFalse(kept.isAccessTokenUsable(Instant.now(), Duration.ZERO));
+    }
+
+    @Test
+    @DisplayName("a check that throws something unexpected still keeps the rotated refresh token and serves nothing")
+    void unexpectedCheckFailureKeepsTheRotatedRefreshToken() throws Exception {
+        when(accountCheck.check(any(), any(), any())).thenThrow(new IllegalStateException("profile client blew up"));
+
+        ConnectionException refused = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason());
+        ConnectionGrant kept = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+        assertEquals(ConnectionGrant.Status.ACTIVE, kept.getStatus());
+        assertEquals("sealed:1//rotated", kept.getEncryptedRefreshToken(), "a rotated refresh token must not be lost");
+        assertFalse(kept.isAccessTokenUsable(Instant.now(), Duration.ZERO), "the unchecked access token must not be usable");
     }
 
     @Test

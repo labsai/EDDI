@@ -89,9 +89,11 @@ public class ConnectionGrant {
      * An opaque hash over the vault reference the connection's client secret (or
      * private key) expanded to, that secret's revision checksum and its agent
      * grant, as {@code SecretResolver#credentialBinding} computes it. Never the
-     * secret, nor anything a secret could be recovered from: the checksum is
-     * already a keyed HMAC, and is hashed again here. A token is handed out only
-     * while the connection's credential still has this fingerprint; after a
+     * secret itself. Over a keyed checksum ({@code h1:}) it cannot be tested
+     * against a guessed secret without the vault's checksum key; over a legacy,
+     * unkeyed one it is as much an offline guessing oracle for a low-entropy secret
+     * as that checksum is, until the checksum is upgraded. A token is handed out
+     * only while the connection's credential still has this fingerprint; after a
      * rotation, a repointed {@code ${vars:…}} or a grant change it is minted or
      * refreshed again under the current one. A {@code null} row is unbound and is
      * renewed once on its next use.

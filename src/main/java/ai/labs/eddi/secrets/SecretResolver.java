@@ -971,8 +971,14 @@ public class SecretResolver {
     /**
      * A fingerprint of the stored state of the one secret {@code reference} names:
      * which secret it is, its revision (the row's checksum) and its agent grant.
-     * Nothing is decrypted, and the result reveals neither the value nor the
-     * checksum (it is a SHA-256 over them, and the checksum is a keyed HMAC).
+     * Nothing is decrypted, and the result contains neither the value nor the
+     * checksum: it is a SHA-256 over them. A keyed checksum ({@code h1:}) cannot be
+     * tested against a guessed value without the vault's checksum key, so neither
+     * can a fingerprint taken over it. A legacy checksum is an unkeyed SHA-256 of
+     * the value, and a fingerprint taken over one can be tested offline, together
+     * with the reference and the grant, against guesses of a low-entropy secret, as
+     * the checksum itself can, until the checksum is upgraded to the keyed form (on
+     * the value's next read or a DEK rotation sweep).
      * <p>
      * For a cache that holds something derived from the secret outside this class:
      * an OAuth access token minted with a client secret is bound to the fingerprint
@@ -1016,13 +1022,22 @@ public class SecretResolver {
         } catch (ISecretProvider.SecretNotFoundException e) {
             return null;
         } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
-            throw new CredentialBindingUnavailableException("The stored state of " + ref.toReferenceString()
-                    + " could not be read, so a credential derived from it cannot be checked against it: " + e.getClass().getSimpleName(), e);
+            throw bindingUnavailable(ref, e);
         }
-        List<String> grant = new ArrayList<>(entry.agents());
+        return fingerprint(ref, entry.revision(), entry.agents());
+    }
+
+    /**
+     * The fingerprint {@link #credentialBinding} returns for {@code ref} at
+     * {@code revision} with {@code agents} as its grant. The one place it is
+     * computed, so a binding taken with a value ({@link #resolveWithBinding}) and
+     * one read on its own compare equal for the same state.
+     */
+    private static String fingerprint(SecretReference ref, String revision, List<String> agents) {
+        List<String> grant = new ArrayList<>(agents);
         Collections.sort(grant);
         StringBuilder input = new StringBuilder(CREDENTIAL_BINDING_SCHEME).append('\n').append(cacheKey(ref)).append('\n')
-                .append(entry.revision() == null ? "" : entry.revision()).append('\n');
+                .append(revision == null ? "" : revision).append('\n');
         for (String agent : grant) {
             input.append(agent).append('\n');
         }
@@ -1031,6 +1046,120 @@ public class SecretResolver {
             return "v1:" + HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static CredentialBindingUnavailableException bindingUnavailable(SecretReference ref, Exception cause) {
+        return new CredentialBindingUnavailableException("The stored state of " + ref.toReferenceString()
+                + " could not be read, so a credential derived from it cannot be checked against it: " + cause.getClass().getSimpleName(),
+                cause);
+    }
+
+    /**
+     * A secret's plaintext and the fingerprint ({@link #credentialBinding}) of the
+     * revision that plaintext was read from.
+     *
+     * @param value
+     *            the plaintext; the reference itself when it could not be resolved,
+     *            as {@link #resolveValue} leaves one
+     * @param binding
+     *            {@code null} when there is no fingerprint to take (see
+     *            {@link #credentialBinding}), which matches no stored binding
+     */
+    public record BoundValue(String value, String binding) {
+    }
+
+    /**
+     * Resolves the one secret {@code reference} names together with the fingerprint
+     * of the revision the value was read from, for a caller that stores something
+     * derived from the value under that fingerprint: an OAuth token minted with a
+     * client secret (#1179).
+     * <p>
+     * {@link #resolveValue} followed by {@link #credentialBinding} cannot give that
+     * pair. For an access the grant does not govern, the value may come from this
+     * node's plaintext cache, whose entry does not record its revision, while the
+     * fingerprint is read fresh from the vault: after a replacement on another node
+     * whose invalidation has not reached this one, the old value would be paired
+     * with the new fingerprint, and a token minted with the old value stored as
+     * belonging to the new revision. So the value is read here from the provider,
+     * never from the cache, between two fresh reads of the row's metadata, and the
+     * fingerprint is taken only when both reads carry the same checksum; a value
+     * replaced under the read is read again. As in {@code resolveBound}, a write
+     * that replaced the value and then put the old one back within the read is not
+     * caught: the value read then is one the row held for that instant.
+     * <p>
+     * The grant is checked as {@link #resolveValue} checks it, against both reads.
+     *
+     * @param reference
+     *            exactly one {@code ${vault:…}} reference, after {@code ${vars:…}}
+     *            expansion; anything else is resolved by {@link #resolveValue} and
+     *            bound to nothing
+     * @throws CredentialBindingUnavailableException
+     *             when the metadata could not be read
+     * @throws SecretNotGrantedException
+     *             as {@link #resolveValue}; {@link SecretChangingException} when
+     *             the secret kept changing during each attempt
+     */
+    public BoundValue resolveWithBinding(String reference, SecretAccess access) {
+        if (reference == null || !secretProvider.isAvailable()) {
+            return new BoundValue(resolveValue(reference, access), null);
+        }
+        SecretReference ref;
+        try {
+            ref = SecretReference.parse(reference.strip());
+        } catch (IllegalArgumentException e) {
+            return new BoundValue(resolveValue(reference, access), null);
+        }
+        if (SecretReference.isReservedKeyName(ref.keyName())) {
+            // Refused and left in place by resolveValue, with its log line.
+            return new BoundValue(resolveValue(reference, access), null);
+        }
+        SecretAccess asking = access != null ? access : SecretAccess.agent(null);
+        boolean checksGrant = grantEnforcement != VaultGrantGate.Mode.OFF && asking.checksGrant();
+        for (int attempt = 0; attempt < GRANT_BINDING_ATTEMPTS; attempt++) {
+            SecretMetadata before = metadataForBinding(ref);
+            if (before == null) {
+                return new BoundValue(absent(reference), null);
+            }
+            if (checksGrant) {
+                admitOrRefuse(ref, asking, before);
+            }
+            String value = resolveFromProvider(ref, reference);
+            if (value == null) {
+                return new BoundValue(reference, null);
+            }
+            SecretMetadata after = metadataForBinding(ref);
+            if (after == null) {
+                return new BoundValue(absent(reference), null); // deleted while it was read
+            }
+            if (!Objects.equals(before.checksum(), after.checksum())) {
+                // Replaced under the read, or a legacy checksum upgraded by the read
+                // itself: read again against the new revision.
+                continue;
+            }
+            if (checksGrant) {
+                admitOrRefuse(ref, asking, after);
+            }
+            return new BoundValue(value, fingerprint(ref, after.checksum(), SecretMetadata.canonicalGrant(after.allowedAgents())));
+        }
+        LOGGER.warnf("Vault reference %s not resolved with its binding: the vault changed during each of %d attempts",
+                SecretReference.describe(reference), GRANT_BINDING_ATTEMPTS);
+        resolveErrorCounter.increment();
+        throw new SecretChangingException(SecretReference.describe(reference)
+                + " is being changed, so the value read cannot be bound to its revision. Retry shortly.");
+    }
+
+    /**
+     * The row's metadata read fresh for {@link #resolveWithBinding}; {@code null}
+     * when the secret does not exist.
+     */
+    private SecretMetadata metadataForBinding(SecretReference ref) {
+        try {
+            return freshMetadata(ref);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return null;
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            throw bindingUnavailable(ref, e);
         }
     }
 

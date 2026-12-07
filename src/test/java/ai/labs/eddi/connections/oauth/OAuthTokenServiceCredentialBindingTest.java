@@ -35,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -89,6 +90,8 @@ class OAuthTokenServiceCredentialBindingTest {
         secretResolver = mock(SecretResolver.class);
         lenient().when(secretResolver.resolveValue(anyString(), any())).thenReturn("client-secret-value");
         lenient().when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenAnswer(i -> currentBinding.get());
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any())).thenAnswer(i -> new SecretResolver.BoundValue(
+                secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
         service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
@@ -256,6 +259,32 @@ class OAuthTokenServiceCredentialBindingTest {
         ConnectionGrant grant = stored();
         assertNull(grant.getCredentialBinding(), "unbound, so the next use refreshes again under the settled credential");
         assertEquals("sealed#rotated-refresh", grant.getEncryptedRefreshToken(), "the provider may already have retired the old one");
+    }
+
+    @Test
+    @DisplayName("a fingerprint that cannot be read after the provider answered a refresh keeps the rotated refresh token, unbound")
+    void unreadableBindingAfterARefreshKeepsTheRotatedRefreshToken() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenReturn("binding-A")
+                .thenThrow(new SecretResolver.CredentialBindingUnavailableException("vault sealed", null));
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenReturn(token("new-access", "rotated-refresh"),
+                token("newer-access", "rotated-again"));
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason());
+        ConnectionGrant grant = stored();
+        assertEquals(ConnectionGrant.Status.ACTIVE, grant.getStatus(), "no provider rejected anything");
+        assertNull(grant.getCredentialBinding(), "unbound, so the next use renews it");
+        assertEquals("sealed#rotated-refresh", grant.getEncryptedRefreshToken(), "the provider may already have retired the old one");
+
+        // The vault is back: the next request refreshes with the refresh token the
+        // provider rotated to, not the retired one.
+        doReturn("binding-A").when(secretResolver).credentialBinding(eq(CLIENT_SECRET), anyBoolean());
+        assertEquals("newer-access", service.accessToken(connection, PRINCIPAL));
+        verify(tokenClient).refresh(any(), eq("client-secret-value"), eq("rotated-refresh"));
+        assertEquals("binding-A", stored().getCredentialBinding());
     }
 
     @Test
