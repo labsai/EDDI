@@ -697,9 +697,13 @@ public class HealthOutcomeEvaluator {
         Integer to = fromSession != null ? stored.higherKey(fromSession) : null;
         List<HealthTurn> rows = turnStore.findByConversationSteps(conversationId, from, to, maxRangeTurns + 1);
         // Every turn of the range undone: judge the previous session again, which may
-        // now be the last one (an undo back into it).
+        // now be the last one (an undo back into it). The undone sessions are deleted
+        // only once that evaluation is stored: deleted first, a failure later on would
+        // leave the previous session unjudged and the due mark that brought the undone
+        // one here gone with its row.
+        Set<Integer> undone = new HashSet<>();
         while (HealthSessionEvaluator.turnsOf(rows).isEmpty() && stored.lowerKey(from) != null) {
-            outcomeStore.deleteSessions(conversationId, stored.subMap(from, true, to == null ? Integer.MAX_VALUE : to, false).keySet());
+            undone.addAll(stored.subMap(from, true, to == null ? Integer.MAX_VALUE : to, false).keySet());
             from = stored.lowerKey(from);
             rows = turnStore.findByConversationSteps(conversationId, from, to, maxRangeTurns + 1);
         }
@@ -767,17 +771,26 @@ public class HealthOutcomeEvaluator {
             return 0;
         }
         recheckRatings(conversationId, stored.keySet(), sessions, ratings);
-        Set<Integer> stale = new HashSet<>();
+        outcomeStore.deleteSessions(conversationId, stale(inRange, deleteBefore, undone, sessions));
+        return sessions.size();
+    }
+
+    /**
+     * The stored sessions an evaluation replaces: those of the range read that it
+     * no longer finds (before a session it left as stored, when the read was cut
+     * off), and the undone ones it fell back past — whatever it wrote stays.
+     */
+    private static Set<Integer> stale(Set<Integer> inRange, int deleteBefore, Set<Integer> undone, List<HealthOutcome> written) {
+        Set<Integer> stale = new HashSet<>(undone);
         for (Integer sessionNo : inRange) {
             if (sessionNo < deleteBefore) {
                 stale.add(sessionNo);
             }
         }
-        for (HealthOutcome s : sessions) {
+        for (HealthOutcome s : written) {
             stale.remove(s.sessionNo());
         }
-        outcomeStore.deleteSessions(conversationId, stale);
-        return sessions.size();
+        return stale;
     }
 
     /**

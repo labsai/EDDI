@@ -765,6 +765,25 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("an undone due session is deleted only once the previous session's evaluation is stored: a failure before that keeps "
+                + "its row, and with it the due time that brings it back")
+        void undoneDueSessionKeptUntilItsFallbackIsStored() {
+            Instant at = NOW.minus(Duration.ofDays(2));
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored("c1", 0, at), stored("c1", 5, at.plusSeconds(600))));
+            when(turns.findByConversationSteps("c1", 5, null, LIMIT)).thenReturn(List.of(discarded("c1", 5, at.plusSeconds(600))));
+            List<HealthTurn> all = new ArrayList<>(closedConversation("c1"));
+            all.add(discarded("c1", 5, at.plusSeconds(600)));
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(all);
+            // The previous session cannot be judged: its healthConfig is unavailable.
+            when(policy.require(anyString(), any())).thenThrow(new HealthStoreException("down", null));
+
+            assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", 5));
+
+            verify(outcomes, never()).deleteSessions(anyString(), any());
+            verify(outcomes, never()).upsert(any());
+        }
+
+        @Test
         @DisplayName("every turn from the only session on undone: its sessions are deleted, nothing written")
         void everythingUndone() {
             HealthOutcome latest = stored("c1", 3, NOW);
