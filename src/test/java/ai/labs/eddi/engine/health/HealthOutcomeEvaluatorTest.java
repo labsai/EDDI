@@ -1117,7 +1117,7 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
-        @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark survives the upsert): no extra mark")
+        @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark moves its revision, so the write loses and leaves it due): no extra mark")
         void ratingsUnchangedNoMark() {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             when(ratings.readByConversationCommitted("c1")).thenReturn(List.of());
