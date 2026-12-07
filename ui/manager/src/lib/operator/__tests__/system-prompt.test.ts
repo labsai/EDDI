@@ -1414,3 +1414,15 @@ describe("Qute namespace safety of the whole prompt body", () => {
     expect(unknown).toEqual([]);
   });
 });
+
+describe("PDF documents", () => {
+  it("explains the documents block and its refusals in both scopes, pointing at document-handover", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      const body = defaultOperatorPromptBody(scope);
+      expect(body, scope).toContain("PDF documents (an LLM task's `documents` block)");
+      expect(body, scope).toContain("is not available in this version");
+      expect(body, scope).toContain("above the operator bound");
+      expect(body, scope).toContain("`document-handover` page");
+    }
+  });
+});

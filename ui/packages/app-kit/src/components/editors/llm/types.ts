@@ -313,6 +313,70 @@ export interface LlmTask {
    * answer instead of streaming it; `warn` keeps streaming.
    */
   outputGuardrails?: GuardrailConfig[];
+
+  /**
+   * How the agent treats PDF documents (EDDI 6.7+): structure, units, handing
+   * files to delegates. Every field is optional and absent means the deployment
+   * default. The backend refuses, at save, a key that is not available in its
+   * version, so the editor writes only what the author set and never a default.
+   */
+  documents?: DocumentsConfig;
+}
+
+/**
+ * The LLM task's `documents` block — mirrors the backend `DocumentsConfig`.
+ * Which keys the server accepts in this version is `lib/documents/live-keys.ts`
+ * in the Manager; the rest of the shape is here so a stored value round-trips.
+ */
+export interface DocumentsConfig {
+  /** `OFF` | `ON_DEMAND` | `AUTO_EXPAND` (the last reserved for a later version). */
+  structure?: string;
+  split?: {
+    /** `AUTO` | `OUTLINE` | `HEADINGS` | `PAGES` */
+    strategy?: string;
+    pagesPerUnit?: number;
+    maxUnitTokens?: number;
+    minUnitTokens?: number;
+    maxUnits?: number;
+  };
+  unitForm?: string;
+  images?: {
+    mode?: string;
+    pageRender?: string;
+    maxPerUnit?: number;
+    maxEdgePx?: number;
+    minEdgePx?: number;
+    renderDpi?: number;
+  };
+  tables?: { image?: string; format?: string; maxInlineRows?: number };
+  audio?: { extract?: boolean; maxFiles?: number; maxPerUnit?: number; maxDurationSeconds?: number };
+  embeddedFiles?: { extract?: string; mimeTypes?: string[] };
+  derived?: { maxPerSource?: number; maxBytesPerSource?: number };
+  sharing?: {
+    delegation?: boolean;
+    handoff?: boolean;
+    maxFilesPerShare?: number;
+    maxSharesPerTurn?: number;
+    maxDepth?: number;
+  };
+  library?: {
+    enabled?: boolean;
+    promote?: string;
+    scopes?: string[];
+    teams?: string[];
+    memoryCard?: boolean;
+    maxCardsRecalled?: number;
+    retentionDays?: number | null;
+  };
+  index?: { rag?: string | null };
+  large?: {
+    thresholdPages?: number;
+    thresholdBytes?: number;
+    processOnUpload?: boolean;
+    onReady?: string;
+    summary?: Record<string, unknown>;
+  };
+  bridge?: Record<string, unknown> | null;
 }
 
 /** What a guardrail finding does. Mirrors the backend `GuardrailAction`. */

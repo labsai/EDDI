@@ -711,6 +711,24 @@ const BODY_KNOWLEDGE_BASES_NO_READS = `Knowledge bases (RAG):
  * names one of the three rating reads, so the section is absent rather than
  * wrong when they are not granted.
  */
+const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
+- \`structure\`: \`OFF\` (default) or \`ON_DEMAND\`, which gives the agent the
+  describeDocument and readDocumentUnit tools while its conversation holds a
+  PDF. A unit (\`u3\`, \`u3.1\`) is a range of whole pages; its id is only a label
+  for one file cut one way (\`split.*\`), so a unit always travels as its pages.
+- \`sharing.delegation: true\` lets converse_with_agent hand files, or units of
+  them, to the agent it talks to; \`sharing.maxFilesPerShare\`,
+  \`maxSharesPerTurn\` and \`maxDepth\` cap that. An unset key takes the
+  deployment default \`eddi.documents.defaults.<path>\`.
+- A save refused with "… is not available in this version" names a key this
+  version does not ship yet (\`structure: AUTO_EXPAND\`, \`library.*\`, …): remove
+  it. "… above the operator bound of N (eddi.documents.…)": lower the number,
+  or the administrator raises that property.
+- A tool call can carry a mandatory approval the agent designer cannot switch
+  off; no tool requires one in this version.
+- The manager edits it in the LLM task's "Documents (PDF)" section.
+  Documentation: the \`document-handover\` page.`;
+
 const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 - An agent version can ask the people chatting to rate the conversation and,
   optionally, single replies. It is set in the agent document's
@@ -2190,6 +2208,9 @@ export function buildOperatorPromptBody(endpoints: readonly string[]): string {
     // Unconditional, but its CONTENT is derived: the section states either what
     // can be read or that nothing can. See buildKnowledgeBaseSection.
     buildKnowledgeBaseSection(endpoints),
+    // Unconditional knowledge: what the documents block does and how its saves
+    // are refused. No endpoint of its own; the LLM store carries it.
+    BODY_DOCUMENTS,
     ...(grantsRatingReads(endpoints) ? [BODY_RATINGS] : []),
     ...(grantsAlertReads(endpoints) ? [BODY_ALERTS] : []),
     ...(grantsModelPriceReads(endpoints) ? [BODY_COST] : []),

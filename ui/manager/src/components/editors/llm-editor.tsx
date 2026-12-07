@@ -53,6 +53,7 @@ import { TaskCascadeSection } from "./llm/task-cascade-section";
 import { TaskPricingSection } from "./llm/task-pricing-section";
 import { TaskMemorySection } from "./llm/task-memory-section";
 import { TaskRagSection } from "./llm/task-rag-section";
+import { LlmDocumentsSection } from "./llm-documents-section";
 import { TaskResponseValidationSection } from "./llm/task-response-validation-section";
 import { TaskAgentOpsSection } from "./llm/task-agent-ops-section";
 import { TaskToolApprovalsSection } from "./llm/task-tool-approvals-section";
@@ -203,11 +204,14 @@ function TaskEditor({
   onRemove,
   readOnly,
   actionSuggestions,
+  taskIndex,
 }: {
   task: LangchainTask;
   onChange: (t: LangchainTask) => void;
   onRemove: () => void;
   readOnly?: boolean;
+  /** The task's position in `tasks`: a server refusal names the task by it. */
+  taskIndex: number;
   /** Actions other tasks in this config already listen for. */
   actionSuggestions?: readonly string[];
 }) {
@@ -2030,6 +2034,9 @@ function TaskEditor({
 
           <TaskRagSection task={task} onChange={onChange} readOnly={readOnly} />
 
+          {/* ── Documents (PDF) ── */}
+          <LlmDocumentsSection task={task} onChange={onChange} readOnly={readOnly} taskIndex={taskIndex} />
+
 
           <TaskResponseValidationSection task={task} onChange={onChange} readOnly={readOnly} />
 
@@ -2218,6 +2225,7 @@ export function LlmEditor({
           <TaskEditor
             key={ti}
             task={task}
+            taskIndex={ti}
             actionSuggestions={[...new Set((data.tasks ?? []).flatMap((x) => x.actions ?? []))]}
             onChange={(updated) => {
               const tasks = [...(data.tasks ?? [])];
