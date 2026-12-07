@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -309,6 +310,15 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile DocumentStructureService documentStructureService;
+
+    /**
+     * The personal document library, for the library tools
+     * ({@link LibraryToolsProvider}). Field-injected for the same reason as the
+     * stores above; null under direct construction, where the library tools are
+     * never assembled.
+     */
+    @Inject
+    volatile DocumentLibraryService documentLibraryService;
 
     /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
@@ -917,7 +927,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // Phase 1 — the object-producing sources, in the order collectAllBuiltInTools
         // adds its share of them: the nine plain beans, then user memory and
         // conversation recall, then the dynamic-agent block, then the group-task,
-        // team-handoff and artifact sources, then the document tools and readAttachment
+        // team-handoff and artifact sources, then the document tools, the library tools
+        // and readAttachment
         // (the optional
         // agent-ops provider is appended after it). That late position is why
         // AttachmentToolsProvider exists separately from ContextualToolsProvider. Every
@@ -928,7 +939,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
-                documentToolsProvider(), new AttachmentToolsProvider(contextual)));
+                documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
         }
@@ -1201,6 +1212,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // it. The document tools are part of the same support and come just
             // before it, as in buildToolSetup.
             documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
+            libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
             addReadAttachmentToolIfEnabled(tools, memory);
             return tools;
         }
@@ -1289,8 +1301,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // existing whitelisted agent.
         //
         // The document tools (documents.structure) are part of the same support and
-        // come just before it, as in buildToolSetup.
+        // come just before it, as in buildToolSetup, and so do the library tools.
         documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
+        libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
         addReadAttachmentToolIfEnabled(tools, memory);
 
         return tools;
@@ -1358,6 +1371,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     private DocumentToolsProvider documentToolsProvider() {
         return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings);
+    }
+
+    /**
+     * The library tools ({@code documents.library.enabled} and a verified user).
+     * Constructed per call for the same reason as {@link #documentToolsProvider()}.
+     */
+    private LibraryToolsProvider libraryToolsProvider() {
+        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings);
     }
 
     // Kept as declared delegators (not inlined) — each has two call sites in

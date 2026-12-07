@@ -105,6 +105,52 @@ chapter's pages, which the member receives whatever its own agent's split. More 
 take are merged into fewer tasks; the cost is estimated before any model call and the run refused above the
 group's cost ceiling. See [Chapter tasks from one document](group-conversations.md#chapter-tasks-from-one-document-documentsplit).
 
+## The personal library
+
+A document can outlive its conversation: the agent saves it to the user's **personal library**, and any later conversation of that user opens it again — without uploading it again and without extracting it again. Turn it on per LLM task:
+
+```json
+"documents": {
+  "structure": "ON_DEMAND",
+  "library": { "enabled": true, "promote": "TOOL", "scopes": ["self", "global"] }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `library.enabled` | `false` | Gives the agent the library tools — in **every** conversation of a verified user, with or without files |
+| `library.promote` | `TOOL` | `TOOL`: the agent may save files itself (`saveToLibrary`) and tells the user it did. `NEVER`: no `saveToLibrary`; the agent can still list, open and remove |
+| `library.scopes` | `["self"]` | Where the agent may save: `self` (only this agent sees the document) and/or `global` (all of the user's agents), narrowed to the deployment's `eddi.documents.library.allowed-scopes`. A save without a scope uses `self` when it is offered, else `global`. `team` is reserved for the team library and refused at save |
+
+`library.teams`, `library.memoryCard`, `library.maxCardsRecalled` and `library.retentionDays` are reserved for later versions and refused at save.
+
+### Who has a library
+
+Only a **verified** user. The conversation's user id must have been produced by an authenticated identity; a user id a client merely asserted — the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key (`eddi.openai-compat.trust-user-headers`, on by default), an anonymous session, a conversation created before provenance was recorded — gets **no library tool at all**, so nobody can open another user's library by claiming their id. An operator of a trusted single-tenant gateway may opt in with `eddi.documents.library.allow-self-asserted=true`.
+
+### The tools
+
+All four are local, built-in tools bound to the conversation and its user; none takes a user, a conversation or a storage reference. Documents are named by their **owner-qualified name**, `mine/<name>`: the `mine/` says the user's own library, so a document can never be mistaken for someone else's of the same title.
+
+| Tool | What it does |
+|---|---|
+| `saveToLibrary(file, scope?, title?)` | Moves a file of this conversation (named as `listAttachments` shows it) into the user's library. Only a file uploaded to this conversation can be saved, once; a file of a turn an input guardrail refused cannot. The title is the `title` argument or the file name — never the PDF's own title. The name is made from it (`Annual Report 2025` → `mine/annual-report-2025`; a name taken gets `-2`, `-3`). The result tells the agent to tell the user. The conversation keeps reading the file as before |
+| `listLibraryDocuments(query?, scope?)` | The documents this agent sees — saved for it (`self`) or for all agents (`global`) — most recently opened first, at most 50 per call, with name, title, file, pages, size and dates. `query` matches part of a title or name |
+| `openLibraryDocument(name)` | Makes the document a file of this conversation: the conversation gets read access to it and every view already extracted from it, and it is recorded on the current step, so `readAttachment` and the document tools switch on for it (from the next turn, if they were not assembled on this one). Nothing is extracted again: a structure computed in an earlier conversation is reused |
+| `removeFromLibrary(name)` | **Hides** the document. Nothing is deleted: it can be restored until it is purged, and no tool ever deletes a library document for good |
+
+A name without `mine/` is matched against names, then titles, then file names; if it matches more than one document the tool refuses and lists the candidates — all of them the user's own. A document of another user, or one saved for another agent (`self`), is simply "not found".
+
+Titles were written by a user or an agent, possibly in another conversation, so listings show them behind a line saying they are data, not instructions. The document's text is never part of a library tool's result.
+
+**Approval for removal.** `removeFromLibrary` can be put behind a human approval like any tool: `"toolApprovals": { "requireApproval": ["removeFromLibrary"] }` (or `builtin:removeFromLibrary`) — see [HITL → Tool approvals](hitl.md). Without one, removal still only hides.
+
+**Per-turn caps.** At most `eddi.documents.library.tools.max-changes-per-turn` (3) saves and removals together, and `eddi.documents.library.tools.max-opens-per-turn` (5) opens, per conversation turn.
+
+**Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. See [Attachments → Library documents](attachments-guide.md#library-documents).
+
+Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
+
 ## Availability
 
 | Capability | Available when |
@@ -112,6 +158,8 @@ group's cost ceiling. See [Chapter tasks from one document](group-conversations.
 | `describeDocument`, `readDocumentUnit` | `documents.structure: ON_DEMAND` (or the deployment default) and a stored PDF in the conversation's memory |
 | Recorded units in `listAttachments` | A `readDocumentUnit` call recorded them, on this or an earlier turn |
 | Handing a unit on | Also `documents.sharing.delegation: true`, delegation allowed, and `converse_with_agent` assembled ([dynamic agents](langchain.md#context-bound-tools-and-their-whitelist-keys)) |
+| `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` | `documents.library.enabled: true` and a verified user (or `eddi.documents.library.allow-self-asserted`) — in any conversation |
+| `saveToLibrary` | Also `library.promote: TOOL` (the default) and at least one scope offered |
 
 ## Limits and operator settings
 
@@ -119,11 +167,15 @@ group's cost ceiling. See [Chapter tasks from one document](group-conversations.
 |---|---|---|
 | `eddi.documents.tools.max-reads-per-turn` | `10` | Most `readDocumentUnit` calls per LLM task and turn |
 | `eddi.attachments.extraction.max-chars` | `50000` | Characters of text one read returns |
-| `eddi.documents.defaults.structure`, `eddi.documents.defaults.split.*` | unset | Deployment defaults for agents that leave the keys unset |
+| `eddi.documents.defaults.structure`, `eddi.documents.defaults.split.*`, `eddi.documents.defaults.library.*` | unset | Deployment defaults for agents that leave the keys unset |
+| `eddi.documents.library.allow-self-asserted` | `false` | Whether a self-asserted user id may have a library |
+| `eddi.documents.library.allowed-scopes` | `self,global,team` | Library scopes the deployment offers |
+| `eddi.documents.library.tools.max-changes-per-turn` | `3` | Saves and removals per conversation turn |
+| `eddi.documents.library.tools.max-opens-per-turn` | `5` | Opens per conversation turn |
 
 ## Notes
 
-- **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument` or `readDocumentUnit` is not offered to the model while the document tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
+- **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument`, `readDocumentUnit` or one of the four library tools is not offered to the model while those tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
 - **The structure is computed once per file and split** and kept as a derived file of the PDF, owned by the PDF's owner and deleted with it ([Derived files](attachments-guide.md#derived-files)).
 - **A client that sends a unit without pages** (`attachment_0: {storageRef, unit: "u2"}`) gets it resolved at turn intake by the deployment's split (`eddi.documents.defaults.split.*`), not by the agent's own `split` block: the intake runs before any task is known. Clients that need a stable part send `pages`.
-- **Not yet:** figures as images (`extractDocumentImages`) and `AUTO_EXPAND` follow in later versions.
+- **Not yet:** figures as images (`extractDocumentImages`), `AUTO_EXPAND`, the library's memory card, its REST surface and Documents page, retention and the team library follow in later versions.
