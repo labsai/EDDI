@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.gdpr.erasure.IErasureTombstoneStore.Kind;
 import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
 import ai.labs.eddi.engine.health.IHealthOutcomeStore.PendingMark;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
+import ai.labs.eddi.engine.ratings.ConversationRatingWithdrawn;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.model.ConversationRating;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -28,6 +29,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -128,6 +130,52 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         reset(outcomes);
         evaluator.drainDeferredRatings();
         verify(outcomes, never()).markDue(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a mark the worker took off the queue but has not started is deferred by a shutdown that cannot wait, and stored by its "
+            + "drain")
+    void markTakenButNotStartedIsNotLost() throws Exception {
+        CountDownLatch taken = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        // The worker holds the mark between taking it from the queue and running it.
+        ThreadPoolExecutor stalled = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(10)) {
+            @Override
+            protected void beforeExecute(Thread thread, Runnable task) {
+                taken.countDown();
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        if (release.await(10, TimeUnit.SECONDS)) {
+                            break;
+                        }
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                        continue;
+                    }
+                    break;
+                }
+                if (interrupted) {
+                    thread.interrupt();
+                }
+            }
+        };
+        executor.shutdownNow();
+        executor = stalled;
+        evaluator.ownRatingExecutor(stalled);
+        try {
+            evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("c1", ConversationRating.CONVERSATION_STEP_INDEX));
+            assertTrue(taken.await(5, TimeUnit.SECONDS));
+            verify(outcomes, never()).markDue(anyString(), any(), any());
+
+            evaluator.stop();
+
+            // Neither queued (shutdownNow returns nothing) nor running: still accounted
+            // for.
+            verify(outcomes).markDue("c1", null, NOW);
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

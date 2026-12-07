@@ -233,8 +233,15 @@ public class HealthOutcomeEvaluator {
     private final AtomicLong ratingsLostSinceWarn = new AtomicLong();
     private final AtomicReference<Instant> lastRatingWarn = new AtomicReference<>();
     private ExecutorService ownedExecutor;
-    /** The conversation whose mark the hand-off thread is storing, if any. */
-    private volatile String markInFlight;
+    /**
+     * Every rating mark the hand-off accepted and has not yet stored or deferred —
+     * queued, taken off the queue but not started, or running. Added before the
+     * mark is handed to the executor, removed once its task returned (the store
+     * took it, or it deferred itself): a shutdown that cannot wait defers what is
+     * still here, so no step of the hand-off leaves a window where a mark is
+     * nowhere.
+     */
+    private final Set<RatingMark> acceptedMarks = ConcurrentHashMap.newKeySet();
     /** {@link #SHUTDOWN_GRACE}, shortened by tests. */
     private Duration shutdownGrace = SHUTDOWN_GRACE;
     /**
@@ -328,13 +335,14 @@ public class HealthOutcomeEvaluator {
      * A graceful shutdown keeps the rating marks it accepted: a mark still queued
      * is not in {@link #deferredRatings}, and a final session it would have marked
      * has no due time to be judged again by. The queue gets {@link #SHUTDOWN_GRACE}
-     * to run out; what it could not run (and the mark interrupted, if any) is
-     * deferred, and every deferred mark is then stored — on a thread of its own,
-     * waited for at most another {@link #SHUTDOWN_GRACE}, stopping at the first
-     * store failure: one store call that blocks (a driver timeout far beyond the
-     * grace) cannot hold the shutdown up. What is still deferred then is kept in
-     * the store in one bulk write ({@link IHealthOutcomeStore#savePendingMarks}, at
-     * most {@link #MAX_PENDING_MARKS}, waited for at most another
+     * to run out; every accepted mark it could not finish ({@link #acceptedMarks}:
+     * still queued, taken but not started, or interrupted) is deferred, and every
+     * deferred mark is then stored — on a thread of its own, waited for at most
+     * another {@link #SHUTDOWN_GRACE}, stopping at the first store failure: one
+     * store call that blocks (a driver timeout far beyond the grace) cannot hold
+     * the shutdown up. What is still deferred then is kept in the store in one bulk
+     * write ({@link IHealthOutcomeStore#savePendingMarks}, at most
+     * {@link #MAX_PENDING_MARKS}, waited for at most another
      * {@link #SHUTDOWN_GRACE}), and the next outcome pass on any node replays it.
      * The drain may still run while the keep writes: each removes a mark only while
      * it holds the generation it read, and a mark both stored and kept is merely
@@ -356,14 +364,11 @@ public class HealthOutcomeEvaluator {
             interrupted = true;
         }
         if (!drained) {
-            for (Runnable pending : ownedExecutor.shutdownNow()) {
-                if (pending instanceof RatingMark mark) {
-                    deferRating(mark.conversationId());
-                }
-            }
-            String inFlight = markInFlight;
-            if (inFlight != null) {
-                deferRating(inFlight);
+            ownedExecutor.shutdownNow();
+            // Not only what shutdownNow returns: a mark the worker took off the queue but
+            // has not started is in neither that list nor running yet.
+            for (RatingMark mark : List.copyOf(acceptedMarks)) {
+                deferRating(mark.conversationId());
             }
         }
         // Bounded by the wall clock, not by the deadline the drain checks between
@@ -585,13 +590,32 @@ public class HealthOutcomeEvaluator {
     }
 
     /**
-     * A queued rating mark, with the conversation it marks: what a shutdown that
-     * cannot wait for it defers.
+     * An accepted rating mark, with the conversation it marks: what a shutdown that
+     * cannot wait for it defers. Equal only to itself — two marks of one
+     * conversation are tracked apart.
      */
-    private record RatingMark(String conversationId, Runnable task) implements Runnable {
+    private final class RatingMark implements Runnable {
+        private final String conversationId;
+        private final Runnable task;
+
+        RatingMark(String conversationId, Runnable task) {
+            this.conversationId = conversationId;
+            this.task = task;
+        }
+
+        String conversationId() {
+            return conversationId;
+        }
+
         @Override
         public void run() {
-            task.run();
+            try {
+                task.run();
+            } finally {
+                // Stored, or deferred by the task itself.
+                acceptedMarks.remove(this);
+            }
+            drainDeferredRatings();
         }
     }
 
@@ -1205,17 +1229,13 @@ public class HealthOutcomeEvaluator {
         if (conversationId == null || conversationId.isBlank()) {
             return;
         }
+        RatingMark mark = new RatingMark(conversationId, task);
+        // Tracked before the executor can hand it to the worker.
+        acceptedMarks.add(mark);
         try {
-            ratingExecutor.execute(new RatingMark(conversationId, () -> {
-                markInFlight = conversationId;
-                try {
-                    task.run();
-                } finally {
-                    markInFlight = null;
-                }
-                drainDeferredRatings();
-            }));
+            ratingExecutor.execute(mark);
         } catch (RejectedExecutionException e) {
+            acceptedMarks.remove(mark);
             // The queue is full — or the application stops, and the shutdown stores
             // what is deferred before it ends.
             deferRating(conversationId);
