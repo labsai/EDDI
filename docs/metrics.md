@@ -385,7 +385,7 @@ Rows of the [configuration change history](config-change-history.md), charted in
 eddi_config_changes_recorded_total          # rows appended, one per configuration write
 eddi_config_changes_unbound_total           # rows written with no change context in effect (recorded as SYSTEM); non-zero = a writer path to fix
 eddi_config_changes_append_failures_total   # rows that could not be written while the write itself succeeded; alert on it
-eddi_config_changes_erasure_check_failures_total  # erasure checks after an append that could not be completed; the row is pseudonymised (fail closed)
+eddi_config_changes_erasure_check_failures_total  # post-append erasure checks that did not complete: an unreadable check still pseudonymises the row (fail closed); a failed rewrite leaves it naming the actor, logged at error with the row id: re-run that actor's erasure
 ```
 
 ### Input Parser Metrics

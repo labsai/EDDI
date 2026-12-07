@@ -5509,7 +5509,7 @@
 "type":"prometheus",
 "uid":"${datasource}"
 },
-"description":"`eddi_config_changes_recorded_total`: rows appended to the configuration change log (one per configuration write). `eddi_config_changes_unbound_total`: rows written with no change context in effect, recorded as `SYSTEM`; non-zero means a writer path that binds none. `eddi_config_changes_append_failures_total`: rows that could not be written while the configuration write itself succeeded; alert on it. `eddi_config_changes_erasure_check_failures_total`: erasure checks after an append that could not be completed; the row is pseudonymised (fail closed). See docs/config-change-history.md.",
+"description":"`eddi_config_changes_recorded_total`: rows appended to the configuration change log (one per configuration write). `eddi_config_changes_unbound_total`: rows written with no change context in effect, recorded as `SYSTEM`; non-zero means a writer path that binds none. `eddi_config_changes_append_failures_total`: rows that could not be written while the configuration write itself succeeded; alert on it. `eddi_config_changes_erasure_check_failures_total`: post-append erasure checks that did not complete. Either the erased-subject record could not be read, and the row was pseudonymised anyway (fail closed) if that rewrite succeeded, or the rewrite itself failed, and the row may still name an erased actor and keep the note. For the second case the error log line `GDPR: config change <id> may name an erased actor` names the row: look it up and re-run the erasure of its actor once the store has recovered. See docs/config-change-history.md.",
 "gridPos":{
 "h":7,
 "w":12,

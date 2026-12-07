@@ -147,7 +147,7 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             // has rows carries it: one to a configuration collection, an import or a sync.
             // Such a record also signs the rows' note, as a keyed digest.
             ChangeContext change = changeContext == null ? null : changeContext.current();
-            boolean configurationChange = change != null && (ConfigChangeRequestFilter.isConfigWrite(path)
+            boolean configurationChange = change != null && (ConfigChangeRequestFilter.isConfigWrite(request.getMethod(), path)
                     || change.origin() == ChangeOrigin.IMPORT || change.origin() == ChangeOrigin.SYNC);
             recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus(),
                     response.getHeaderString(HttpHeaders.LOCATION), configurationChange ? change.changesetId() : null,

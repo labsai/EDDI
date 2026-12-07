@@ -356,7 +356,12 @@ each of their conversations, and every node drains its asynchronous writers — 
     because it describes the configuration, not the person. The rows `system` and `anonymous` wrote
     name no person and are never touched. A configuration write that was already under way when the
     erasure ran checks the erased-subject record after it stores its row and pseudonymizes that row
-    itself, so it cannot bring the name or the note back. The export carries the rows the user wrote
+    itself. Two rows escape that check and keep the name and the note until the erasure is run
+    again: a row whose rewrite failed (counted in `eddi_config_changes_erasure_check_failures_total`
+    and logged at error with the row's id), and a row stamped after the erasure finished, because
+    the write only reached the recorder then; by its time that row is new data of a returning user.
+    Re-run the erasure once the writes under way have finished or the store has recovered: it
+    rewrites every row the user wrote. The export carries the rows the user wrote
     under `changes` in the `configChanges` section of `additionalData`, newest first, at most
     10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
     previous release has no `configChanges` participant: re-run such an erasure once every node is

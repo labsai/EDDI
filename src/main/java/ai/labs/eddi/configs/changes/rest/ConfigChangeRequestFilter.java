@@ -84,6 +84,14 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
 
     private static final Set<String> WRITES = Set.of("POST", "PUT", "PATCH", "DELETE");
 
+    /**
+     * {@code POST}s under a configuration collection that only read: the
+     * reverse-reference lookups, which take the referenced URI as their body. They
+     * write no version and no row, so a note is never asked for them; their own
+     * visibility checks still apply.
+     */
+    private static final Set<String> READ_ONLY_POSTS = Set.of("agentstore/agents/descriptors", "workflowstore/workflows/descriptors");
+
     private static final String IMPORT_PATH = "backup/import";
     private static final String SYNC_PATH = "backup/import/sync";
 
@@ -112,7 +120,7 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         boolean agentSave = isAgentWrite(path) && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method));
         Boolean compatible = agentSave ? Boolean.valueOf(request.getUriInfo().getQueryParameters().getFirst("compatible")) : null;
 
-        boolean configWrite = isConfigWrite(path);
+        boolean configWrite = isConfigWrite(method, path);
         var forwarded = codec.decode(request.getHeaderString(ChangeContextCodec.HEADER));
         if (forwarded.isPresent()) {
             ChangeContext inner = forwarded.get();
@@ -266,8 +274,17 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         }
     }
 
-    public static boolean isConfigWrite(String path) {
+    /**
+     * Whether a write request ({@code POST}, {@code PUT}, {@code PATCH},
+     * {@code DELETE}) to {@code path} writes configuration: one under a
+     * configuration collection, other than the read-only lookups in
+     * {@code READ_ONLY_POSTS}.
+     */
+    public static boolean isConfigWrite(String method, String path) {
         String p = normalize(path);
+        if ("POST".equalsIgnoreCase(method) && READ_ONLY_POSTS.contains(p)) {
+            return false;
+        }
         for (String collection : CONFIG_COLLECTIONS) {
             if (p.equals(collection) || p.startsWith(collection + "/")) {
                 if (collection.equals("groupstore/groups")) {

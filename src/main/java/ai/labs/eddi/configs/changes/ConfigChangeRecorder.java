@@ -47,6 +47,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * counted in {@code eddi.config.changes.erasure_check_failures}): it loses who
  * wrote it rather than risk naming an erased person.
  * <p>
+ * Two rows escape and keep the actor and the note until the erasure is run
+ * again, which rewrites every row of the actor: a row whose rewrite fails
+ * (counted in the same meter, logged at error with the row's id), and a row
+ * stamped after the erasure, because the write reached this recorder only once
+ * the erasure had finished. The row's time is all the check has, and a row
+ * after the erasure is indistinguishable from new data of a returning user.
+ * <p>
  * An actor neither backend can match exactly (U+0000, an unpaired surrogate;
  * {@link IConfigChangeStore#isStorableActor}) gets no row, counted as an append
  * failure.

@@ -234,6 +234,28 @@ class ConfigChangeRequestFilterTest {
     }
 
     @Test
+    void theReverseReferenceLookupsAreReadsAndAreNeverAskedForANote() {
+        ContainerRequestContext agents = request("POST", "/agentstore/agents/descriptors", Map.of(), Map.of());
+        ContainerRequestContext workflows = request("POST", "/workflowstore/workflows/descriptors/", Map.of(), Map.of());
+
+        filter("required").filter(agents);
+        filter("required").filter(workflows);
+
+        verify(agents, never()).abortWith(any());
+        verify(workflows, never()).abortWith(any());
+        assertFalse(ConfigChangeRequestFilter.isConfigWrite("POST", "/agentstore/agents/descriptors"));
+        // Only the lookup: a write to the collection, or another method on that path,
+        // is still a configuration write.
+        assertTrue(ConfigChangeRequestFilter.isConfigWrite("PUT", "/agentstore/agents/descriptors"));
+        assertTrue(ConfigChangeRequestFilter.isConfigWrite("POST", "/agentstore/agents"));
+        assertTrue(ConfigChangeRequestFilter.isConfigWrite("POST", "/workflowstore/workflows/descriptors/x"));
+
+        ContainerRequestContext create = request("POST", "/agentstore/agents", Map.of(), Map.of());
+        filter("required").filter(create);
+        verify(create).abortWith(any());
+    }
+
+    @Test
     void requiredModeDoesNotApplyOutsideTheConfigurationCollections() {
         filter("required").filter(request("POST", "/groupstore/groups/g1/workspace", Map.of(), Map.of()));
         filter("required").filter(request("DELETE", "/conversationstore/conversations/c1", Map.of(), Map.of()));
