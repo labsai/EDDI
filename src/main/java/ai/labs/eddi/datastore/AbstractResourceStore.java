@@ -113,6 +113,16 @@ public abstract class AbstractResourceStore<T> implements IResourceStore<T> {
         resourceStore.deleteAllPermanently(id);
     }
 
+    /** @see HistorizedResourceStore#deleteHistoryIfNoCurrentVersion(String) */
+    public boolean deleteHistoryIfNoCurrentVersion(String id) {
+        return resourceStore.deleteHistoryIfNoCurrentVersion(id);
+    }
+
+    /** @see HistorizedResourceStore#hasCurrentVersionOnPrimary(String) */
+    public boolean hasCurrentVersionOnPrimary(String id) {
+        return resourceStore.hasCurrentVersionOnPrimary(id);
+    }
+
     @Override
     public IResourceId getCurrentResourceId(String id) throws ResourceNotFoundException {
         return resourceStore.getCurrentResourceId(id);

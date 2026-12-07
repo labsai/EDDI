@@ -1587,15 +1587,33 @@ retried once on the spot; whatever is still left (the history, the records or
 both) is written to a durable **pending-delete marker** that holds the agent id
 and what was left, and nothing else: no user or conversation id. Every node
 retries due markers every `eddi.dynamic-agents.pending-delete.sweep-interval`
-(default 5m), at most `max-per-sweep` per pass; each marker is claimed by one
-node at a time, and removed only once every leftover is gone. Failed retries
-back off (1, 2, 4 … minutes, at most 6 hours), and after `max-attempts` (default
-10) the marker stays, marked exhausted, with an ERROR naming the agent for an
-administrator. An id that has a configuration again by then (an import that kept
-the id) is never touched: its marker is dropped with a warning. Outcomes are
-counted on `eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)). A
-process that stops between the two steps of the delete writes no marker; that
-history stays until an administrator removes it.
+(default 5m), at most `max-per-sweep` per pass, and removed only once every
+leftover is gone. A node claims a marker for ten minutes; the claim is not
+renewed, so a pass starts no new retry after five minutes and leaves the rest of
+its batch to a later sweep, but a single retry that runs longer than the claim
+can overlap another node's retry of the same marker. That is harmless — the
+deletes are idempotent — and the claim still decides which node may update or
+remove the marker. Failed retries back off (1, 2, 4 … minutes, at most 6 hours),
+and after `max-attempts` (default 10) the marker stays, marked exhausted, with
+an ERROR naming the agent for an administrator.
+
+A retry never removes a current version. It reads from the primary whether the
+agent id has one, removes only the version history and only while there is none
+(on PostgreSQL in one statement), and reads again before it removes the
+deployment records. An id that has a configuration again is left alone and its
+marker dropped with a warning. No path writes a permanently deleted agent id
+again today — an import or a new agent gets a fresh id — so this guards against
+a future one; on MongoDB, a write of the id from another node between a check
+and the removal it guards is not excluded.
+
+Recording the marker can fail too. The teardown then still reports the agent
+deleted (the automatic one logs an ERROR naming the agent and what was left;
+`teardown_agent` answers that an administrator has to remove it), no sweep will
+retry those leftovers, and `eddi_subagents_pending_delete_total{outcome="record_failed"}`
+counts it: remove them by hand. Outcomes are counted on
+`eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)). A process
+that stops between the two steps of the delete writes no marker; that history
+stays until an administrator removes it.
 
 ### Tenant Quota Enforcement
 

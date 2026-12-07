@@ -1537,6 +1537,7 @@ class DynamicAgentToolsTest {
             IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
             when(current.getVersion()).thenReturn(1);
             when(agentStore.getCurrentResourceId(agentId)).thenReturn(current);
+            when(agentStore.hasCurrentVersionOnPrimary(agentId)).thenReturn(true);
             var configuration = new AgentConfiguration();
             configuration.setDynamicOrigin(origin);
             when(agentStore.read(agentId, 1)).thenReturn(configuration);
@@ -1612,6 +1613,7 @@ class DynamicAgentToolsTest {
             doAnswer(invocation -> {
                 // MongoDB: the current version went, the history delete failed.
                 when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
                 throw new IllegalStateException("history delete failed");
             }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("created-1");
 
@@ -1631,6 +1633,7 @@ class DynamicAgentToolsTest {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
             doAnswer(invocation -> {
                 when(agentStore.getCurrentResourceId("created-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
                 throw new IllegalStateException("history delete failed");
             }).doNothing().when(agentStore).deleteAllPermanently("created-1");
 
@@ -1638,6 +1641,24 @@ class DynamicAgentToolsTest {
 
             assertEquals("✅ Agent 'created-1' has been undeployed and permanently deleted.", result);
             verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a partial delete is recognised from the primary even while the nearest member still shows the configuration")
+        void teardownAgent_partialDeleteIsJudgedFromThePrimary() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            doAnswer(invocation -> {
+                // A lagging secondary still answers getCurrentResourceId; the primary has the
+                // delete.
+                when(agentStore.hasCurrentVersionOnPrimary("created-1")).thenReturn(false);
+                throw new IllegalStateException("history delete failed");
+            }).doNothing().when(agentStore).deleteAllPermanently("created-1");
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            assertEquals("✅ Agent 'created-1' has been undeployed and permanently deleted.", result);
+            verify(deploymentStore).deleteDeploymentInfos("created-1");
+            assertFalse(createdAgentIds.contains("created-1"));
         }
 
         @Test

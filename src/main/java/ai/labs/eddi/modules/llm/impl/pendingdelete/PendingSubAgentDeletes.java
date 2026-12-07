@@ -6,7 +6,6 @@ package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
-import ai.labs.eddi.datastore.IResourceStore;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -35,18 +35,31 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <ul>
  * <li>on every node, every
  * {@code eddi.dynamic-agents.pending-delete.sweep-interval} (default 5m), at
- * most {@code max-per-sweep} markers per node and pass; a marker is claimed
- * atomically, so two nodes never retry the same one at once;</li>
+ * most {@code max-per-sweep} markers per node and pass. A marker is claimed
+ * atomically for {@link #CLAIM_DURATION}, which is not renewed: a pass stops
+ * starting retries once half of it has gone by and leaves the rest of its batch
+ * to lapse, but a single retry that outlasts the claim can still overlap
+ * another node's retry of the same marker. The claim id guards only the writes
+ * to the marker; overlapping deletes are harmless because they are idempotent
+ * and conditional (below);</li>
  * <li>the marker is deleted only once every leftover it names was removed (the
  * deletes are idempotent, so a success means nothing is left);</li>
  * <li>a failed retry waits 1, 2, 4 … minutes (at most 6 hours) and, after
  * {@code max-attempts} attempts, stops: the marker stays, marked exhausted, and
  * the ERROR log names the agent for an administrator;</li>
- * <li>an agent id that has a current version again (an import that kept the id)
- * is never deleted: its marker is dropped with a warning.</li>
+ * <li>the retry never removes a current version: it reads from the primary
+ * whether the id has one, removes the history only while it has none
+ * ({@link IAgentStore#deleteHistoryIfNoCurrentVersion}), and reads again before
+ * removing the deployment records. An id that has a current version is left
+ * alone and its marker dropped with a warning. No path writes a permanently
+ * deleted agent id again today (an import or a new agent gets a fresh id), so
+ * this guards a future one; on MongoDB, a write of the id from another node
+ * between a check and the removal it guards is not excluded.</li>
  * </ul>
- * Outcomes are counted on {@link #METRIC}. Markers hold ids only; see
- * {@link PendingSubAgentDelete}.
+ * {@link #record} itself can fail; it then returns {@code false}, counts
+ * {@code record_failed} and logs an ERROR, and no sweep will retry those
+ * leftovers — an administrator removes them by hand. Outcomes are counted on
+ * {@link #METRIC}. Markers hold ids only; see {@link PendingSubAgentDelete}.
  */
 @ApplicationScoped
 public class PendingSubAgentDeletes {
@@ -60,8 +73,16 @@ public class PendingSubAgentDeletes {
     static final Duration BASE_BACKOFF = Duration.ofMinutes(1);
     /** The longest wait between two retries of one marker. */
     static final Duration MAX_BACKOFF = Duration.ofHours(6);
-    /** How long a sweep's claim keeps a marker from other sweeps. */
+    /**
+     * How long a sweep's claim keeps a marker from other sweeps. Not renewed: a
+     * pass starts no retry after {@link #CLAIM_BUDGET}.
+     */
     static final Duration CLAIM_DURATION = Duration.ofMinutes(10);
+    /**
+     * How long into a pass it still starts retries of the markers it claimed; the
+     * rest lapse and a later sweep claims them again.
+     */
+    static final Duration CLAIM_BUDGET = CLAIM_DURATION.dividedBy(2);
 
     private final IPendingSubAgentDeleteStore store;
     private final IAgentStore agentStore;
@@ -69,6 +90,8 @@ public class PendingSubAgentDeletes {
     private final MeterRegistry meterRegistry;
     private final int maxPerSweep;
     private final int maxAttempts;
+    /** The elapsed-time source for {@link #CLAIM_BUDGET}; replaced in tests. */
+    LongSupplier nanoTime = System::nanoTime;
 
     @Inject
     public PendingSubAgentDeletes(IPendingSubAgentDeleteStore store, IAgentStore agentStore, IDeploymentStore deploymentStore,
@@ -127,8 +150,17 @@ public class PendingSubAgentDeletes {
      */
     int retryDue(Instant now) {
         String claimId = UUID.randomUUID().toString();
+        long started = nanoTime.getAsLong();
         List<PendingSubAgentDelete> claimed = store.claimDue(now, now.plus(CLAIM_DURATION), claimId, maxPerSweep);
-        for (PendingSubAgentDelete marker : claimed) {
+        for (int i = 0; i < claimed.size(); i++) {
+            PendingSubAgentDelete marker = claimed.get(i);
+            if (nanoTime.getAsLong() - started > CLAIM_BUDGET.toNanos()) {
+                // The claims are not renewed: past this point another node may claim them
+                // again while this pass still works. The rest lapse and are retried later.
+                LOGGER.warnf("[DYNAMIC] Pending sub-agent delete pass ran past %s; %d claimed marker(s) left to a later sweep", CLAIM_BUDGET,
+                        claimed.size() - i);
+                break;
+            }
             try {
                 retry(marker, claimId, now);
             } catch (RuntimeException e) {
@@ -146,24 +178,31 @@ public class PendingSubAgentDeletes {
         boolean recordsLeft = marker.recordsLeft();
         CurrentVersion current = currentVersion(agentId);
         if (current == CurrentVersion.EXISTS) {
-            // The id has a current version again: never delete a live agent's history or
-            // records on the strength of an old marker.
-            if (store.complete(agentId, claimId)) {
-                count("abandoned");
-                LOGGER.warnf("[DYNAMIC] Sub-agent '%s' exists again; its pending cleanup is dropped and nothing was deleted", sanitize(agentId));
-            }
+            abandon(agentId, claimId);
             return;
         }
         if (current == CurrentVersion.GONE) {
             if (historyLeft) {
                 try {
-                    agentStore.deleteAllPermanently(agentId);
+                    // Never the id-scoped deleteAllPermanently: it would also remove a current
+                    // version written since the check above.
+                    if (!agentStore.deleteHistoryIfNoCurrentVersion(agentId)) {
+                        abandon(agentId, claimId);
+                        return;
+                    }
                     historyLeft = false;
                 } catch (Exception e) {
                     LOGGER.debugf("[DYNAMIC] Version history of sub-agent '%s' still not removed: %s", sanitize(agentId), sanitize(e.getMessage()));
                 }
+                // The records' removal is not guarded by the history removal's check, and
+                // that may have taken a while: read again.
+                current = recordsLeft ? currentVersion(agentId) : current;
+                if (current == CurrentVersion.EXISTS) {
+                    abandon(agentId, claimId);
+                    return;
+                }
             }
-            if (recordsLeft) {
+            if (recordsLeft && current == CurrentVersion.GONE) {
                 try {
                     if (deploymentStore != null) {
                         deploymentStore.deleteDeploymentInfos(agentId);
@@ -213,11 +252,25 @@ public class PendingSubAgentDeletes {
         GONE, EXISTS, UNREADABLE
     }
 
+    /**
+     * The id has a current version again: never delete a live agent's history or
+     * records on the strength of an old marker.
+     */
+    private void abandon(String agentId, String claimId) {
+        if (store.complete(agentId, claimId)) {
+            count("abandoned");
+            LOGGER.warnf("[DYNAMIC] Sub-agent '%s' exists again; its pending cleanup is dropped and nothing more is deleted", sanitize(agentId));
+        }
+    }
+
+    /**
+     * From the primary: a lagging secondary that still holds the deleted
+     * configuration would otherwise make every retry drop the marker with the
+     * leftovers still there.
+     */
     private CurrentVersion currentVersion(String agentId) {
         try {
-            return agentStore.getCurrentResourceId(agentId) == null ? CurrentVersion.GONE : CurrentVersion.EXISTS;
-        } catch (IResourceStore.ResourceNotFoundException gone) {
-            return CurrentVersion.GONE;
+            return agentStore.hasCurrentVersionOnPrimary(agentId) ? CurrentVersion.EXISTS : CurrentVersion.GONE;
         } catch (Exception unreadable) {
             return CurrentVersion.UNREADABLE;
         }

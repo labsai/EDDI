@@ -441,13 +441,12 @@ public class TeardownAgentTool {
 
     /**
      * Whether the agent's current version is confirmed gone — not merely
-     * unreadable.
+     * unreadable. Read from the primary: a lagging secondary that still shows the
+     * configuration would make a partial delete look like a failed one.
      */
     private boolean currentVersionGone(String agentId) {
         try {
-            return agentStore.getCurrentResourceId(agentId) == null;
-        } catch (IResourceStore.ResourceNotFoundException gone) {
-            return true;
+            return !agentStore.hasCurrentVersionOnPrimary(agentId);
         } catch (Exception unreadable) {
             return false;
         }

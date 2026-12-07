@@ -189,6 +189,38 @@ public class HistorizedResourceStore<T> implements IResourceStore<T> {
         }
     }
 
+    /**
+     * Removes the version history of {@code id} only while it has no current
+     * version, under the same per-id lock as {@link #update} and {@link #delete},
+     * so a same-node write of the id cannot fall between the check and the removal.
+     * See {@link IResourceStorage#removeHistoryIfNoCurrentVersion} for the
+     * cross-node limit on MongoDB.
+     *
+     * @return {@code false} when the id has a current version and nothing was
+     *         removed
+     */
+    public boolean deleteHistoryIfNoCurrentVersion(String id) {
+        checkNotNull(id, "id");
+        var lock = lockFor(id);
+        lock.lock();
+        try {
+            return resourceStorage.removeHistoryIfNoCurrentVersion(id);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Whether {@code id} has a current version, read from the primary
+     * ({@link IResourceStorage#primaryReads()}): a caller that deletes on a "no"
+     * must not take it from a lagging secondary that has not seen a delete — or a
+     * write — yet.
+     */
+    public boolean hasCurrentVersionOnPrimary(String id) {
+        checkNotNull(id, "id");
+        return resourceStorage.primaryReads().getCurrentVersion(id) != -1;
+    }
+
     @Override
     public IResourceStore.IResourceId getCurrentResourceId(final String id) throws ResourceNotFoundException {
 

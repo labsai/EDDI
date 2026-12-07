@@ -43,6 +43,31 @@ public interface IAgentStore extends IResourceStore<AgentConfiguration> {
     Integer getNewestVersionIncludingDeleted(String id) throws IResourceStore.ResourceNotFoundException;
 
     /**
+     * Whether the agent has a current version, read from the authoritative copy
+     * (the replica-set primary on MongoDB) rather than the nearest member. For
+     * decisions that delete on a "no": a lagging secondary can still show a
+     * configuration a permanent delete removed, or miss one just written.
+     *
+     * @throws RuntimeException
+     *             when the store cannot be read — never taken as "no"
+     */
+    boolean hasCurrentVersionOnPrimary(String id);
+
+    /**
+     * Removes the agent's version history, but only while it has no current
+     * version; a current version is never removed. For finishing a permanent delete
+     * that removed the current version and then failed — a retry must not erase an
+     * agent written under the id since. On PostgreSQL the check and the removal are
+     * one statement; on MongoDB they are two, kept apart from same-node writes of
+     * the id by the store's per-id lock but not from another node's.
+     *
+     * @return {@code true} when the agent has no current version (its history, if
+     *         any, is gone now); {@code false} when it has one, and nothing was
+     *         removed
+     */
+    boolean deleteHistoryIfNoCurrentVersion(String id);
+
+    /**
      * Records {@code create_sub_agent}'s provenance on an agent as a new version,
      * the successor of {@code version}, and returns that new version.
      * <p>

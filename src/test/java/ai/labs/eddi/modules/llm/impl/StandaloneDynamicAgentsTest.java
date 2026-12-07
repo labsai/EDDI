@@ -146,6 +146,7 @@ class StandaloneDynamicAgentsTest {
         IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
         when(current.getVersion()).thenReturn(1);
         when(agentStore.getCurrentResourceId(agentId)).thenReturn(current);
+        when(agentStore.hasCurrentVersionOnPrimary(agentId)).thenReturn(true);
         var configuration = new AgentConfiguration();
         configuration.setDynamicOrigin(origin);
         when(agentStore.read(agentId, 1)).thenReturn(configuration);
@@ -1072,6 +1073,7 @@ class StandaloneDynamicAgentsTest {
         doAnswer(invocation -> {
             // MongoDB: the current version went, the history delete failed.
             when(agentStore.getCurrentResourceId("sub-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(false);
             throw new IllegalStateException("history delete failed");
         }).doNothing().when(agentStore).deleteAllPermanently("sub-1");
 
@@ -1083,6 +1085,24 @@ class StandaloneDynamicAgentsTest {
         // The current version is gone, so it is dropped from the runtime again, as
         // after a full delete.
         verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-1", null);
+    }
+
+    @Test
+    @DisplayName("a partial delete is recognised from the primary even while the nearest member still shows the configuration")
+    void partialDeleteIsJudgedFromThePrimary() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doAnswer(invocation -> {
+            // A lagging secondary still answers getCurrentResourceId; the primary has
+            // the delete.
+            when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(false);
+            throw new IllegalStateException("history delete failed");
+        }).doNothing().when(agentStore).deleteAllPermanently("sub-1");
+
+        service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(deploymentStore).deleteDeploymentInfos("sub-1");
     }
 
     @Test
@@ -1203,6 +1223,7 @@ class StandaloneDynamicAgentsTest {
         recordDeployed(Environment.production, "sub-1");
         doAnswer(invocation -> {
             when(agentStore.getCurrentResourceId("sub-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(false);
             throw new IllegalStateException("history delete failed");
         }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("sub-1");
         var registry = new SimpleMeterRegistry();
@@ -1223,6 +1244,7 @@ class StandaloneDynamicAgentsTest {
         recordDeployed(Environment.production, "sub-1");
         doAnswer(invocation -> {
             when(agentStore.getCurrentResourceId("sub-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(false);
             throw new IllegalStateException("history delete failed");
         }).doThrow(new IllegalStateException("still failing")).when(agentStore).deleteAllPermanently("sub-1");
         doAnswer(invocation -> {

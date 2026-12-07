@@ -373,8 +373,9 @@ is a marker whose leftovers were all removed. `retry_failed` is a retry that lef
 the marker is tried again after a backoff. `exhausted` is a marker given up on after
 `eddi.dynamic-agents.pending-delete.max-attempts` retries, and `record_failed` one that could not
 be written at all: both leave data for an administrator to remove by hand, and the ERROR log names
-the agent. `abandoned` is a marker dropped because its agent id has a configuration again, with
-nothing deleted. No agent, conversation or user label.
+the agent; after a `record_failed`, no sweep retries the leftovers. `abandoned` is a marker dropped
+because its agent id has a configuration again (read from the primary); nothing more is deleted for
+it. No agent, conversation or user label.
 
 ### Standing Team (Cadence) Metrics
 

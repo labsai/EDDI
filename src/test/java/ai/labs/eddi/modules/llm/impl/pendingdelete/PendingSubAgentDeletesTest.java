@@ -6,7 +6,6 @@ package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
-import ai.labs.eddi.datastore.IResourceStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,10 +23,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,7 +49,8 @@ class PendingSubAgentDeletesTest {
         agentStore = mock(IAgentStore.class);
         deploymentStore = mock(IDeploymentStore.class);
         registry = new SimpleMeterRegistry();
-        when(agentStore.getCurrentResourceId(anyString())).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(agentStore.hasCurrentVersionOnPrimary(anyString())).thenReturn(false);
+        when(agentStore.deleteHistoryIfNoCurrentVersion(anyString())).thenReturn(true);
     }
 
     private PendingSubAgentDeletes service(int maxPerSweep, int maxAttempts) {
@@ -104,10 +104,78 @@ class PendingSubAgentDeletesTest {
 
         assertEquals(1, service.retryDue(due()));
 
-        verify(agentStore).deleteAllPermanently("a1");
+        verify(agentStore).deleteHistoryIfNoCurrentVersion("a1");
+        verify(agentStore, never()).deleteAllPermanently(anyString());
         verify(deploymentStore).deleteDeploymentInfos("a1");
         assertNull(store.find("a1"));
         assertEquals(1.0, count("cleared"));
+    }
+
+    @Test
+    @DisplayName("an agent written under the id before the history removal keeps everything; the marker is dropped")
+    void historyRemovalRefusedByACurrentVersion() throws Exception {
+        when(agentStore.deleteHistoryIfNoCurrentVersion("a1")).thenReturn(false);
+        var service = service(50, 10);
+        service.record("a1", true, true);
+
+        service.retryDue(due());
+
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("abandoned"));
+        assertEquals(0.0, count("cleared"));
+    }
+
+    @Test
+    @DisplayName("an agent written under the id after the history removal keeps its deployment records")
+    void recordsAreCheckedAgainAfterTheHistory() throws Exception {
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(false, true);
+        var service = service(50, 10);
+        service.record("a1", true, true);
+
+        service.retryDue(due());
+
+        verify(agentStore).deleteHistoryIfNoCurrentVersion("a1");
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
+        assertNull(store.find("a1"));
+        assertEquals(1.0, count("abandoned"));
+    }
+
+    @Test
+    @DisplayName("a records-only marker reads the current version once")
+    void recordsOnlyMarkerChecksOnce() throws Exception {
+        var service = service(50, 10);
+        service.record("a1", false, true);
+
+        service.retryDue(due());
+
+        verify(agentStore, times(1)).hasCurrentVersionOnPrimary("a1");
+        verify(agentStore, never()).deleteHistoryIfNoCurrentVersion(anyString());
+        verify(deploymentStore).deleteDeploymentInfos("a1");
+        assertNull(store.find("a1"));
+    }
+
+    @Test
+    @DisplayName("a pass past half the claim starts no more retries; the rest of its batch lapses to a later sweep")
+    void passStopsBeforeItsClaimsLapse() throws Exception {
+        var service = service(50, 10);
+        service.record("a1", true, false);
+        service.record("a2", true, false);
+        service.record("a3", true, false);
+        long step = PendingSubAgentDeletes.CLAIM_BUDGET.toNanos() + 1;
+        long[] clock = {0};
+        // started, then before each marker: the first is in budget, the second past it.
+        service.nanoTime = () -> {
+            long t = clock[0];
+            clock[0] += step / 2 + 1;
+            return t;
+        };
+
+        assertEquals(3, service.retryDue(due()));
+
+        verify(agentStore, times(1)).deleteHistoryIfNoCurrentVersion(anyString());
+        assertEquals(2, store.markers.size(), "two markers stay, still claimed until the claim lapses");
+        store.markers.values().forEach(marker -> assertNotNull(marker.claimId()));
     }
 
     @Test
@@ -115,7 +183,7 @@ class PendingSubAgentDeletesTest {
     void failedRetryKeepsTheMarkerWithBackoff() throws Exception {
         var service = service(50, 10);
         service.record("a1", true, true);
-        doThrow(new IllegalStateException("history still failing")).when(agentStore).deleteAllPermanently("a1");
+        doThrow(new IllegalStateException("history still failing")).when(agentStore).deleteHistoryIfNoCurrentVersion("a1");
         Instant now = due();
 
         service.retryDue(now);
@@ -136,13 +204,13 @@ class PendingSubAgentDeletesTest {
     @Test
     @DisplayName("an unreadable agent store counts as a failed attempt and deletes nothing")
     void unreadableAgentIsAFailedAttempt() throws Exception {
-        doThrow(new IllegalStateException("store down")).when(agentStore).getCurrentResourceId("a1");
+        doThrow(new IllegalStateException("store down")).when(agentStore).hasCurrentVersionOnPrimary("a1");
         var service = service(50, 10);
         service.record("a1", true, false);
 
         service.retryDue(due());
 
-        verify(agentStore, never()).deleteAllPermanently(anyString());
+        verify(agentStore, never()).deleteHistoryIfNoCurrentVersion(anyString());
         assertEquals(1, store.find("a1").attempts());
     }
 
@@ -151,7 +219,7 @@ class PendingSubAgentDeletesTest {
     void retriesAreBounded() throws Exception {
         var service = service(50, 2);
         service.record("a1", true, false);
-        doThrow(new IllegalStateException("down")).when(agentStore).deleteAllPermanently("a1");
+        doThrow(new IllegalStateException("down")).when(agentStore).deleteHistoryIfNoCurrentVersion("a1");
 
         Instant now = due();
         service.retryDue(now);
@@ -180,16 +248,15 @@ class PendingSubAgentDeletesTest {
     }
 
     @Test
-    @DisplayName("an id that has a current version again is never deleted; its marker is dropped")
+    @DisplayName("an id that has a current version on the primary is never deleted; its marker is dropped")
     void anAgentThatExistsAgainIsLeftAlone() throws Exception {
-        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
-        when(current.getVersion()).thenReturn(1);
-        doReturn(current).when(agentStore).getCurrentResourceId("a1");
+        when(agentStore.hasCurrentVersionOnPrimary("a1")).thenReturn(true);
         var service = service(50, 10);
         service.record("a1", true, true);
 
         service.retryDue(due());
 
+        verify(agentStore, never()).deleteHistoryIfNoCurrentVersion(anyString());
         verify(agentStore, never()).deleteAllPermanently(anyString());
         verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
         assertNull(store.find("a1"));

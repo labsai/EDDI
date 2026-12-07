@@ -851,6 +851,33 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    /**
+     * One statement: the history rows go only when no current row exists. A zero
+     * count is then told apart (a current row, or simply no history) by one more
+     * read.
+     */
+    @Override
+    public boolean removeHistoryIfNoCurrentVersion(String id) {
+        if (!PostgresIds.isStorableId(id)) {
+            return true;
+        }
+        String sql = "DELETE FROM resources_history WHERE id = ?::uuid AND collection_name = ? "
+                + "AND NOT EXISTS (SELECT 1 FROM resources WHERE id = ?::uuid AND collection_name = ?)";
+        try (Connection conn = dataSource.getConnection()) {
+            int removed;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, id);
+                ps.setString(2, collectionName);
+                ps.setString(3, id);
+                ps.setString(4, collectionName);
+                removed = ps.executeUpdate();
+            }
+            return removed > 0 || !currentRowExists(conn, id);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to remove the resource's history", e);
+        }
+    }
+
     @Override
     public IHistoryResource<T> readHistory(String id, Integer version) {
         if (!PostgresIds.isStorableId(id)) {
