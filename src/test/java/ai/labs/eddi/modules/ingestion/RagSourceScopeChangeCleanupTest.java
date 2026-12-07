@@ -1,0 +1,253 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.ingestion;
+
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.connector.SourceConnector;
+import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
+import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
+import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
+import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import dev.langchain4j.data.document.Metadata;
+import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.segment.TextSegment;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * A Google Drive source narrowed or redirected while a run of its old scope is
+ * in flight. The source keeps its id, its type and its vector location, so only
+ * the scope tells the two configurations apart — and the run, which lists with
+ * the scope it started with, keeps publishing files the new scope never lists.
+ * Its cleanup has to take those back.
+ */
+class RagSourceScopeChangeCleanupTest {
+
+    private static final String KB_ID = "5a8b1c2d3e4f5a6b7c8d9e0f";
+    private static final String SOURCE_ID = "drive-1";
+
+    private InMemoryIngestionStateStore stateStore;
+    private RecordingEmbeddingStore chunks;
+    private IRagStore ragStore;
+    private RagSourceIngestionService service;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        stateStore = new InMemoryIngestionStateStore();
+        chunks = new RecordingEmbeddingStore();
+        var storeFactory = mock(EmbeddingStoreFactory.class);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(chunks);
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class))).thenReturn(chunks);
+        var connector = mock(SourceConnector.class);
+        when(connector.type()).thenReturn(IngestionSource.TYPE_GOOGLE_DRIVE);
+        var pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
+                new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class),
+                storeFactory, new SimpleMeterRegistry());
+        ragStore = mock(IRagStore.class);
+        service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore,
+                new InMemoryIngestedFileStore());
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(2));
+    }
+
+    private static IngestionSource driveSource(Consumer<IngestionSource.GoogleDriveSource> scope) {
+        var drive = new IngestionSource.GoogleDriveSource();
+        drive.setConnection("drive-reader");
+        drive.setSharedDriveId("0AbCdEfGhIjKlMnOp");
+        drive.setFolderIds(List.of("folderHandbooks", "folderPolicies"));
+        scope.accept(drive);
+        var source = new IngestionSource();
+        source.setId(SOURCE_ID);
+        source.setName("company drive");
+        source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
+        source.setGoogleDrive(drive);
+        return source;
+    }
+
+    private static IngestionSource oldScope() {
+        return driveSource(drive -> {
+        });
+    }
+
+    private static RagConfiguration knowledgeBase(IngestionSource source) {
+        var config = new RagConfiguration();
+        config.setName("company-docs");
+        config.setChunkSize(400);
+        config.setChunkOverlap(0);
+        config.setSources(List.of(source));
+        return config;
+    }
+
+    private static String key() {
+        return IngestionPipeline.stateKey(KB_ID, oldScope());
+    }
+
+    private void chunkWrittenBy(String runId, String documentId) {
+        Metadata metadata = Metadata.from(IngestionPipeline.METADATA_DOCUMENT_ID, documentId)
+                .put(IngestionPipeline.METADATA_SOURCE_KEY, key())
+                .put(IngestionPipeline.METADATA_RUN_ID, runId);
+        chunks.addAll(List.of(Embedding.from(new float[]{0.1f})), List.of(TextSegment.from("text of " + documentId, metadata)));
+    }
+
+    private void ingested(String runId, String documentId, String hash) {
+        chunkWrittenBy(runId, documentId);
+        stateStore.recordIngested(key(), documentId, hash, null, null, runId);
+    }
+
+    private void finished(String runId) {
+        stateStore.finishRun(new IngestionRun(runId, key(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+    }
+
+    /**
+     * An earlier run of the old scope, then a run of the old scope that the save
+     * outlives: it publishes one file under each folder, the second of which the
+     * new scope no longer lists. Returns the second run's id.
+     */
+    private String oldScopeRunOutlivesTheSave(IngestionSource savedAs) throws Exception {
+        String earlier = stateStore.startRun(key()).orElseThrow();
+        ingested(earlier, "handbook-2025", "h0");
+        finished(earlier);
+
+        String run = stateStore.startRun(key()).orElseThrow();
+        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(savedAs));
+        ingested(run, "handbook-2026", "h1");
+        ingested(run, "policy-travel", "h2");
+        finished(run);
+        return run;
+    }
+
+    @Test
+    @DisplayName("a narrowed Drive scope takes back what the run in flight wrote, and has it embedded again")
+    void narrowedScopeWithdrawsTheRunsChunks() throws Exception {
+        IngestionSource narrowed = driveSource(drive -> drive.setFolderIds(List.of("folderHandbooks")));
+        String run = oldScopeRunOutlivesTheSave(narrowed);
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+
+        assertTrue(chunks.segmentsOf("policy-travel").isEmpty(),
+                "a file of the folder taken out of the source is no longer retrievable");
+        assertTrue(chunks.segmentsOf("handbook-2026").isEmpty(), "everything the run wrote is taken back");
+        assertEquals(1, chunks.segmentsOf("handbook-2025").size(), "what earlier runs wrote is left to reconciliation");
+        assertTrue(stateStore.lookup(key(), "handbook-2026").orElseThrow().hasChanged("h1"),
+                "a file the new scope still lists is not called unchanged over the chunks just removed");
+    }
+
+    @Test
+    @DisplayName("a Drive source pointed at another format list is withdrawn the same way")
+    void changedFormatsWithdrawTheRunsChunks() throws Exception {
+        IngestionSource redirected = driveSource(drive -> drive.setMimeTypes(List.of("pdf")));
+        String run = oldScopeRunOutlivesTheSave(redirected);
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+
+        assertTrue(chunks.segmentsOf("policy-travel").isEmpty());
+        assertTrue(chunks.segmentsOf("handbook-2026").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a save that keeps the scope — schedule, limits, folder order — leaves the run's work alone")
+    void unchangedScopeKeepsTheRunsChunks() throws Exception {
+        IngestionSource rescheduled = driveSource(drive -> {
+            drive.setFolderIds(List.of("folderPolicies", "folderHandbooks", "folderPolicies"));
+            drive.setMimeTypes(List.copyOf(IngestionSource.GoogleDriveSource.FORMATS));
+            drive.setMaxFiles(100);
+        });
+        rescheduled.setCron("0 3 * * *");
+        rescheduled.setName("renamed drive");
+        String run = oldScopeRunOutlivesTheSave(rescheduled);
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+
+        assertEquals(1, chunks.segmentsOf("policy-travel").size());
+        assertEquals(1, chunks.segmentsOf("handbook-2026").size());
+        assertFalse(stateStore.lookup(key(), "handbook-2026").orElseThrow().hasChanged("h1"),
+                "nothing has to be embedded again");
+    }
+
+    @Nested
+    @DisplayName("sameScopeAs")
+    class SameScope {
+
+        @Test
+        @DisplayName("each field that decides what a Drive source lists is scope")
+        void driveScopeFields() {
+            IngestionSource base = oldScope();
+            assertTrue(base.sameScopeAs(oldScope()));
+            assertFalse(base.sameScopeAs(driveSource(drive -> drive.setSharedDriveId("0AzYxWvUtSrQpOnMl"))));
+            assertFalse(base.sameScopeAs(driveSource(drive -> drive.setFolderIds(List.of()))));
+            assertFalse(base.sameScopeAs(driveSource(drive -> drive.setIncludeSubfolders(false))));
+            assertFalse(base.sameScopeAs(driveSource(drive -> drive.setMimeTypes(List.of("pdf", "docx")))));
+            assertFalse(base.sameScopeAs(driveSource(drive -> drive.setExcludeNamePatterns(List.of("*DRAFT*")))));
+            assertFalse(base.sameScopeAs(driveSource(drive -> drive.setConnection("other-reader"))));
+        }
+
+        @Test
+        @DisplayName("limits, order and the empty format list standing for all of them are not")
+        void notScope() {
+            IngestionSource base = oldScope();
+            assertTrue(base.sameScopeAs(driveSource(drive -> drive.setMaxFiles(10))));
+            assertTrue(base.sameScopeAs(driveSource(drive -> drive.setMaxFileBytes(1024L))));
+            assertTrue(base.sameScopeAs(driveSource(drive -> drive.setFolderIds(List.of("folderPolicies", "folderHandbooks")))));
+            assertTrue(base.sameScopeAs(driveSource(drive -> drive.setMimeTypes(List.copyOf(IngestionSource.GoogleDriveSource.FORMATS)))));
+        }
+
+        @Test
+        @DisplayName("another type is another scope; a web source compares by type alone")
+        void otherTypes() {
+            var web = new IngestionSource();
+            web.setId(SOURCE_ID);
+            web.setName("site");
+            var site = new IngestionSource.WebSource();
+            site.setStartUrl("https://example.com/");
+            web.setWeb(site);
+            var otherSite = new IngestionSource();
+            otherSite.setId(SOURCE_ID);
+            otherSite.setName("site");
+            var elsewhere = new IngestionSource.WebSource();
+            elsewhere.setStartUrl("https://example.org/");
+            otherSite.setWeb(elsewhere);
+
+            assertFalse(oldScope().sameScopeAs(web));
+            assertFalse(oldScope().sameScopeAs(null));
+            assertTrue(web.sameScopeAs(otherSite));
+        }
+    }
+
+    private static IResourceStore.IResourceId resourceId(int version) {
+        return new IResourceStore.IResourceId() {
+            @Override
+            public String getId() {
+                return KB_ID;
+            }
+
+            @Override
+            public Integer getVersion() {
+                return version;
+            }
+        };
+    }
+}

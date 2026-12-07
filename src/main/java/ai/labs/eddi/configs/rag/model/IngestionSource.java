@@ -176,6 +176,25 @@ public class IngestionSource {
         return other != null && Objects.equals(typeOrDefault(), other.typeOrDefault());
     }
 
+    /**
+     * Whether two configurations of one source of the same type read the same
+     * documents, so that what a run of the first wrote still belongs to the second.
+     * Only a Google Drive source compares its scope (connection, drive, folders,
+     * formats, excluded names); the other types answer {@link #sameTypeAs}.
+     */
+    public boolean sameScopeAs(IngestionSource other) {
+        if (!sameTypeAs(other)) {
+            return false;
+        }
+        if (!TYPE_GOOGLE_DRIVE.equals(typeOrDefault())) {
+            return true;
+        }
+        if (googleDrive == null || other.googleDrive == null) {
+            return googleDrive == other.googleDrive;
+        }
+        return googleDrive.listsSameFilesAs(other.googleDrive);
+    }
+
     public String typeOrDefault() {
         return type == null || type.isBlank() ? TYPE_WEB : type;
     }
@@ -728,6 +747,23 @@ public class IngestionSource {
         /** The folders to read from: the listed ones, or the drive's root. */
         public List<String> rootFolderIds() {
             return folderIds.isEmpty() ? List.of(sharedDriveId) : List.copyOf(new LinkedHashSet<>(folderIds));
+        }
+
+        /**
+         * Whether two configurations of one Drive source list the same files: the same
+         * connection, drive, folders, subfolder rule, formats and excluded names. Order
+         * and duplicates do not count, and an empty format list equals the full one it
+         * stands for. The limits ({@code maxFiles}, {@code maxFileBytes}) are not
+         * scope: they decide how much of the listing is read, not what it lists.
+         */
+        public boolean listsSameFilesAs(GoogleDriveSource other) {
+            return other != null && Objects.equals(connection, other.connection)
+                    && Objects.equals(sharedDriveId, other.sharedDriveId)
+                    && includeSubfolders == other.includeSubfolders
+                    && Objects.equals(new LinkedHashSet<>(folderIds), new LinkedHashSet<>(other.folderIds))
+                    && Objects.equals(formatsOrDefault(), other.formatsOrDefault())
+                    && Objects.equals(new LinkedHashSet<>(excludeNamePatterns),
+                            new LinkedHashSet<>(other.excludeNamePatterns));
         }
 
         /** The formats to read; never empty. */

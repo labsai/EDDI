@@ -284,8 +284,9 @@ public class RagSourceIngestionService {
      * base was renamed, the save cleared the source's state so the next run would
      * fill the new store, and then the run recorded documents it had just written
      * into the old one, so the next run found them "unchanged" and never embedded
-     * them where retrieval now looks. Both are settled here, once the run is over
-     * and cannot add more.
+     * them where retrieval now looks. If a Drive source's scope changed, the run
+     * went on listing the old one — see {@link #withdrawWhatTheRunWrote}. All three
+     * are settled here, once the run is over and cannot add more.
      *
      * @param runId
      *            the run that just ended — what a removed source's cleanup is
@@ -312,8 +313,21 @@ public class RagSourceIngestionService {
         // Compared by where the vectors live, the same test the save used to clear
         // the state (RestRagStore): a name-layout knowledge base switched to
         // storeNamespace "id" keeps its name and still moved.
-        if (!Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith), KnowledgeBaseStorage.locationKey(ragConfigId, current))
-                && !purge(ragConfigId, source)) {
+        if (!Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith), KnowledgeBaseStorage.locationKey(ragConfigId, current))) {
+            settleAfterMove(ragConfigId, source);
+            return;
+        }
+        // Same type, same place: the scope is what can still have changed.
+        if (!now.sameScopeAs(source)) {
+            withdrawWhatTheRunWrote(ragConfigId, current, source, runId);
+        }
+    }
+
+    /**
+     * The state left by a run whose knowledge base moved its vectors while it ran.
+     */
+    private void settleAfterMove(String ragConfigId, IngestionSource source) {
+        if (!purge(ragConfigId, source)) {
             // Refused: another run holds the source — the rename's purge freed it while
             // this one was still going. That run can already have read a row this one
             // wrote into the old store and called the page "unchanged"; its inserts
@@ -327,6 +341,41 @@ public class RagSourceIngestionService {
                     + "holds it now; its documents will be embedded again rather than purged",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
+    }
+
+    /**
+     * Takes back what a run wrote under a scope the source no longer has.
+     *
+     * <p>
+     * A Drive source narrowed or pointed elsewhere while it ran keeps its id, its
+     * type and its vector location, so nothing above tells the two configurations
+     * apart — and the run, which lists with the scope it started with, kept
+     * publishing files the new scope never lists: a folder taken out of the source,
+     * a format no longer wanted. They stayed retrievable until enough later
+     * complete runs had missed them, and only if such runs came.
+     *
+     * <p>
+     * So the chunks tagged with this run's id are removed, and every document's
+     * content is forgotten, because some of the removed chunks belong to files the
+     * new scope still lists, and their rows would otherwise call them unchanged
+     * with nothing in the store. The next run embeds what the new scope lists. Not
+     * the source's whole state: what earlier runs wrote under the old scope is
+     * reconciled like any other file that stopped being listed. The cost is one
+     * re-embedding of the source, in a race that needs a scope change during a run.
+     */
+    private void withdrawWhatTheRunWrote(String ragConfigId, RagConfiguration current, IngestionSource source,
+                                         String runId) {
+        LOGGER.warnf("The scope of source '%s' of knowledge base %s changed while run %s was in flight; removing "
+                + "what that run wrote, and its documents will be embedded again", LogSanitizer.sanitize(source.getName()),
+                LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
+        if (!pipeline.forgetRun(ragConfigId, current, source, runId)) {
+            LOGGER.errorf("Source '%s' of knowledge base %s: what run %s wrote under its previous scope could NOT be "
+                    + "removed and stays retrievable until later complete runs stop listing it, or the source's state "
+                    + "is purged (DELETE /ragstore/rags/{id}/sources/{sourceId}/documents)",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                    LogSanitizer.sanitize(runId));
+        }
+        stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
     }
 
     /** How many runs of a source {@link #historySince} reads, newest first. */

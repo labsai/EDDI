@@ -214,6 +214,20 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
     a superseded run only while the chunks carry another fingerprint (changelog, `rag.md`,
     `IngestionPipeline` comments); "a version change alone does not re-embed a document"; and the
     `403`/`401` failure row is scoped to listings and access checks.
+- **Review of 2026-12-07: a scope changed while a run is in flight (no operator change).** A Drive
+  source that keeps its id, type and vector location but is narrowed or redirected during a run
+  (`connection`, `sharedDriveId`, `folderIds`, `includeSubfolders`, `mimeTypes`,
+  `excludeNamePatterns`) went unnoticed by the post-run cleanup, so the old run's publishes —
+  including files the new scope never lists — stayed retrievable. `IngestionSource.sameScopeAs`
+  (with `GoogleDriveSource.listsSameFilesAs`: order, duplicates and "empty formats = all formats"
+  do not count, nor do `maxFiles`/`maxFileBytes`) now tells the configurations apart, and
+  `RagSourceIngestionService.cleanUpAfterRun` removes the chunks tagged with the run's id and
+  forgets every document's content hash, so the next run embeds what the new scope lists. The save
+  does not cancel the run: a run and a maintenance claim (re-embed, purge) hold the same slot and
+  cannot be told apart, so cancelling would let a run start under a re-embed. The window until the
+  run ends, and old-scope files from earlier runs (removed after `tombstoneAfterMissedRuns` complete
+  runs, or at once by a purge) are documented as a known limit in
+  [`rag.md`](../rag.md#google-shared-drive-type-googledrive). Test: `RagSourceScopeChangeCleanupTest`.
 
 ### Not done
 

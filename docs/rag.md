@@ -985,7 +985,14 @@ chunks tagged with the old run's id — everything under the source's key only w
 the newest in the history, which means the save's own removal failed and is being retried. When no
 other run is listed, the state goes too; when one is — the new type's first run is writing, or has
 finished — the state is left to it, with every document's content forgotten so that nothing the old run
-wrote can be called "unchanged". The new run's chunks, state and run row are never touched.
+wrote can be called "unchanged". The new run's chunks, state and run row are never touched. A Google
+Drive source that keeps its id and type but changes its **scope** while a run is in flight
+(`connection`, `sharedDriveId`, `folderIds`, `includeSubfolders`, `mimeTypes` or
+`excludeNamePatterns`; not `maxFiles`, `maxFileBytes`, the name or the cron) is not stopped by the
+save: the run keeps listing the scope it started with until it ends. Once it has, the chunks tagged
+with its id are removed and every document's content hash is forgotten, so the files the new scope no
+longer lists do not stay retrievable, and the next run embeds what the new scope lists — the whole
+source, once.
 
 **A rename that leaves the content alone updates the citation, not the vectors.** A Drive file renamed
 without a byte change keeps its checksum, and a Google Doc whose `version` moved only for a rename
@@ -1495,6 +1502,17 @@ in an id or a service account that is not a member fails at once with that expla
   then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
   error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
   the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+- **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
+  it ends (at most its `timeBudgetMinutes`) it lists the old scope, and what it publishes is
+  retrievable. Its cleanup then removes everything it wrote and the next run embeds the source again
+  (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources)). Files
+  that **earlier** runs ingested from the part of the scope that was removed leave like any other file
+  that stopped being listed: after `tombstoneAfterMissedRuns` complete runs, and only once such runs
+  happen. To take them out at once, purge the source's documents
+  (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents`, refused with a 409 while the run still
+  holds the source) once that run has ended, and run the source again.
+  A save cannot cancel the run instead: a run and a maintenance claim (a re-embed, a purge) hold the
+  same slot and nothing in it tells them apart.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
   was, or a later rename brought back the title the older run had read, the chunks carry that
