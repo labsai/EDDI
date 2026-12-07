@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import java.time.Instant;
 import java.util.UUID;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
@@ -188,6 +189,11 @@ public class CreateSubAgentTool {
                                  @P(value = "If true, the agent will be retained after the discussion ends. Default: false",
                                     required = false) Boolean retain) {
 
+        // The admission time of the sub-agent's writes, taken before anything else
+        // runs (the parent profile read below included): an erasure that completes
+        // while this tool runs is then after it, and the recorder scrubs the rows
+        // (ConfigChangeRecorder).
+        Instant admittedAt = ChangeContext.admittedNow();
         try {
             // --- Guardrail: creation allowed ---
             if (!config.isEnabled() || !config.isAllowCreation()) {
@@ -383,7 +389,12 @@ public class CreateSubAgentTool {
                 ChangeContext agentContext = changeContext != null
                         ? changeContext.derive(ChangeOrigin.AGENT, via)
                         : new ChangeContext(ChangeContext.SYSTEM_ACTOR, ChangeOrigin.AGENT, null, via, null, UUID.randomUUID().toString(),
-                                null, null);
+                                null, null, admittedAt);
+                // The earlier of the context's own admission (an outer request) and this
+                // tool call's: derive() stamps "now" when nothing in effect has one.
+                if (agentContext.admittedAt() == null || agentContext.admittedAt().isAfter(admittedAt)) {
+                    agentContext = agentContext.withAdmittedAt(admittedAt);
+                }
                 result = ConfigChangeContext.with(agentContext, () -> agentSetupService.setupAgent(request,
                         new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId)));
             } catch (RuntimeException | Error e) {

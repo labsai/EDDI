@@ -26,6 +26,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Map;
@@ -85,10 +86,58 @@ class CreateSubAgentToolHitlTest {
             return setupResult;
         });
 
+        Instant before = ChangeContext.admittedNow();
+        tool.createSubAgent("helper", "You help.", null, null, null, false);
+        Instant after = ChangeContext.admittedNow();
+
+        assertNotNull(bound.get().admittedAt());
+        assertEquals(derived.withAdmittedAt(bound.get().admittedAt()), bound.get(),
+                "the actor is the verified caller, not the conversation's userId (user-1)");
+        assertFalse(bound.get().admittedAt().isBefore(before), "admitted when the tool call began");
+        assertFalse(bound.get().admittedAt().isAfter(after));
+        assertNull(ConfigChangeContext.bound(), "restored after the setup");
+    }
+
+    @Test
+    void theSubAgentsWritesAreAdmittedWhenTheToolCallBeganNotWhenTheContextWasDerived() throws Exception {
+        // derive() runs after the parent profile is read; an erasure finishing in
+        // between must still be after the admission time the recorder checks against.
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        Instant later = Instant.now().plusSeconds(3600);
+        when(changes.derive(ChangeOrigin.AGENT, "sub-agent of parent-1"))
+                .thenReturn(new ChangeContext("alice", ChangeOrigin.AGENT, null, "sub-agent of parent-1", null, "cs", null, null, later));
+        tool.withChangeContext(changes);
+        AtomicReference<ChangeContext> bound = new AtomicReference<>();
+        when(agentSetupService.setupAgent(any(), any())).thenAnswer(invocation -> {
+            bound.set(ConfigChangeContext.bound());
+            return SetupResult.builder().action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
+                    .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build();
+        });
+
+        Instant before = ChangeContext.admittedNow();
         tool.createSubAgent("helper", "You help.", null, null, null, false);
 
-        assertEquals(derived, bound.get(), "the actor is the verified caller, not the conversation's userId (user-1)");
-        assertNull(ConfigChangeContext.bound(), "restored after the setup");
+        assertTrue(bound.get().admittedAt().isBefore(later), "the tool call's own admission, not the later derivation");
+        assertFalse(bound.get().admittedAt().isBefore(before));
+    }
+
+    @Test
+    void anEarlierAdmissionOfTheOuterRequestIsKept() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        Instant earlier = ChangeContext.admittedNow().minusSeconds(60);
+        ChangeContext derived = new ChangeContext("alice", ChangeOrigin.AGENT, null, "sub-agent of parent-1", null, "cs", null, null, earlier);
+        when(changes.derive(ChangeOrigin.AGENT, "sub-agent of parent-1")).thenReturn(derived);
+        tool.withChangeContext(changes);
+        AtomicReference<ChangeContext> bound = new AtomicReference<>();
+        when(agentSetupService.setupAgent(any(), any())).thenAnswer(invocation -> {
+            bound.set(ConfigChangeContext.bound());
+            return SetupResult.builder().action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
+                    .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build();
+        });
+
+        tool.createSubAgent("helper", "You help.", null, null, null, false);
+
+        assertEquals(derived, bound.get());
     }
 
     @Test

@@ -219,7 +219,7 @@ Every **mutating** REST request — `POST`, `PUT`, `PATCH`, `DELETE` — outside
 | ----- | ----- |
 | `userId` | the caller's principal, or `anonymous` when authentication is off |
 | `taskId` / `taskType` | `ai.labs.admin` / `admin` |
-| `input` | `method`, `path`, `resource` (the endpoint class and method); for a configuration write, also `resultUri` (the `eddi://` version it produced, from `Location`) `changesetId` (the id its rows in the [configuration change history](config-change-history.md) carry) and, when the write had a change note and the ledger signs, `noteDigest` (see below). An MCP tool call's record carries the call's `changesetId` and `noteDigest` the same way |
+| `input` | `method`, `path`, `resource` (the endpoint class and method); for a configuration write, also `resultUri` (the `eddi://` version it produced, from `Location`); for every write a change note is read for — a configuration write, agent setup, group template instantiation, an import or sync, a sharing change — also `changesetId` (the id its rows in the [configuration change history](config-change-history.md) carry) and, when the write had a change note and the ledger signs, `noteDigest` (see below). An MCP tool call's record carries the call's `changesetId` and `noteDigest` the same way |
 | `output` | `status` — the HTTP status of the response |
 | `actions` | `ADMIN_<method>` |
 

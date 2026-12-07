@@ -308,6 +308,26 @@ class ConfigChangeRequestFilterTest {
     }
 
     @Test
+    void theWritesANoteIsReadForAreExactlyTheOnesTheLedgerRecordLinks() {
+        // One classification for both filters: a note accepted here is signed in the
+        // ledger record of the same request (AdminActionAuditFilter).
+        for (String path : List.of("/agentstore/agents/a1", "/descriptorstore/descriptors/d1/shares",
+                "/descriptorstore/descriptors/d1/shares/grant-1", "/administration/agents/setup", "/administration/agents/setup-api",
+                "/administration/agents/a1/setup-api/sync", "/groupstore/templates/t1/instantiate", "/backup/import",
+                "/backup/import/sync")) {
+            assertTrue(ConfigChangeRequestFilter.recordsChange("POST", path), path);
+        }
+        assertTrue(ConfigChangeRequestFilter.recordsChange("DELETE", "/descriptorstore/descriptors/d1/shares/grant-1"));
+        for (String path : List.of("/apicallstore/apicalls/discover-endpoints", "/mcpcallsstore/mcpcalls/discover-tools",
+                "/agentstore/agents/descriptors", "/ragstore/rags/kb1/search", "/groupstore/groups/g1/workspace",
+                "/conversationstore/conversations/c1")) {
+            assertFalse(ConfigChangeRequestFilter.recordsChange("POST", path), path);
+        }
+        assertFalse(ConfigChangeRequestFilter.recordsChange("GET", "/descriptorstore/descriptors/d1/shares"));
+        assertFalse(ConfigChangeRequestFilter.recordsChange(null, "/agentstore/agents/a1"));
+    }
+
+    @Test
     void requiredModeDoesNotApplyOutsideTheConfigurationCollections() {
         filter("required").filter(request("POST", "/groupstore/groups/g1/workspace", Map.of(), Map.of()));
         filter("required").filter(request("DELETE", "/conversationstore/conversations/c1", Map.of(), Map.of()));

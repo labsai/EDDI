@@ -42,10 +42,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * asks {@link ErasedSubjects} (a fresh read) whether the actor was erased at or
  * after the moment the write was <em>admitted</em>
  * ({@link ChangeContext#admittedAt()}: when its outermost REST request reached
- * {@code ConfigChangeRequestFilter}, or its MCP tool call began, carried into
- * the cascade and across the loopback), and if so rewrites that one row as the
- * participant would have. A context without an admission time is checked
- * against the row's time.
+ * {@code ConfigChangeRequestFilter}, or its MCP or dynamic-agent tool call
+ * began, carried into the cascade and across the loopback), and if so rewrites
+ * that one row as the participant would have. A context without an admission
+ * time is checked against the row's time.
  * <p>
  * Why that is enough: erasure records the person, with the time it records
  * them, immediately before its participants run. Either this check reads after
@@ -54,8 +54,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * record, and then the row, stored before the check, was stored before the
  * participants ran and the participant's pass rewrites it. A write admitted
  * after the erasure's recorded time is the person acting again, new data of a
- * returning user, and is kept. When the check cannot be read, the row is
- * pseudonymised all the same (fail closed, counted in
+ * returning user, and this check keeps it; the participant's pass has no time
+ * cutoff, though, so such a row stored before the pass reaches it is rewritten
+ * all the same. The comparison is exact to the millisecond, with no clock-skew
+ * allowance: a writer whose clock runs ahead of the erasing node can keep a row
+ * naming the person until the erasure is run again. When the check cannot be
+ * read, the row is pseudonymised all the same (fail closed, counted in
  * {@code eddi.config.changes.erasure_check_failures}): it loses who wrote it
  * rather than risk naming an erased person.
  * <p>

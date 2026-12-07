@@ -28,6 +28,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -163,13 +164,12 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
         }
 
         String p = normalize(path);
-        boolean importOrSync = p.startsWith(IMPORT_PATH);
         boolean noteRequired = configWrite || isConfigEntrypoint(p);
         String note = null;
         // A note is read only where one is recorded; elsewhere the header is ignored,
         // so a stray or malformed header cannot fail a conversation or other write.
         // With notes off it is ignored everywhere, malformed or not.
-        if ((noteRequired || importOrSync || NOTE_OPTIONAL.matcher(p).matches()) && notePolicy.mode() != ChangeNotePolicy.Mode.OFF) {
+        if (recordsChange(method, path) && notePolicy.mode() != ChangeNotePolicy.Mode.OFF) {
             try {
                 note = notePolicy.accept(decodeNote(request.getHeaderString(NOTE_HEADER)), noteRequired);
             } catch (ChangeNotePolicy.NoteRejectedException e) {
@@ -202,7 +202,7 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
      * ({@code /agentstore/agents;x=1/…}) cannot hide a configuration path from the
      * checks below. Falls back to {@link jakarta.ws.rs.core.UriInfo#getPath()}.
      */
-    static String pathOf(ContainerRequestContext request) {
+    public static String pathOf(ContainerRequestContext request) {
         List<PathSegment> segments = request.getUriInfo().getPathSegments();
         if (segments == null || segments.isEmpty()) {
             return request.getUriInfo().getPath();
@@ -318,6 +318,24 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a write request to {@code path} is one whose change-history rows the
+     * request's change context stamps, so a note is read for it and the audit
+     * ledger's record of it carries the changeset and the note's keyed digest
+     * ({@code AdminActionAuditFilter}): a {@linkplain #isConfigWrite configuration
+     * write}, a configuration entry point (agent setup, a group template), an
+     * import or a sync, and a sharing change. The one classification for both, so a
+     * note can never be accepted for a write whose ledger record does not sign it.
+     * The read-only {@code POST}s are not among them.
+     */
+    public static boolean recordsChange(String method, String path) {
+        if (method == null || !WRITES.contains(method.toUpperCase(Locale.ROOT))) {
+            return false;
+        }
+        String p = normalize(path);
+        return isConfigWrite(method, path) || isConfigEntrypoint(p) || p.startsWith(IMPORT_PATH) || NOTE_OPTIONAL.matcher(p).matches();
     }
 
     private static boolean isReadOnlyPost(String normalizedPath) {

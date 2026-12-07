@@ -360,7 +360,11 @@ each of their conversations, and every node drains its asynchronous writers — 
     call, carried into the cascade and across EDDI's internal calls), not from the row's own time,
     so a write admitted before the erasure is scrubbed even when its row lands after the erasure
     finished; a write admitted after the time the erasure records just before its participants run
-    is the user acting again and is kept. One row escapes and keeps the name and the note until the
+    is the user acting again and its check keeps it — though the participant's pass has no time
+    cutoff, so such a row that lands before the pass reaches it is pseudonymized and loses its note
+    all the same. A dynamic agent's writes are admitted when its tool call begins, before it reads
+    anything. The check compares times to the millisecond with no skew allowance (see Clocks
+    below). One row escapes and keeps the name and the note until the
     erasure is run again: a row whose rewrite failed (counted in
     `eddi_config_changes_erasure_check_failures_total` and logged at error with the row's id).
     Re-run the erasure once the store has recovered: it rewrites every row the user wrote. The export carries the rows the user wrote
@@ -585,7 +589,11 @@ consequence of a deployment condition the guarantee states it relies on:
    is used as well, so a single slow erasing node cannot move the cut-off back; a
    *writer* whose clock runs more than the skew ahead could still stamp content
    captured before the erasure as after it. Conversation tombstones have no time
-   component and do not depend on clocks at all.
+   component and do not depend on clocks at all. The configuration change history's
+   own check (a write under way during the erasure scrubbing its row) allows **no**
+   skew: it compares the write's admission time with the erasure time to the
+   millisecond, so a writer whose clock runs ahead of the erasing node can leave the
+   person's name and note on that row until the erasure is run again.
 4. **Rolling upgrades.** A node of an older release does not drain, or does not run
    every stop step the erasing node runs (it does not list it in `stopSteps`), and
    the erasing node then reports `clusterStop` failed — a failure, re-run after the

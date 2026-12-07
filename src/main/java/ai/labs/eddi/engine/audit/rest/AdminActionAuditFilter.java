@@ -144,11 +144,15 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
                 return;
             }
             // The changeset links a record to its change-log rows, so only a write that
-            // has rows carries it: one to a configuration collection, an import or a sync.
-            // Such a record also signs the rows' note, as a keyed digest.
+            // has rows carries it: exactly the writes the change filter reads a note for
+            // (a configuration write, an entry point, an import or sync, a sharing
+            // change), so no accepted note goes unsigned. Such a record also signs the
+            // rows' note, as a keyed digest. Classified on the segment path, as the
+            // change filter does, so a matrix parameter cannot hide the write.
             ChangeContext change = changeContext == null ? null : changeContext.current();
-            boolean configurationChange = change != null && (ConfigChangeRequestFilter.isConfigWrite(request.getMethod(), path)
-                    || change.origin() == ChangeOrigin.IMPORT || change.origin() == ChangeOrigin.SYNC);
+            boolean configurationChange = change != null
+                    && (ConfigChangeRequestFilter.recordsChange(request.getMethod(), ConfigChangeRequestFilter.pathOf(request))
+                            || change.origin() == ChangeOrigin.IMPORT || change.origin() == ChangeOrigin.SYNC);
             recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus(),
                     response.getHeaderString(HttpHeaders.LOCATION), configurationChange ? change.changesetId() : null,
                     configurationChange ? change.note() : null);
