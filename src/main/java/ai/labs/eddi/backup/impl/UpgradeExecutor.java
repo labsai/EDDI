@@ -325,12 +325,18 @@ public class UpgradeExecutor {
      * A {@code null} precondition, or one without a version, passes. A version the
      * store cannot name now is refused too: the agent write would fail on it after
      * the other writes had landed.
+     * <p>
+     * Reads the store only ({@link #readStoreVersion}), never the descriptor
+     * fallback of {@link #resolveLatestVersion}: when the store lookup fails, the
+     * descriptor may still name the version both previews saw while the store has
+     * moved on, and this check would pass on exactly the stale answer it exists to
+     * catch.
      */
     private void requireTargetStillAtCheckedVersion(AdoptionCheck precondition, String targetAgentId) {
         if (precondition == null || precondition.targetAgentVersion() == null) {
             return;
         }
-        Integer current = resolveLatestVersion(targetAgentId);
+        Integer current = readStoreVersion(targetAgentId);
         if (precondition.targetAgentVersion().equals(current)) {
             return;
         }
@@ -2242,17 +2248,12 @@ public class UpgradeExecutor {
      * the same defect.
      */
     private Integer resolveLatestVersion(String resourceId) {
-        try {
-            // The store is the authority; the descriptor is a projection of it, and
-            // the two disagree exactly when something has gone wrong — which is when
-            // writing against the right version matters most.
-            IResourceId current = agentStore.getCurrentResourceId(resourceId);
-            if (current != null && current.getVersion() != null) {
-                return current.getVersion();
-            }
-        } catch (Exception e) {
-            LOGGER.debugf("Store could not name the current version of %s: %s",
-                    LogSanitizer.sanitize(resourceId), LogSanitizer.sanitize(e.getMessage()));
+        // The store is the authority; the descriptor is a projection of it, and
+        // the two disagree exactly when something has gone wrong — which is when
+        // writing against the right version matters most.
+        Integer fromStore = readStoreVersion(resourceId);
+        if (fromStore != null) {
+            return fromStore;
         }
         try {
             DocumentDescriptor desc = documentDescriptorStore.readCurrentDescriptor(resourceId);
@@ -2263,6 +2264,25 @@ public class UpgradeExecutor {
             }
         } catch (Exception e) {
             LOGGER.debugf(e, "Could not find latest version for %s", LogSanitizer.sanitize(resourceId));
+        }
+        return null;
+    }
+
+    /**
+     * The current version of an agent as the agent store names it, or {@code null}
+     * when the store cannot name one (it threw, or returned no version). Unlike
+     * {@link #resolveLatestVersion} it never falls back to the descriptor: callers
+     * that must not act on a possibly stale answer use this one.
+     */
+    private Integer readStoreVersion(String resourceId) {
+        try {
+            IResourceId current = agentStore.getCurrentResourceId(resourceId);
+            if (current != null && current.getVersion() != null) {
+                return current.getVersion();
+            }
+        } catch (Exception e) {
+            LOGGER.debugf("Store could not name the current version of %s: %s",
+                    LogSanitizer.sanitize(resourceId), LogSanitizer.sanitize(e.getMessage()));
         }
         return null;
     }
