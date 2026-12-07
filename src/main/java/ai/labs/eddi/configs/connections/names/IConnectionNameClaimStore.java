@@ -20,6 +20,17 @@ import java.util.Optional;
  * Every write is conditional on what the caller observed — the claim token it
  * holds, or the holder value it read — so a caller that lost a race learns it
  * from the return value and never overwrites the winner.
+ * <p>
+ * The claim is also the arbiter between an archive import that rolls back a
+ * connection it created and another import that skipped creating the same name
+ * because the connection was already there. The skipping import marks the claim
+ * as relied on ({@link #markReliedOn}); the rolling-back one may delete the
+ * connection only after withdrawing it ({@link #withdraw}). Both are
+ * conditional writes on the one row, and each refuses the other, so exactly one
+ * of them wins. Both marks name the connection id they apply to and count only
+ * while the claim still holds that id: a takeover by a node that does not know
+ * about them leaves them naming a connection the claim no longer holds, which
+ * is the same as unset.
  */
 public interface IConnectionNameClaimStore {
 
@@ -32,7 +43,44 @@ public interface IConnectionNameClaimStore {
      *            the connection that holds the name, or null while the create that
      *            took the claim is still in flight (or crashed before recording it)
      */
-    record NameClaim(String tenantId, String name, String token, String connectionId) {
+    record NameClaim(String tenantId, String name, String token, String connectionId, String reliedOnConnectionId,
+            String withdrawingConnectionId) {
+
+        /** A claim with neither mark, as every claim was before they existed. */
+        public NameClaim(String tenantId, String name, String token, String connectionId) {
+            this(tenantId, name, token, connectionId, null, null);
+        }
+
+        /** Whether an import relies on the connection this claim holds. */
+        public boolean reliedOn() {
+            return connectionId != null && connectionId.equals(reliedOnConnectionId);
+        }
+
+        /** Whether an import is rolling back the connection this claim holds. */
+        public boolean withdrawing() {
+            return connectionId != null && connectionId.equals(withdrawingConnectionId);
+        }
+    }
+
+    /** What {@link #markReliedOn} found. */
+    enum Reliance {
+        /** The claim holds the connection, and is now marked as relied on. */
+        MARKED,
+        /**
+         * The claim holds the connection, but the import that created it is rolling it
+         * back: it is about to be deleted. Nothing was marked.
+         */
+        WITHDRAWING,
+        /**
+         * No claim for the name. Either the connection predates name claims, or a
+         * withdrawal has just finished and the connection is gone; the caller tells the
+         * two apart by looking the name up again.
+         */
+        NO_CLAIM,
+        /**
+         * The claim holds another connection, or none yet. Nothing was marked.
+         */
+        OTHER_HOLDER
     }
 
     /**
@@ -55,7 +103,8 @@ public interface IConnectionNameClaimStore {
      * more than {@code staleAfter} ago <em>by the database clock</em> — a create
      * that crashed between claiming and creating. Otherwise it must still hold both
      * {@code expected.token()} and {@code expected.connectionId()}; the caller has
-     * already established that the connection is gone.
+     * already established that the connection is gone. The new claim carries
+     * neither the reliance nor the withdrawal mark.
      *
      * @return true if this caller now holds the name
      */
@@ -74,4 +123,49 @@ public interface IConnectionNameClaimStore {
 
     /** Deletes the claim only if it names {@code connectionId}. */
     boolean releaseConnection(String tenantId, String name, String connectionId);
+
+    /**
+     * Marks the claim as relied on by an import that did not create
+     * {@code connectionId} but references it — only while the claim holds that
+     * connection and it is not being withdrawn. One atomic write; the answer says
+     * which case held when it was made.
+     * <p>
+     * The mark is never cleared: a connection something once relied on is never
+     * rolled back, and an explicit delete is unaffected by it.
+     */
+    Reliance markReliedOn(String tenantId, String name, String connectionId);
+
+    /**
+     * What {@link #markReliedOn} found, read from the claim as its write left it
+     * ({@code null}: there was none).
+     */
+    static Reliance relianceOf(NameClaim after, String connectionId) {
+        if (after == null) {
+            return Reliance.NO_CLAIM;
+        }
+        if (!connectionId.equals(after.connectionId())) {
+            return Reliance.OTHER_HOLDER;
+        }
+        return after.withdrawing() ? Reliance.WITHDRAWING : Reliance.MARKED;
+    }
+
+    /**
+     * Marks the connection the claim holds as being withdrawn by the import that
+     * created it — only while the claim holds {@code connectionId}, nobody relies
+     * on it, and it is not already being withdrawn.
+     *
+     * @return true when the caller may now delete the connection; false when the
+     *         claim holds another connection (or none), or the connection is relied
+     *         on
+     */
+    boolean withdraw(String tenantId, String name, String connectionId);
+
+    /**
+     * Takes back a {@link #withdraw} whose delete did not happen, so the connection
+     * is held normally again.
+     *
+     * @return false when the claim no longer holds {@code connectionId} as being
+     *         withdrawn
+     */
+    boolean cancelWithdrawal(String tenantId, String name, String connectionId);
 }

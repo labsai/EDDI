@@ -18,7 +18,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.util.List;
 import java.util.Optional;
 
 /**
@@ -32,6 +31,11 @@ import java.util.Optional;
  * with {@code CURRENT_TIMESTAMP}: one clock (the database's) and one kind of
  * timestamp, so neither replica clock skew nor a session time zone can move the
  * stale bound.
+ * <p>
+ * The reliance and withdrawal marks are two nullable columns added to the table
+ * of the first release with {@code ADD COLUMN IF NOT EXISTS} in the same schema
+ * step, so an existing table gains them on the first start of this version and
+ * a claim written before reads as unmarked.
  */
 @ApplicationScoped
 @DefaultBean
@@ -53,6 +57,10 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             )
             """;
 
+    static final String ADD_RELIED_ON = "ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64)";
+
+    static final String ADD_WITHDRAWING = "ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64)";
+
     static final String INSERT_CLAIM = """
             INSERT INTO connection_name_claims (tenant_id, connection_name, claim_token, connection_id, claimed_at)
             VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)
@@ -60,18 +68,21 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             """;
 
     static final String SELECT_CLAIM = """
-            SELECT tenant_id, connection_name, claim_token, connection_id FROM connection_name_claims
+            SELECT tenant_id, connection_name, claim_token, connection_id, relied_on_connection_id, withdrawing_connection_id
+              FROM connection_name_claims
              WHERE tenant_id = ? AND connection_name = ?
             """;
 
     static final String TAKE_OVER_UNRECORDED = """
-            UPDATE connection_name_claims SET claim_token = ?, connection_id = NULL, claimed_at = CURRENT_TIMESTAMP
+            UPDATE connection_name_claims SET claim_token = ?, connection_id = NULL, claimed_at = CURRENT_TIMESTAMP,
+                   relied_on_connection_id = NULL, withdrawing_connection_id = NULL
              WHERE tenant_id = ? AND connection_name = ? AND claim_token = ? AND connection_id IS NULL
                AND claimed_at < CURRENT_TIMESTAMP - (? * INTERVAL '1 millisecond')
             """;
 
     static final String TAKE_OVER_RECORDED = """
-            UPDATE connection_name_claims SET claim_token = ?, connection_id = NULL, claimed_at = CURRENT_TIMESTAMP
+            UPDATE connection_name_claims SET claim_token = ?, connection_id = NULL, claimed_at = CURRENT_TIMESTAMP,
+                   relied_on_connection_id = NULL, withdrawing_connection_id = NULL
              WHERE tenant_id = ? AND connection_name = ? AND claim_token = ? AND connection_id = ?
             """;
 
@@ -83,6 +94,32 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
     static final String RELEASE = "DELETE FROM connection_name_claims WHERE tenant_id = ? AND connection_name = ? AND claim_token = ?";
 
     static final String RELEASE_CONNECTION = "DELETE FROM connection_name_claims WHERE tenant_id = ? AND connection_name = ? AND connection_id = ?";
+
+    /**
+     * One statement, so the mark and the answer come from the same row lock: the
+     * mark is set only when the claim holds the connection and is not withdrawing
+     * it, and RETURNING reports the row as this write left it.
+     */
+    static final String MARK_RELIED_ON = """
+            UPDATE connection_name_claims
+               SET relied_on_connection_id = CASE
+                       WHEN connection_id = ? AND withdrawing_connection_id IS DISTINCT FROM connection_id THEN connection_id
+                       ELSE relied_on_connection_id END
+             WHERE tenant_id = ? AND connection_name = ?
+            RETURNING tenant_id, connection_name, claim_token, connection_id, relied_on_connection_id, withdrawing_connection_id
+            """;
+
+    static final String WITHDRAW = """
+            UPDATE connection_name_claims SET withdrawing_connection_id = connection_id
+             WHERE tenant_id = ? AND connection_name = ? AND connection_id = ?
+               AND relied_on_connection_id IS DISTINCT FROM connection_id
+               AND withdrawing_connection_id IS DISTINCT FROM connection_id
+            """;
+
+    static final String CANCEL_WITHDRAWAL = """
+            UPDATE connection_name_claims SET withdrawing_connection_id = NULL
+             WHERE tenant_id = ? AND connection_name = ? AND connection_id = ? AND withdrawing_connection_id = connection_id
+            """;
 
     /**
      * Resolved lazily, never at construction: on a MongoDB deployment the
@@ -103,9 +140,11 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             return;
         }
         try {
-            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionNameClaimStore", "connection_name_claims", List.of(),
-                    statement -> {
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionNameClaimStore", "connection_name_claims",
+                    PostgresSchema.addedColumns(ADD_RELIED_ON, ADD_WITHDRAWING), statement -> {
                         statement.execute(CREATE_TABLE);
+                        statement.execute(ADD_RELIED_ON);
+                        statement.execute(ADD_WITHDRAWING);
                     });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -144,8 +183,7 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
                 if (!rows.next()) {
                     return Optional.empty();
                 }
-                return Optional.of(new NameClaim(rows.getString("tenant_id"), rows.getString("connection_name"), rows.getString("claim_token"),
-                        rows.getString("connection_id")));
+                return Optional.of(toClaim(rows));
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read a connection name claim", e);
@@ -190,15 +228,49 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
 
     @Override
     public boolean release(String tenantId, String name, String token) {
-        return delete(RELEASE, tenantId, name, token);
+        return conditionalWrite(RELEASE, tenantId, name, token, RELEASE_FAILED);
     }
 
     @Override
     public boolean releaseConnection(String tenantId, String name, String connectionId) {
-        return delete(RELEASE_CONNECTION, tenantId, name, connectionId);
+        return conditionalWrite(RELEASE_CONNECTION, tenantId, name, connectionId, RELEASE_FAILED);
     }
 
-    private boolean delete(String sql, String tenantId, String name, String holder) {
+    private static NameClaim toClaim(ResultSet rows) throws SQLException {
+        return new NameClaim(rows.getString("tenant_id"), rows.getString("connection_name"), rows.getString("claim_token"),
+                rows.getString("connection_id"), rows.getString("relied_on_connection_id"), rows.getString("withdrawing_connection_id"));
+    }
+
+    @Override
+    public Reliance markReliedOn(String tenantId, String name, String connectionId) {
+        createSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(MARK_RELIED_ON)) {
+            statement.setString(1, connectionId);
+            statement.setString(2, tenantId);
+            statement.setString(3, name);
+            try (ResultSet rows = statement.executeQuery()) {
+                return IConnectionNameClaimStore.relianceOf(rows.next() ? toClaim(rows) : null, connectionId);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to mark a connection name claim as relied on", e);
+        }
+    }
+
+    @Override
+    public boolean withdraw(String tenantId, String name, String connectionId) {
+        return conditionalWrite(WITHDRAW, tenantId, name, connectionId, "Failed to withdraw a connection name claim");
+    }
+
+    @Override
+    public boolean cancelWithdrawal(String tenantId, String name, String connectionId) {
+        return conditionalWrite(CANCEL_WITHDRAWAL, tenantId, name, connectionId, "Failed to cancel the withdrawal of a connection name claim");
+    }
+
+    private static final String RELEASE_FAILED = "Failed to release a connection name claim";
+
+    /** Runs one conditional write keyed by (tenant, name, holder). */
+    private boolean conditionalWrite(String sql, String tenantId, String name, String holder, String failure) {
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, tenantId);
@@ -206,7 +278,7 @@ public class PostgresConnectionNameClaimStore implements IConnectionNameClaimSto
             statement.setString(3, holder);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
-            throw new IllegalStateException("Failed to release a connection name claim", e);
+            throw new IllegalStateException(failure, e);
         }
     }
 }

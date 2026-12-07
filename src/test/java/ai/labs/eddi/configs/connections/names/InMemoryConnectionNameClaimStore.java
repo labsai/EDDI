@@ -66,7 +66,8 @@ public class InMemoryConnectionNameClaimStore implements IConnectionNameClaimSto
         if (current == null || !current.token().equals(token)) {
             return false;
         }
-        claims.put(key(tenantId, name), new NameClaim(tenantId, name, token, connectionId));
+        claims.put(key(tenantId, name),
+                new NameClaim(tenantId, name, token, connectionId, current.reliedOnConnectionId(), current.withdrawingConnectionId()));
         return true;
     }
 
@@ -87,6 +88,37 @@ public class InMemoryConnectionNameClaimStore implements IConnectionNameClaimSto
             return false;
         }
         claims.remove(key(tenantId, name));
+        return true;
+    }
+
+    @Override
+    public synchronized Reliance markReliedOn(String tenantId, String name, String connectionId) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current != null && connectionId.equals(current.connectionId()) && !current.withdrawing()) {
+            current = new NameClaim(tenantId, name, current.token(), current.connectionId(), connectionId, current.withdrawingConnectionId());
+            claims.put(key(tenantId, name), current);
+        }
+        return IConnectionNameClaimStore.relianceOf(current, connectionId);
+    }
+
+    @Override
+    public synchronized boolean withdraw(String tenantId, String name, String connectionId) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current == null || !connectionId.equals(current.connectionId()) || current.reliedOn() || current.withdrawing()) {
+            return false;
+        }
+        claims.put(key(tenantId, name),
+                new NameClaim(tenantId, name, current.token(), connectionId, current.reliedOnConnectionId(), connectionId));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean cancelWithdrawal(String tenantId, String name, String connectionId) {
+        NameClaim current = claims.get(key(tenantId, name));
+        if (current == null || !connectionId.equals(current.connectionId()) || !current.withdrawing()) {
+            return false;
+        }
+        claims.put(key(tenantId, name), new NameClaim(tenantId, name, current.token(), connectionId, current.reliedOnConnectionId(), null));
         return true;
     }
 

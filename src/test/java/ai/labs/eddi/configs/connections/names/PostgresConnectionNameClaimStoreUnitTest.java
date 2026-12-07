@@ -21,6 +21,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
@@ -114,11 +116,17 @@ class PostgresConnectionNameClaimStoreUnitTest {
         store.claim(TENANT, NAME, "token-1");
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement).execute(ddl.capture());
-        assertTrue(ddl.getValue().contains("CREATE TABLE IF NOT EXISTS connection_name_claims"), ddl.getValue());
-        assertTrue(ddl.getValue().contains("UNIQUE (tenant_id, connection_name)"), "the constraint is the whole guarantee: " + ddl.getValue());
-        assertTrue(ddl.getValue().contains("claimed_at TIMESTAMPTZ"),
-                "compared with CURRENT_TIMESTAMP, so it must be the same kind of timestamp: " + ddl.getValue());
+        verify(statement, times(3)).execute(ddl.capture());
+        String create = ddl.getAllValues().get(0);
+        assertTrue(create.contains("CREATE TABLE IF NOT EXISTS connection_name_claims"), create);
+        assertTrue(create.contains("UNIQUE (tenant_id, connection_name)"), "the constraint is the whole guarantee: " + create);
+        assertTrue(create.contains("claimed_at TIMESTAMPTZ"), "compared with CURRENT_TIMESTAMP, so it must be the same kind of timestamp: " + create);
+        // The marks arrive on a table of the first release too: idempotent, in the same
+        // step.
+        assertEquals(List.of(PostgresConnectionNameClaimStore.ADD_RELIED_ON, PostgresConnectionNameClaimStore.ADD_WITHDRAWING),
+                ddl.getAllValues().subList(1, 3));
+        assertTrue(ddl.getAllValues().subList(1, 3).stream().allMatch(sql -> sql.contains("ADD COLUMN IF NOT EXISTS")),
+                ddl.getAllValues().toString());
         assertEveryConnectionAndStatementClosed();
     }
 
@@ -145,9 +153,12 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(store.claim(TENANT, NAME, "token-1"));
         assertTrue(store.claim(TENANT, NAME, "token-2"));
 
-        verify(preparedStatement).setString(1, "connection_name_claims");
+        // the table, then each column the marks added
+        verify(preparedStatement, atLeastOnce()).setString(1, "connection_name_claims");
+        verify(preparedStatement).setString(2, "relied_on_connection_id");
+        verify(preparedStatement).setString(2, "withdrawing_connection_id");
         verify(statement, times(1)).execute(anyString());
-        verify(resultSet).close(); // the catalogue check's result
+        verify(resultSet, times(3)).close(); // the catalogue checks' results
         assertEveryConnectionAndStatementClosed();
     }
 
@@ -270,6 +281,85 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(sql.contains("SET connection_id = ?") && sql.contains("AND claim_token = ?"), sql);
         verify(preparedStatement).setString(1, "c1");
         verify(preparedStatement).setString(4, "token-1");
+    }
+
+    @Test
+    @DisplayName("find maps the reliance and withdrawal marks")
+    void findMapsTheMarks() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("connection_id")).thenReturn("c1");
+        when(resultSet.getString("relied_on_connection_id")).thenReturn("c1");
+        when(resultSet.getString("withdrawing_connection_id")).thenReturn("c0");
+
+        NameClaim claim = store.find(TENANT, NAME).orElseThrow();
+
+        assertTrue(claim.reliedOn());
+        assertFalse(claim.withdrawing(), "a mark naming another connection than the claim holds is unset");
+    }
+
+    @Test
+    @DisplayName("markReliedOn is one UPDATE … RETURNING: marks only the held, unwithdrawn connection and answers from the row it left")
+    void markReliedOnIsOneStatement() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("connection_id")).thenReturn("c1");
+        when(resultSet.getString("relied_on_connection_id")).thenReturn("c1");
+
+        assertEquals(IConnectionNameClaimStore.Reliance.MARKED, store.markReliedOn(TENANT, NAME, "c1"));
+
+        String sql = capturedSql();
+        assertTrue(sql.contains("WHEN connection_id = ? AND withdrawing_connection_id IS DISTINCT FROM connection_id THEN connection_id"), sql);
+        assertTrue(sql.contains("RETURNING"), sql);
+        verify(preparedStatement).setString(1, "c1");
+        verify(preparedStatement).setString(2, TENANT);
+        verify(preparedStatement).setString(3, NAME);
+        verify(resultSet).close();
+        assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
+    @DisplayName("markReliedOn reads withdrawing, another holder and no claim from the returned row")
+    void markReliedOnReportsEveryCase() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getString("connection_id")).thenReturn("c1", "c2");
+        when(resultSet.getString("withdrawing_connection_id")).thenReturn("c1", (String) null);
+
+        assertEquals(IConnectionNameClaimStore.Reliance.WITHDRAWING, store.markReliedOn(TENANT, NAME, "c1"));
+        assertEquals(IConnectionNameClaimStore.Reliance.OTHER_HOLDER, store.markReliedOn(TENANT, NAME, "c1"));
+        assertEquals(IConnectionNameClaimStore.Reliance.NO_CLAIM, store.markReliedOn(TENANT, NAME, "c1"));
+    }
+
+    @Test
+    @DisplayName("withdraw is conditional on the held connection, no reliance and no withdrawal; cancelWithdrawal only undoes a withdrawal")
+    void withdrawAndCancelAreConditional() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1, 0);
+
+        assertTrue(store.withdraw(TENANT, NAME, "c1"));
+        assertFalse(store.cancelWithdrawal(TENANT, NAME, "c1"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        String withdraw = sql.getAllValues().get(0);
+        assertTrue(withdraw.contains("SET withdrawing_connection_id = connection_id"), withdraw);
+        assertTrue(withdraw.contains("AND connection_id = ?"), withdraw);
+        assertTrue(withdraw.contains("relied_on_connection_id IS DISTINCT FROM connection_id"), withdraw);
+        String cancel = sql.getAllValues().get(1);
+        assertTrue(cancel.contains("SET withdrawing_connection_id = NULL") && cancel.contains("withdrawing_connection_id = connection_id"), cancel);
+        verify(preparedStatement, times(2)).setString(3, "c1");
+        assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
+    @DisplayName("a takeover clears both marks, so the next holder inherits neither")
+    void takeOverClearsTheMarks() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        store.takeOver(new NameClaim(TENANT, NAME, "old-token", "c1"), "new-token", Duration.ofMinutes(2));
+
+        String sql = capturedSql();
+        assertTrue(sql.contains("relied_on_connection_id = NULL, withdrawing_connection_id = NULL"), sql);
     }
 
     @Test
