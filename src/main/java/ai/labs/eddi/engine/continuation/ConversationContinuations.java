@@ -1067,7 +1067,9 @@ public class ConversationContinuations {
      *         {@link #WITHDRAWAL_FAILED} when the stored outbox record could not be
      *         removed — the rows are deleted all the same, but while the
      *         conversation stays READY the recovery sweep could arm the decision
-     *         again, so a cancel must not report success
+     *         again, so a cancel must not report success — or when the delete by
+     *         name failed while a row that can still fire was counted, or the count
+     *         failed too
      */
     public int disarm(String conversationId) {
         if (conversationId == null || scheduleStore == null) {
@@ -1440,7 +1442,9 @@ public class ConversationContinuations {
      * <li>{@link Supersession#RETIRE} once the newer decision is confirmed armed —
      * its record is marked handled, which a recovery writes only after it enabled
      * the row and the record still named the decision — or when a cancel has fenced
-     * its row ({@link #DISABLED_WITHDRAWN}): a cancel always wins.</li>
+     * its row ({@link #DISABLED_WITHDRAWN}): a cancel always wins. A row a recovery
+     * took back unarmed ({@link #DISABLED_ABANDONED}) is no cancel and is read as
+     * no row.</li>
      * <li>{@link Supersession#RETIRE} at any age when the poller dead-lettered the
      * newer decision's row: it was armed, fired and will not fire again, so it
      * settled the job as far as a schedule can.</li>
@@ -1451,10 +1455,11 @@ public class ConversationContinuations {
      * did before the fence; if the newer decision's own fire runs first, the older
      * one is a {@code duplicate} of the same number.</li>
      * <li>Past the bound, {@link Supersession#RUN} when the newer decision has no
-     * row, or only a recovery's unfinished {@link #DISABLED_ARMING} row: it was
-     * never armed, and the older one runs as it would have before the fence.
-     * Otherwise the row was armed. With the sweep off nothing marks the record, and
-     * nothing takes an armed row back but a cancel, so it carries the job:
+     * row, only a recovery's unfinished {@link #DISABLED_ARMING} row, or one a
+     * recovery took back ({@link #DISABLED_ABANDONED}): it was never armed, and the
+     * older one runs as it would have before the fence. Otherwise the row was
+     * armed. With the sweep off nothing marks the record, and nothing takes an
+     * armed row back but a cancel, so it carries the job:
      * {@link Supersession#RETIRE}. With the sweep on, an enabled row whose record
      * is not marked handled still {@link Supersession#DEFER}s, at any age, until
      * the sweep confirms it: its next pass marks any record whose row exists. The

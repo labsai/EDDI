@@ -362,7 +362,7 @@ into main's shorter wording; operator revision 94.
 - Tests: `ContinuationFireHandlerTest` (`newerDecisionIsReadFromThePrimary`,
   `currentDecisionRunsDespiteALaggingSnapshot`, `noPrimaryReadWithoutADecisionId`,
   `aRecoveryAbandonedNewerRowIsNoCancel`), `ConversationContinuationsTest` (`disarm`,
-  `disarmWithAFailedDelete`, `storeFailureWithALandedRowIsNotAnnounced`,
+  `disarmWithAFailedDelete`, `disarmWithAFailedDeleteCountsTheLostArm`, `storeFailureWithALandedRowIsNotAnnounced`,
   `storeFailureWithAnUnreadableRowIsNotAnnounced`, `abandonedByAnotherRecoveryBetweenCheckAndEnable`, the
   recovery takeback tests now expect `continuation-abandoned`), `PendingContinuationStoreParityTest`
   (`cancelBeforeRecoveryInsertNeverFires`), `PostgresConversationMemoryStoreUnitTest`

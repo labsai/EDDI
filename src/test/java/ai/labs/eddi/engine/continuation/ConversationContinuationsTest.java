@@ -1124,6 +1124,19 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("a failed delete with no row left that can fire still counts a lost arm's withdrawn decision")
+        void disarmWithAFailedDeleteCountsTheLostArm() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            String name = ConversationContinuations.scheduleName(CONVERSATION_ID);
+            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, null, null);
+            doReturn(0).when(scheduleStore).countPendingSchedulesByName(name);
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore).deleteSchedulesByName(name);
+
+            assertEquals(1, withStore.disarm(CONVERSATION_ID), "the record is gone and nothing can fire: the decision was withdrawn");
+        }
+
+        @Test
         @DisplayName("a record the fence read as handled, already cleared, with no pending row, withdraws nothing")
         void disarmDoesNotCountAHandledRecord() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
