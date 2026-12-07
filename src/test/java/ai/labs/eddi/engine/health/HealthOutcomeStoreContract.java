@@ -26,6 +26,8 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -382,17 +384,18 @@ public interface HealthOutcomeStoreContract {
         // Another node keeps an older and a newer mark for the same conversations.
         store().savePendingMarks(Map.of("a", T0, "b", T0.plusSeconds(40)));
 
-        Map<String, Instant> all = store().pendingMarks(10);
+        Map<String, Instant> all = pendingTimes(10);
         assertEquals(List.of("a", longId, "b"), List.copyOf(all.keySet()), "oldest first");
         assertEquals(T0.plusSeconds(10), all.get("a"), "the later time is kept");
         assertEquals(T0.plusSeconds(40), all.get("b"));
-        assertEquals(List.of("a"), List.copyOf(store().pendingMarks(1).keySet()));
+        assertEquals(List.of("a"), List.copyOf(pendingTimes(1).keySet()));
 
-        // Replayed at the times read, but "b" was kept again later meanwhile.
+        // Replayed as read, but "b" was kept again later meanwhile.
+        List<IHealthOutcomeStore.PendingMark> read = store().pendingMarks(10);
         store().savePendingMarks(Map.of("b", T0.plusSeconds(50)));
-        store().deletePendingMarks(Map.of("a", T0.plusSeconds(10), "b", T0.plusSeconds(40)));
-        assertEquals(Map.of(longId, T0.plusSeconds(30), "b", T0.plusSeconds(50)), store().pendingMarks(10));
-        store().deletePendingMarks(Map.of());
+        store().deletePendingMarks(read.stream().filter(m -> !m.conversationId().equals(longId)).toList());
+        assertEquals(Map.of(longId, T0.plusSeconds(30), "b", T0.plusSeconds(50)), pendingTimes(10));
+        store().deletePendingMarks(List.of());
 
         // A permanent conversation delete removes its pending mark, with or without
         // sessions.
@@ -400,6 +403,32 @@ public interface HealthOutcomeStoreContract {
         assertEquals(1, store().deleteByConversationId("b"));
         assertEquals(0, store().deleteByConversationId(longId));
         assertTrue(store().pendingMarks(10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("every save of a pending rating mark sets a new revision, even when an older clock leaves the time; a replay's delete "
+            + "removes only the revision it read, and only while the time is not later than read")
+    default void pendingMarkDeleteIsGuardedByTheRevision() {
+        store().savePendingMarks(Map.of("a", T0.plusSeconds(10)));
+        IHealthOutcomeStore.PendingMark first = store().pendingMarks(10).getFirst();
+        assertNotNull(first.revision(), "a save sets a revision");
+
+        // Another node keeps it again with a clock behind: the time stays, the revision
+        // changes — the replay that read the first one must not remove it.
+        store().savePendingMarks(Map.of("a", T0));
+        IHealthOutcomeStore.PendingMark second = store().pendingMarks(10).getFirst();
+        assertEquals(T0.plusSeconds(10), second.at(), "the later time is kept");
+        assertNotEquals(first.revision(), second.revision(), "a save with an older clock still changes the revision");
+        store().deletePendingMarks(List.of(first));
+        assertEquals(List.of(second), store().pendingMarks(10), "kept again meanwhile: it stays");
+
+        // The right revision, but a time earlier than stored (an older node raised the
+        // time and left the revision): it stays as well.
+        store().deletePendingMarks(List.of(new IHealthOutcomeStore.PendingMark("a", T0, second.revision())));
+        assertEquals(List.of(second), store().pendingMarks(10));
+
+        store().deletePendingMarks(List.of(second));
+        assertTrue(store().pendingMarks(10).isEmpty(), "unchanged since read: removed");
     }
 
     @Test
@@ -432,13 +461,37 @@ public interface HealthOutcomeStoreContract {
         assertEquals(0, store().trimPendingMarks(8), "at the bound");
 
         assertEquals(5, store().trimPendingMarks(3));
-        assertEquals(List.of("c5", "d1", "d2"), List.copyOf(store().pendingMarks(10).keySet()));
+        assertEquals(List.of("c5", "d1", "d2"), List.copyOf(pendingTimes(10).keySet()));
         assertEquals(1, store().trimPendingMarks(2));
-        assertEquals(List.of("d1", "d2"), List.copyOf(store().pendingMarks(10).keySet()));
+        assertEquals(List.of("d1", "d2"), List.copyOf(pendingTimes(10).keySet()));
         assertEquals(1, store().trimPendingMarks(1));
-        assertEquals(List.of("d2"), List.copyOf(store().pendingMarks(10).keySet()));
+        assertEquals(List.of("d2"), List.copyOf(pendingTimes(10).keySet()));
         assertEquals(1, store().trimPendingMarks(0));
         assertTrue(store().pendingMarks(10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("trimPendingMarks ranks by the stored time: a mark kept again with a later time is among the newest and stays; one kept "
+            + "again with an older clock keeps its time and its rank")
+    default void pendingMarksAreTrimmedByRank() {
+        Map<String, Instant> marks = new LinkedHashMap<>();
+        for (int i = 0; i < 5; i++) {
+            marks.put("c" + i, T0.plusSeconds(i));
+        }
+        store().savePendingMarks(marks);
+        // c0 kept again later: now the newest. c1 kept again with a clock behind: still
+        // the oldest.
+        store().savePendingMarks(Map.of("c0", T0.plusSeconds(100), "c1", T0));
+
+        assertEquals(2, store().trimPendingMarks(3));
+        assertEquals(List.of("c3", "c4", "c0"), List.copyOf(pendingTimes(10).keySet()));
+    }
+
+    /** The pending marks, oldest first, as conversation id to time. */
+    private Map<String, Instant> pendingTimes(int limit) {
+        Map<String, Instant> times = new LinkedHashMap<>();
+        store().pendingMarks(limit).forEach(mark -> times.put(mark.conversationId(), mark.at()));
+        return times;
     }
 
     @Test

@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static com.mongodb.client.model.Filters.and;
@@ -70,7 +71,9 @@ import static com.mongodb.client.model.Filters.ne;
  * position) lives in {@code healthrollupstate} (the rollup's own state
  * collection) as the one document {@value #WATERMARK_ID}. Rating marks a
  * shutdown could not store wait in {@code healthpendingmarks}, one document per
- * conversation ({@code _id} the conversation id, {@code at} its time).
+ * conversation ({@code _id} the conversation id, {@code at} its time,
+ * {@code revision} a random value each save sets; absent on a document an older
+ * node wrote).
  */
 @ApplicationScoped
 @DefaultBean
@@ -111,6 +114,11 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      */
     static final String FIELD_RATING_MARK = "ratingMarkAt";
     static final String FIELD_AT = "at";
+    /**
+     * A pending mark's revision ({@link IHealthOutcomeStore.PendingMark}): set anew
+     * by every save.
+     */
+    static final String FIELD_REVISION = "revision";
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
     static final String FIELD_REPLAY_AFTER = "replayAfterId";
@@ -416,8 +424,9 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
         List<WriteModel<Document>> writes = new ArrayList<>(marks.size());
         // $max keeps the later time of an entry another node kept for the same
-        // conversation.
-        marks.forEach((conversationId, at) -> writes.add(new UpdateOneModel<>(eq("_id", conversationId), Updates.max(FIELD_AT, Date.from(at)),
+        // conversation; the revision changes whatever the time.
+        marks.forEach((conversationId, at) -> writes.add(new UpdateOneModel<>(eq("_id", conversationId),
+                Updates.combine(Updates.max(FIELD_AT, Date.from(at)), Updates.set(FIELD_REVISION, UUID.randomUUID().toString())),
                 new UpdateOptions().upsert(true))));
         try {
             pending.bulkWrite(writes, new BulkWriteOptions().ordered(false));
@@ -460,13 +469,13 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public Map<String, Instant> pendingMarks(int limit) {
+    public List<PendingMark> pendingMarks(int limit) {
         try {
-            Map<String, Instant> found = new LinkedHashMap<>();
+            List<PendingMark> found = new ArrayList<>();
             for (Document d : pending.find().sort(Sorts.ascending(FIELD_AT, "_id")).limit(Math.max(1, limit))) {
-                Date at = d.getDate(FIELD_AT);
-                if (d.get("_id") != null && at != null) {
-                    found.put(d.get("_id").toString(), at.toInstant());
+                PendingMark mark = pendingMark(d);
+                if (mark != null) {
+                    found.add(mark);
                 }
             }
             return found;
@@ -476,17 +485,38 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public void deletePendingMarks(Map<String, Instant> marks) {
+    public void deletePendingMarks(Collection<PendingMark> marks) {
         if (marks == null || marks.isEmpty()) {
             return;
         }
         List<WriteModel<Document>> writes = new ArrayList<>(marks.size());
-        marks.forEach((conversationId, at) -> writes.add(new DeleteOneModel<>(and(eq("_id", conversationId), lte(FIELD_AT, Date.from(at))))));
+        marks.forEach(mark -> writes.add(new DeleteOneModel<>(unchanged(mark))));
         try {
             pending.bulkWrite(writes, new BulkWriteOptions().ordered(false));
         } catch (MongoException e) {
             throw new HealthStoreException("Could not remove replayed health rating marks", e);
         }
+    }
+
+    /**
+     * Matches the pending mark only while it is the entry that was read: the same
+     * revision ({@code null} also matches an absent one — an older node's entry)
+     * and a time not after the one read (an older node keeping it again raises the
+     * time but leaves the revision).
+     */
+    static Bson unchanged(PendingMark mark) {
+        return and(eq("_id", mark.conversationId()), eq(FIELD_REVISION, mark.revision()), lte(FIELD_AT, Date.from(mark.at())));
+    }
+
+    /** A pending mark read back, or {@code null} for a malformed document. */
+    static PendingMark pendingMark(Document d) {
+        Date at = d.getDate(FIELD_AT);
+        Object id = d.get("_id");
+        if (id == null || at == null) {
+            return null;
+        }
+        Object revision = d.get(FIELD_REVISION);
+        return new PendingMark(id.toString(), at.toInstant(), revision == null ? null : revision.toString());
     }
 
     @Override

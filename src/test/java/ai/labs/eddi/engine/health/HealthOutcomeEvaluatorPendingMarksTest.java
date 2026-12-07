@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
 import ai.labs.eddi.engine.gdpr.erasure.IErasureTombstoneStore.Kind;
 import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
+import ai.labs.eddi.engine.health.IHealthOutcomeStore.PendingMark;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.model.ConversationRating;
@@ -22,7 +23,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -285,9 +288,7 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     @Test
     @DisplayName("the next pass replays the kept marks — every session of each conversation, at the replay's time — and removes them")
     void passReplaysKeptMarks() {
-        Map<String, Instant> pending = new LinkedHashMap<>();
-        pending.put("a", NOW.minusSeconds(60));
-        pending.put("b", NOW.minusSeconds(30));
+        List<PendingMark> pending = List.of(mark("a", NOW.minusSeconds(60)), mark("b", NOW.minusSeconds(30)));
         when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
 
         evaluator.run(NOW.plusSeconds(60));
@@ -302,9 +303,7 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     void replayDropsTombstonedMarks() {
         evaluator = guarded();
         tombstones.putTombstones(Kind.CONVERSATION, List.of("a"), NOW, NOW.plus(Duration.ofDays(400)));
-        Map<String, Instant> pending = new LinkedHashMap<>();
-        pending.put("a", NOW.minusSeconds(60));
-        pending.put("b", NOW.minusSeconds(30));
+        List<PendingMark> pending = List.of(mark("a", NOW.minusSeconds(60)), mark("b", NOW.minusSeconds(30)));
         when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
 
         evaluator.replayPendingMarks(null);
@@ -319,27 +318,24 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     void replayWaitsForReadableTombstones() {
         evaluator = guarded();
         tombstones.failReads = true;
-        when(outcomes.pendingMarks(anyInt())).thenReturn(Map.of("a", NOW.minusSeconds(60)));
+        when(outcomes.pendingMarks(anyInt())).thenReturn(List.of(mark("a", NOW.minusSeconds(60))));
 
         evaluator.replayPendingMarks(null);
 
         verify(outcomes, never()).markDue(anyString(), any(), any());
-        verify(outcomes, never()).deletePendingMarks(anyMap());
+        verify(outcomes, never()).deletePendingMarks(anyCollection());
     }
 
     @Test
     @DisplayName("a replay that fails stops there; what it did not replay is kept for the next pass")
     void replayFailureKeepsTheRest() {
-        Map<String, Instant> pending = new LinkedHashMap<>();
-        pending.put("a", NOW.minusSeconds(60));
-        pending.put("b", NOW.minusSeconds(30));
-        pending.put("c", NOW.minusSeconds(10));
+        List<PendingMark> pending = List.of(mark("a", NOW.minusSeconds(60)), mark("b", NOW.minusSeconds(30)), mark("c", NOW.minusSeconds(10)));
         when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
         when(outcomes.markDue(eq("b"), any(), any())).thenThrow(new HealthStoreException("down", null));
 
         evaluator.run(NOW.plusSeconds(60));
 
-        verify(outcomes).deletePendingMarks(Map.of("a", NOW.minusSeconds(60)));
+        verify(outcomes).deletePendingMarks(List.of(pending.get(0)));
         verify(outcomes, never()).markDue(eq("c"), any(), any());
     }
 
@@ -347,9 +343,9 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     @DisplayName("one pass replays at most a page; the rest wait for the next pass")
     @SuppressWarnings("unchecked")
     void replayIsBounded() {
-        Map<String, Instant> pending = new LinkedHashMap<>();
+        List<PendingMark> pending = new ArrayList<>();
         for (int i = 0; i <= HealthOutcomeEvaluator.PENDING_MARK_PAGE; i++) {
-            pending.put("c" + i, NOW.minusSeconds(10_000 - i));
+            pending.add(mark("c" + i, NOW.minusSeconds(10_000 - i)));
         }
         when(outcomes.pendingMarks(HealthOutcomeEvaluator.PENDING_MARK_PAGE + 1)).thenReturn(pending);
 
@@ -357,9 +353,20 @@ class HealthOutcomeEvaluatorPendingMarksTest {
 
         verify(outcomes, times(HealthOutcomeEvaluator.PENDING_MARK_PAGE)).markDue(anyString(), isNull(), eq(NOW));
         verify(outcomes, never()).markDue(eq("c" + HealthOutcomeEvaluator.PENDING_MARK_PAGE), any(), any());
-        ArgumentCaptor<Map<String, Instant>> removed = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<Collection<PendingMark>> removed = ArgumentCaptor.forClass(Collection.class);
         verify(outcomes).deletePendingMarks(removed.capture());
         assertEquals(HealthOutcomeEvaluator.PENDING_MARK_PAGE, removed.getValue().size());
+    }
+
+    @Test
+    @DisplayName("the replay removes the entries it read with their revisions, so the store can keep one that was kept again meanwhile")
+    void replayRemovesTheRevisionsItRead() {
+        List<PendingMark> pending = List.of(new PendingMark("a", NOW.minusSeconds(60), "r1"), new PendingMark("b", NOW.minusSeconds(30), null));
+        when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
+
+        evaluator.replayPendingMarks(null);
+
+        verify(outcomes).deletePendingMarks(pending);
     }
 
     @Test
@@ -370,6 +377,10 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         evaluator.run(NOW.plusSeconds(60));
 
         verify(outcomes).findDue(any(), anyInt());
-        verify(outcomes, never()).deletePendingMarks(anyMap());
+        verify(outcomes, never()).deletePendingMarks(anyCollection());
+    }
+
+    private static PendingMark mark(String conversationId, Instant at) {
+        return new PendingMark(conversationId, at, "rev-" + conversationId);
     }
 }

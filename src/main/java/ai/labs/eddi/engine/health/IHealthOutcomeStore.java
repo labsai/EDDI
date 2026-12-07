@@ -143,11 +143,22 @@ public interface IHealthOutcomeStore {
     long deleteByConversationId(String conversationId);
 
     /**
+     * A pending rating mark as stored ({@link #savePendingMarks}): its
+     * conversation, its time and its revision — a random value every save sets
+     * anew, whatever the time, so a replay can tell whether the entry it read was
+     * kept again since ({@link #deletePendingMarks}). {@code revision} is
+     * {@code null} for an entry written by a node that predates it.
+     */
+    record PendingMark(String conversationId, Instant at, String revision) {
+    }
+
+    /**
      * Keeps rating marks a graceful shutdown could not store on the sessions
      * ({@link #markDue}) for the next outcome pass, which replays them: one entry
-     * per conversation — its id and a time, nothing else — written in one bulk
-     * write. An entry already stored for a conversation keeps the later of the two
-     * times. MongoDB {@code healthpendingmarks}, PostgreSQL
+     * per conversation — its id, a time and a revision, nothing else — written in
+     * one bulk write. An entry already stored for a conversation keeps the later of
+     * the two times, and takes a new revision either way: a save with an older
+     * clock still counts as a save. MongoDB {@code healthpendingmarks}, PostgreSQL
      * {@code health_pending_marks}. The table is bounded across shutdowns by
      * {@link #trimPendingMarks}, which the writer calls right after.
      */
@@ -165,17 +176,21 @@ public interface IHealthOutcomeStore {
     long trimPendingMarks(int max);
 
     /**
-     * The pending rating marks, oldest first, at most {@code limit}: conversation
-     * id to the time it was kept at.
+     * The pending rating marks, oldest first (by time, then conversation id), at
+     * most {@code limit}.
      */
-    Map<String, Instant> pendingMarks(int limit);
+    List<PendingMark> pendingMarks(int limit);
 
     /**
-     * Removes the given pending rating marks once replayed — each only while its
-     * stored time is not after the given one, so a mark kept again meanwhile (by
-     * another node's shutdown) stays for the next pass.
+     * Removes the given pending rating marks once replayed — each only while it is
+     * still the entry that was read: its stored revision equals the given one (both
+     * {@code null} for an entry of an older node) and its stored time is not after
+     * the given one. A mark kept again meanwhile by a node of this version has a
+     * new revision, even when its clock was behind and the time stayed; one kept
+     * again by an older node, which leaves the revision alone, has a later time.
+     * Either way it stays for the next pass.
      */
-    void deletePendingMarks(Map<String, Instant> marks);
+    void deletePendingMarks(Collection<PendingMark> marks);
 
     /**
      * How many sessions of a user are stored — the verification of an erasure (0,

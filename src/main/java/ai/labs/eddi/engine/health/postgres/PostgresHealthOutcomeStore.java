@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -47,8 +48,9 @@ import java.util.stream.Collectors;
  * conversation read at it) and the overlap replay's in {@value #REPLAY}, absent
  * when none is pending — written together in one transaction. Rating marks a
  * shutdown could not store wait in {@code health_pending_marks}, one row per
- * conversation (its id and a time). The schema is created on first use, never
- * at construction: on a MongoDB deployment the datasource bean is inactive. It
+ * conversation (its id, a time and a revision each save sets, {@code NULL} on a
+ * row an older node wrote). The schema is created on first use, never at
+ * construction: on a MongoDB deployment the datasource bean is inactive. It
  * runs through {@link PostgresSchema#runOnce} — once per JVM, under an advisory
  * lock shared by every node — in two steps: the outcomes with their state rows,
  * and the pending marks.
@@ -116,11 +118,29 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     static final String CREATE_PENDING = "CREATE TABLE IF NOT EXISTS health_pending_marks (conversation_id VARCHAR(255) PRIMARY KEY, "
             + "at_ms BIGINT NOT NULL)";
     static final String CREATE_PENDING_INDEX = "CREATE INDEX IF NOT EXISTS idx_health_pending_marks_at ON health_pending_marks (at_ms)";
-    /** Keeps the later time of an entry another node kept for the conversation. */
-    static final String SAVE_PENDING = "INSERT INTO health_pending_marks (conversation_id, at_ms) VALUES (?, ?) ON CONFLICT (conversation_id) "
-            + "DO UPDATE SET at_ms = GREATEST(health_pending_marks.at_ms, EXCLUDED.at_ms)";
-    static final String READ_PENDING = "SELECT conversation_id, at_ms FROM health_pending_marks ORDER BY at_ms, conversation_id LIMIT ?";
-    static final String DELETE_PENDING = "DELETE FROM health_pending_marks WHERE conversation_id = ? AND at_ms <= ?";
+    /**
+     * A pending mark's revision ({@link IHealthOutcomeStore.PendingMark}), added to
+     * a table created before it existed; {@code NULL} on the rows of an older node.
+     */
+    static final String ADD_PENDING_REVISION_COLUMN = "ALTER TABLE health_pending_marks ADD COLUMN IF NOT EXISTS revision VARCHAR(36)";
+    /**
+     * Keeps the later time of an entry another node kept for the conversation; the
+     * revision changes whatever the time. Binds the conversation, the time and the
+     * revision.
+     */
+    static final String SAVE_PENDING = "INSERT INTO health_pending_marks (conversation_id, at_ms, revision) VALUES (?, ?, ?) "
+            + "ON CONFLICT (conversation_id) DO UPDATE SET at_ms = GREATEST(health_pending_marks.at_ms, EXCLUDED.at_ms), "
+            + "revision = EXCLUDED.revision";
+    static final String READ_PENDING = "SELECT conversation_id, at_ms, revision FROM health_pending_marks ORDER BY at_ms, conversation_id "
+            + "LIMIT ?";
+    /**
+     * Removes a replayed mark only while it is the entry read: the same revision
+     * (also {@code NULL}, an older node's row) and a time not after the one read
+     * (an older node keeping it again raises the time but leaves the revision).
+     * Binds the conversation, the revision and the time.
+     */
+    static final String DELETE_PENDING = "DELETE FROM health_pending_marks WHERE conversation_id = ? AND revision IS NOT DISTINCT FROM ? "
+            + "AND at_ms <= ?";
     static final String DELETE_PENDING_OF_CONVERSATION = "DELETE FROM health_pending_marks WHERE conversation_id = ?";
     /**
      * Removes every mark beyond the newest {@code ?} by (time, conversation): one
@@ -270,6 +290,10 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             });
             PostgresSchema.runOnce(dataSource, PENDING_SCHEMA_STEP, statement -> {
                 statement.execute(CREATE_PENDING);
+                // An ALTER TABLE locks the table even when it changes nothing.
+                if (PostgresSchema.columnMissing(statement, "health_pending_marks", "revision")) {
+                    statement.execute(ADD_PENDING_REVISION_COLUMN);
+                }
                 statement.execute(CREATE_PENDING_INDEX);
             });
             schemaInitialized = true;
@@ -513,7 +537,14 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
 
     @Override
     public void savePendingMarks(Map<String, Instant> marks) {
-        batch(SAVE_PENDING, marks, "Could not keep the pending health rating marks");
+        if (marks == null || marks.isEmpty()) {
+            return;
+        }
+        batch(SAVE_PENDING, marks.entrySet(), "Could not keep the pending health rating marks", (s, mark) -> {
+            s.setString(1, mark.getKey());
+            s.setLong(2, mark.getValue().toEpochMilli());
+            s.setString(3, UUID.randomUUID().toString());
+        });
     }
 
     @Override
@@ -522,13 +553,13 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public Map<String, Instant> pendingMarks(int limit) {
+    public List<PendingMark> pendingMarks(int limit) {
         try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(READ_PENDING)) {
             s.setInt(1, Math.max(1, limit));
-            Map<String, Instant> found = new LinkedHashMap<>();
+            List<PendingMark> found = new ArrayList<>();
             try (ResultSet r = s.executeQuery()) {
                 while (r.next()) {
-                    found.put(r.getString(1), Instant.ofEpochMilli(r.getLong(2)));
+                    found.add(new PendingMark(r.getString(1), Instant.ofEpochMilli(r.getLong(2)), r.getString(3)));
                 }
             }
             return found;
@@ -538,19 +569,28 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
-    public void deletePendingMarks(Map<String, Instant> marks) {
-        batch(DELETE_PENDING, marks, "Could not remove replayed health rating marks");
-    }
-
-    /** One batch binding each (conversation, time) pair. */
-    private void batch(String sql, Map<String, Instant> marks, String failure) {
+    public void deletePendingMarks(Collection<PendingMark> marks) {
         if (marks == null || marks.isEmpty()) {
             return;
         }
+        batch(DELETE_PENDING, marks, "Could not remove replayed health rating marks", (s, mark) -> {
+            s.setString(1, mark.conversationId());
+            s.setString(2, mark.revision());
+            s.setLong(3, mark.at().toEpochMilli());
+        });
+    }
+
+    /** Binds one row of a batch. */
+    @FunctionalInterface
+    private interface RowBinder<T> {
+        void bind(PreparedStatement statement, T row) throws SQLException;
+    }
+
+    /** One batch binding each of {@code rows}. */
+    private <T> void batch(String sql, Collection<T> rows, String failure, RowBinder<T> binder) {
         try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(sql)) {
-            for (Map.Entry<String, Instant> mark : marks.entrySet()) {
-                s.setString(1, mark.getKey());
-                s.setLong(2, mark.getValue().toEpochMilli());
+            for (T row : rows) {
+                binder.bind(s, row);
                 s.addBatch();
             }
             s.executeBatch();

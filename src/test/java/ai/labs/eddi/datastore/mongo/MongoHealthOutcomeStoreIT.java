@@ -11,9 +11,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
-import java.util.List;
+import com.mongodb.client.MongoCollection;
+import org.bson.Document;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -49,5 +57,30 @@ class MongoHealthOutcomeStoreIT extends MongoTestBase implements HealthOutcomeSt
         List<String> pending = getDatabase().getCollection("healthpendingmarks").listIndexes().into(new ArrayList<>()).stream()
                 .map(index -> index.getString("name")).toList();
         assertTrue(pending.contains("idx_health_pending_marks_at"), pending.toString());
+    }
+
+    @Test
+    @DisplayName("a pending mark an older node wrote has no revision: it reads as null, an unchanged replay removes it, and one kept again "
+            + "since by this version stays")
+    void pendingMarkWithoutRevision() {
+        Instant at = Instant.parse("2026-11-10T10:00:00Z");
+        MongoCollection<Document> pending = getDatabase().getCollection("healthpendingmarks");
+        pending.insertMany(List.of(new Document("_id", "old").append("at", Date.from(at)),
+                new Document("_id", "resaved").append("at", Date.from(at))));
+
+        List<IHealthOutcomeStore.PendingMark> read = store.pendingMarks(10);
+        assertEquals(List.of(new IHealthOutcomeStore.PendingMark("old", at, null), new IHealthOutcomeStore.PendingMark("resaved", at, null)),
+                read);
+
+        // Kept again by a node of this version, with a clock behind: same time, a
+        // revision now.
+        store.savePendingMarks(Map.of("resaved", at.minusSeconds(5)));
+        store.deletePendingMarks(read);
+
+        List<IHealthOutcomeStore.PendingMark> left = store.pendingMarks(10);
+        assertEquals(1, left.size());
+        assertEquals("resaved", left.getFirst().conversationId());
+        assertEquals(at, left.getFirst().at());
+        assertNotNull(left.getFirst().revision());
     }
 }

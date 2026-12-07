@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.Admission;
 import ai.labs.eddi.engine.health.HealthConfigPolicy.Resolved;
+import ai.labs.eddi.engine.health.IHealthOutcomeStore.PendingMark;
 import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -518,8 +520,10 @@ public class HealthOutcomeEvaluator {
      * for another look, as a deferred mark does, at the time of the replay — after
      * the rating was stored, so an evaluation that started before it cannot clear
      * it. At most {@link #PENDING_MARK_PAGE} per pass, oldest first; the rest wait
-     * for the next pass. The replayed ones are removed — only while their kept time
-     * is unchanged, so one kept again meanwhile is replayed again. A mark whose
+     * for the next pass. The replayed ones are removed — only while each is still
+     * the entry read (its revision, and a time not after the one read: see
+     * {@link IHealthOutcomeStore#deletePendingMarks}), so one kept again meanwhile,
+     * even by a node whose clock is behind, is replayed again. A mark whose
      * conversation is gone matches no session and is just removed. A mark whose
      * conversation has a tombstone (erased or permanently deleted — read for the
      * whole page at once) is removed without a mark; when the tombstones cannot be
@@ -528,7 +532,7 @@ public class HealthOutcomeEvaluator {
      * idempotent). Never throws.
      */
     void replayPendingMarks(Instant deadline) {
-        Map<String, Instant> pending;
+        List<PendingMark> pending;
         try {
             pending = outcomeStore.pendingMarks(PENDING_MARK_PAGE + 1);
         } catch (RuntimeException e) {
@@ -540,32 +544,34 @@ public class HealthOutcomeEvaluator {
         }
         Set<String> erased;
         try {
-            erased = erasureGuard == null ? Set.of() : erasureGuard.erasedConversations(pending.keySet());
+            erased = erasureGuard == null
+                    ? Set.of()
+                    : erasureGuard.erasedConversations(pending.stream().map(PendingMark::conversationId).collect(Collectors.toSet()));
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not check the kept Agent Health rating marks against the erasure tombstones; the next pass retries: %s",
                     sanitize(e.getMessage()));
             return;
         }
         boolean more = pending.size() > PENDING_MARK_PAGE;
-        Map<String, Instant> replayed = new LinkedHashMap<>();
-        for (Map.Entry<String, Instant> mark : pending.entrySet()) {
+        List<PendingMark> replayed = new ArrayList<>();
+        for (PendingMark mark : pending) {
             if (replayed.size() >= PENDING_MARK_PAGE || deadline != null && !clock.instant().isBefore(deadline)) {
                 more = true;
                 break;
             }
-            if (erased.contains(mark.getKey())) {
+            if (erased.contains(mark.conversationId())) {
                 // Its conversation was erased or deleted: dropped, never marked.
-                replayed.put(mark.getKey(), mark.getValue());
+                replayed.add(mark);
                 continue;
             }
             try {
-                outcomeStore.markDue(mark.getKey(), null, clock.instant());
+                outcomeStore.markDue(mark.conversationId(), null, clock.instant());
             } catch (RuntimeException e) {
                 more = true;
                 LOGGER.debugf("Could not replay the kept Agent Health rating marks; the next pass retries: %s", sanitize(e.getMessage()));
                 break;
             }
-            replayed.put(mark.getKey(), mark.getValue());
+            replayed.add(mark);
         }
         try {
             outcomeStore.deletePendingMarks(replayed);

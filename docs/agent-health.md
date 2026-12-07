@@ -470,7 +470,8 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    that hangs cannot hold the shutdown up) before the node stops. What is still
    deferred then is **kept** in one bulk write, given up to 5 seconds more
    (`healthpendingmarks` / `health_pending_marks`, one entry per conversation —
-   its id and a time, the later time when another node kept one too — at most
+   its id, a time (the later one when another node kept one too) and a random
+   revision every keep sets anew — at most
    10,000 per shutdown and 50,000 in all, the oldest removed beyond that). The
    write keeps no mark of a conversation that was erased or permanently deleted
    (its tombstones are read for the whole batch first; when they cannot be read
@@ -478,8 +479,9 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    the write, as it waits for an evaluation. The next pass on whichever node
    runs it **replays** them right after its own deferred marks: up to 1,000 per
    pass, oldest first, each marking every session of its conversation at the
-   replay's time, then removed (only while not kept again meanwhile, so that
-   one is replayed again). A mark of a conversation erased or deleted since is
+   replay's time, then removed (only while it still has the revision the
+   replay read, so one kept again meanwhile — even by a node whose clock is
+   behind — is replayed again). A mark of a conversation erased or deleted since is
    removed without a replay. A replay is just a mark, so replaying one twice is
    harmless; a replay that fails stops there and the rest wait for the next
    pass. Only a mark that this write too cannot store (the store is down at
@@ -887,8 +889,8 @@ Turn rows are personal data about a user's use of an agent:
   step then verifies that no session of the user is left, and a conversation
   delete that none of the conversation is. Their deletes re-roll no day: the
   daily rows hold no outcome counts. A rating mark kept across a shutdown
-  (`healthpendingmarks` / `health_pending_marks`) holds only a conversation id
-  and a time — no user id, no content; a permanent conversation delete removes
+  (`healthpendingmarks` / `health_pending_marks`) holds only a conversation id,
+  a time and a random revision — no user id, no content; a permanent conversation delete removes
   it with the sessions, and its verification counts it, so a mark a shutdown
   writes while the delete runs fails the step and the delete is retried. The
   shutdown's write keeps no mark of a tombstoned conversation and is tracked by
