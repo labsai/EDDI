@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1963,6 +1964,45 @@ class IngestionPipelineTest {
             assertFalse(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().tombstoned(),
                     "nothing was removed, so the document must not read as deleted");
             assertFalse(embeddingStore.segments().isEmpty());
+        }
+
+        @Test
+        @DisplayName("removing a source's vectors alone leaves its state, for a source re-added elsewhere (#1179)")
+        void removeSourceVectorsKeepsTheState() {
+            var stored = fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Body".getBytes(StandardCharsets.UTF_8));
+            var pipeline = uploadPipeline();
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), Mode.INGEST);
+            assertFalse(embeddingStore.segments().isEmpty());
+
+            assertTrue(pipeline.removeSourceVectors(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+
+            assertTrue(embeddingStore.segments().isEmpty());
+            assertTrue(stateStore.lookup(SOURCE_KEY, stored.fileId()).isPresent(), "the state is not this removal's");
+        }
+
+        @Test
+        @DisplayName("a destination is pinned as the store resolves it: expanded variables, defaults applied, no plain text (#1179)")
+        void destinationIsTheResolvedLocation() {
+            Map<String, String> resolved = new HashMap<>(Map.of("host", "qdrant-a.internal"));
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenAnswer(invocation -> Map.copyOf(resolved));
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreNamespace("id");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}"));
+            var pipeline = uploadPipeline();
+
+            String original = pipeline.destinationOf(KB_RESOURCE_ID, config);
+            assertTrue(original.startsWith("sha256:"), original);
+            assertFalse(original.contains("qdrant-a"), "a digest, not the parameters");
+            assertEquals(original, pipeline.destinationOf(KB_RESOURCE_ID, config));
+
+            // The port written out as its default is the same place.
+            resolved.put("port", "6334");
+            assertEquals(original, pipeline.destinationOf(KB_RESOURCE_ID, config));
+
+            // The variable repointed: another place, though the configuration is unchanged.
+            resolved.put("host", "qdrant-b.internal");
+            assertNotEquals(original, pipeline.destinationOf(KB_RESOURCE_ID, config));
         }
 
         @Test

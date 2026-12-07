@@ -106,9 +106,24 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 rag_config_id TEXT NOT NULL,
                 knowledge_base TEXT,
                 source TEXT,
-                recorded_at TIMESTAMP
+                recorded_at TIMESTAMP,
+                destination TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TIMESTAMP,
+                vectors_removed BOOLEAN NOT NULL DEFAULT FALSE
             )
             """;
+
+    /**
+     * The sweep's order — see {@link IIngestionStateStore#listPendingCleanups}.
+     * {@code NULLS FIRST} spelled out: PostgreSQL sorts nulls last in ascending
+     * order, which would leave the never-attempted records behind every refused
+     * one.
+     */
+    private static final String PENDING_CLEANUP_SWEEP_ORDER = "last_attempt_at ASC NULLS FIRST, recorded_at ASC NULLS FIRST, cleanup_key";
+
+    private static final String CREATE_PENDING_CLEANUPS_SWEEP_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_pending_cleanups_sweep "
+            + "ON rag_ingestion_pending_cleanups (" + PENDING_CLEANUP_SWEEP_ORDER + ")";
 
     private static final String CREATE_PENDING_CLEANUPS_INDEX = "CREATE INDEX IF NOT EXISTS idx_ingestion_pending_cleanups_kb "
             + "ON rag_ingestion_pending_cleanups (rag_config_id, recorded_at)";
@@ -134,7 +149,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             // gains it.
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS documents_skipped INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS stop_reason VARCHAR(32)",
-            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS run_trigger VARCHAR(16)"};
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS run_trigger VARCHAR(16)",
+            // What an owed cleanup is pinned to, and how its retries went; added the
+            // same way so a table created before them gains them.
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS destination TEXT",
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMP",
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS vectors_removed BOOLEAN NOT NULL DEFAULT FALSE"};
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
@@ -170,6 +191,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 }
                 statement.execute(CREATE_RUNS_SOURCE_INDEX);
                 statement.execute(CREATE_ACTIVE_RUN_INDEX);
+                // After the columns it covers exist.
+                statement.execute(CREATE_PENDING_CLEANUPS_SWEEP_INDEX);
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -437,13 +460,18 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     @Override
     public void recordPendingCleanup(PendingCleanup cleanup) {
         String sql = """
-                INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, knowledge_base, source, recorded_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, knowledge_base, source, recorded_at,
+                    destination, attempts, last_attempt_at, vectors_removed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (cleanup_key) DO UPDATE SET
                     rag_config_id = EXCLUDED.rag_config_id,
                     knowledge_base = EXCLUDED.knowledge_base,
                     source = EXCLUDED.source,
-                    recorded_at = EXCLUDED.recorded_at
+                    recorded_at = EXCLUDED.recorded_at,
+                    destination = EXCLUDED.destination,
+                    attempts = EXCLUDED.attempts,
+                    last_attempt_at = EXCLUDED.last_attempt_at,
+                    vectors_removed = EXCLUDED.vectors_removed
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, cleanup.cleanupKey());
@@ -451,9 +479,35 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setString(3, cleanup.knowledgeBase());
             statement.setString(4, cleanup.source());
             statement.setTimestamp(5, Timestamp.from(cleanup.recordedAt()));
+            statement.setString(6, cleanup.destination());
+            statement.setInt(7, cleanup.attempts());
+            statement.setTimestamp(8, cleanup.lastAttemptAt() == null ? null : Timestamp.from(cleanup.lastAttemptAt()));
+            statement.setBoolean(9, cleanup.vectorsRemoved());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a pending cleanup", e);
+        }
+    }
+
+    @Override
+    public boolean updatePendingCleanup(PendingCleanup cleanup) {
+        // An UPDATE, never an upsert: a record another retry cleared stays cleared.
+        String sql = """
+                UPDATE rag_ingestion_pending_cleanups
+                   SET knowledge_base = ?, source = ?, destination = ?, attempts = ?, last_attempt_at = ?, vectors_removed = ?
+                 WHERE cleanup_key = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, cleanup.knowledgeBase());
+            statement.setString(2, cleanup.source());
+            statement.setString(3, cleanup.destination());
+            statement.setInt(4, cleanup.attempts());
+            statement.setTimestamp(5, cleanup.lastAttemptAt() == null ? null : Timestamp.from(cleanup.lastAttemptAt()));
+            statement.setBoolean(6, cleanup.vectorsRemoved());
+            statement.setString(7, cleanup.cleanupKey());
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to update a pending cleanup", e);
         }
     }
 
@@ -473,7 +527,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (limit <= 0) {
             return List.of();
         }
-        String sql = "SELECT * FROM rag_ingestion_pending_cleanups ORDER BY recorded_at, cleanup_key LIMIT ?";
+        String sql = "SELECT * FROM rag_ingestion_pending_cleanups ORDER BY " + PENDING_CLEANUP_SWEEP_ORDER + " LIMIT ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setInt(1, limit);
             return readPendingCleanups(statement);
@@ -488,7 +542,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             while (resultSet.next()) {
                 found.add(new PendingCleanup(resultSet.getString("cleanup_key"), resultSet.getString("rag_config_id"),
                         resultSet.getString("knowledge_base"), resultSet.getString("source"),
-                        toInstant(resultSet.getTimestamp("recorded_at"))));
+                        toInstant(resultSet.getTimestamp("recorded_at")), resultSet.getString("destination"),
+                        resultSet.getInt("attempts"), toInstant(resultSet.getTimestamp("last_attempt_at")),
+                        resultSet.getBoolean("vectors_removed")));
             }
         }
         return found;

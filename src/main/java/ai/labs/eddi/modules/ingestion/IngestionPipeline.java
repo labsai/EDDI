@@ -54,10 +54,15 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -802,20 +807,54 @@ public class IngestionPipeline {
 
     private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         String sourceKey = stateKey(ragConfigId, source);
+        VectorRemoval removal = removeVectors(ragConfigId, knowledgeBase, source);
+        if (removal != VectorRemoval.FAILED) {
+            // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
+            // chunks through this source again, and its state must not outlive it.
+            stateStore.purgeSource(sourceKey);
+        }
+        return removal == VectorRemoval.REMOVED;
+    }
+
+    /**
+     * Removes the vectors one source put into the store {@code knowledgeBase}
+     * addresses, and nothing else: its ingestion state and uploaded files are left
+     * alone.
+     *
+     * <p>
+     * For a removal owed at a location the knowledge base has since left (see
+     * {@code RagSourceIngestionService}): a source re-added under the same id at
+     * the new location shares the state key, so its state and files are its own
+     * now, while the vectors at the old location are owed still.
+     *
+     * @return whether the chunks are gone — false when the store cannot delete by
+     *         metadata or failed
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when the vault grant withholds the store's key from
+     *             knowledge-base work
+     */
+    public boolean removeSourceVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return removeVectors(ragConfigId, knowledgeBase, source) == VectorRemoval.REMOVED;
+    }
+
+    private enum VectorRemoval {
+        REMOVED, UNSUPPORTED, FAILED
+    }
+
+    private VectorRemoval removeVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        String sourceKey = stateKey(ragConfigId, source);
         // Thrown, not swallowed: the caller must not delete the source's files when its
         // chunks could not be removed for want of a grant (#1179).
         embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
         try {
             embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
                     .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
-            stateStore.purgeSource(sourceKey);
-            return true;
+            return VectorRemoval.REMOVED;
         } catch (UnsupportedFeatureException e) {
             LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks of "
                     + "removed source '%s' remain retrievable", LogSanitizer.sanitize(knowledgeBase.getName()),
                     LogSanitizer.sanitize(source.getName()));
-            stateStore.purgeSource(sourceKey);
-            return false;
+            return VectorRemoval.UNSUPPORTED;
         } catch (SecretResolver.SecretNotGrantedException e) {
             // From the store lookup's own check (the grant changed after the one above):
             // thrown, so the caller keeps the files rather than reading "false" as done.
@@ -824,7 +863,49 @@ public class IngestionPipeline {
             LOGGER.errorf(e, "Could not remove the chunks of source '%s' from knowledge base '%s'; they stay "
                     + "retrievable and nothing lists them any more",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(knowledgeBase.getName()));
-            return false;
+            return VectorRemoval.FAILED;
+        }
+    }
+
+    /**
+     * Where a knowledge base's vectors are, as an opaque digest: the store type,
+     * the layout and table or collection name, and the server, database or tenant —
+     * with global variables expanded, the defaults the factory applies filled in,
+     * and vault references left as references, exactly as the store is built.
+     *
+     * <p>
+     * Two configurations with the same digest address the same vectors. Used to pin
+     * an owed removal to where the vectors were when it was owed: the saved store
+     * parameters may name a {@code ${vars:...}} that is repointed later, and a
+     * retry that expanded it again would delete at, and acknowledge, another
+     * destination. A digest rather than the text, because a MongoDB connection
+     * string written into the configuration is itself a credential.
+     *
+     * <p>
+     * A vault reference whose <em>value</em> changes is not seen: the reference is
+     * what is digested, not what it resolves to.
+     *
+     * @throws RuntimeException
+     *             when the global variables cannot be expanded
+     */
+    public String destinationOf(String ragConfigId, RagConfiguration knowledgeBase) {
+        // Empty for in-memory, whose location does not depend on parameters.
+        Map<String, String> expanded = embeddingStoreFactory.credentialBinding(knowledgeBase);
+        if (expanded == null) {
+            expanded = knowledgeBase.getStoreParameters();
+        }
+        var probe = new RagConfiguration();
+        probe.setName(knowledgeBase.getName());
+        probe.setStoreType(knowledgeBase.getStoreType());
+        probe.setStoreNamespace(knowledgeBase.getStoreNamespace());
+        probe.setStoreParameters(expanded == null ? null : new HashMap<>(expanded));
+        String identity = KnowledgeBaseStorage.locationKey(ragConfigId, probe) + "\n"
+                + KnowledgeBaseStorage.vectorSpaceLocation(ragConfigId, probe);
+        try {
+            return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(identity.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
