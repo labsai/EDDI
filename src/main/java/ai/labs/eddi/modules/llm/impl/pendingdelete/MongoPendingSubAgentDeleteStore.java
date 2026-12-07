@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
@@ -194,7 +195,10 @@ public class MongoPendingSubAgentDeleteStore implements IPendingSubAgentDeleteSt
     @Override
     public PendingSubAgentDelete find(String agentId) {
         try {
-            Document marker = markers.find(eq("_id", agentId)).first();
+            // From the primary: the sweep re-reads its claim and restore records here
+            // under the agent's guard, and a lagging secondary could still show what a
+            // teardown superseded.
+            Document marker = markers.withReadPreference(ReadPreference.primary()).find(eq("_id", agentId)).first();
             return marker == null ? null : toMarker(marker);
         } catch (MongoException e) {
             throw new StoreException("Could not read a pending sub-agent delete", e);

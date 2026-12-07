@@ -1591,7 +1591,8 @@ intent cannot be written, nothing is deleted that time:
 automatic teardown and the ephemeral cleanup keep the agent for a later cleanup,
 and `teardown_agent` answers that the deletion was not started. Each deployment
 record the automatic teardown marks undeployed is stamped with the intent's
-write token.
+write token, and only while it still says deployed: an undeploy decided after
+the teardown read the record is left as it is.
 
 When the teardown finishes, it settles its intent: nothing left, and the marker
 is dropped; the agent kept (its configuration survived a failed delete, or it

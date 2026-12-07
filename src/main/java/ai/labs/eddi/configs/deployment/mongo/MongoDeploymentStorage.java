@@ -533,18 +533,18 @@ public class MongoDeploymentStorage implements IDeploymentStorage {
         deploymentsCollection.replaceOne(filter, newDeploymentInfo, new ReplaceOptions().upsert(true));
     }
 
-    /** As the four-argument write, the row carrying {@code writeToken}. */
+    /** One {@code updateOne} whose filter carries the expected status. */
     @Override
-    public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus,
-                                  String writeToken) {
-        Document filter = createFilter(environment, agentId, agentVersion);
-        Document newDeploymentInfo = new Document(filter);
-        newDeploymentInfo.put(FIELD_DEPLOYMENT_STATUS, deploymentStatus.toString());
-        newDeploymentInfo.put(FIELD_LAST_MODIFIED, new Date());
-        if (writeToken != null) {
-            newDeploymentInfo.put(FIELD_WRITE_TOKEN, writeToken);
+    public boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken) {
+        if (writeToken == null) {
+            return false;
         }
-        deploymentsCollection.replaceOne(filter, newDeploymentInfo, new ReplaceOptions().upsert(true));
+        Document filter = new Document(createFilter(environment, agentId, agentVersion)).append(FIELD_DEPLOYMENT_STATUS,
+                DeploymentInfo.DeploymentStatus.deployed.toString());
+        return deploymentsCollection.updateOne(filter,
+                Updates.combine(Updates.set(FIELD_DEPLOYMENT_STATUS, DeploymentInfo.DeploymentStatus.undeployed.toString()),
+                        Updates.set(FIELD_WRITE_TOKEN, writeToken), Updates.set(FIELD_LAST_MODIFIED, new Date())))
+                .getModifiedCount() > 0;
     }
 
     /**

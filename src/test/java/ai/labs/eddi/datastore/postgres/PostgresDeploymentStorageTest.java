@@ -117,11 +117,22 @@ class PostgresDeploymentStorageTest extends PostgresTestBase {
     }
 
     @Test
-    @DisplayName("setDeployedIfUnchanged — puts back a record that still carries the token, once")
-    void setDeployedIfUnchangedAppliesOnce() throws IResourceStore.ResourceStoreException {
-        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t1");
+    @DisplayName("setUndeployedIfDeployed — stamps only a record that still says deployed")
+    void setUndeployedIfDeployedNeedsADeployedRecord() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
         assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus(),
                 "the token does not disturb the reader");
+        assertFalse(storage.setUndeployedIfDeployed("production", "agent1", 1, "t2"), "already undeployed: not stamped again");
+        assertFalse(storage.setUndeployedIfDeployed("production", "ghost", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t2"), "t1 still holds it");
+    }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — puts back a record that still carries the token, once")
+    void setDeployedIfUnchangedAppliesOnce() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
 
         assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
         assertEquals(DeploymentStatus.deployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
@@ -131,7 +142,8 @@ class PostgresDeploymentStorageTest extends PostgresTestBase {
     @Test
     @DisplayName("setDeployedIfUnchanged — a deploy and undeploy decided since stand")
     void setDeployedIfUnchangedLosesToANewerDecision() throws IResourceStore.ResourceStoreException {
-        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t1");
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
         storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
         storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed);
 
@@ -140,18 +152,15 @@ class PostgresDeploymentStorageTest extends PostgresTestBase {
     }
 
     @Test
-    @DisplayName("setDeployedIfUnchanged — another token, no token, a deployed or missing record: nothing written")
+    @DisplayName("setDeployedIfUnchanged — another token, no token, a missing record: nothing written")
     void setDeployedIfUnchangedNeedsItsOwnToken() throws IResourceStore.ResourceStoreException {
-        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t1");
-        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed, "t2");
-        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t2"));
         assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, null));
-        assertFalse(storage.setDeployedIfUnchanged("production", "ghost", 1, "t2"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "ghost", 1, "t1"));
         assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
-
-        storage.setDeploymentInfo("production", "agent2", 1, DeploymentStatus.deployed, "t3");
-        assertFalse(storage.setDeployedIfUnchanged("production", "agent2", 1, "t3"), "only an undeployed record is put back");
-        assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t2"));
+        assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
     }
 
     @Test
@@ -168,7 +177,7 @@ class PostgresDeploymentStorageTest extends PostgresTestBase {
 
         assertEquals(DeploymentStatus.deployed, migrated.readDeploymentInfo("production", "legacy", 1).getDeploymentStatus());
         assertFalse(migrated.setDeployedIfUnchanged("production", "legacy", 1, "t1"));
-        migrated.setDeploymentInfo("production", "legacy", 1, DeploymentStatus.undeployed, "t1");
+        assertTrue(migrated.setUndeployedIfDeployed("production", "legacy", 1, "t1"));
         assertTrue(migrated.setDeployedIfUnchanged("production", "legacy", 1, "t1"));
     }
 }

@@ -23,10 +23,12 @@ public interface IDeploymentStore {
     void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentStatus deploymentStatus);
 
     /**
-     * As the four-argument {@code setDeploymentInfo}, stamping the record with
-     * {@code writeToken} (see {@link IDeploymentStorage}).
+     * Sets the record undeployed, stamped with {@code writeToken}, only while it
+     * still says deployed. See {@link IDeploymentStorage#setUndeployedIfDeployed}.
+     *
+     * @return whether the record was set undeployed
      */
-    void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentStatus deploymentStatus, String writeToken);
+    boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken);
 
     /**
      * Sets the record deployed only while it still says undeployed and carries

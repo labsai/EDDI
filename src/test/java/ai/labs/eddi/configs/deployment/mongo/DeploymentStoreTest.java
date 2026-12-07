@@ -11,8 +11,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @DisplayName("DeploymentStore cluster announcements")
 class DeploymentStoreTest {
@@ -34,5 +37,22 @@ class DeploymentStoreTest {
         assertEquals("agent7", published.payload().get("agentId"));
         assertEquals(3, published.payload().get("version"));
         verifyNoInteractions(storage);
+    }
+
+    @Test
+    @DisplayName("a conditional write is announced only when it applied")
+    void conditionalWritesAnnounceOnlyWhenApplied() {
+        IDeploymentStorage storage = mock(IDeploymentStorage.class);
+        when(storage.setUndeployedIfDeployed("production", "agent7", 3, "t1")).thenReturn(true);
+        when(storage.setDeployedIfUnchanged("production", "agent7", 3, "t1")).thenReturn(false);
+        DeploymentStore store = new DeploymentStore(storage);
+        RecordingEventBus events = new RecordingEventBus();
+        store.clusterEvents = events;
+
+        assertTrue(store.setUndeployedIfDeployed("production", "agent7", 3, "t1"));
+        assertFalse(store.setDeployedIfUnchanged("production", "agent7", 3, "t1"));
+
+        assertEquals(1, events.published.size(), "the refused restore decided nothing");
+        assertEquals("undeployed", events.published.get(0).payload().get("status"));
     }
 }

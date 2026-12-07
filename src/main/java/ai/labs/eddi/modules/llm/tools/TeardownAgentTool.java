@@ -205,7 +205,7 @@ public class TeardownAgentTool {
                     // teardown cannot be ruled out.
                     return "⚠️ Cannot tear down agent '%s' — cluster coordination is unavailable, try again.".formatted(agentId);
                 }
-                return teardownGuarded(agentId, delete);
+                return teardownGuarded(agentId, delete, held);
             }, () -> unavailable);
 
         } catch (Exception e) {
@@ -216,7 +216,7 @@ public class TeardownAgentTool {
     }
 
     /** Undeploys and optionally deletes {@code agentId}, holding its guard. */
-    private String teardownGuarded(String agentId, Boolean delete) {
+    private String teardownGuarded(String agentId, Boolean delete, SubAgentLocks.Guard guard) {
         // --- Undeploy ---
         // The records first, the registry second: the deployment sweep deploys what
         // is recorded deployed and not served, so a sweep running between a
@@ -244,6 +244,11 @@ public class TeardownAgentTool {
         }
 
         // --- Delete agent configuration ---
+        if (!guard.stillHeld()) {
+            // Lost to another node: nothing irreversible without the guard. Still tracked.
+            return "⚠️ Agent '%s' was undeployed, but its deletion was not started: it is being changed elsewhere. Try again."
+                    .formatted(agentId);
+        }
         String intentId = PendingSubAgentDeletes.newIntentId();
         boolean intentRecorded = false;
         if (pendingDeletes != null) {
@@ -252,6 +257,8 @@ public class TeardownAgentTool {
             // supersedes what an earlier teardown left to put back: nothing is restored
             // over this undeploy. Not recorded, the delete is not started.
             if (!pendingDeletes.recordIntent(agentId, intentId, List.of(), true)) {
+                // The undeploy happened all the same: still cancel earlier restores.
+                pendingDeletes.clearRestoreRecords(agentId);
                 return "⚠️ Agent '%s' was undeployed, but its deletion was not started: it could not be recorded for cleanup. Try again."
                         .formatted(agentId);
             }

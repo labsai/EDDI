@@ -26,14 +26,16 @@ public interface IDeploymentStorage {
     void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus);
 
     /**
-     * As the four-argument {@code setDeploymentInfo}, and stamps the record with
-     * {@code writeToken}, which stays on it until the next write of the record. A
-     * sub-agent teardown stamps the records it marks undeployed, so a later
-     * {@link #setDeployedIfUnchanged} can tell its own write from any newer
-     * decision about the same record.
+     * Sets the record undeployed and stamps it with {@code writeToken} - only while
+     * it still says deployed, as one storage-level step. The token stays on the
+     * record until its next write. A sub-agent teardown stamps the records it marks
+     * undeployed this way, so a later {@link #setDeployedIfUnchanged} can tell its
+     * own write from any newer decision about the same record, and an undeploy
+     * decided just before it is never stamped.
+     *
+     * @return whether the record was set undeployed
      */
-    void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus,
-                           String writeToken);
+    boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken);
 
     /**
      * Sets the record deployed - only while it still says undeployed and carries

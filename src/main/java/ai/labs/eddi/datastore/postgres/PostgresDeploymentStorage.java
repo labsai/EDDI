@@ -102,33 +102,51 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         }
     }
 
-    @Override
-    public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
-        setDeploymentInfo(environment, agentId, agentVersion, deploymentStatus, null);
-    }
-
     /**
-     * The upsert always writes {@code write_token}: {@code NULL} from the
-     * four-argument write, so every ordinary deploy or undeploy clears a teardown's
-     * token.
+     * The upsert always clears {@code write_token}: every ordinary deploy or
+     * undeploy is newer than a teardown's stamp.
      */
     @Override
-    public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus,
-                                  String writeToken) {
+    public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         ensureSchema();
         String sql = """
                 INSERT INTO deployments (environment, AGENT_ID, AGENT_VERSION, deployment_status, write_token)
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, NULL)
                 ON CONFLICT (environment, AGENT_ID, AGENT_VERSION) DO UPDATE
-                SET deployment_status = EXCLUDED.deployment_status, write_token = EXCLUDED.write_token
+                SET deployment_status = EXCLUDED.deployment_status, write_token = NULL
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, environment);
             ps.setString(2, agentId);
             ps.setInt(3, agentVersion);
             ps.setString(4, deploymentStatus.toString());
-            ps.setString(5, writeToken);
             ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to set deployment info", e);
+        }
+    }
+
+    /**
+     * One conditional {@code UPDATE}: the row lock orders it with any other write.
+     */
+    @Override
+    public boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken) {
+        if (writeToken == null) {
+            return false;
+        }
+        ensureSchema();
+        String sql = """
+                UPDATE deployments SET deployment_status = ?, write_token = ?
+                WHERE environment = ? AND AGENT_ID = ? AND AGENT_VERSION = ? AND deployment_status = ?
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, DeploymentInfo.DeploymentStatus.undeployed.toString());
+            ps.setString(2, writeToken);
+            ps.setString(3, environment);
+            ps.setString(4, agentId);
+            ps.setInt(5, agentVersion);
+            ps.setString(6, DeploymentInfo.DeploymentStatus.deployed.toString());
+            return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set deployment info", e);
         }

@@ -961,7 +961,7 @@ public class StandaloneDynamicAgents {
                 // Kept (lease lost, retained or changed, a failure): no agent is left
                 // with a record saying undeployed, and no intent is left to put back what
                 // is back already.
-                boolean allRestored = restoreRecords(agentId, flipped);
+                boolean allRestored = restoreRecords(agentId, flipped, intentId);
                 if (intentRecorded && allRestored) {
                     pendingDeletes.withdrawIntent(agentId, intentId);
                 }
@@ -1086,7 +1086,9 @@ public class StandaloneDynamicAgents {
 
     /**
      * Marks {@code records} undeployed, each stamped with {@code writeToken} so the
-     * pending-delete sweep can tell this write from any newer decision.
+     * pending-delete sweep can tell this write from any newer decision — each only
+     * while it still says deployed: one undeployed since it was read is left as
+     * decided, unstamped, and is never put back.
      *
      * @param flipped
      *            receives each record this flipped, for {@link #restoreRecords} —
@@ -1096,9 +1098,9 @@ public class StandaloneDynamicAgents {
     private boolean markRecordsUndeployed(String agentId, List<FlippedRecord> records, String writeToken, List<FlippedRecord> flipped) {
         try {
             for (FlippedRecord record : records) {
-                deploymentStore.setDeploymentInfo(record.environment().toString(), agentId, record.version(),
-                        DeploymentInfo.DeploymentStatus.undeployed, writeToken);
-                flipped.add(record);
+                if (deploymentStore.setUndeployedIfDeployed(record.environment().toString(), agentId, record.version(), writeToken)) {
+                    flipped.add(record);
+                }
             }
             return true;
         } catch (Exception e) {
@@ -1109,16 +1111,19 @@ public class StandaloneDynamicAgents {
     }
 
     /**
-     * Puts back the records {@link #markRecordsUndeployed} flipped.
+     * Puts back the records {@link #markRecordsUndeployed} flipped, each only while
+     * it still carries {@code writeToken}.
      *
-     * @return whether every one was put back
+     * @return whether no write failed (a record a newer decision kept counts as
+     *         handled)
      */
-    private boolean restoreRecords(String agentId, List<FlippedRecord> records) {
+    private boolean restoreRecords(String agentId, List<FlippedRecord> records, String writeToken) {
         boolean all = true;
         for (FlippedRecord record : records) {
             try {
-                deploymentStore.setDeploymentInfo(record.environment().toString(), agentId, record.version(),
-                        DeploymentInfo.DeploymentStatus.deployed);
+                // Only while it still carries this teardown's token: a deploy or undeploy
+                // decided meanwhile stands.
+                deploymentStore.setDeployedIfUnchanged(record.environment().toString(), agentId, record.version(), writeToken);
             } catch (Exception e) {
                 all = false;
                 LOGGER.errorf("[DYNAMIC] Sub-agent '%s' version %d is kept, but its %s deployment record now says undeployed: %s",

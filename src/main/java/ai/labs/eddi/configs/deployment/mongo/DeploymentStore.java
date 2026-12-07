@@ -74,11 +74,14 @@ public class DeploymentStore implements IDeploymentStore {
         afterWrite(environment, agentId, agentVersion, deploymentStatus);
     }
 
+    /** Announced only when the record changed: a refused write decided nothing. */
     @Override
-    public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus,
-                                  String writeToken) {
-        storage.setDeploymentInfo(environment, agentId, agentVersion, deploymentStatus, writeToken);
-        afterWrite(environment, agentId, agentVersion, deploymentStatus);
+    public boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken) {
+        boolean applied = storage.setUndeployedIfDeployed(environment, agentId, agentVersion, writeToken);
+        if (applied) {
+            afterWrite(environment, agentId, agentVersion, DeploymentInfo.DeploymentStatus.undeployed);
+        }
+        return applied;
     }
 
     /** Announced only when the record changed: a refused write decided nothing. */

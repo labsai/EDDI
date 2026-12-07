@@ -1733,6 +1733,41 @@ class DynamicAgentToolsTest {
         }
 
         @Test
+        @DisplayName("a teardown whose agent guard is held elsewhere is refused: nothing undeployed, nothing deleted")
+        void teardownAgent_guardHeldElsewhereIsRefused() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending);
+            CountDownLatch locked = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            Thread holder = new Thread(() -> {
+                SubAgentLocks.lockFor("created-1").lock();
+                try {
+                    locked.countDown();
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    SubAgentLocks.lockFor("created-1").unlock();
+                }
+            });
+            holder.start();
+            String result;
+            try {
+                assertTrue(locked.await(5, TimeUnit.SECONDS));
+                result = teardown.teardownAgent("created-1", true);
+            } finally {
+                release.countDown();
+                holder.join();
+            }
+
+            assertTrue(result.contains("being changed elsewhere"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+            verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+            assertTrue(createdAgentIds.contains("created-1"));
+        }
+
+        @Test
         @DisplayName("a failed delete whose outcome cannot be read leaves the intent for the sweep, keeps the agent tracked and reports it")
         void teardownAgent_unreadableOutcomeLeavesTheIntent() throws Exception {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);

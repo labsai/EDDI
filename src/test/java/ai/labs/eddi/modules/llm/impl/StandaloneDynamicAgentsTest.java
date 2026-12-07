@@ -94,6 +94,10 @@ class StandaloneDynamicAgentsTest {
         agentStore = mock(IAgentStore.class);
         agentFactory = mock(IAgentFactory.class);
         deploymentStore = mock(IDeploymentStore.class);
+        // Records the tests stub as deployed flip, and records flipped back while they
+        // still carry the teardown's token.
+        when(deploymentStore.setUndeployedIfDeployed(anyString(), anyString(), any(), anyString())).thenReturn(true);
+        when(deploymentStore.setDeployedIfUnchanged(anyString(), anyString(), any(), anyString())).thenReturn(true);
         memoryStore = mock(IConversationMemoryStore.class);
     }
 
@@ -658,12 +662,11 @@ class StandaloneDynamicAgentsTest {
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         InOrder order = inOrder(deploymentStore, agentFactory, agentStore);
-        order.verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
-                anyString());
+        order.verify(deploymentStore).setUndeployedIfDeployed(eq("production"), eq("sub-1"), eq(1), anyString());
         order.verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
         order.verify(agentStore).deleteAllPermanently("sub-1");
         order.verify(deploymentStore).deleteDeploymentInfos("sub-1");
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), eq("sub-1"), any(), anyString());
         // The child's own records, read by key: never a scan of every deployed row.
         verify(deploymentStore, never()).readDeploymentInfos(any());
         verify(deploymentStore, never()).readDeploymentInfos();
@@ -679,10 +682,10 @@ class StandaloneDynamicAgentsTest {
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         InOrder order = inOrder(deploymentStore, agentFactory, agentStore);
-        order.verify(deploymentStore).setDeploymentInfo(eq("test"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed), anyString());
+        order.verify(deploymentStore).setUndeployedIfDeployed(eq("test"), eq("sub-1"), eq(1), anyString());
         order.verify(agentFactory).undeployAgent(Environment.test, "sub-1", null);
         order.verify(agentStore).deleteAllPermanently("sub-1");
-        verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed), anyString());
+        verify(deploymentStore).setUndeployedIfDeployed(eq("production"), eq("sub-1"), eq(1), anyString());
         verify(agentFactory, times(2)).undeployAgent(Environment.production, "sub-1", null);
     }
 
@@ -697,7 +700,7 @@ class StandaloneDynamicAgentsTest {
 
         verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
         verify(agentStore, never()).deleteAllPermanently(anyString());
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), any(), any(), anyString());
+        verify(deploymentStore, never()).setUndeployedIfDeployed(anyString(), anyString(), any(), anyString());
     }
 
     @Test
@@ -706,17 +709,15 @@ class StandaloneDynamicAgentsTest {
         agent("sub-1", released());
         recordDeployed(Environment.production, "sub-1");
         recordDeployed(Environment.test, "sub-1");
-        doThrow(new IllegalStateException("store down")).when(deploymentStore).setDeploymentInfo(eq("test"), eq("sub-1"), eq(1),
-                eq(DeploymentInfo.DeploymentStatus.undeployed), anyString());
+        doThrow(new IllegalStateException("store down")).when(deploymentStore).setUndeployedIfDeployed(eq("test"), eq("sub-1"), eq(1), anyString());
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
         verify(agentStore, never()).deleteAllPermanently(anyString());
         InOrder order = inOrder(deploymentStore);
-        order.verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
-                anyString());
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        order.verify(deploymentStore).setUndeployedIfDeployed(eq("production"), eq("sub-1"), eq(1), anyString());
+        order.verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
     }
 
     @Test
@@ -759,10 +760,9 @@ class StandaloneDynamicAgentsTest {
 
         verify(agentStore, never()).deleteAllPermanently(anyString());
         InOrder order = inOrder(deploymentStore, agentFactory);
-        order.verify(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
-                anyString());
+        order.verify(deploymentStore).setUndeployedIfDeployed(eq("production"), eq("sub-1"), eq(1), anyString());
         order.verify(agentFactory).undeployAgent(Environment.production, "sub-1", null);
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        order.verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
     }
 
     @Test
@@ -930,9 +930,8 @@ class StandaloneDynamicAgentsTest {
         });
         doAnswer(invocation -> {
             flipped.countDown();
-            return null;
-        }).when(deploymentStore).setDeploymentInfo(eq("production"), eq("sub-1"), eq(1), eq(DeploymentInfo.DeploymentStatus.undeployed),
-                anyString());
+            return true;
+        }).when(deploymentStore).setUndeployedIfDeployed(eq("production"), eq("sub-1"), eq(1), anyString());
         AtomicReference<String> admission = new AtomicReference<>();
         Thread admitting = new Thread(() -> admission.set(standalone.reserveCreation("user-1")));
         admitting.start();
@@ -1101,7 +1100,7 @@ class StandaloneDynamicAgentsTest {
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), eq("sub-1"), any(), anyString());
         verify(agentStore, times(2)).deleteAllPermanently("sub-1");
         verify(deploymentStore).deleteDeploymentInfos("sub-1");
         // The current version is gone, so it is dropped from the runtime again, as
@@ -1123,7 +1122,7 @@ class StandaloneDynamicAgentsTest {
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), eq("sub-1"), any(), anyString());
         verify(deploymentStore).deleteDeploymentInfos("sub-1");
     }
 
@@ -1138,7 +1137,7 @@ class StandaloneDynamicAgentsTest {
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
         verify(agentStore, times(1)).deleteAllPermanently("sub-1");
         // Not deleted: no second drop; the restored records let the sweep deploy it
         // again.
@@ -1312,7 +1311,7 @@ class StandaloneDynamicAgentsTest {
         ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
         InOrder order = inOrder(pending, deploymentStore, agentFactory, agentStore);
         order.verify(pending).recordIntent(eq("sub-1"), intent.capture(), any(), eq(false));
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.undeployed, intent.getValue());
+        order.verify(deploymentStore).setUndeployedIfDeployed("production", "sub-1", 1, intent.getValue());
         order.verify(agentStore).deleteAllPermanently("sub-1");
         order.verify(pending).clearIntent("sub-1", intent.getValue());
         verify(pending).recordIntent("sub-1", intent.getValue(),
@@ -1334,7 +1333,7 @@ class StandaloneDynamicAgentsTest {
 
         service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), anyString(), any(), any(), anyString());
+        verify(deploymentStore, never()).setUndeployedIfDeployed(anyString(), anyString(), any(), anyString());
         verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
         verify(agentStore, never()).deleteAllPermanently(anyString());
         assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "failed").count());
@@ -1355,7 +1354,7 @@ class StandaloneDynamicAgentsTest {
         ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
         verify(pending).recordIntent(eq("sub-1"), intent.capture(), any(), eq(false));
         InOrder order = inOrder(deploymentStore, pending);
-        order.verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        order.verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
         order.verify(pending).withdrawIntent("sub-1", intent.getValue());
         verify(pending, never()).clearIntent(anyString(), anyString());
     }
@@ -1368,8 +1367,8 @@ class StandaloneDynamicAgentsTest {
         recordDeployed(Environment.production, "sub-1");
         doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently("sub-1");
         when(agentStore.hasCurrentVersionOnPrimary("sub-1")).thenReturn(true);
-        doThrow(new IllegalStateException("store down")).when(deploymentStore).setDeploymentInfo("production", "sub-1", 1,
-                DeploymentInfo.DeploymentStatus.deployed);
+        doThrow(new IllegalStateException("store down")).when(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1),
+                anyString());
         StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
 
         service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
@@ -1418,7 +1417,7 @@ class StandaloneDynamicAgentsTest {
         service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
         verify(pending).recordIntent(eq("sub-1"), anyString(), any(), eq(false));
-        verify(deploymentStore, never()).setDeploymentInfo(anyString(), eq("sub-1"), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), eq("sub-1"), any(), anyString());
         verify(deploymentStore, never()).deleteDeploymentInfos("sub-1");
         verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
         verify(pending, never()).clearIntent(anyString(), anyString());
@@ -1436,6 +1435,6 @@ class StandaloneDynamicAgentsTest {
 
         service(20).cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
 
-        verify(deploymentStore).setDeploymentInfo("production", "sub-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+        verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
     }
 }

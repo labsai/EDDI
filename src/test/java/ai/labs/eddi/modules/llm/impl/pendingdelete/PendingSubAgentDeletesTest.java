@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl.pendingdelete;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -522,6 +524,49 @@ class PendingSubAgentDeletesTest {
         assertEquals(0, marker.attempts());
         assertEquals(List.of(entry(Environment.production, 1)), marker.restoreRecords());
         assertEquals(1.0, count("deferred"));
+    }
+
+    private static IConversationLeaseManager clusteredLeases(Long fence, boolean lost) {
+        IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+        when(leases.isClustered()).thenReturn(true);
+        LeaseHandle handle = mock(LeaseHandle.class);
+        when(handle.fence()).thenReturn(fence);
+        when(handle.isLost()).thenReturn(lost);
+        when(leases.acquireKey(anyString(), any(Duration.class))).thenReturn(CompletableFuture.completedFuture(handle));
+        return leases;
+    }
+
+    @Test
+    @DisplayName("a degraded cluster lease (unfenced) defers the marker: nothing read, nothing written, no attempt counted")
+    void degradedLeaseDefers() throws Exception {
+        var service = new PendingSubAgentDeletes(store, agentStore, deploymentStore, registry, 50, 10, clusteredLeases(null, false));
+        service.recordIntent("a1", "t1", List.of(entry(Environment.production, 1)), false);
+
+        service.retryDue(intentDue());
+
+        verify(agentStore, never()).hasCurrentVersionOnPrimary("a1");
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
+        assertEquals(0, store.find("a1").attempts());
+        assertEquals(1.0, count("deferred"));
+    }
+
+    @Test
+    @DisplayName("a lease lost before a restore or a delete writes nothing; the claim lapses to a later sweep")
+    void lostLeaseWritesNothing() throws Exception {
+        var service = new PendingSubAgentDeletes(store, agentStore, deploymentStore, registry, 50, 10, clusteredLeases(1L, true));
+        when(agentStore.hasCurrentVersionOnPrimary("survivor")).thenReturn(true);
+        service.recordIntent("survivor", "t1", List.of(entry(Environment.production, 1)), false);
+        service.recordIntent("gone", "t2", List.of(), false);
+
+        service.retryDue(intentDue());
+
+        verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
+        verify(agentStore, never()).deleteHistoryIfNoCurrentVersion(anyString());
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
+        assertEquals(List.of(entry(Environment.production, 1)), store.find("survivor").restoreRecords());
+        assertNotNull(store.find("survivor").claimId(), "still claimed: it lapses");
+        assertNotNull(store.find("gone"));
+        assertEquals(0, store.find("gone").attempts());
     }
 
     @Test
