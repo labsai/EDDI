@@ -304,6 +304,8 @@ class HealthTurnRetentionTest {
             }).when(store).forEachConversationAgentUpdatedSince(any(), anyInt(), any());
             HealthDeletedRows deleted = new HealthDeletedRows(3L, Map.of());
             when(store.deleteConversationReturningDays("two-agents")).thenReturn(deleted);
+            // No agent, and its days cannot be read either: nothing could be re-rolled.
+            when(store.agentDaysOfConversation("no-agent")).thenThrow(new HealthStoreException("down", null));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
             when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
             HealthTurnRetention retention = retention(store, conversations, HealthSettings.defaults(), CLOCK);
@@ -373,13 +375,13 @@ class HealthTurnRetentionTest {
     }
 
     /**
-     * A purge that could read neither the agent nor the days keeps the rows; the
-     * next orphan sweep deletes them with the agent its candidate read names, and
+     * An orphan whose days cannot be read (a row its queue wrote after the purge,
+     * say): the sweep deletes it with the agent its candidate read names, and
      * re-rolls that agent's retained days.
      */
     @Nested
-    @DisplayName("rows a purge had to keep")
-    class KeptByThePurge {
+    @DisplayName("orphans whose days cannot be read")
+    class UnreadableDays {
 
         @Test
         @DisplayName("are removed by the next orphan sweep, which marks the agent's retained days dirty")
@@ -390,11 +392,6 @@ class HealthTurnRetentionTest {
                     Instant.parse("2026-11-09T12:00:00Z"), Instant.parse("2026-11-09T12:00:00Z"), 0.1, null, 1L, 1L, 2L, 10L, null, false,
                     List.of(), false, 0, 0, 0, 0, true, true, false, List.of(), false));
             store.failDayReads = true;
-
-            // The purge: the agent lookup failed, and so does the day read — nothing is
-            // deleted.
-            assertEquals(null, store.deleteConversationIfDaysKnown("conv-1"));
-            assertEquals(1, store.rows("conv-1"));
 
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
             when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
@@ -572,11 +569,6 @@ class HealthTurnRetentionTest {
         public HealthDeletedRows deleteConversationReturningDays(String conversationId) {
             Map<String, Set<LocalDate>> days = failDayReads ? null : Map.of();
             return new HealthDeletedRows(deleteByConversationId(conversationId), days);
-        }
-
-        @Override
-        public HealthDeletedRows deleteConversationIfDaysKnown(String conversationId) {
-            return failDayReads ? null : deleteConversationReturningDays(conversationId);
         }
 
         @Override

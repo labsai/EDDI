@@ -556,15 +556,6 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
     }
 
     @Override
-    public HealthDeletedRows deleteConversationIfDaysKnown(String conversationId) {
-        Map<String, Set<LocalDate>> days = daysOrNull(eq(FIELD_CONVERSATION, conversationId));
-        if (days == null) {
-            return null; // kept for the orphan sweep
-        }
-        return new HealthDeletedRows(deleteByConversationId(conversationId), days);
-    }
-
-    @Override
     public HealthDeletedRows deleteByUserIdReturningDays(String userId) {
         // Read first, then delete; the days are null when the read fails.
         Map<String, Set<LocalDate>> days = daysOrNull(eq(FIELD_USER, userId));

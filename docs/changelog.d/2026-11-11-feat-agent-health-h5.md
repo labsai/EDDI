@@ -110,3 +110,13 @@ after a conversation becomes the strongest outcome evidence there is. Documented
 ```decision-log
 | 2026-11-11 | Agent Health H5: refs plain by default, salted HMAC opt-in per agent; identifier-like names refused without hashing; external outcome events outrank every source and the latest event wins | Plan §5 / decision 6; the business's latest state is the truth | Hashing by default; first event wins |
 ```
+
+### Merge of `feat/agent-health-h3` (2026-12-07)
+
+- `StoreParameterChecks.EDDI_TABLES` now lists `health_events`.
+- `ConversationPurgeServiceHealthTest`: the business-events test stubbed `IHealthTurnStore.deleteConversationIfDaysKnown`,
+  which h3 removed (the purge always deletes); it now makes the turn-row delete fail, which still shows the events are deleted
+  on their own.
+- The Platform Operator's `BODY_HEALTH` keeps h3's short form (cost budget) and adds the business-event and export lines in the
+  same style. Operator revision 96 (h3 is at 95).
+- The Grafana Kubernetes copy was regenerated with `scripts/sync-monitoring-assets.py`.

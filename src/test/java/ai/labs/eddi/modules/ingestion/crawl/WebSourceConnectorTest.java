@@ -141,6 +141,23 @@ class WebSourceConnectorTest {
     }
 
     @Test
+    @DisplayName("a page cut at the size cap keeps no validators, so a later 304 cannot preserve the fragment")
+    void truncatedPageKeepsNoValidators() {
+        var page = new CrawlSink.CrawledPage(SITE + "/", SITE + "/", "Docs", page("Docs", "Hello"), "\"v1\"", "Mon, 01 Jan 2024", 0,
+                true);
+
+        var document = WebSourceConnector.toDocument(page);
+
+        assertTrue(document.truncated());
+        assertNull(document.validators().etag(), "replaced by none: the next run requests the page without conditional headers");
+        assertNull(document.validators().lastModified());
+
+        var whole = WebSourceConnector.toDocument(new CrawlSink.CrawledPage(SITE + "/", SITE + "/", "Docs", page("Docs", "Hello"),
+                "\"v1\"", "Mon, 01 Jan 2024", 0, false));
+        assertEquals("\"v1\"", whole.validators().etag(), "a page read in full keeps them");
+    }
+
+    @Test
     @DisplayName("a known version becomes a conditional request, and a 304 an UNCHANGED item")
     void conditionalRequests() {
         // A leaf: the seed is never revalidated, because its links are needed.

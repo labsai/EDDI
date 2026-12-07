@@ -42,6 +42,8 @@ import java.util.HashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -177,6 +179,127 @@ class DynamicAgentToolsTest {
             assertTrue(result.contains("⚠️"));
             assertTrue(result.contains("Maximum created agents"));
             verify(agentSetupService, never()).setupAgent(any(), any());
+        }
+
+        @Test
+        @DisplayName("parallel members share one discussion-wide cap, not a dispatch-time snapshot each")
+        void createSubAgent_parallelMembersShareTheDiscussionCap() throws Exception {
+            config.setMaxCreatedAgentsPerDiscussion(2);
+            var gc = new GroupConversation();
+            gc.setId("gc-7");
+            int[] next = {0};
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenAnswer(ignored -> new SetupResult("created", "sub-" + (++next[0]), "p/x", "anthropic", "claude-sonnet-4-6", true,
+                            "ready", null, null, null, null, null, null));
+
+            // Three members dispatched in the same parallel wave: each was handed the
+            // same (empty) created-agent snapshot, so each local check passes.
+            List<String> replies = new ArrayList<>();
+            for (int member = 0; member < 3; member++) {
+                var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-" + member, "user-1", config,
+                        new CopyOnWriteArrayList<>(), ConcurrentHashMap.newKeySet(), "conv-" + member, "gc-7", gc);
+                replies.add(memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null));
+            }
+
+            verify(agentSetupService, times(2)).setupAgent(any(), any());
+            assertTrue(replies.get(2).contains("Maximum created agents"), replies.get(2));
+            assertEquals(List.of("sub-1", "sub-2"), gc.getCreatedAgentIds(), "a creation holds its slot at once, not at turn end");
+        }
+
+        @Test
+        @DisplayName("a creation still in setup holds its slot: an overlapping one is refused without entering setup")
+        void createSubAgent_overlappingCreationIsRefusedWhileTheFirstIsInSetup() throws Exception {
+            config.setMaxCreatedAgentsPerDiscussion(1);
+            var gc = new GroupConversation();
+            gc.setId("gc-7");
+            var inSetup = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any())).thenAnswer(ignored -> {
+                inSetup.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the first setup");
+                return new SetupResult("created", "sub-1", "p/x", "anthropic", "claude-sonnet-4-6", true, "ready", null, null, null,
+                        null, null, null);
+            });
+            var first = new CreateSubAgentTool(agentSetupService, conversationService, "parent-0", "user-1", config,
+                    new CopyOnWriteArrayList<>(), ConcurrentHashMap.newKeySet(), "conv-0", "gc-7", gc);
+            var second = new CreateSubAgentTool(agentSetupService, conversationService, "parent-1", "user-1", config,
+                    new CopyOnWriteArrayList<>(), ConcurrentHashMap.newKeySet(), "conv-1", "gc-7", gc);
+
+            var firstReply = CompletableFuture.supplyAsync(
+                    () -> first.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null));
+            try {
+                assertTrue(inSetup.await(10, TimeUnit.SECONDS), "the first creation never reached setup");
+                assertTrue(gc.getCreatedAgentIds().isEmpty(), "nothing is committed while setup runs");
+
+                String secondReply = second.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null);
+
+                assertTrue(secondReply.contains("Maximum created agents"), secondReply);
+                verify(agentSetupService, times(1)).setupAgent(any(), any());
+            } finally {
+                release.countDown();
+            }
+            assertTrue(firstReply.get(10, TimeUnit.SECONDS).contains("sub-1"));
+            assertEquals(List.of("sub-1"), gc.getCreatedAgentIds());
+        }
+
+        @Test
+        @DisplayName("a retained creation reaches the live discussion together with its id, before the member turn merges")
+        void createSubAgent_retainReachesTheLiveDiscussionWithTheId() throws Exception {
+            var gc = new GroupConversation();
+            gc.setId("gc-7");
+            var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-1", "gc-7", gc);
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenReturn(new SetupResult("created", "sub-1", "p/x", "anthropic", "claude-sonnet-4-6", true, "ready", null, null,
+                            null, null, null, null))
+                    .thenReturn(new SetupResult("created", "sub-2", "p/y", "anthropic", "claude-sonnet-4-6", true, "ready", null, null,
+                            null, null, null, null));
+
+            memberTool.createSubAgent("Keeper", "You help", "anthropic", "claude-sonnet-4-6", null, true);
+            memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, false);
+
+            // No propagateDynamicAgentTracking has run: what cleanup would read now.
+            assertEquals(List.of("sub-1", "sub-2"), gc.getCreatedAgentIds());
+            assertEquals(Set.of("sub-1"), Set.copyOf(gc.getRetainedAgentIds()));
+        }
+
+        @Test
+        @DisplayName("a failed creation gives its reserved slot back")
+        void createSubAgent_failedCreationReleasesTheSlot() throws Exception {
+            config.setMaxCreatedAgentsPerDiscussion(1);
+            var gc = new GroupConversation();
+            gc.setId("gc-7");
+            var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-1", "gc-7", gc);
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any()))
+                    .thenThrow(new AgentSetupService.AgentSetupException("boom"))
+                    .thenReturn(new SetupResult("created", "sub-1", "p/x", "anthropic", "claude-sonnet-4-6", true, "ready", null, null,
+                            null, null, null, null));
+
+            memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null);
+            String second = memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null);
+
+            assertTrue(second.contains("sub-1"), second);
+            assertTrue(gc.tryReserveAgentCreation(2), "one slot taken, one free");
+        }
+
+        @Test
+        @DisplayName("an Error escaping setup still gives the reserved slot back")
+        void createSubAgent_errorInSetupReleasesTheSlot() throws Exception {
+            config.setMaxCreatedAgentsPerDiscussion(1);
+            var gc = new GroupConversation();
+            gc.setId("gc-7");
+            var memberTool = new CreateSubAgentTool(agentSetupService, conversationService, "parent-agent-1", "user-1", config,
+                    createdAgentIds, retainedAgentIds, "conv-1", "gc-7", gc);
+            when(agentSetupService.setupAgent(any(SetupAgentRequest.class), any())).thenThrow(new AssertionError("setup broke"));
+
+            try {
+                memberTool.createSubAgent("Helper", "You help", "anthropic", "claude-sonnet-4-6", null, null);
+            } catch (AssertionError expected) {
+                // the Error propagates; what matters is the slot
+            }
+
+            assertTrue(gc.tryReserveAgentCreation(1), "no agent was committed, so the only slot is free again");
         }
 
         @Test
@@ -930,10 +1053,33 @@ class DynamicAgentToolsTest {
             // Act
             String result = tool.converseWithAgent(AGENT_ID, "Hello", CONVERSATION_ID);
 
-            // Assert
-            assertTrue(result.contains("✅"), "Should contain success marker (tool itself succeeded)");
-            assertTrue(result.contains("ERROR state") || result.contains("failed to produce output"),
-                    "Should indicate the agent entered ERROR state");
+            // Assert — an ERROR without output is a failure, reported as one. It used to
+            // be a "✅ Agent response" wrapping the placeholder "[Agent failed to produce
+            // output — ...]", which the delegating model could take for the other agent's
+            // answer. Now: the tool's failure marker and a fixed text that says outright
+            // there is no answer.
+            assertEquals("❌ Agent '" + AGENT_ID + "' failed to produce an answer: its conversation (" + CONVERSATION_ID
+                    + ") ended in ERROR. This is not the agent's answer; retry later or proceed without it.", result);
+            assertFalse(result.contains("✅"), "a failed delegation must not carry the success marker");
+            assertFalse(result.contains("Agent response"), "nothing may read as the other agent's answer");
+        }
+
+        @Test
+        @DisplayName("ERROR conversation state with an empty-string output is still a failure")
+        void converseWithAgent_errorStateEmptyOutput_returnsErrorMessage() throws Exception {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationId(CONVERSATION_ID);
+            snapshot.setConversationState(ConversationState.ERROR);
+            var output = new ConversationOutput();
+            output.put("output", List.of(""));
+            snapshot.setConversationOutputs(List.of(output));
+
+            stubSayWithSnapshot(snapshot);
+
+            String result = tool.converseWithAgent(AGENT_ID, "Hello", CONVERSATION_ID);
+
+            assertTrue(result.startsWith("❌ Agent '" + AGENT_ID + "' failed to produce an answer"), result);
+            assertFalse(result.contains("[no response]"), result);
         }
 
         @Test
@@ -1168,6 +1314,33 @@ class DynamicAgentToolsTest {
             verify(deploymentStore).setDeploymentInfo("production", "created-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
             verify(deploymentStore, never()).setDeploymentInfo(eq("test"), any(), any(), any());
             verify(deploymentStore, never()).setDeploymentInfo(any(), eq("created-2"), any(), any());
+        }
+
+        @Test
+        void teardownAgent_flipsTheRecordBeforeLeavingTheRegistry() throws Exception {
+            // The sweep deploys what is recorded deployed and not served: a sweep
+            // between a registry drop and the record write would deploy it again.
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(record("created-1", 1, Environment.production)));
+
+            tool.teardownAgent("created-1", false);
+
+            var order = inOrder(deploymentStore, agentFactory);
+            order.verify(deploymentStore).setDeploymentInfo("production", "created-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+            order.verify(agentFactory).undeployAgent(Environment.production, "created-1", null);
+        }
+
+        @Test
+        void teardownAgent_failedRegistryRemovalPutsTheRecordsBack() throws Exception {
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(record("created-1", 1, Environment.production), record("created-1", 2, Environment.production)));
+            doThrow(new IllegalStateException("boom")).when(agentFactory).undeployAgent(Environment.production, "created-1", null);
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("Failed to undeploy"), result);
+            verify(deploymentStore).setDeploymentInfo("production", "created-1", 1, DeploymentInfo.DeploymentStatus.deployed);
+            verify(deploymentStore).setDeploymentInfo("production", "created-1", 2, DeploymentInfo.DeploymentStatus.deployed);
         }
 
         private static DeploymentInfo record(String agentId, int version, Environment environment) {

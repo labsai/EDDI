@@ -78,7 +78,8 @@ public class McpHealthTools {
             + "the agent declares in healthConfig.outcomeEvents, split by reference / conversation id, with value sums) and the "
             + "golden-suite check. Each measure has its "
             + "value, sample size n, interval, the previous period's value, the delta, whether the change is significant, and a band "
-            + "(GREEN/AMBER/RED, GREY for too little data). Use it to answer 'is agent X healthy', 'does it resolve conversations' or "
+            + "(GREEN/AMBER/RED; GREY for an informational measure, which has no thresholds, or for a scored measure without enough "
+            + "data, which carries a hint). Use it to answer 'is agent X healthy', 'does it resolve conversations' or "
             + "'why did X get worse'.")
     public String readAgentHealth(@ToolArg(description = "Agent id (required)") String agentId,
                                   @ToolArg(description = "7d, 30d or 90d (default 30d)", required = false) String period,

@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 
 import java.util.Map;
@@ -128,6 +130,14 @@ class EmbeddingModelFactoryBranchTest {
         @DisplayName("with custom baseUrl and model")
         void withCustomParams() {
             var config = createConfig("ollama", Map.of("baseUrl", "http://my-ollama:11434", "model", "custom-model"));
+            assertDoesNotThrow(() -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        @DisplayName("a blank baseUrl is omitted, as for every other provider: the default server, not an empty URL")
+        void blankBaseUrlIsTheDefault(String blank) {
+            var config = createConfig("ollama", Map.of("baseUrl", blank));
             assertDoesNotThrow(() -> factory.getOrCreate(config, EmbeddingInputType.DOCUMENT));
         }
     }
