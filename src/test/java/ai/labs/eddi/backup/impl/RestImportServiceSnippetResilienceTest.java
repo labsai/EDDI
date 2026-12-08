@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import java.util.Optional;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.backup.model.ImportPreview;
@@ -265,7 +266,7 @@ class RestImportServiceSnippetResilienceTest {
         verify(restSnippetStore, description("premise: snippets must be imported before the failing agent write, "
                 + "otherwise there is no created snippet for the rollback to undo")).createSnippet(any());
         verify(snippetStore).deleteAllPermanently(CREATED_SNIPPET_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_SNIPPET_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_SNIPPET_ID, ChangeKind.ROLLBACK);
     }
 
     /**
@@ -419,6 +420,12 @@ class RestImportServiceSnippetResilienceTest {
         verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(2), any());
         verify(restSnippetStore).updateSnippet(eq(EXISTING_SNIPPET_ID), eq(3), any());
         verify(restSnippetStore, never()).createSnippet(any());
+        // Each merged version moves the snippet's descriptor and is recorded as an
+        // IMPORT: the update ran in-process, where no DocumentDescriptorFilter follows.
+        verify(documentDescriptorStore).advanceDescriptor(EXISTING_SNIPPET_ID,
+                URI.create("eddi://ai.labs.snippet/snippetstore/snippets/" + EXISTING_SNIPPET_ID + "?version=3"), ChangeKind.IMPORT);
+        verify(documentDescriptorStore).advanceDescriptor(EXISTING_SNIPPET_ID,
+                URI.create("eddi://ai.labs.snippet/snippetstore/snippets/" + EXISTING_SNIPPET_ID + "?version=4"), ChangeKind.IMPORT);
     }
 
     /**

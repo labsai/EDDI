@@ -35,6 +35,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.RestUtilities.extractResourceId;
@@ -360,5 +361,11 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         } catch (IResourceStore.ResourceNotFoundException e) {
             return null;
         }
+    }
+
+    @Override
+    public CurrentAgent readCurrentOnPrimary(String id) throws IResourceStore.ResourceStoreException {
+        Map.Entry<Integer, AgentConfiguration> current = readCurrentEntryOnPrimary(id);
+        return current == null ? null : new CurrentAgent(current.getKey(), current.getValue());
     }
 }

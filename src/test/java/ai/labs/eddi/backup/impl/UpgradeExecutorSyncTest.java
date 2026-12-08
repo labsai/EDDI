@@ -27,6 +27,7 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -53,6 +54,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -66,6 +68,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -224,6 +227,48 @@ class UpgradeExecutorSyncTest {
 
         verify(outputDocuments, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(failure -> failure.reason().contains("Second output")),
+                result.failures().toString());
+    }
+
+    /**
+     * The same orphan through an authoring policy: two steps added, the second
+     * refused (a restricted LLM provider, say). Checked one create at a time, the
+     * first was created, the second refused, the adoption then refused for the
+     * missing step — and the first stayed behind, unreferenced, on every retry.
+     */
+    @Test
+    @DisplayName("an added step is not created when an authoring policy refuses a sibling added step")
+    void addedStepIsNotCreatedWhenAPolicyRefusesItsSibling() throws Exception {
+        String secondOut = "d8d8d8d8d8d8d8d8d8d8d8d8";
+        var config = workflow(step("llm", uri("llm", SRC_LLM, 1)), step("output", uri("output", SRC_OUT, 1)),
+                step("output", uri("output", secondOut, 1)));
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>(llmAndOutputExtensions());
+        extensions.put("eddi://ai.labs.output#1/config",
+                new ExtensionSourceData(secondOut, "Second output", "output", "eddi://ai.labs.output", OUTPUT_JSON));
+        var source = source(workflowData(SRC_WF, 0, config, extensions));
+        givenPreview(agentRow(DiffAction.SKIP, null),
+                row(SRC_WF, "workflow", DiffAction.UPDATE, WF, 2, 0),
+                row(SRC_LLM, "langchain", DiffAction.SKIP, LLM, 3, -1),
+                row(SRC_OUT, "output", DiffAction.CREATE, null, null, -1),
+                row(secondOut, "output", DiffAction.CREATE, null, null, -1));
+        // The first added resource passes, the second is refused — whichever check
+        // asks second, the preflight or the create.
+        var policy = mock(LlmProviderAuthorPolicy.class);
+        var calls = new AtomicInteger();
+        doAnswer(inv -> {
+            if (calls.incrementAndGet() == 2) {
+                throw new ForbiddenException("restricted provider");
+            }
+            return null;
+        }).when(policy).requireMayAuthor(any(), any(), anyString());
+        executor.useLlmProviderAuthorPolicy(policy);
+
+        UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
+
+        verify(outputDocuments, never()).create(any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
+        verify(workflowStore, never()).updateWorkflow(any(), any(), any());
+        assertTrue(result.failures().stream().anyMatch(failure -> failure.reason().contains("restricted provider")),
                 result.failures().toString());
     }
 
@@ -502,7 +547,7 @@ class UpgradeExecutorSyncTest {
         inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
 
         var descriptor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture());
+        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture(), any());
         assertEquals(4, descriptor.getValue().getSyncedVersion());
     }
 

@@ -86,20 +86,14 @@ public interface IDescriptorStore<T> {
     T readDescriptorWithHistory(String resourceId, Integer version)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
 
-    Integer updateDescriptor(String resourceId, Integer version, T descriptor)
-            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException;
-
-    void setDescriptor(String resourceId, Integer version, T descriptor)
-            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException;
-
-    void createDescriptor(String resourceId, Integer version, T descriptor) throws IResourceStore.ResourceStoreException;
-
     IResourceStore.IResourceId getCurrentResourceId(String id) throws IResourceStore.ResourceNotFoundException;
 
-    void deleteDescriptor(String resourceId, Integer version)
-            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException;
-
-    void deleteAllDescriptor(String resourceId);
+    // The writes are declared by the two sub-interfaces, not here: a configuration
+    // descriptor write names the ChangeKind it records in the change log
+    // (IDocumentDescriptorStore), a conversation descriptor write records nothing
+    // (IConversationDescriptorStore). Declared here, a caller holding this type
+    // could
+    // write a configuration descriptor without saying what it changed.
 
     /**
      * Find descriptors by their origin ID (the resource ID from the exporting
