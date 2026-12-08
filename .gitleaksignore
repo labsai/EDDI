@@ -257,3 +257,15 @@ cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/
 # Test fixture of PR #1398 (fix/engine-small-robustness): a made-up "sk-" key in a coordinator
 # test, removed by a later commit of that branch (bbaeb757b1). Not a credential.
 4a8818604c2a60b6f19d0c14219746ab21c2bc10:src/test/java/ai/labs/eddi/engine/runtime/internal/InMemoryConversationCoordinatorTest.java:generic-api-key:172
+
+# Test fixtures of PR #1569 (feat/agent-tests-hitl), both made up and never a credential:
+# AgentTestRunnerHitlSafetyTest.java:402 is the stand-in secret a mocked vault resolver returns,
+# so the straddle test can assert no 8-character fragment of it reaches the run record.
+# AgentTestSuiteValidatorHitlTest.java:157 is an accepted "fixture_" marker in a list that also
+# holds a token literal, which proves the validator accepts '_', '.' and digits after the prefix.
+# A later commit of that branch (d051489092) rewrote both so the tree no longer matches the rule,
+# but gitleaks scans every commit of the range and reads this file from the base branch, so the
+# commits that introduced them are named here (values not quoted -- the rule would match this
+# file too).
+254fabdce7df1ce4660e27474baf394ce981de57:src/test/java/ai/labs/eddi/engine/agenttests/AgentTestRunnerHitlSafetyTest.java:generic-api-key:402
+43455cbf45479ced1c4a8067ee3fd09c6857b860:src/test/java/ai/labs/eddi/configs/agenttests/AgentTestSuiteValidatorHitlTest.java:generic-api-key:157
