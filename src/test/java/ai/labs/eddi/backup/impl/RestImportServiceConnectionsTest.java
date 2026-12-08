@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.migration.IMigrationManager;
 import ai.labs.eddi.configs.migration.TemplateSyntaxMigrator;
+import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -191,6 +192,8 @@ class RestImportServiceConnectionsTest {
     @DisplayName("an editor's import does not create a connection — that takes eddi-admin, as over REST")
     void editorCannotCreateAConnection() throws Exception {
         when(guard.isAdmin()).thenReturn(false);
+        // The name is free: no connection, and no claim of a create in flight.
+        claims = new InMemoryConnectionNameClaimStore();
         when(connectionStore.idOfName("default", "jira")).thenReturn(null);
 
         Response response;
@@ -417,7 +420,7 @@ class RestImportServiceConnectionsTest {
         assertEquals(409, thrown.getResponse().getStatus());
         verify(upgradeExecutor).executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), eq(checked));
         verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
     }
 
     // ==================== Reliance and rollback ====================
@@ -461,6 +464,42 @@ class RestImportServiceConnectionsTest {
         assertTrue(thrown.getMessage().contains("being removed again"), thrown.getMessage());
         verify(restConnectionStore, never()).createConnection(any());
         verify(agentStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("a merge over a connection being rolled back is a 409 before it updates a matched live snippet")
+    void mergeOverAWithdrawingConnectionLeavesTheSnippetsAlone() throws Exception {
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        assertEquals(Withdrawal.WITHDRAWN, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            assertTrue(dir.mkdirs() || dir.isDirectory());
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "{\"workflows\":[]}");
+            File connectionsDir = new File(dir, "connections");
+            assertTrue(connectionsDir.mkdirs());
+            Files.writeString(new File(connectionsDir, ARCHIVED_CONNECTION_ID + ".connection.json").toPath(), JIRA_JSON);
+            File snippetsDir = new File(dir, "snippets");
+            assertTrue(snippetsDir.mkdirs());
+            Files.writeString(new File(snippetsDir, "aaaa11112222333344445555.snippet.json").toPath(),
+                    "{\"name\":\"cautious_mode\",\"content\":\"be careful\"}");
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        IRestPromptSnippetStore restSnippetStore = mock(IRestPromptSnippetStore.class);
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create("eddi://ai.labs.snippet/snippetstore/snippets/bbbb11112222333344445555?version=2"));
+        when(restSnippetStore.readSnippetDescriptors("", 0, 0)).thenReturn(List.of(descriptor));
+
+        WebApplicationException thrown;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore, IRestPromptSnippetStore.class, restSnippetStore)) {
+            thrown = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+        }
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        verify(restSnippetStore, never()).updateSnippet(any(), any(), any());
+        verify(restSnippetStore, never()).createSnippet(any());
     }
 
     @Test
@@ -644,10 +683,12 @@ class RestImportServiceConnectionsTest {
     }
 
     @Test
-    @DisplayName("a 409 from a create whose winner has no descriptor yet (another replica) relies on the connection the claim records")
-    void aCreateLostToAnUnindexedCreateReliesOnTheClaim() throws Exception {
+    @DisplayName("a 409 from a create whose winner has no descriptor yet (another replica) is not relied on from the claim alone: once the "
+            + "name resolves, the import relies on it")
+    void aCreateLostToAnUnindexedCreateWaitsForTheName() throws Exception {
         claims.seed("default", "jira", "other-replica", EXISTING_CONNECTION_ID);
-        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        // The winner's descriptor lands while this import asks again.
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null, null, null, EXISTING_CONNECTION_ID);
         when(restConnectionStore.createConnection(any()))
                 .thenThrow(new ClientErrorException("A connection named 'jira' already exists", Response.Status.CONFLICT));
 
@@ -660,6 +701,85 @@ class RestImportServiceConnectionsTest {
         assertEquals(201, response.getStatus());
         assertEquals("1", response.getHeaderString("X-Connections-Skipped"));
         assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
+    }
+
+    @Test
+    @DisplayName("a 409 from a create whose name never resolves (its descriptor write may still fail) is a 409 for the import, and no "
+            + "reliance is left on the claim")
+    void aCreateLostToAnUnresolvedCreateIsAConflict() throws Exception {
+        claims.seed("default", "jira", "other-replica", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        when(restConnectionStore.createConnection(any()))
+                .thenThrow(new ClientErrorException("A connection named 'jira' already exists", Response.Status.CONFLICT));
+
+        WebApplicationException thrown;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            thrown = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        NameClaim claim = claims.find("default", "jira").orElseThrow();
+        assertFalse(claim.reliedOn(), "nothing relies on a create that may still be removed");
+        assertTrue(claim.reliants().isEmpty());
+        verify(agentStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("a name lookup that fails after a 409 fails the import, never a skip that leaves the configs unmarked")
+    void aLookupFailureAfterAConflictFailsTheImport() throws Exception {
+        claims.seed("default", "jira", "other-replica", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        when(restConnectionStore.createConnection(any()))
+                .thenThrow(new ClientErrorException("A connection named 'jira' already exists", Response.Status.CONFLICT));
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        verify(agentStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("an editor's import relies on an existing connection like any skip, so its creator's rollback keeps it")
+    void editorImportReliesOnAnExistingConnection() throws Exception {
+        when(guard.isAdmin()).thenReturn(false);
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+
+        Response response;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+        }
+
+        assertEquals(201, response.getStatus());
+        assertEquals("1", response.getHeaderString("X-Connections-Skipped"));
+        assertTrue(claims.find("default", "jira").orElseThrow().permanentlyReliedOn());
+        assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        verify(restConnectionStore, never()).createConnection(any());
+    }
+
+    @Test
+    @DisplayName("an editor's import over a create still in flight (a claim, no connection yet) is a 409, never an unmarked skip")
+    void editorImportOverAnInFlightCreateIsAConflict() throws Exception {
+        when(guard.isAdmin()).thenReturn(false);
+        claims.seed("default", "jira", "other-replica", null);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+
+        WebApplicationException thrown;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            thrown = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        verify(restConnectionStore, never()).createConnection(any());
+        verify(agentStore, never()).create(any());
     }
 
     @Test
@@ -714,7 +834,7 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
         assertTrue(claims.find("default", "jira").isEmpty(), "the name is free again");
     }
 
@@ -736,7 +856,7 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(connectionStore, never()).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore, never()).deleteAllDescriptor(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore, never()).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
         NameClaim claim = claims.find("default", "jira").orElseThrow();
         assertEquals(CREATED_CONNECTION_ID, claim.connectionId());
         assertTrue(claim.abandoned(), "left to the import relying on it");
@@ -782,7 +902,7 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(connectionStore).deleteAllPermanently(EXISTING_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(EXISTING_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(EXISTING_CONNECTION_ID, ChangeKind.ROLLBACK);
         assertTrue(claims.find("default", "jira").isEmpty(), "the name is free again");
     }
 
@@ -806,6 +926,33 @@ class RestImportServiceConnectionsTest {
         NameClaim claim = claims.find("default", "jira").orElseThrow();
         assertEquals(EXISTING_CONNECTION_ID, claim.connectionId());
         assertFalse(claim.withdrawing());
+        verify(documentDescriptorStore, never()).deleteAllDescriptor(eq(EXISTING_CONNECTION_ID), any());
+    }
+
+    @Test
+    @DisplayName("a rollback that cannot delete a config it created keeps its reliance: that config may still reference the connection, "
+            + "so even an abandoned one is not removed")
+    void aFailedCleanupKeepsTheReliance() throws Exception {
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        // The agent lands, then its descriptor fails: the rollback deletes the agent,
+        // and that delete fails too.
+        doAnswer(inv -> {
+            // Meanwhile the creator rolled back and left the connection to this import.
+            assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+            throw new IllegalStateException("descriptor store down");
+        }).when(documentDescriptorStore).createDescriptor(eq(NEW_AGENT_ID), eq(1), any(), any());
+        doThrow(new IllegalStateException("agent store down")).when(agentStore).deleteAllPermanently(NEW_AGENT_ID);
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        verify(agentStore).deleteAllPermanently(NEW_AGENT_ID);
+        assertTrue(claims.find("default", "jira").orElseThrow().reliedOn(), "the reliance stays");
+        verify(connectionStore, never()).deleteAllPermanently(any());
     }
 
     @Test
@@ -894,6 +1041,7 @@ class RestImportServiceConnectionsTest {
         var claim = claims.find("default", "jira").orElseThrow();
         assertEquals(CREATED_CONNECTION_ID, claim.connectionId());
         assertFalse(claim.withdrawing(), "a later import can rely on it again");
+        verify(documentDescriptorStore, never()).deleteAllDescriptor(eq(CREATED_CONNECTION_ID), any());
     }
 
     private static UpgradeResult upgraded() {

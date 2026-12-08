@@ -948,15 +948,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             preScanForMissingReferences(Paths.get(targetDirPath), transaction);
         }
 
+        // Connections are global, and the configs about to be imported reference them
+        // by name — so they land first, and never over a live one. They also go before
+        // the snippets: a connection being withdrawn fails the import with 409, and
+        // that must happen before a merge updates a live snippet, which running
+        // conversations would use until the rollback restored it.
+        int connectionsNotImported = importConnections(Paths.get(targetDirPath), transaction);
+
         // Import snippets (global resources, not workflow-embedded). They are
         // recorded on the transaction like everything else — a snippet this import
         // created is just as much an orphan as a workflow when a later resource
         // blows up.
         importSnippets(Paths.get(targetDirPath), isMerge, selectedSet, transaction);
-
-        // Connections are global too, and the configs about to be imported reference
-        // them by name — so they land first, and never over a live one.
-        int connectionsNotImported = importConnections(Paths.get(targetDirPath), transaction);
 
         URI lastAgentUri = null;
         // The generation of the agent version a merge wrote, so a script can verify
@@ -2497,21 +2500,35 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         continue;
                     }
                     name = connection.getName();
+                    String tenant = ConnectionConfiguration.effectiveTenant(connection);
+                    // Relied on first, whoever imports: an editor's configs reference an
+                    // existing connection just as an administrator's do, and the import that
+                    // created it must not roll it back from under them.
+                    if (relyOnExisting(tenant, name, connectionStore, nameClaims, transaction)) {
+                        skipped++;
+                        LOGGER.infof("Connection '%s' already exists and was not imported: an archive never overwrites a live connection's "
+                                + "credential configuration", LogSanitizer.sanitize(name));
+                        continue;
+                    }
                     if (resourceAccessGuard != null && !resourceAccessGuard.isAdmin()) {
                         // Creating a connection is administrator-only over REST
                         // (IRestConnectionStore is @RolesAllowed("eddi-admin")), and this
                         // in-process call does not pass through that check — so an editor's
                         // import would otherwise create what the editor could not.
+                        if (!NO_CLAIM.equals(claimedConnection(tenant, name, nameClaims))) {
+                            // Not free: another request's create of the name is in flight, and
+                            // an editor has no create of its own to arbitrate with. Waits for it
+                            // to land and relies on it, or fails with 409 — skipping would leave
+                            // these configs referencing it unmarked.
+                            relyOnConcurrentCreate(tenant, name, connectionStore, nameClaims, transaction);
+                            skipped++;
+                            LOGGER.infof("Connection '%s' was created by another request meanwhile and was not imported",
+                                    LogSanitizer.sanitize(name));
+                            continue;
+                        }
                         skipped++;
                         LOGGER.warnf("Connection '%s' was not imported: creating connections takes eddi-admin; an administrator "
                                 + "can create it, or import this archive", LogSanitizer.sanitize(name));
-                        continue;
-                    }
-                    String tenant = ConnectionConfiguration.effectiveTenant(connection);
-                    if (relyOnExisting(tenant, name, connectionStore, nameClaims, transaction)) {
-                        skipped++;
-                        LOGGER.infof("Connection '%s' already exists and was not imported: an archive never overwrites a live connection's "
-                                + "credential configuration", LogSanitizer.sanitize(name));
                         continue;
                     }
                     Response response;
@@ -2595,10 +2612,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * import may still remove.
      */
     private static boolean relyOnExisting(String tenant, String name, IConnectionStore connectionStore, IConnectionNameClaimStore nameClaims,
-                                          ImportTransaction transaction)
-            throws IResourceStore.ResourceStoreException {
+                                          ImportTransaction transaction) {
         for (int attempt = 0; attempt < RELIANCE_ATTEMPTS; attempt++) {
-            String holder = connectionStore.idOfName(tenant, name);
+            String holder = lookUpConnection(tenant, name, connectionStore);
             if (holder == null) {
                 return false;
             }
@@ -2641,7 +2657,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             continue;
                         }
                     }
-                    if (holder.equals(connectionStore.idOfName(tenant, name))) {
+                    if (holder.equals(lookUpConnection(tenant, name, connectionStore))) {
                         return true;
                     }
             }
@@ -2657,40 +2673,43 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * <p>
      * The name lookup reads descriptors, which the winning create writes last, so
      * on another replica it can still answer "free" while the claim already holds
-     * the name. The claim is read then: a recorded connection is marked as for any
-     * skip ({@code MARKED} relies, {@code WITHDRAWING} is the conflict); a claim
-     * without a connection yet, or none at all, is a create still in flight, and
-     * the import answers 409 so the caller retries once it has landed.
+     * the name. A claim alone is not a completed create: the creator records the
+     * connection on the claim before it writes the descriptor, and a descriptor
+     * write that fails deletes the document and releases the claim without looking
+     * at reliances. So this import relies only on what the name lookup resolves
+     * ({@link #relyOnExisting}), and asks again a bounded number of times while the
+     * create lands; still unresolved, the import answers 409 so the caller retries.
+     * A lookup or claim store that fails fails the import
+     * ({@link ConnectionImportFailure}), never a skip.
      */
     private static void relyOnConcurrentCreate(String tenant, String name, IConnectionStore connectionStore,
-                                               IConnectionNameClaimStore nameClaims, ImportTransaction transaction)
-            throws IResourceStore.ResourceStoreException {
-        if (relyOnExisting(tenant, name, connectionStore, nameClaims, transaction)) {
-            return;
-        }
-        Optional<NameClaim> claim;
-        Reliance reliance;
-        try {
-            claim = nameClaims.find(tenant, name);
-            reliance = claim.isPresent() && claim.get().connectionId() != null
-                    ? nameClaims.markReliedOn(tenant, name, claim.get().connectionId(), transaction.relianceToken)
-                    : null;
-        } catch (RuntimeException e) {
-            throw new ConnectionImportFailure("Connection '" + name + "' was created by another request meanwhile, but this import could not "
-                    + "record that it relies on it (" + e.getClass().getSimpleName() + "). The import is rolled back; retry once the "
-                    + "configuration store is reachable.", e);
-        }
-        if (reliance == Reliance.MARKED) {
-            transaction.recordReliance(tenant, name, claim.get().connectionId());
-            return;
-        }
-        if (reliance == Reliance.WITHDRAWING) {
-            throw new ConnectionWithdrawnConflict("Connection '" + name + "' (id " + claim.get().connectionId() + ") is being removed again by "
-                    + "the rollback of the import that created it, so this import cannot reference it. Nothing was imported; retry, and this "
-                    + "import creates the connection from the archive.");
+                                               IConnectionNameClaimStore nameClaims, ImportTransaction transaction) {
+        for (int attempt = 0; attempt < RELIANCE_ATTEMPTS; attempt++) {
+            if (relyOnExisting(tenant, name, connectionStore, nameClaims, transaction)) {
+                return;
+            }
+            if (attempt < RELIANCE_ATTEMPTS - 1) {
+                pauseBeforeDecidingAgain(attempt);
+            }
         }
         throw new ConnectionWithdrawnConflict("Another create of connection '" + name + "' is still in progress, so this import cannot tell "
                 + "what it would reference. Nothing was imported; retry once that create has landed.");
+    }
+
+    /**
+     * The id of the connection the name resolves to, or {@code null} when it is
+     * free. A lookup that fails fails the import: the name may well be taken, and a
+     * skip without a reliance would leave this import's configs referencing a
+     * connection another import may still remove.
+     */
+    private static String lookUpConnection(String tenant, String name, IConnectionStore connectionStore) {
+        try {
+            return connectionStore.idOfName(tenant, name);
+        } catch (Exception e) {
+            throw new ConnectionImportFailure("Could not look up whether connection '" + name + "' exists (" + e.getClass().getSimpleName()
+                    + "), so this import cannot tell whether it would reference a connection another import may still remove. The import is "
+                    + "rolled back; retry once the configuration store is reachable.", e);
+        }
     }
 
     /**
@@ -3661,35 +3680,59 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * <p>
      * Every step is guarded — a rollback failure is logged, never thrown, so it can
      * never mask the original error.
+     * <p>
+     * The reliances this import marked on existing connections are taken back only
+     * once every reference it wrote is gone: after the compensations restored what
+     * it updated and the configs it created are deleted. Taking one back can hand
+     * the connection's deletion to this rollback (its creator rolled back earlier
+     * and left it to the imports relying on it); with a restore or a delete that
+     * failed, a config of this import could still reference it. Then the reliances
+     * stay, and the connection is kept, at WARN.
      */
     private void rollbackCreatedResources(ImportTransaction transaction) {
+        boolean clean = true;
         for (Runnable compensation : transaction.compensationsNewestFirst()) {
             try {
                 compensation.run();
             } catch (Exception e) {
+                clean = false;
                 LOGGER.warnf("Rollback compensation failed: %s", LogSanitizer.sanitize(e.getMessage()));
             }
         }
-        releaseReliances(transaction);
 
         List<ImportTransaction.CreatedResource> created = transaction.createdNewestFirst();
-        if (created.isEmpty()) {
-            return;
+        if (!created.isEmpty()) {
+            LOGGER.warnf("Import failed — rolling back %d resource(s) created so far", created.size());
         }
-
-        LOGGER.warnf("Import failed — rolling back %d resource(s) created so far", created.size());
         for (ImportTransaction.CreatedResource resource : created) {
             if (resource.isConnection()) {
                 rollbackCreatedConnection(resource);
                 continue;
             }
-            deleteCreatedResource(resource);
+            if (!deleteCreatedResource(resource)) {
+                clean = false;
+            }
             unregisterCapabilities(resource);
+        }
+
+        if (clean) {
+            releaseReliances(transaction);
+        } else if (!transaction.reliances.isEmpty()) {
+            for (ImportTransaction.ReliedOn reliance : transaction.reliances) {
+                LOGGER.warnf("Rollback kept this import's reliance on connection '%s' (id %s): a configuration it wrote could not be restored "
+                        + "or deleted and may still reference ${connection:%s}. The connection is kept. Once nothing references it, delete it "
+                        + "by hand if it is not wanted.", LogSanitizer.sanitize(reliance.name()), LogSanitizer.sanitize(reliance.connectionId()),
+                        LogSanitizer.sanitize(reliance.name()));
+            }
         }
     }
 
     /**
-     * Deletes a created resource and its descriptor.
+     * Deletes a created resource and its descriptor. A connection's descriptor is
+     * deleted only after its document is: with the document still stored, a
+     * connection without a descriptor no longer resolves by name, and a retry
+     * cannot create it again either ({@code RestConnectionStore} finds the live
+     * document by id).
      *
      * @return whether the document itself was deleted; a descriptor that could not
      *         be is only logged
@@ -3704,6 +3747,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         } catch (Exception e) {
             LOGGER.warnf("Rollback could not delete %s '%s': %s",
                     resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), LogSanitizer.sanitize(e.getMessage()));
+        }
+        if (!deleted && resource.isConnection()) {
+            return false;
         }
         try {
             documentDescriptorStore.deleteAllDescriptor(resource.id(), ChangeKind.ROLLBACK);

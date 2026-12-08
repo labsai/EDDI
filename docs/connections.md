@@ -1299,7 +1299,9 @@ On import, a connection is created only when the target holds **no connection of
 name**. An existing one is **never overwritten** — it is a live credential configuration,
 possibly with linked accounts filed under that name — whatever the import strategy. The
 create runs through the same gate as `POST /connectionstore/connections`: the `eddi-admin`
-role (an `eddi-editor` may run an import, but its connections are skipped), structural
+role (an `eddi-editor` may run an import, but connections it would create are skipped;
+one that already exists is relied on like any skip, below, and while another request's
+create of the name is still in flight the editor's import fails with **409**), structural
 validation, the deployment checks (`PER_USER` and `CALLER_SUPPLIED` need OIDC, OAuth needs
 an active vault, a remote `http://` origin needs `allowPlaintextRemoteOrigins`)
 and the name claim. A document the deployment refuses is
@@ -1325,10 +1327,13 @@ exclude each other, each a single conditional write on the claim's row:
 * An import that **skips** a connection marks its claim as **relied on** before it goes
   on, under a token of its own. The reliance is provisional: once the import has landed
   (a `207` upgrade included — part of it landed) it becomes permanent; if the import
-  rolls back instead, its rollback takes the reliance back, since nothing of it
-  references the connection any more. An import that crashes in between leaves it
-  provisional — its configs may have been written — so the connection is kept. No
-  reliance ever affects an explicit delete.
+  rolls back instead, its rollback takes the reliance back — but only once nothing of it
+  references the connection any more: after it restored what it updated and deleted the
+  configs it created. If one of those steps fails, a config of the import may still
+  reference the connection, so the reliance stays and the connection is kept, with a
+  `WARN` per connection; once nothing references it, delete it by hand if it is not
+  wanted. An import that crashes in between leaves it provisional — its configs may have
+  been written — so the connection is kept. No reliance ever affects an explicit delete.
 * A rollback **withdraws** a connection it created before deleting it, which succeeds
   only while nobody relies on it. Then the document and its descriptor are deleted and
   the claim released. A relied-on connection is **kept**, and the rollback says so at
@@ -1337,13 +1342,19 @@ exclude each other, each a single conditional write on the claim's row:
   in the creator's place (and keeps it, with a `WARN`, if that delete fails). One that
   landed keeps it for good. A connection whose claim is missing or names another
   connection, or whose claim store cannot be written, is kept too. A delete that fails
-  after the withdrawal takes it back.
+  after the withdrawal takes it back, and keeps the descriptor: the descriptor is deleted
+  only after the document, so a connection that could not be deleted still resolves by
+  name.
 * An import that finds the connection it would rely on **being withdrawn** fails with
   **409**, writes nothing of its own and rolls back what it created — retrying creates
   the connection from the archive. An import whose create is refused with 409 because
   another request created the name a moment earlier relies on that connection like any
-  skip — or, while that create is still in flight on another replica, fails with 409 for
-  the caller to retry; it never skips without the mark. The same holds for a connection
+  skip — once the name lookup resolves it: a claim alone is not a finished create, since
+  the creator records the connection on its claim before it writes the descriptor, and a
+  descriptor write that fails removes the connection again. While the create is still in
+  flight, the import asks again a few times and then fails with 409 for the caller to
+  retry; it never skips without the mark. A name lookup or claim store that fails fails
+  the import too. The same holds for a connection
   whose document exists but whose claim does not name it yet (its create has not
   finished recording it): the import waits briefly and decides again, and fails with 409
   if it is still unrecorded. If the claim store cannot record a reliance, the import fails
@@ -1361,7 +1372,13 @@ before. A takeover of a claim, by any release, leaves no mark behind to the next
 holder: each mark names the connection it applies to, and counts only while the claim
 holds that connection. A reliance that a rolling-back import cannot take back (the claim
 store is unreachable) stays, and keeps the connection; so does that of an import that
-crashed. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
+crashed. A **withdrawal** whose rollback crashed before it deleted the connection or took
+the withdrawal back stays too: every later import that references the name then fails
+with 409, and retrying does not help, since nothing finishes the withdrawal on its own.
+To recover, check that nothing references `${connection:<name>}` (or that the
+configurations that do are the failed import's leftovers), then delete the connection
+explicitly (`DELETE /connectionstore/connections/{id}` with its current `version`), which releases
+its claim; the next import creates it from its archive. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
 `withdrawing_connection_id`, `reliants` — the provisional reliances, `TEXT[]` — and
 `abandoned_connection_id`) the store adds to `connection_name_claims` on its first
 start; a database role without DDL rights needs them added by hand.
