@@ -64,9 +64,17 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
                 AGENT_ID TEXT NOT NULL,
                 AGENT_VERSION INTEGER NOT NULL,
                 deployment_status TEXT NOT NULL,
+                write_token TEXT,
                 PRIMARY KEY (environment, AGENT_ID, AGENT_VERSION)
             )
             """;
+
+    /**
+     * For a table created before {@code write_token} existed: the token a sub-agent
+     * teardown stamps on the records it marks undeployed (see
+     * {@link IDeploymentStorage#setDeployedIfUnchanged}).
+     */
+    static final String ADD_WRITE_TOKEN = "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS write_token TEXT";
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized = false;
@@ -82,6 +90,11 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresDeploymentStorage", stmt -> {
                 stmt.execute(CREATE_TABLE);
+                // Only when missing: an ALTER TABLE locks this busy table even when it
+                // changes nothing.
+                if (PostgresSchema.columnMissing(stmt, "deployments", "write_token")) {
+                    stmt.execute(ADD_WRITE_TOKEN);
+                }
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -89,14 +102,18 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         }
     }
 
+    /**
+     * The upsert always clears {@code write_token}: every ordinary deploy or
+     * undeploy is newer than a teardown's stamp.
+     */
     @Override
     public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         ensureSchema();
         String sql = """
-                INSERT INTO deployments (environment, AGENT_ID, AGENT_VERSION, deployment_status)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO deployments (environment, AGENT_ID, AGENT_VERSION, deployment_status, write_token)
+                VALUES (?, ?, ?, ?, NULL)
                 ON CONFLICT (environment, AGENT_ID, AGENT_VERSION) DO UPDATE
-                SET deployment_status = EXCLUDED.deployment_status
+                SET deployment_status = EXCLUDED.deployment_status, write_token = NULL
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, environment);
@@ -106,6 +123,75 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set deployment info", e);
+        }
+    }
+
+    /**
+     * One conditional {@code UPDATE}: the row lock orders it with any other write.
+     */
+    @Override
+    public boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken) {
+        if (writeToken == null) {
+            return false;
+        }
+        ensureSchema();
+        String sql = """
+                UPDATE deployments SET deployment_status = ?, write_token = ?
+                WHERE environment = ? AND AGENT_ID = ? AND AGENT_VERSION = ? AND deployment_status = ?
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, DeploymentInfo.DeploymentStatus.undeployed.toString());
+            ps.setString(2, writeToken);
+            ps.setString(3, environment);
+            ps.setString(4, agentId);
+            ps.setInt(5, agentVersion);
+            ps.setString(6, DeploymentInfo.DeploymentStatus.deployed.toString());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to set deployment info", e);
+        }
+    }
+
+    /**
+     * One conditional {@code UPDATE}: the row lock orders it with any other write.
+     */
+    @Override
+    public boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken) {
+        if (writeToken == null) {
+            return false;
+        }
+        ensureSchema();
+        String sql = """
+                UPDATE deployments SET deployment_status = ?, write_token = NULL
+                WHERE environment = ? AND AGENT_ID = ? AND AGENT_VERSION = ? AND deployment_status = ? AND write_token = ?
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, DeploymentInfo.DeploymentStatus.deployed.toString());
+            ps.setString(2, environment);
+            ps.setString(3, agentId);
+            ps.setInt(4, agentVersion);
+            ps.setString(5, DeploymentInfo.DeploymentStatus.undeployed.toString());
+            ps.setString(6, writeToken);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to restore deployment info", e);
+        }
+    }
+
+    /** One conditional {@code UPDATE}; the status is not changed. */
+    @Override
+    public long clearWriteTokensOfUndeployed(String agentId) {
+        ensureSchema();
+        String sql = """
+                UPDATE deployments SET write_token = NULL
+                WHERE AGENT_ID = ? AND deployment_status = ? AND write_token IS NOT NULL
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, agentId);
+            ps.setString(2, DeploymentInfo.DeploymentStatus.undeployed.toString());
+            return ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to clear deployment write tokens", e);
         }
     }
 
