@@ -97,7 +97,7 @@ class AgentTestResumeMockingTest {
         when(memory.getConversationId()).thenReturn("conv-1");
         when(memory.getUserId()).thenReturn(USER_ID);
         when(memory.getCurrentStep()).thenReturn(mock(IConversationMemory.IWritableConversationStep.class));
-        when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any()))
+        when(toolResponseTruncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> inv.getArgument(2));
         when(tenantQuotaService.getDefaultTenantId()).thenReturn("t");
         when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);

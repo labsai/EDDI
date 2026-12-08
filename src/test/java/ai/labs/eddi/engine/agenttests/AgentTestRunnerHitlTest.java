@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.internal.HitlTimeoutHandlers;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantChecker;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -39,6 +40,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -105,7 +107,7 @@ class AgentTestRunnerHitlTest {
     private static AgentTestSecrets vault(SecretResolver resolver, List<String> allowedAgents) {
         var checker = mock(VaultGrantChecker.class);
         when(checker.metadataOf(any())).thenReturn(new SecretMetadata("default", "crm-test-key", null, null, null, null, null, allowedAgents));
-        when(resolver.resolveValue(VAULT_REF)).thenReturn(PLAINTEXT);
+        when(resolver.resolveValue(eq(VAULT_REF), any())).thenReturn(PLAINTEXT);
         return new AgentTestSecrets(resolver, checker);
     }
 
@@ -286,7 +288,7 @@ class AgentTestRunnerHitlTest {
         var resent = engine.decisions.getFirst().getContext().get("userToken");
         assertEquals("fixture-test-token", resent.getValue());
         assertEquals(Boolean.TRUE, resent.getSecret());
-        verify(resolver, never()).resolveValue(anyString());
+        verify(resolver, never()).resolveValue(anyString(), any());
     }
 
     @Test
@@ -305,7 +307,7 @@ class AgentTestRunnerHitlTest {
         // (resolved each time).
         assertTrue(engine.contexts.stream().allMatch(c -> PLAINTEXT.equals(c.get("userToken").getValue())));
         assertEquals(PLAINTEXT, engine.decisions.getFirst().getContext().get("userToken").getValue());
-        verify(resolver, atLeast(3)).resolveValue(VAULT_REF);
+        verify(resolver, atLeast(3)).resolveValue(VAULT_REF, SecretAccess.agent(AGENT_ID));
         String record = new ObjectMapper().writeValueAsString(run);
         assertFalse(record.contains(PLAINTEXT), "the run record never holds the resolved value");
     }
@@ -323,9 +325,31 @@ class AgentTestRunnerHitlTest {
         assertEquals(AgentTestRun.Status.FAILED, run.status());
         String error = run.cases().getFirst().attempts().getFirst().error();
         assertTrue(error.contains("secretContext.userToken") && error.contains("not granted"), error);
-        verify(resolver, never()).resolveValue(anyString());
+        verify(resolver, never()).resolveValue(anyString(), any());
         verify(engine.service, never()).startConversation(any(), anyString(), anyString(), any());
         assertFalse(new ObjectMapper().writeValueAsString(run).contains(PLAINTEXT));
+    }
+
+    @Test
+    @DisplayName("a grant the resolver refuses for the agent under test fails the case as not granted, and nothing is sent (#1179)")
+    void grantRefusedAtResolutionFailsTheCase() throws Exception {
+        // The metadata read before still admitted the agent; the grant was narrowed
+        // before the value was read, and the resolver — asked for the agent under
+        // test — refuses it.
+        var engine = engine();
+        var resolver = mock(SecretResolver.class);
+        var secrets = vault(resolver, List.of(AGENT_ID));
+        when(resolver.resolveValue(VAULT_REF, SecretAccess.agent(AGENT_ID)))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("not granted"));
+        var testCase = new TestCase("narrowed", null, null, null, List.of(new Turn("hello", null, null)), null,
+                Map.of("userToken", VAULT_REF));
+
+        AgentTestRun run = runner(engine, secrets).run(started(), suite(null, testCase));
+
+        assertEquals(AgentTestRun.Status.FAILED, run.status());
+        String error = run.cases().getFirst().attempts().getFirst().error();
+        assertTrue(error.contains("secretContext.userToken") && error.contains("not granted to the agent under test"), error);
+        verify(engine.service, never()).startConversation(any(), anyString(), anyString(), any());
     }
 
     @Test
@@ -334,7 +358,7 @@ class AgentTestRunnerHitlTest {
         var engine = engine();
         var resolver = mock(SecretResolver.class);
         var secrets = vault(resolver, List.of("*"));
-        when(resolver.resolveValue(VAULT_REF)).thenReturn(VAULT_REF); // the resolver's pass-through
+        when(resolver.resolveValue(eq(VAULT_REF), any())).thenReturn(VAULT_REF); // the resolver's pass-through
         var testCase = new TestCase("missing", null, null, null, List.of(new Turn("hello", null, null)), null,
                 Map.of("userToken", VAULT_REF));
 
