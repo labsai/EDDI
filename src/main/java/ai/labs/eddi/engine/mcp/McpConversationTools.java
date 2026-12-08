@@ -1063,15 +1063,41 @@ public class McpConversationTools {
         try {
             claimed = userConversationStore.createOrAdopt(new UserConversation(intent, userId, usedEnv, agentId, conversationId));
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-            // Not claimed, so nothing reaches this conversation. Unchecked too: the
-            // MongoDB store lets driver failures through as they are.
-            endUnclaimedConversation(conversationId);
+            // Unchecked too: the MongoDB store lets driver failures through as they
+            // are. A failed claim does not prove the mapping was not stored, so the
+            // conversation is ended only once the mapping is known not to name it.
+            endConversationUnlessMapped(intent, userId, conversationId);
             throw e;
         }
         if (!conversationId.equals(claimed.getConversationId())) {
             endUnclaimedConversation(conversationId);
         }
         return claimed;
+    }
+
+    /**
+     * After a failed claim: ends {@code conversationId} only when the (intent,
+     * userId) mapping is absent or names another conversation. A store can commit
+     * the insert and still fail afterwards, and a concurrent call may already be
+     * talking to the committed mapping, so the conversation is left running when
+     * the mapping names it or cannot be read. See
+     * {@link IUserConversationStore#createOrAdopt}.
+     */
+    private void endConversationUnlessMapped(String intent, String userId, String conversationId) {
+        UserConversation mapped;
+        try {
+            mapped = userConversationStore.readUserConversationFromPrimary(intent, userId);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException readFailure) {
+            LOGGER.warnf(readFailure, "Claim for managed conversation %s failed and the mapping could not be re-read; leaving it running",
+                    LogSanitizer.sanitize(conversationId));
+            return;
+        }
+        if (mapped != null && conversationId.equals(mapped.getConversationId())) {
+            LOGGER.warnf("Claim for managed conversation %s failed, but the mapping names it; leaving it running",
+                    LogSanitizer.sanitize(conversationId));
+            return;
+        }
+        endUnclaimedConversation(conversationId);
     }
 
     /**
