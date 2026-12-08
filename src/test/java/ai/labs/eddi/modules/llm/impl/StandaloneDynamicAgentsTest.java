@@ -7,6 +7,9 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -1362,6 +1365,25 @@ class StandaloneDynamicAgentsTest {
         order.verify(deploymentStore).setDeployedIfUnchanged("production", "sub-1", 1, intent.getValue());
         order.verify(pending).withdrawIntent("sub-1", intent.getValue());
         verify(pending, never()).clearIntent(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a deleted sub-agent's descriptor is flagged and recorded as a permanent delete")
+    void deletedAgentRetiresItsDescriptor() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(descriptors.getCurrentResourceId("sub-1")).thenReturn(current);
+        when(descriptors.readDescriptorWithHistory("sub-1", 1)).thenReturn(new DocumentDescriptor());
+        StandaloneDynamicAgents service = service(20);
+        service.descriptorStore = descriptors;
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentStore).deleteAllPermanently("sub-1");
+        verify(descriptors).setDescriptor(eq("sub-1"), eq(1), any(DocumentDescriptor.class), eq(ChangeKind.DELETE_PERMANENT));
     }
 
     @Test

@@ -94,6 +94,12 @@ public class DeploymentStore implements IDeploymentStore {
         return applied;
     }
 
+    /** Not announced: no record changes status. */
+    @Override
+    public long clearWriteTokensOfUndeployed(String agentId) {
+        return storage.clearWriteTokensOfUndeployed(agentId);
+    }
+
     private void afterWrite(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         if (deploymentStatus == DeploymentInfo.DeploymentStatus.undeployed && transientDeployments != null) {
             transientDeployments.markUndeployed(environment, agentId, agentVersion);

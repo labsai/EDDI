@@ -178,6 +178,23 @@ public class PostgresDeploymentStorage implements IDeploymentStorage {
         }
     }
 
+    /** One conditional {@code UPDATE}; the status is not changed. */
+    @Override
+    public long clearWriteTokensOfUndeployed(String agentId) {
+        ensureSchema();
+        String sql = """
+                UPDATE deployments SET write_token = NULL
+                WHERE AGENT_ID = ? AND deployment_status = ? AND write_token IS NOT NULL
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, agentId);
+            ps.setString(2, DeploymentInfo.DeploymentStatus.undeployed.toString());
+            return ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to clear deployment write tokens", e);
+        }
+    }
+
     @Override
     public DeploymentInfo readDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException {
         ensureSchema();

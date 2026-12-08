@@ -1587,11 +1587,11 @@ discussion's ephemeral cleanup — records an **intent**: a durable
 **pending-delete marker** holding the agent id, the deployment records it is
 about to mark undeployed, and nothing else (no user or conversation id). If the
 intent cannot be written, nothing is deleted that time:
-`eddi_subagents_pending_delete_total{outcome="intent_failed"}` counts it, the
-automatic teardown and the ephemeral cleanup keep the agent for a later cleanup,
-and `teardown_agent(delete=true)` changes nothing at all — it writes its intent
-before it undeploys, so it answers that nothing was changed and the agent stays
-deployed and tracked. Each deployment
+`eddi_subagents_pending_delete_total{outcome="intent_failed"}` counts it, and
+none of the three changes anything: each writes its intent before it touches a
+deployment record, so the automatic teardown and the ephemeral cleanup keep the
+agent deployed for a later cleanup, and `teardown_agent(delete=true)` answers
+that nothing was changed and the agent stays deployed and tracked. Each deployment
 record the automatic teardown marks undeployed is stamped with the intent's
 write token, and only while it still says deployed: an undeploy decided after
 the teardown read the record is left as it is.
@@ -1603,7 +1603,10 @@ retain flag together — from the primary under it, so a retain stored a moment
 ago on another node is seen even when a lagging replica does not show it yet.
 An agent that cannot be read there is not touched that time. The ephemeral
 cleanup writes its intent before it marks any deployment record undeployed, and
-`teardown_agent` checks the guard again once its marker write is done.
+`teardown_agent` checks the guard again once its marker write is done and then
+clears the write tokens an earlier teardown left on the agent's undeployed
+records (one conditional write that changes no status), so even a sweep that
+read its marker before the cancellation cannot deploy them again.
 
 A discussion's ephemeral cleanup that cannot finish an agent — its guard held
 elsewhere or the lease manager degraded (NATS unreachable), the lease lost
@@ -1613,7 +1616,8 @@ leaves it in the discussion's created list and logs a WARN naming it. Closing
 the discussion leaves it at that (a closed discussion cannot be closed again),
 and **deleting the group conversation refuses** (`409`, the document kept) for
 as long as any such agent is left, so retrying the delete runs the cleanup again
-until it goes through; an agent already deleted counts as cleaned up. The one
+until it goes through; an agent already deleted counts as cleaned up, so an
+agent that stays unreadable can be released by deleting it by hand. The one
 exception is a discussion whose group configuration no longer exists: its
 lifecycle policy cannot be read, so the delete goes ahead and the created agents
 are left as they are for an administrator. A lease lost part-way starts nothing

@@ -296,7 +296,7 @@ public class TeardownAgentTool {
             // The marker no longer names the records an earlier teardown left to put
             // back, but a sweep that read it before may still be writing them: their
             // write tokens are cleared, so its conditional writes find nothing to undo.
-            invalidateEarlierRestores(agentId, stored.version());
+            invalidateEarlierRestores(agentId);
         }
 
         // --- Undeploy ---
@@ -566,31 +566,24 @@ public class TeardownAgentTool {
     }
 
     /**
-     * Rewrites every deployment record of the agent that says undeployed — in every
-     * environment, versions 1 to {@code currentVersion}, by point reads — which
-     * clears the write token an earlier teardown stamped on it. The pending-delete
-     * sweep sets a record deployed again only while it still carries that token
+     * Clears the write token an earlier teardown stamped on the agent's records
+     * that still say undeployed, in every environment, in one conditional storage
+     * write that changes no status. The pending-delete sweep sets a record deployed
+     * again only while it still carries that token
      * ({@link IDeploymentStore#setDeployedIfUnchanged}), so an explicit teardown
      * now supersedes a restore even from a sweep that read its marker before this
      * one cancelled it. Best effort: the marker no longer names these records, so
      * only such a sweep could still write them; a failure is logged.
      */
-    private void invalidateEarlierRestores(String agentId, int currentVersion) {
+    private void invalidateEarlierRestores(String agentId) {
         if (deploymentStore == null) {
             return;
         }
-        for (Environment environment : Environment.values()) {
-            for (int version = 1; version <= currentVersion; version++) {
-                try {
-                    DeploymentInfo info = deploymentStore.getDeploymentInfo(environment.toString(), agentId, version);
-                    if (info != null && info.getDeploymentStatus() == DeploymentStatus.undeployed) {
-                        deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentStatus.undeployed);
-                    }
-                } catch (Exception e) {
-                    LOGGER.warnf("[TEARDOWN] Could not clear an earlier teardown's restore token on the %s record of agent '%s' version %d: %s",
-                            environment, sanitize(agentId), version, sanitize(e.getMessage()));
-                }
-            }
+        try {
+            deploymentStore.clearWriteTokensOfUndeployed(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("[TEARDOWN] Could not clear an earlier teardown's restore tokens on the records of agent '%s': %s", sanitize(agentId),
+                    sanitize(e.getMessage()));
         }
     }
 

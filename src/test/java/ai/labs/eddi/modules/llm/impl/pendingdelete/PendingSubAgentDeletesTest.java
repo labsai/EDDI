@@ -5,7 +5,11 @@
 package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -31,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -413,6 +418,42 @@ class PendingSubAgentDeletesTest {
         verify(deploymentStore, never()).setDeployedIfUnchanged(anyString(), anyString(), anyInt(), anyString());
         assertNull(store.find("a1"));
         assertEquals(1.0, count("cleared"));
+    }
+
+    @Test
+    @DisplayName("intent: a configuration confirmed gone has its descriptor flagged, which the teardown never learned to do")
+    void intentGoneRetiresTheDescriptor() throws Exception {
+        IDocumentDescriptorStore descriptors = descriptorOf("a1");
+        var service = service(50, 10);
+        service.descriptorStore = descriptors;
+        service.recordIntent("a1", "t1", List.of(), true);
+
+        service.retryDue(intentDue());
+
+        verify(descriptors).setDescriptor(eq("a1"), eq(1), any(DocumentDescriptor.class), eq(ChangeKind.DELETE_PERMANENT));
+    }
+
+    @Test
+    @DisplayName("a confirmed marker's descriptor was flagged by its teardown: not flagged again")
+    void confirmedMarkerDoesNotRetireTheDescriptorAgain() throws Exception {
+        IDocumentDescriptorStore descriptors = descriptorOf("a1");
+        var service = service(50, 10);
+        service.descriptorStore = descriptors;
+        service.record("a1", true, false);
+
+        service.retryDue(intentDue());
+
+        verify(agentStore).deleteHistoryIfNoCurrentVersion("a1");
+        verify(descriptors, never()).setDescriptor(anyString(), anyInt(), any(), any());
+    }
+
+    private static IDocumentDescriptorStore descriptorOf(String agentId) throws Exception {
+        IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(descriptors.getCurrentResourceId(agentId)).thenReturn(current);
+        when(descriptors.readDescriptorWithHistory(agentId, 1)).thenReturn(new DocumentDescriptor());
+        return descriptors;
     }
 
     @Test

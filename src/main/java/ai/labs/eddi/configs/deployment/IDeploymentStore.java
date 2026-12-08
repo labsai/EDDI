@@ -40,6 +40,14 @@ public interface IDeploymentStore {
     boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken);
 
     /**
+     * See {@link IDeploymentStorage#clearWriteTokensOfUndeployed}. Not announced:
+     * no record changes status.
+     *
+     * @return how many records lost their token
+     */
+    long clearWriteTokensOfUndeployed(String agentId);
+
+    /**
      * Cluster mode: tells the other nodes that this node deployed an agent with
      * {@code autoDeploy=false} — a deployment that is deliberately not recorded (it
      * does not survive a restart), so without this the other nodes never learned of

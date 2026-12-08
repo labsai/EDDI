@@ -164,6 +164,28 @@ class PostgresDeploymentStorageTest extends PostgresTestBase {
     }
 
     @Test
+    @DisplayName("clearWriteTokensOfUndeployed — an earlier teardown's token no longer restores; status and other records untouched")
+    void clearWriteTokensOfUndeployedSupersedesEarlierRestores() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("test", "agent1", 1, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("production", "agent1", 2, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("production", "other", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+        assertTrue(storage.setUndeployedIfDeployed("test", "agent1", 1, "t1"));
+        assertTrue(storage.setUndeployedIfDeployed("production", "other", 1, "t1"));
+
+        assertEquals(2, storage.clearWriteTokensOfUndeployed("agent1"));
+
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("test", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+        assertEquals(DeploymentStatus.deployed, storage.readDeploymentInfo("production", "agent1", 2).getDeploymentStatus(),
+                "a deployed record is left as it is");
+        assertTrue(storage.setDeployedIfUnchanged("production", "other", 1, "t1"), "another agent's token stands");
+        assertEquals(0, storage.clearWriteTokensOfUndeployed("agent1"));
+    }
+
+    @Test
     @DisplayName("a deployments table from before write_token gains the column; its rows read and restore")
     void migratesATableWithoutTheWriteToken() throws Exception {
         try (var conn = ds.getConnection(); var stmt = conn.createStatement()) {

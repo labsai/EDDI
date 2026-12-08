@@ -47,6 +47,17 @@ public interface IDeploymentStorage {
      */
     boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken);
 
+    /**
+     * Removes the write token from every record of {@code agentId} that still says
+     * undeployed and carries one, in every environment and version, as one
+     * storage-level step; the status is not changed and nothing else is touched.
+     * After it, no {@link #setDeployedIfUnchanged} of an earlier token matches: an
+     * explicit undeploy uses it to supersede the restores an earlier teardown left.
+     *
+     * @return how many records lost their token
+     */
+    long clearWriteTokensOfUndeployed(String agentId);
+
     DeploymentInfo readDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException;
 
     List<DeploymentInfo> readDeploymentInfos() throws IResourceStore.ResourceStoreException;

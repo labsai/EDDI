@@ -564,6 +564,15 @@ public class MongoDeploymentStorage implements IDeploymentStorage {
                 .getModifiedCount() > 0;
     }
 
+    /** One {@code updateMany} whose filter carries the status and the token. */
+    @Override
+    public long clearWriteTokensOfUndeployed(String agentId) {
+        Document filter = new Document(FIELD_AGENT_ID, agentId)
+                .append(FIELD_DEPLOYMENT_STATUS, DeploymentInfo.DeploymentStatus.undeployed.toString())
+                .append(FIELD_WRITE_TOKEN, new Document("$exists", true));
+        return deploymentsCollection.updateMany(filter, Updates.unset(FIELD_WRITE_TOKEN)).getModifiedCount();
+    }
+
     @Override
     public DeploymentInfo readDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException {
         try {

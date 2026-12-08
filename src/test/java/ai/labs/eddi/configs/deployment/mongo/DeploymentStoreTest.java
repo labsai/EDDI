@@ -55,4 +55,18 @@ class DeploymentStoreTest {
         assertEquals(1, events.published.size(), "the refused restore decided nothing");
         assertEquals("undeployed", events.published.get(0).payload().get("status"));
     }
+
+    @Test
+    @DisplayName("clearing earlier teardowns' write tokens is not announced: no record changes status")
+    void clearingWriteTokensIsNotAnnounced() {
+        IDeploymentStorage storage = mock(IDeploymentStorage.class);
+        when(storage.clearWriteTokensOfUndeployed("agent7")).thenReturn(2L);
+        DeploymentStore store = new DeploymentStore(storage);
+        RecordingEventBus events = new RecordingEventBus();
+        store.clusterEvents = events;
+
+        assertEquals(2L, store.clearWriteTokensOfUndeployed("agent7"));
+
+        assertTrue(events.published.isEmpty());
+    }
 }

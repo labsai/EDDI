@@ -1832,26 +1832,32 @@ class DynamicAgentToolsTest {
         }
 
         @Test
-        @DisplayName("an explicit teardown clears an earlier teardown's restore token on records already undeployed")
+        @DisplayName("an explicit teardown clears an earlier teardown's restore tokens before it undeploys")
         void teardownAgent_clearsEarlierRestoreTokensOnUndeployedRecords() throws Exception {
             PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
-            // Left undeployed, stamped, by an earlier standalone teardown in the test
-            // environment: a sweep that read its marker before still holds the token.
-            var undeployed = new DeploymentInfo();
-            undeployed.setEnvironment(Environment.test);
-            undeployed.setAgentId("created-1");
-            undeployed.setAgentVersion(1);
-            undeployed.setDeploymentStatus(DeploymentInfo.DeploymentStatus.undeployed);
-            when(deploymentStore.getDeploymentInfo("test", "created-1", 1)).thenReturn(undeployed);
 
             String result = toolWithPendingDeletes(pending).teardownAgent("created-1", false);
 
             assertTrue(result.contains("undeployed successfully"), result);
             InOrder order = inOrder(pending, deploymentStore, agentFactory);
             order.verify(pending).clearRestoreRecords("created-1");
-            // Rewritten as it is: the write clears the token the sweep would match on.
-            order.verify(deploymentStore).setDeploymentInfo("test", "created-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+            // A sweep that read the marker before the cancellation finds no token left.
+            order.verify(deploymentStore).clearWriteTokensOfUndeployed("created-1");
             order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+        }
+
+        @Test
+        @DisplayName("a delete supersedes earlier restores the same way, after its intent")
+        void teardownAgent_deleteClearsEarlierRestoreTokensAfterItsIntent() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+
+            toolWithPendingDeletes(pending).teardownAgent("created-1", true);
+
+            InOrder order = inOrder(pending, deploymentStore, agentFactory);
+            order.verify(pending).recordIntent(eq("created-1"), anyString(), eq(List.of()), eq(true));
+            order.verify(deploymentStore).clearWriteTokensOfUndeployed("created-1");
+            // Undeployed, then dropped from the runtime once more after the delete.
+            order.verify(agentFactory, atLeastOnce()).undeployAgent(any(Environment.class), eq("created-1"), isNull());
         }
 
         @Test
