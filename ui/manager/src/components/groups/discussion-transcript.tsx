@@ -12,7 +12,8 @@ import { TaskBoard, PersistedTaskBoard } from "@eddi/conversation/team";
 import { DecisionRecordCard } from "@eddi/conversation/team";
 import { hasDisplayableDecision } from "@eddi/app-kit/lib/group-config";
 import { isAgentFailurePlaceholder, parseTranscriptContent, safeFormatDate } from "@eddi/conversation/team";
-import { AgentFailedNotice } from "@eddi/conversation/team";
+import { AgentFailedNotice, DiscussionOutcomeNotice } from "@eddi/conversation/team";
+import { isUnansweredOutcome } from "@eddi/core/groups";
 import type { GroupConversation, TranscriptEntry, PhaseType, TranscriptEntryType, DiscussionStyle, TaskDefinition } from "@eddi/app-kit/lib/api/groups";
 import { pendingHumanTask, pendingTurnTimeout, tieBreakOptions } from "@eddi/app-kit/lib/api/groups";
 import type { HitlVerdict } from "@eddi/app-kit/lib/api/hitl";
@@ -200,6 +201,12 @@ export function DiscussionTranscript({
   const effectiveCurrentPhase = isStreaming ? streamState!.currentPhase?.name : conversation?.currentPhaseName;
   const currentPhaseIndex = isStreaming ? streamState!.currentPhase?.index : conversation?.currentPhaseIndex;
   const effectiveSynthesis = isStreaming ? streamState!.synthesizedAnswer : conversation?.synthesizedAnswer;
+  // How the latest round ended. A COMPLETED round without an answer is not a
+  // success; `null` (running, cancelled, an older backend) leaves it to the state.
+  const effectiveOutcome = isStreaming ? (streamState!.outcome ?? null) : (conversation?.outcome ?? null);
+  const effectiveOutcomeReason = isStreaming
+    ? (streamState!.outcomeReason ?? null)
+    : (conversation?.outcomeReason ?? null);
   // A live stream learns the decision from `decision_reached`; a reloaded
   // conversation carries it on the document.
   const effectiveDecision = isStreaming ? streamState!.decision : conversation?.decision;
@@ -369,7 +376,12 @@ export function DiscussionTranscript({
     );
   }
 
-  const stateVariant = STATE_VARIANTS[effectiveState] || STATE_VARIANTS.CREATED;
+  // A COMPLETED round without an answer must not wear the green "Completed"
+  // chip. (State FAILED keeps its own chip; the notice below the transcript says why.)
+  const completedUnanswered = effectiveState === "COMPLETED" && isUnansweredOutcome(effectiveOutcome);
+  const stateVariant = completedUnanswered
+    ? { variant: effectiveOutcome === "FAILED" ? ("destructive" as const) : ("secondary" as const) }
+    : STATE_VARIANTS[effectiveState] || STATE_VARIANTS.CREATED;
   const discussionStateLabels: Record<string, string> = {
     CREATED: t("groups.stateCreated", "Created"),
     IN_PROGRESS: t("conversations.stateInProgress", "In Progress"),
@@ -381,7 +393,11 @@ export function DiscussionTranscript({
     AWAITING_HUMAN_INPUT: t("groups.stateAwaitingHumanInput", "Awaiting Human Input"),
     CANCELLED: t("groups.stateCancelled", "Cancelled"),
   };
-  const stateLabel = discussionStateLabels[effectiveState] ?? effectiveState;
+  const stateLabel = completedUnanswered
+    ? effectiveOutcome === "FAILED"
+      ? t("groups.stateRoundFailed", "Round failed")
+      : t("groups.stateNoAnswer", "No answer")
+    : (discussionStateLabels[effectiveState] ?? effectiveState);
 
   async function handleCopySynthesis() {
     const parsed = effectiveSynthesis ? parseTranscriptContent(effectiveSynthesis) : null;
@@ -518,7 +534,9 @@ export function DiscussionTranscript({
         <div className={cn("flex flex-wrap items-center gap-x-1 gap-y-0.5 px-4 py-1.5 border-b border-border shrink-0", theme.flowBg)}>
           {flowSteps.map((step, idx) => {
             const isActive = effectiveCurrentPhase?.toLowerCase().includes(step.toLowerCase());
-            const isCompleted = effectiveState === "COMPLETED"
+            // Every step ticked only for a round that answered: an unanswered one
+            // did not get through its flow (the synthesis failed or never ran).
+            const isCompleted = (effectiveState === "COMPLETED" && !isUnansweredOutcome(effectiveOutcome))
               || (currentPhaseIndex != null && idx < currentPhaseIndex);
             return (
               <span key={idx} className="flex items-center gap-1">
@@ -623,7 +641,7 @@ export function DiscussionTranscript({
               <AgentResponseCard
                 key={`${entry.speakerAgentId}-${entry.phaseIndex}-${entryIdx}`}
                 entry={entry}
-                isSpeaking={activeSpeakers.has(entry.speakerAgentId) && entry.content === null}
+                isSpeaking={activeSpeakers.has(entry.speakerAgentId) && entry.content === null && entry.outcome == null}
                 toolName={
                   isStreaming && entry.content === null
                     ? streamState?.memberToolCalls?.get(entry.speakerAgentId)
@@ -720,6 +738,16 @@ export function DiscussionTranscript({
             )}
           </div>
         )}
+
+        {/* A finished round that did not simply answer says so, in words. */}
+        <DiscussionOutcomeNotice
+          state={effectiveState}
+          outcome={effectiveOutcome}
+          outcomeReason={effectiveOutcomeReason}
+          // Stored documents only: the stream does not carry it, and the state
+          // stands in for it there.
+          answeredRounds={isStreaming ? undefined : conversation?.answeredRounds}
+        />
 
         {/* In-progress indicator — style-aware */}
         {(effectiveState === "IN_PROGRESS" || effectiveState === "SYNTHESIZING") && (

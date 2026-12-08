@@ -3604,6 +3604,9 @@
     "selectGroup": "Gruppe auswählen …",
     "unknownGroup": "{{id}} (nicht gefunden)",
     "plaintextSecret": "Legen Sie {{fields}} im Secrets-Tresor ab und referenzieren Sie es als ${vault:…} — Zugangsdaten im Klartext werden nicht gespeichert.",
+    "confirmOpenTitle": "Den letzten erlaubten Absender entfernen?",
+    "confirmOpenDesc": "Mit einer leeren Allowlist kann jeder Absender den Agenten auslösen, begrenzt nur durch die Absender-Authentifizierung, und nur wenn sie aktiviert ist. Die Änderung wird im Audit-Log festgehalten.",
+    "confirmOpenConfirm": "Speichern und öffnen",
     "plaintextStored": "Dieser Channel speichert {{fields}} im Klartext. Legen Sie es im Secrets-Tresor ab und speichern Sie, um es durch eine Referenz zu ersetzen.",
     "triggerReserved": "„help“ ist reserviert: Der Bot beantwortet es mit der Liste der Ziele und kann daher kein Trigger sein.",
     "triggerDuplicate": "Dieser Trigger ist bei diesem Ziel bereits vorhanden.",
@@ -5655,7 +5658,28 @@
       "title": "Testlauf",
       "turn": "Runde {{index}}",
       "repetition": "Wiederholung {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})",
+      "callArguments": "Argumente",
+      "approvals": "Freigaben",
+      "captured": "Erfasst",
+      "argumentsOmitted": "(Argumente nicht aufgezeichnet)",
+      "argumentsTruncated": "(gekürzt)",
+      "approvalUndecided": "nicht entschieden",
+      "value": {
+        "APPROVED": "Genehmigt",
+        "REJECTED": "Abgelehnt",
+        "TIMEOUT": "Zeitüberschreitung",
+        "MOCKED": "Gemockt",
+        "LIVE": "Echt",
+        "NOT_EXECUTED": "Nicht ausgeführt",
+        "BLOCKED": "Blockiert",
+        "TOOL_CALL": "Tool-Aufruf",
+        "RULE": "Regel",
+        "WAIT_INDEFINITELY": "Unbegrenzt warten",
+        "AUTO_APPROVE": "Automatisch genehmigen",
+        "AUTO_REJECT": "Automatisch ablehnen",
+        "ABORT": "Abbrechen"
+      }
     },
     "suiteVersion": "Suite v{{version}}",
     "status": {
@@ -5995,7 +6019,7 @@
       "toolsWithoutApprovals": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat Tools ohne Tool-Freigaben. E-Mail-Inhalt ist nicht vertrauenswürdige Eingabe: Fügen Sie hitlConfig.toolApprovals für Tools hinzu, die etwas verändern.",
       "aiDisclosureDisabled": "Gespeichert, aber Antworten sagen nicht mehr, dass eine KI sie geschrieben hat. Transparenzregeln wie der EU AI Act erwarten, dass Menschen wissen, dass sie mit einer KI sprechen.",
       "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht.",
-      "allowlistEmptied": "Gespeichert, aber die Allowlist ist jetzt leer: Jeder Absender kann den Agenten starten, begrenzt nur durch die Absender-Authentifizierung.",
+      "allowlistEmptied": "Gespeichert, aber die Allowlist ist jetzt leer: Jeder Absender kann den Agenten starten, begrenzt nur durch die Absender-Authentifizierung, und nur wenn sie aktiviert ist.",
       "allowlistBroad": "Gespeichert, aber ein Allowlist-Eintrag lässt ein ganzes öffentliches Suffix (etwa *@*.co.uk) oder die eigene Domain dieser Integration zu. Verwenden Sie lieber genaue Adressen.",
       "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen."
     },
@@ -6380,5 +6404,24 @@
     "approved": "Änderung genehmigt und angewendet",
     "rejected": "Änderung abgelehnt; nichts wurde angewendet",
     "approveBlockedDirty": "Speichern Sie zuerst Ihre Quota-Änderungen oder laden Sie die Seite neu, um sie zu verwerfen: Wenn Sie sie nach einer Genehmigung speichern, überschreiben sie die genehmigte Quota."
+  },
+  "teamsChannel": {
+    "appId": "Microsoft-App-ID",
+    "appIdHint": "Erforderlich. Die Microsoft-App-ID des Azure Bots.",
+    "tenantId": "Mandanten-ID",
+    "tenantIdHint": "Erforderlich. Der Entra-Mandant der Single-Tenant-App-Registrierung des Bots.",
+    "connection": "Verbindung",
+    "connectionHint": "Erforderlich. Eine SERVICE-Verbindung mit OAuth Client Credentials für dieselbe App-ID, mit der Token-URL des Mandanten und dem Scope https://api.botframework.com/.default. Beim Speichern wird zum Nachweis ein Token abgerufen.",
+    "allowedTenantIds": "Weitere erlaubte Mandanten",
+    "allowedTenantIdsHint": "Optional, durch Kommas getrennt. Leer bedeutet: nur der eigene Mandant des Bots.",
+    "conversationId": "Kanal- oder Gruppenchat-ID",
+    "conversationIdHint": "Optional. Eine 19:…-Unterhaltung, in der diese Integration antwortet. Leer lassen, um persönliche Chats zu bedienen.",
+    "downloadFailed": "Das App-Paket konnte nicht heruntergeladen werden (HTTP {{status}}).",
+    "saveBeforeDownload": "Speichern Sie den Kanal als Teams-Integration, um sein App-Paket herunterzuladen.",
+    "packageVersion": "Paketversion",
+    "packageVersionHint": "Erhöhen Sie sie bei jedem Update einer installierten App: Teams lehnt ein Update ab, dessen Version nicht gestiegen ist. Drei Zahlen, z. B. 1.0.1.",
+    "endpointHint": "Fügen Sie diese URL im Azure Bot unter Konfiguration → Messaging-Endpunkt ein. Alle Teams-Integrationen nutzen sie gemeinsam.",
+    "appPackageHint": "Laden Sie das App-Paket in Teams hoch (Apps → Apps verwalten → App hochladen) oder im Teams Admin Center.",
+    "downloadAppPackage": "App-Paket herunterladen"
   }
 }

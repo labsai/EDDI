@@ -6022,8 +6022,11 @@ export const backupSyncHandlers = [
     });
   }),
 
-  http.post("*/groups/:groupId/conversations/:gcId/cancel", () => {
-    return new HttpResponse(null, { status: 200 });
+  // 200 + the final document: a discussion that was not running is cancelled at
+  // once. (A running one answers 202 with the still-running document; tests
+  // that need that override this handler.)
+  http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) => {
+    return HttpResponse.json({ id: params.gcId, state: "CANCELLED", outcome: null, outcomeReason: null });
   }),
 
   http.get("*/groups/:groupId/conversations/:gcId/approval-status", () => {

@@ -345,6 +345,27 @@ artifact from the failing run and commit it, or regenerate it locally — agains
 running backend with `npm run openapi:refresh`, or with no backend at all from the
 document a Maven build stores (the script header shows both commands).
 
+The compose files start `${EDDI_IMAGE:-labsai/eddi:latest}`, so the local
+**operator** run above tests the last published release, not your branch, unless
+you build an image from it and point `EDDI_IMAGE` at it — as CI does with
+`labsai/eddi:ci`. From the repository root (the Manager is served from the image,
+so keep the UI build; Windows: `.\mvnw.cmd`):
+
+```bash
+./mvnw package -DskipTests
+docker build -f src/main/docker/Dockerfile -t labsai/eddi:local .
+cd ui/manager
+export EDDI_IMAGE=labsai/eddi:local   # PowerShell: $env:EDDI_IMAGE = "labsai/eddi:local"
+npm run infra:down:operator           # deletes the integration-mongodb volume: all local integration data is lost
+npm run infra:up:operator
+PORT=7070 npm run test:e2e:operator   # PowerShell: $env:PORT = "7070"; npm run test:e2e:operator
+```
+
+`infra:down:operator` starts from an empty datastore, which the operator tier
+expects; it removes the `integration-mongodb` volume that the other integration
+tiers use too, so skip it if you want to keep that data. The same `EDDI_IMAGE`
+applies to `infra:up:keycloak` for the auth tier.
+
 To run the backend tiers the way CI does — against the bundle EDDI serves rather
 than a Vite dev server — start a backend on :7070 built by `./mvnw package`, then:
 `PORT=7070 E2E_AGAINST_BACKEND=1 npm run test:e2e:fullstack` (or

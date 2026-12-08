@@ -815,7 +815,10 @@
     "reloadPage": "إعادة تحميل الصفحة",
     "deleteMembersKeptOpenConversations": "تم الإبقاء على هؤلاء الوكلاء الأعضاء لأن لديهم محادثات نشطة: {{names}}.",
     "deleteGroupDeletedState": "تم حذف المجموعة.",
-    "deleteGroupKeptState": "تم الإبقاء على المجموعة."
+    "deleteGroupKeptState": "تم الإبقاء على المجموعة.",
+    "inputDisabledNoAnswer": "انتهى النقاش دون إجابة",
+    "stateNoAnswer": "لا توجد إجابة",
+    "stateRoundFailed": "فشلت الجولة"
   },
   "taskBoard": {
     "failed": "فشل",
@@ -921,7 +924,9 @@
     "slackNotifyIntegration": "اسم تكامل Slack",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "عند الإيقاف يُطبَّق تكامل النشر الافتراضي (eddi.slack.hitl.notify.default-integration)؛ وبدونه لا يحصل على بطاقة إلا التوقف الذي بدأته رسالة Slack، عبر التكامل الذي جاء منه.",
-    "slackNotifyHint": "ينشر تكامل قناة Slack المحدد بطاقة الموافقة نفسها التي يحصل عليها توقف بدأ من Slack — وكذلك للتشغيلات المجدولة وإيقاعات الفرق وخطافات الويب وREST وMCP. تحدد إعداداته الخاصة القناة (hitlApprovalChannel) ومن يمكنه الضغط على الأزرار (hitlApproverUserIds) وما إذا كان سياق الموافقة يظهر. تُحدَّث البطاقة عندما يُبتّ في الطلب في مكان آخر. عند الإيقاف يُطبَّق تكامل النشر الافتراضي (eddi.slack.hitl.notify.default-integration)؛ وبدونه لا يحصل على بطاقة إلا التوقف الذي بدأته رسالة Slack، عبر التكامل الذي جاء منه."
+    "slackNotifyHint": "ينشر تكامل قناة Slack المحدد بطاقة الموافقة نفسها التي يحصل عليها توقف بدأ من Slack — وكذلك للتشغيلات المجدولة وإيقاعات الفرق وخطافات الويب وREST وMCP. تحدد إعداداته الخاصة القناة (hitlApprovalChannel) ومن يمكنه الضغط على الأزرار (hitlApproverUserIds) وما إذا كان سياق الموافقة يظهر. تُحدَّث البطاقة عندما يُبتّ في الطلب في مكان آخر. عند الإيقاف يُطبَّق تكامل النشر الافتراضي (eddi.slack.hitl.notify.default-integration)؛ وبدونه لا يحصل على بطاقة إلا التوقف الذي بدأته رسالة Slack، عبر التكامل الذي جاء منه.",
+    "discussionStopping": "جارٍ إيقاف النقاش — سينتهي بعد انتهاء الدور الحالي",
+    "discussionAlreadyEnded": "كان النقاش قد انتهى بالفعل"
   },
   "chatDrawer": {
     "timeout": "انتهت مهلة النشر"
