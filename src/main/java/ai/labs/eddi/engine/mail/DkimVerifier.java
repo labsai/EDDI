@@ -484,10 +484,10 @@ public class DkimVerifier {
         } catch (GeneralSecurityException | IllegalArgumentException e) {
             return sig.fail("the published key cannot be read");
         }
-        int keyBits = ED25519_KEY_BITS;
+        int sizeInBits = ED25519_KEY_BITS;
         if (publicKey instanceof RSAPublicKey rsa) {
             int bits = rsa.getModulus().bitLength();
-            keyBits = bits;
+            sizeInBits = bits;
             // Refused, with the key's size kept: the shortest keys are exactly what the
             // eddi.email.dkim.signatures counter exists to show.
             if (bits < MIN_RSA_BITS) {
@@ -507,15 +507,15 @@ public class DkimVerifier {
         }
         if (!verified) {
             return new DkimResult(domain, selector, algorithmText, Outcome.FAIL, "the signature does not verify (a signed header was changed)",
-                    List.of(), null, null, algorithm.tag, keyBits);
+                    List.of(), null, null, algorithm.tag, sizeInBits);
         }
         if (key.testing) {
             return new DkimResult(domain, selector, algorithmText, Outcome.TESTING, "the key is in testing mode (t=y)", List.of(), null, null,
-                    algorithm.tag, keyBits);
+                    algorithm.tag, sizeInBits);
         }
         String t = tags.value("t");
         return new DkimResult(domain, selector, algorithmText, Outcome.PASS, "verified", signedHeaders, t == null ? null : timestamp(t),
-                signatureDigest(domain, signature), algorithm.tag, keyBits);
+                signatureDigest(domain, signature), algorithm.tag, sizeInBits);
     }
 
     /**

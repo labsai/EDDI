@@ -86,8 +86,8 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
             return;
         }
         try {
-            // Coordinated across replicas: a bare CREATE TABLE IF NOT EXISTS races on a
-            // fresh database.
+            // Coordinated across replicas: two replicas creating the same table at once
+            // on a fresh database race, even with IF NOT EXISTS.
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresAuditCheckpointStore", stmt -> {
                 stmt.execute(CREATE_CHECKPOINTS);
                 stmt.execute(CREATE_LEAVES);
