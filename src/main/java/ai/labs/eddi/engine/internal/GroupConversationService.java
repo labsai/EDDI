@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
@@ -94,6 +95,7 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.internal.GracefulShutdownService;
 import ai.labs.eddi.engine.runtime.internal.handoff.DecisionHandoffs;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -243,10 +245,22 @@ public class GroupConversationService implements IGroupConversationService, User
     @Inject
     AttachmentShareService attachmentShareService;
 
+    // Same reason: ephemeral cleanup flags a deleted agent's descriptor through it.
+    @Inject
+    IDocumentDescriptorStore documentDescriptorStore;
+
     // Same reason. Ephemeral cleanup deletes the Agent directly, not via
     // RestAgentStore, so it has to retire the deployment record itself.
     @Inject
     IDeploymentStore deploymentStore;
+
+    /**
+     * Same reason: owns the outcome of each ephemeral agent's permanent delete from
+     * before it starts. {@code null} in the direct-construction unit tests, which
+     * then delete unrecorded.
+     */
+    @Inject
+    PendingSubAgentDeletes pendingSubAgentDeletes;
 
     /**
      * The facilitator RECRUIT move's USE check (M3), same field-injection pattern:
@@ -2397,6 +2411,9 @@ public class GroupConversationService implements IGroupConversationService, User
                 deploymentStore, sharedArtifactStore, attachmentStore, operationsInProgress, discussionControls, this,
                 counterGroupFollowUp, counterGroupContinue, counterGroupClose, counterGroupFailure);
         ops.setSigningGuard(signingGuard);
+        ops.setPendingDeletes(pendingSubAgentDeletes);
+        ops.setLeaseManager(leaseManager);
+        ops.setDescriptorStore(documentDescriptorStore);
         return ops;
     }
 

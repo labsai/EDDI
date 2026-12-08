@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -615,7 +616,7 @@ public class ResourceSharingService {
      */
     private void writeBack(String id, DocumentDescriptor descriptor, int version) throws ResourceStoreException, ResourceNotFoundException {
         accessGuard.stampModification(descriptor);
-        documentDescriptorStore.setDescriptor(id, version, descriptor);
+        documentDescriptorStore.setDescriptor(id, version, descriptor, ChangeKind.SHARING);
         var current = documentDescriptorStore.getCurrentResourceId(id);
         if (current != null && current.getVersion() != null && current.getVersion() != version) {
             throw new ResourceStoreException("The descriptor of '" + id + "' moved from version " + version + " to "

@@ -128,6 +128,19 @@ const WRITABLE_EXTENSION_STORES = WORKFLOW_EXTENSION_STORES;
 const PATCHABLE_EXTENSION_STORES = ["llmstore/llms", "apicallstore/apicalls", "mcpcallsstore/mcpcalls"] as const;
 
 /**
+ * The Agent Health reads (EDDI 6.7.0+), granted in {@link READ_ENDPOINTS} and
+ * named by the prompt's health section. Declared here, before the allow-list
+ * that spreads it.
+ */
+const HEALTH_READS = [
+  "GET /agents/{agentId}/usage",
+  "GET /agents/{agentId}/health",
+  "GET /agents/{agentId}/health/series",
+  "GET /agents/{agentId}/health/compare",
+  "GET /health/agents",
+] as const;
+
+/**
  * Read endpoints the operator is allowed to call.
  *
  * These are OpenAPI path templates copied verbatim from EDDI's spec.
@@ -290,6 +303,15 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /ragstore/rags/{id}/ingestion/{ingestionId}/status",
   "GET /ragstore/rags/{id}/sources/{sourceId}/runs",
   "GET /ragstore/rags/{id}/sources/{sourceId}/files",
+  // Vector space (EDDI after 6.7.1 — #1489, in no release yet): which
+  // embedding model the vectors were made with against the one the
+  // configuration names (VIEW, no side effect), the answer to "retrieval
+  // fails after I changed the embedding model". This entry raises the
+  // operator's backend floor to the first release carrying #1489:
+  // findMissingEndpoints refuses activation on an older backend. Its fix,
+  // `POST …/reembed`, removes every vector and re-runs every enabled source,
+  // so it stays excluded with the other ingestion writes.
+  "GET /ragstore/rags/{id}/vector-space",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was
@@ -439,6 +461,18 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /hitl/autonomy",
   "GET /hitl/autonomy/{agentId}/category",
   "GET /hitl/samples/pending-count",
+  // Agent Health (EDDI 6.7.0+): how much an agent is used, and how healthy it is
+  // over time — reliability split into agent-caused and platform failures, Apdex,
+  // cost, adoption, ratings where permitted — per version, with change markers,
+  // a version compare and the portfolio. Counts and rates only, no conversation
+  // content; VIEW on the agent is checked by the backend, and the quality
+  // section comes back restricted unless the caller may read ratings.
+  //
+  // Deliberately NOT granted: nothing else exists yet. Health profiles, report
+  // links and the sessions drill-down arrive in later phases and are decided
+  // when they do (a profile change re-bands every measure; the drill-down lists
+  // conversations).
+  ...HEALTH_READS,
   // Which dedicated mailboxes a MAILBOX connection has linked, and whether each
   // grant is usable — "why does my Gmail integration say not connected?". Address,
   // status and timestamps only, never tokens (eddi-admin). Deliberately NOT
@@ -1034,6 +1068,29 @@ export function grantsOversightReads(endpoints: readonly string[]): boolean {
   return OVERSIGHT_READS.every((entry) => set.has(entry));
 }
 
+/**
+ * Whether the Agent Health reads are granted — usage, the report, its series,
+ * the version compare and the portfolio. The prompt's health section names all
+ * five, so it is shown only when every one is held.
+ */
+export function grantsHealthReads(endpoints: readonly string[]): boolean {
+  const set = new Set(endpoints);
+  return HEALTH_READS.every((entry) => set.has(entry));
+}
+
+/** Whether a knowledge base's recorded and configured embedding space can be compared. */
+export function grantsVectorSpaceReads(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("GET /ragstore/rags/{id}/vector-space");
+}
+
+/**
+ * Whether a knowledge base can be re-embedded. Never granted today; the prompt's
+ * "you cannot start a re-embed" line is derived from it rather than asserted.
+ */
+export function grantsReembed(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("POST /ragstore/rags/{id}/reembed");
+}
+
 /** Whether an upload source's stored files can be listed. */
 export function grantsIngestionFileReads(endpoints: readonly string[]): boolean {
   return new Set(endpoints).has("GET /ragstore/rags/{id}/sources/{sourceId}/files");
@@ -1057,6 +1114,7 @@ export function grantsKnowledgeBaseAuthoring(endpoints: readonly string[]): bool
     // prompt appending "you cannot create a knowledge base" to an agent that can.
     set.has("POST /ragstore/rags/{id}") ||
     set.has("POST /ragstore/rags/{id}/ingest") ||
+    grantsReembed(endpoints) ||
     set.has("DELETE /ragstore/rags/{id}/documents")
   );
 }

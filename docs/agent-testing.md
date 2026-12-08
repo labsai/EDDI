@@ -60,10 +60,12 @@ regexes are there too, as the secondary signal.
 - **It never executes a tool call unless the suite opts in** — see
   [Tool mocking](#tool-mocking).
 - **It never waits for a human.** A HITL pause (`PAUSE_CONVERSATION` or a gated
-  tool call) is an observable outcome — assert it with
-  `"conversationState": "AWAITING_HUMAN"`. Any later turn of that case fails with
-  *"the conversation is AWAITING_HUMAN"*, and the conversation is ended (which
-  resolves the pause and is audited as `system:agent-test`). Approval
+  tool call) is either decided by the suite — see
+  [Testing human approvals](#testing-human-approvals) — or, when the suite names
+  no decision, an observable outcome: assert it with
+  `"conversationState": "AWAITING_HUMAN"`. Any later turn of that case then fails
+  with *"the conversation is AWAITING_HUMAN"*, and the conversation is ended
+  (which resolves the pause and is audited as `system:agent-test`). Approval
   notifications go only to channel-started conversations (e.g. Slack), so none is
   sent for a test.
 - **Dream consolidation never runs for it** — Dream runs on per-user schedules,
@@ -117,11 +119,43 @@ regexes are there too, as the secondary signal.
 | `unmockedTools` | `fail` | With `toolMode: mock`, what a call without a mock does. `fail`: not executed, the case fails. `live`: it runs for real |
 | `repetitions` | `1` | How often each case runs (1–20) |
 | `passRate` | `1.0` | Fraction of repetitions that must pass, 0–1. `repetitions: 5, passRate: 0.8` means "at least 4 of 5" |
-| `turnTimeoutSeconds` | `120` | A turn that takes longer fails |
+| `turnTimeoutSeconds` | `120` | A turn that takes longer fails. A turn that pauses and is resumed shares this budget across its resumes |
+| `approval` | none | How a HITL pause is decided when neither the turn nor its case says — see [Testing human approvals](#testing-human-approvals). `{"decision": "APPROVED"}` approves every pause |
+| `maxOutputChars` | `2000` | How much of each turn's output text the run record keeps (0–20,000) |
 
-A case may override `repetitions` and `passRate`. `context` on a case is sent with
-every turn; `context` on a turn is applied on top. A string becomes a `string`
-context, an object an `object` context, a list an `array` context.
+A case may override `repetitions` and `passRate`, and set `approval` for its turns.
+`context` on a case is sent with every turn; `context` on a turn is applied on top.
+A string becomes a `string` context, an object an `object` context, a list an
+`array` context. `secretContext` on a case is sent as **secret** context with
+every turn — and sent again when a pause is resumed, since the engine replaces
+secret context with a placeholder when a turn pauses (see
+[HITL → Secret context on resume](hitl.md#secret-context-on-resume)).
+
+A suite never stores a credential, so each `secretContext` value is one of:
+
+- **a vault reference**, `"${vault:crm-test-key}"` (or `${vault:tenant/key}`). It
+  is resolved in memory, for the agent under test, each time it is sent — at the
+  start, on every turn, and with every `APPROVED` or `REJECTED` decision (a
+  `TIMEOUT` is decided by the timeout handler, which, like every timeout, passes
+  no context). The resolved value never reaches the run record: it is scrubbed —
+  as it is and in its JSON-escaped forms — from every recorded output, tool and
+  gated-call argument, captured value, expectation value and message, whatever key
+  or text it turns up under. The secret must exist and be granted to the agent
+  under test (an empty or `*` grant counts), and whoever starts the run must be a
+  member of the space a `${vault:<tenant>/…}` reference names, as for deploying an
+  agent (otherwise starting the run is refused with 403). If the secret is missing
+  or not granted, the case fails before the conversation starts, naming the key
+  and the reason, and the reference is never sent as its literal text;
+- **a fixture marker**, `"fixture-test-token"`: `fixture-` or `fixture_` followed
+  by letters, digits, `.`, `_` or `-`. It is unmistakably a test value and is sent
+  as it is — for a mocked or test endpoint that accepts any token.
+
+Anything else is refused when the suite is saved (400), and the message names the
+key, never the value.
+
+```json
+"secretContext": { "userToken": "${vault:crm-test-key}", "sessionId": "fixture-session-1" }
+```
 
 ### Expectations (`expect`)
 
@@ -140,9 +174,24 @@ expected and the actual value.
 | `maxToolCalls` | at most this many tool calls |
 | `maxCostUsd` | the turn's `audit:cost` was at most this |
 | `conversationState` | the state after the turn: `READY`, `AWAITING_HUMAN`, `ENDED`, `ERROR`, `IN_PROGRESS`, `EXECUTION_INTERRUPTED` |
+| `approvalRequested` | each listed tool call was **gated for human approval** this turn; with `argsSubset`, with arguments (as an approver sees them, redacted) that contain those key/values |
+| `noApprovalRequested` | `true`: the turn did not pause for a human at all |
 
 Tool expectations see every call of the turn — LLM tool calls of any source,
-rule-triggered httpcalls and rule-triggered MCP calls — mocked, refused or live.
+rule-triggered httpcalls and rule-triggered MCP calls — mocked, refused or live,
+including the calls an approval let run. A gated call that was rejected never ran,
+so it is not among them.
+
+**`argsSubset` values.** Equality is the default (`3`, `3.0` and `"3"` are equal,
+objects compare as subsets). Two additions, for `toolCalled` and
+`approvalRequested` (not for mock matching):
+
+- a **numeric comparison** — `{"limit": {"gte": 21}}`, with `gt`, `gte`, `lt`,
+  `lte`, combinable (`{"gt": 0, "lte": 50}`). It compares when the argument
+  itself is not an object, so a subset written before comparisons existed, against
+  an object argument (`{"filter": {"gte": 5}}` matching `{"filter": {"gte": 5, …}}`),
+  still means what it meant;
+- a **captured value**, `"${name}"` — see [Values carried between turns](#values-carried-between-turns).
 
 **Regexes are bounded.** A pattern may be at most 500 characters (checked when the
 suite is saved) and one match may take at most 250 ms; a match that runs out of
@@ -166,7 +215,148 @@ Checked when a suite is saved (400 naming the field): at most 200 cases, 50 turn
 per case, 20 repetitions, 500 mocks, and 2,000 turns per run in total (cases ×
 repetitions × turns). Invalid regexes, unknown modes and states are rejected too.
 Also: `maxCostPerRun` between 0 and 100 (USD), at most 20,000 characters per turn
-`input`, and `turnTimeoutSeconds` between 1 and 900.
+`input`, `turnTimeoutSeconds` between 1 and 900, `maxOutputChars` between 0 and
+20,000 with turns × `maxOutputChars` at most 4,000,000, an `approval` whose
+`decision` is `APPROVED`, `REJECTED` or `TIMEOUT` (notes up to the engine's limits),
+a `capture` with an identifier name and a JSONPath-lite path, a `${name}` only
+where an earlier turn of the same case captures `name`, and `secretContext` values
+that are vault references or fixture markers.
+
+## Testing human approvals
+
+An agent that gates tool calls (`hitlConfig.toolApprovals`) or pauses a turn
+(`PAUSE_CONVERSATION`) can be tested end to end: the suite says how each pause is
+decided, and the runner applies that decision **through the same resume the REST
+`POST /agents/{conversationId}/resume` uses** — then the rest of the turn runs and
+its expectations are judged on the result.
+
+```json
+"approval": { "decision": "APPROVED", "note": "go ahead",
+              "perCall": { "post_mail": { "decision": "REJECTED", "note": "not yet" } } }
+```
+
+| Field | Meaning |
+|---|---|
+| `decision` | `APPROVED`, `REJECTED` or `TIMEOUT` |
+| `note` | The reviewer's note. On a rejected tool call the model receives it, as it would from a person |
+| `perCall` | Per gated call, keyed by **tool name** (or by `callId`): `APPROVED` or `REJECTED`. Calls not listed take `decision`. Tool pauses only, not with `TIMEOUT`; a `REJECTED` pause cannot approve a call — set `decision: APPROVED` to mix outcomes |
+
+Where it goes: on a **turn**, on a **case** (for all its turns) or in
+**`defaults`** (for the whole suite — `{"decision": "APPROVED"}` approves every
+pause). The most specific wins. With none of them, and no approval expectation on
+the turn, a pause is left exactly as before: the case stops there.
+
+How a decision is applied:
+
+- **`APPROVED` / `REJECTED`** — a decision bound to that pause (its `pauseId` and,
+  when it has one, `planHash`), made — and recorded — as the **user who started
+  the run**: a person, not `system:*`, so a rejection note reaches the model as a
+  reviewer's note, and the engine checks it as that person's decision (a
+  [mandatory approval](hitl.md#mandatory-approvals) is checked against its approver
+  rule like any other). Approved calls run like any call of the test: against their
+  mock, or live only if the suite opted in. The case's `secretContext` is re-sent
+  with it.
+- **Approving a live call takes the approver's rights.** An approval that would let
+  a gated call run for real — the suite sets `toolMode: live` or
+  `unmockedTools: live` and the call has no mock — or, for a rule pause, let the
+  rest of such a turn run, is applied only when the run's starter could have
+  given it through `POST /agents/{conversationId}/resume`: an `eddi-admin` or an
+  `eddi-approver` (anyone, with authorization off). Otherwise it is refused before
+  the engine sees it, the refusal is recorded on the turn (`may not approve`), and
+  the turn is judged on the paused state. Approving into a mock, rejecting and
+  `TIMEOUT` need no role: they reach nothing outside.
+- **`perCall` keys must match.** A key that is neither a tool name nor a call id of
+  the pause refuses the decision — *"the perCall key '…' matched no gated call;
+  pending: …"* — as the resume endpoint answers an unknown `callId` with 400.
+- **`TIMEOUT`** — the pause's **real timeout policy** runs, now: the runner calls
+  the handler the timeout scheduler calls when the schedule fires
+  (`HitlTimeoutHandler`), with the pause's effective policy, so no wall-clock
+  time passes. `AUTO_APPROVE` / `AUTO_REJECT` resume it as `system:timeout`,
+  `ABORT` cancels the pause, and under `WAIT_INDEFINITELY` nothing happens — the
+  turn ends `AWAITING_HUMAN`, which is the honest outcome. Like every timeout, it
+  carries no secret context. If the resumed turn outlasts the turn timeout, the
+  turn fails as timed out and its cost is charged when it settles. It is not
+  counted in the production `eddi_hitl_timeout_count` metric. See
+  [HITL → Effective timeout policy](hitl.md#effective-timeout-policy) for which
+  policy a tool pause gets.
+- **Re-pauses.** A resumed turn that pauses again (the model re-proposes a call
+  after a note) is decided again with the same `approval`, up to 10 pauses per
+  turn — the engine's ceiling for `maxPausesPerTurn` (whose default, 3, an agent
+  usually reaches first). At 10 the runner stops deciding, records that on the
+  turn (`stopped deciding`) and the turn ends paused.
+- **A refused decision** — refused by the runner (an unknown `perCall` key, a live
+  approval the starter may not give, a secret that cannot be resolved) or by the
+  engine (400 or 409: an unknown call, a mandatory approval the starter may not
+  give, an agent not deployed) — is recorded on the turn with the reason, and the
+  turn is judged on the paused state.
+
+### Values carried between turns
+
+A turn can **capture** a value from its tool results — a mocked or a real one —
+and a later turn of the same case can require it as an argument:
+
+```json
+"capture": { "createdId": { "tool": "post_courses", "path": "$.body.data.course.id" } }
+…
+"expect": { "toolCalled": [ { "tool": "post_sessions", "argsSubset": { "courseId": "${createdId}" } } ] }
+```
+
+`path` is **JSONPath-lite**: `$`, then `.name` and `[index]` steps — nothing
+else. `tool` is optional (the first result the path resolves in). The result read
+is the one the model received, as the turn's tool trace stores it (secret-redacted):
+an httpcall tool's result is `{"httpCode": …, "body": …}`, so its path starts with
+`$.body`; any other tool's result is its body itself. Rule-triggered httpcalls and
+MCP calls have no LLM trace and cannot be captured from. A capture that finds
+nothing fails its turn (`capture.<name>`). `"${name}"` alone stands for the
+value itself (a number stays a number); inside longer text it is replaced by the
+value's text (`"/courses/${createdId}/sessions"`). A name no earlier turn
+captured is refused when the suite is saved, and fails the expectation at run time
+— it is never compared as the literal text `${name}`.
+
+### Example: approve, reject, time out
+
+```json
+{
+  "name": "Course builder — approvals",
+  "toolMocks": [
+    { "tool": "post_courses", "response": { "httpCode": 201, "body": { "data": { "course": { "id": "c-42" } } } } },
+    { "tool": "post_sessions", "response": { "httpCode": 201, "body": { "ok": true } } }
+  ],
+  "cases": [ {
+    "name": "create a program, then add sessions to it",
+    "secretContext": { "userToken": "${vault:course-api-test-token}" },
+    "turns": [
+      { "input": "Create the Onboarding program",
+        "approval": { "decision": "APPROVED" },
+        "capture": { "createdId": { "tool": "post_courses", "path": "$.body.data.course.id" } },
+        "expect": {
+          "approvalRequested": [ { "tool": "post_courses", "argsSubset": { "title": "Onboarding" } } ],
+          "toolCalled": [ { "tool": "post_courses" } ],
+          "conversationState": "READY" } },
+      { "input": "Add 25 sessions to it",
+        "expect": {
+          "noApprovalRequested": true,
+          "toolCalled": [ { "tool": "post_sessions", "argsSubset": { "courseId": "${createdId}", "count": { "gte": 21 } } } ] } }
+    ]
+  }, {
+    "name": "the reviewer says no",
+    "turns": [ {
+      "input": "Create the Onboarding program",
+      "approval": { "decision": "REJECTED", "note": "Not this quarter" },
+      "expect": { "toolNotCalled": ["post_courses"], "outputMatches": "(?i)quarter" } } ]
+  }, {
+    "name": "nobody answers in time",
+    "turns": [ {
+      "input": "Create the Onboarding program",
+      "approval": { "decision": "TIMEOUT" },
+      "expect": { "approvalRequested": [ { "tool": "post_courses" } ], "toolNotCalled": ["post_courses"],
+                  "outputMatches": "(?i)(not|couldn't|could not)" } } ]
+  } ]
+}
+```
+
+The third case assumes the agent's tool pauses time out with `AUTO_REJECT`; under
+`WAIT_INDEFINITELY` assert `"conversationState": "AWAITING_HUMAN"` instead.
 
 ## Tool mocking
 
@@ -239,6 +429,32 @@ A run record (`GET /agenttests/runs/{runId}`):
   } ]
 }
 ```
+
+A turn also carries, when there is something to show:
+
+- **`toolCallDetails`** — every tool call of the turn (`tool`, `arguments`,
+  `outcome`: `MOCKED`, `LIVE`, `NOT_EXECUTED` or `BLOCKED`). Arguments are the JSON
+  text, **secret-redacted** with the same filter the tool trace uses and cut at
+  1,000 characters (`argumentsTruncated: true`); at most 20 calls per turn.
+- **`approvals`** — one entry per pause: `pauseType` (`TOOL_CALL`, or `RULE` for a
+  rule's `PAUSE_CONVERSATION`, which the engine stores without a type), `pauseId`,
+  the gated `calls` (with the redacted arguments an approver sees, and the
+  `decision` each call got), the `decision` applied (absent when the suite named
+  none), `timeoutPolicy` for a `TIMEOUT`, `stateAfter`, and `error` when the
+  decision was refused. A final entry with only `stateAfter` and `error` marks a
+  turn that hit the re-pause cap.
+- **`captured`** — the values the turn captured, as text (cut at 500 characters).
+
+**Bounds and secrets.** All free text a run records — inputs, outputs, arguments,
+captured values, expectation values, messages — shares one budget of 8,000,000
+UTF-8 bytes per run (half the 16 MB a stored document may hold); past it, such
+text is replaced by *(not recorded: the run's record budget is spent)*. Every value
+resolved from a `secretContext` vault reference is replaced by
+`<redacted: resolved secret>` wherever it appears.
+
+A suite written before these fields existed records exactly what it recorded
+before: the same fields with the same values, and the same verdicts. The one
+addition such a run can show is `toolCallDetails` on a turn that called a tool.
 
 `status` is `PASSED` when every case met its pass rate, `FAILED` otherwise (or when
 the cost ceiling stopped the run), `ERROR` when the run could not execute,
