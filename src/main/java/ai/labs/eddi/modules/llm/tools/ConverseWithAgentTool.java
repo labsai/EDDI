@@ -522,7 +522,10 @@ public class ConverseWithAgentTool {
             putPart(value, AttachmentContextExtractor.FIELD_PAGES, selector.pages());
             putPart(value, AttachmentContextExtractor.FIELD_UNIT, selector.unit());
             putPart(value, AttachmentContextExtractor.FIELD_SPLIT, selector.split());
-            if (shared.fileName() != null) {
+            // A part keeps the stored file's name: the part travels in its fields, and a
+            // label such as "book.pdf — u3, p.7–9" is a name the delegate's readAttachment
+            // and share listing could never find. Its intake takes the store's name.
+            if (shared.fileName() != null && selector.isWholeFile()) {
                 value.put("fileName", shared.fileName());
             }
             turnContext.put(AttachmentContextExtractor.ATTACHMENT_PREFIX + index++, new Context(Context.ContextType.object, value));

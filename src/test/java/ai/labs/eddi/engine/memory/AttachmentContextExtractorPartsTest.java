@@ -158,6 +158,26 @@ class AttachmentContextExtractorPartsTest {
         }
 
         @Test
+        void refusedParts_useTheirSlots_soOneRequestCannotForceUnboundedResolution() {
+            AttachmentContextExtractor.PartResolver refusing = (s, c, u, p, sp) -> {
+                calls.add(new String[]{s});
+                throw new SelectorException(SelectorException.Reason.UNREADABLE, "the file could not be read");
+            };
+            List<Attachment> parsed = new ArrayList<>();
+            for (int i = 0; i < 500; i++) {
+                parsed.addAll(AttachmentContextExtractor.extractAttachments(context(ref("unit", "u1"))));
+            }
+
+            var result = AttachmentContextExtractor.resolveAndGuard(parsed, store, CONV, 5, refusing);
+
+            assertTrue(result.attachments().isEmpty());
+            assertEquals(5, calls.size(), "only as many parts are tried as the turn has slots");
+            assertTrue(result.errors().size() <= 5 + 21, "the skipped rest is summed up, not listed: " + result.errors().size());
+            assertTrue(result.errors().get(result.errors().size() - 1).startsWith("475 more attachment(s) skipped"),
+                    result.errors().get(result.errors().size() - 1));
+        }
+
+        @Test
         void anUnexpectedFailure_isDropped_withoutItsMessage() {
             AttachmentContextExtractor.PartResolver broken = (s, c, u, p, sp) -> {
                 throw new IllegalStateException("secret internals " + s);
