@@ -248,6 +248,21 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
     (the sweep needs `tombstoneAfterMissedRuns` complete runs after it); in-place citation updates by a
     withdrawn run are not undone; the stale-schedule guard is a known-limits entry.
 
+  - A scheduled fire is also skipped when the newest version changed what a Drive source lists
+    (`sameScopeAs`); a stale schedule listing the old folder in full could otherwise tombstone what
+    the new scope's runs indexed. A cron-only change still runs. Test:
+    `RagSourceIngestionServiceTest.ScheduledFire.aStaleDriveScopeStopsTheFire`.
+  - Whole-source cleanup after a removed or retyped source needs proof, not a wall clock: the run's
+    claim row must still be listed (a save that purged it may have let a replacement in) and no other
+    run may have started within ten minutes of it (nodes' clocks differ). Otherwise only the ending
+    run's chunks are removed. A failed delete now logs that the chunks may stay retrievable and that no
+    cleanup is scheduled, instead of promising a sweep.
+  - `UpgradeExecutor.requireMayCreate` also checks a knowledge base's connections, so the new-workflow
+    preflight refuses before an earlier extension is written. Test:
+    `UpgradeExecutorReviewFixesTest.refusedConnectionOnARagLeavesNoEarlierExtensionBehind`.
+  - `rag.md`: a `cannotDownloadFile` / `cannotExportFile` 403 is permanent and is not preserved by the
+    unreachable rule.
+
 ### Not done
 
 - No save-time check of the connection's binding or allowlist (the run refuses, naming the rule);

@@ -27,6 +27,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -461,11 +462,14 @@ public class RagSourceIngestionService {
                     purged = true;
                 } else {
                     // The chunks are still there: purging the state now would leave them
-                    // retrievable and unlisted. The state stays, and the orphan sweep
-                    // reconciles the two.
-                    LOGGER.warnf("Source '%s' of knowledge base %s: could not remove what run %s wrote, so its "
-                            + "state is kept for the orphan sweep to reconcile", LogSanitizer.sanitize(source.getName()),
-                            LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
+                    // retrievable and unlisted, so the state stays. Nothing schedules a
+                    // sweep for it: a removed source has no next run, and a source created
+                    // later under the same key finds this row and gets no sweep marker.
+                    LOGGER.errorf("Source '%s' of knowledge base %s: could not remove what run %s wrote; those chunks "
+                            + "may stay retrievable and no cleanup is scheduled (purge the source's state with "
+                            + "DELETE /ragstore/rags/{id}/sources/{sourceId}/documents to retry)",
+                            LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                            LogSanitizer.sanitize(runId));
                 }
                 return;
             }
@@ -511,14 +515,44 @@ public class RagSourceIngestionService {
      * listed is newer.
      */
     private History historySince(String sourceKey, String runId, String claimId) {
+        boolean claimHeld = false;
+        IngestionRun first = null;
+        List<IngestionRun> others = new ArrayList<>();
         for (IngestionRun run : stateStore.listRuns(sourceKey, NEWER_RUN_LOOKBACK)) {
             if (run.runId().equals(claimId)) {
-                continue;
+                claimHeld = true;
+            } else if (first == null) {
+                first = run;
+            } else {
+                others.add(run);
             }
-            return run.runId().equals(runId) ? History.THIS_RUN_NEWEST : History.ANOTHER_RUN;
         }
-        return History.NO_RUNS;
+        if (first == null) {
+            return History.NO_RUNS;
+        }
+        if (!first.runId().equals(runId)) {
+            return History.ANOTHER_RUN;
+        }
+        // Whole-source deletion is authorised only on proof that nothing else owns the
+        // key. The claim's row going missing means a save purged the source's state
+        // after the claim was taken, so a replacement may already hold the slot. And
+        // started_at is a wall clock: a run on another node can start later and record
+        // an earlier time, so a run listed that close to this one is not shown to be
+        // older.
+        if (!claimHeld) {
+            return History.ANOTHER_RUN;
+        }
+        for (IngestionRun other : others) {
+            if (other.startedAt() == null || first.startedAt() == null
+                    || other.startedAt().isAfter(first.startedAt().minus(CLOCK_SKEW_ALLOWANCE))) {
+                return History.ANOTHER_RUN;
+            }
+        }
+        return History.THIS_RUN_NEWEST;
     }
+
+    /** How far apart two nodes' clocks may be before run order is not trusted. */
+    private static final Duration CLOCK_SKEW_ALLOWANCE = Duration.ofMinutes(10);
 
     /**
      * The knowledge base as it is now, or empty when no version of it is left.
@@ -842,7 +876,7 @@ public class RagSourceIngestionService {
         if (!source.isEnabled()) {
             return IngestionReport.skipped(source.effectiveId(), "Source is disabled");
         }
-        String stopped = stoppedSince(ragConfigId, version, sourceId);
+        String stopped = stoppedSince(ragConfigId, version, source);
         if (stopped != null) {
             return IngestionReport.skipped(source.effectiveId(), stopped);
         }
@@ -875,7 +909,8 @@ public class RagSourceIngestionService {
      *         the newest version cannot be read, so a store hiccup does not drop a
      *         run
      */
-    private String stoppedSince(String ragConfigId, Integer version, String sourceId) {
+    private String stoppedSince(String ragConfigId, Integer version, IngestionSource scheduled) {
+        String sourceId = scheduled.effectiveId();
         Optional<RagConfiguration> current;
         try {
             current = currentKnowledgeBase(ragConfigId);
@@ -898,6 +933,13 @@ public class RagSourceIngestionService {
         }
         if (now.getCron() == null || now.getCron().isBlank()) {
             return "Source has no schedule in " + newest + " (scheduled version " + version + ")";
+        }
+        if (!scheduled.sameScopeAs(now)) {
+            // A schedule that survived a failed synchronisation would list the old
+            // scope in full and tombstone, as missing, what the newer version's runs
+            // indexed from the new one. A cron-only change keeps the same scope and runs.
+            return "Source reads something else in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
         }
         return null;
     }

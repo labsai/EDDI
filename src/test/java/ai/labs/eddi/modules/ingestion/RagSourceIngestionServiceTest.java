@@ -778,6 +778,37 @@ class RagSourceIngestionServiceTest {
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
 
+        private IngestionSource driveSource(String folder, String cron) {
+            var drive = new IngestionSource.GoogleDriveSource();
+            drive.setConnection("drive-reader");
+            drive.setSharedDriveId("0AbCdEfGhIjKlMnOp");
+            drive.setFolderIds(List.of(folder));
+            var source = new IngestionSource();
+            source.setId(SOURCE_ID);
+            source.setName("company drive");
+            source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
+            source.setGoogleDrive(drive);
+            source.setCron(cron);
+            return source;
+        }
+
+        @Test
+        @DisplayName("an old schedule that still lists a Drive folder the newest version moved off does not fire, a cron-only change does")
+        void aStaleDriveScopeStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(driveSource("folderA", "0 2 * * *")));
+            newestVersionIs(knowledgeBase(driveSource("folderB", "0 2 * * *")));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            newestVersionIs(knowledgeBase(driveSource("folderA", "0 4 * * *")));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
         @Test
         @DisplayName("the crawl does not run on the scheduler's thread, which cancels a fire after its lease")
         void theFireReturnsWhileTheRunGoesOn() throws Exception {

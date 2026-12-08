@@ -396,6 +396,30 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("a run listed as started almost together with the ending one is not shown to be older: only the ending run's chunks go")
+    void aRunWithinClockSkewIsNotProvenOlder() {
+        // Another node's clock: its run recorded a start seconds before this one's,
+        // though it
+        // may have claimed the source after it, so wall-clock order proves nothing.
+        String otherRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(otherRun, "https://example.com/other");
+        stateStore.recordIngested(key(), "https://example.com/other", "he", null, null, otherRun);
+        stateStore.finishRun(new IngestionRun(otherRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        stateStore.backdateRun(otherRun, Instant.now().minus(Duration.ofSeconds(30)));
+        String oldRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(oldRun, "https://example.com/before");
+        stateStore.recordIngested(key(), "https://example.com/before", "h0", null, null, oldRun);
+        stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+
+        assertEquals(1, chunks.segmentsOf("https://example.com/other").size(), "the other run's chunk is kept");
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+    }
+
+    @Test
     @DisplayName("a cleanup whose vector delete fails does not leave the source blocked")
     void aFailedDeleteReleasesTheClaim() {
         String oldRun = oldRunOutlivesTheSave();

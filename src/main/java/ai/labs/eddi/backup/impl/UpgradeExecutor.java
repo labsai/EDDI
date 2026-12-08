@@ -1470,6 +1470,12 @@ public class UpgradeExecutor {
         if (llmProviderAuthorPolicy != null) {
             llmProviderAuthorPolicy.requireMayAuthor(content, null, type);
         }
+        if (content instanceof RagConfiguration rag && sourceConnectionAccess != null) {
+            // Also here, not only at the final create: the workflow preflight runs this
+            // before anything is written, and a refusal at the create boundary alone
+            // left the workflow's earlier extensions created and unattached on every retry.
+            sourceConnectionAccess.requireMayUseAll(rag);
+        }
     }
 
     private URI createNewWorkflow(WorkflowSourceData sourceWf, Set<String> selectedSourceIds, Outcome outcome) {

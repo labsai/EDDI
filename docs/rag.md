@@ -1497,7 +1497,7 @@ at Google's end.
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
 | A subfolder that lists **nothing** | The same, with `files.get`: the folder must still be in the drive, listable and not trashed, before and after its second listing. If it is not, the run is partial and deletes nothing |
-| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
+| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. The exception is `403` with reason `cannotDownloadFile` or `cannotExportFile`: that is a permanent property of the file (the owner disabled downloading or the type cannot be exported), not an authorization failure, so the file is not marked unreachable and repeated complete runs remove its chunks once `tombstoneAfterMissedRuns` is reached Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
 | The connection refuses the request (missing, `PER_USER`, target off its `baseUrlAllowlist`, revoked key) | Nothing is sent to Google. The run fails naming the connection and the rule |
 
 Before every run the drive and each listed folder are checked (`drives.get`, `files.get`), so a typo
@@ -1530,7 +1530,8 @@ in an id or a service account that is not a member fails at once with that expla
 - **A schedule left behind by a failed save.** A save stores the new version before it replaces the
   source's schedule, so a schedule that could not be replaced keeps naming the version it was made
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
-  disabled the source, cleared its `cron` or removed it, the fire is skipped and the server log says
+  disabled the source, cleared its `cron`, removed it or changed what a Google Drive source lists
+  (connection, drive, folders, formats, excluded names), the fire is skipped and the server log says
   why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
   version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
