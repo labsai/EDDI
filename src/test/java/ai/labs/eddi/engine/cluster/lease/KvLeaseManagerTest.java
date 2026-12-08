@@ -500,9 +500,171 @@ class KvLeaseManagerTest {
     }
 
     private KvLeaseManager inlineManager(LongSupplier graceClock) {
+        return inlineManager(kv, graceClock);
+    }
+
+    private KvLeaseManager inlineManager(ISharedKv store, LongSupplier graceClock) {
         view.live.put("a", "a1");
-        return new KvLeaseManager(kv, new NodeIdentity("a", "a1"), config, scheduler, Runnable::run, bus, view,
+        return new KvLeaseManager(store, new NodeIdentity("a", "a1"), config, scheduler, Runnable::run, bus, view,
                 new SimpleMeterRegistry(), graceClock);
+    }
+
+    /**
+     * A KV with one-shot hooks for interleaving a release with an acquire on one
+     * thread: {@code beforeLatest} runs before the next {@code latest} read,
+     * {@code afterDelete} after the next delete that succeeded. With
+     * {@code loseNextWrite} set, the next write that succeeds is applied and then
+     * reported as a timeout (a lost reply), after which {@code downAfterLostWrite}
+     * decides whether NATS stays unreachable.
+     */
+    static final class HookKv extends FlakyKv {
+        final AtomicReference<Runnable> beforeLatest = new AtomicReference<>();
+        final AtomicReference<Runnable> afterDelete = new AtomicReference<>();
+        final AtomicBoolean loseNextWrite = new AtomicBoolean();
+        final AtomicBoolean down;
+        volatile boolean downAfterLostWrite;
+
+        HookKv(ISharedKv delegate, AtomicBoolean down) {
+            super(delegate, down);
+            this.down = down;
+        }
+
+        private OptionalLong lose(OptionalLong result) {
+            if (result.isPresent() && loseNextWrite.compareAndSet(true, false)) {
+                down.set(downAfterLostWrite);
+                throw new ClusterUnavailableException("timeout waiting for the reply (the write was applied)");
+            }
+            return result;
+        }
+
+        @Override
+        public OptionalLong update(String key, byte[] value, long expectedRevision) {
+            return lose(super.update(key, value, expectedRevision));
+        }
+
+        @Override
+        public OptionalLong create(String key, byte[] value) {
+            return lose(super.create(key, value));
+        }
+
+        @Override
+        public Latest latest(String key) {
+            Runnable hook = beforeLatest.getAndSet(null);
+            if (hook != null) {
+                hook.run();
+            }
+            return super.latest(key);
+        }
+
+        @Override
+        public OptionalLong deleteReturningRevision(String key, long expectedRevision) {
+            OptionalLong result = super.deleteReturningRevision(key, expectedRevision);
+            Runnable hook = result.isPresent() ? afterDelete.getAndSet(null) : null;
+            if (hook != null) {
+                hook.run();
+            }
+            return result;
+        }
+    }
+
+    @Test
+    @DisplayName("an acquire that starts while a release to another node deletes the lease already finds the grace")
+    void acquireDuringReleaseDeleteYields() throws Exception {
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        HookKv hooked = new HookKv(kv, new AtomicBoolean());
+        KvLeaseManager a = inlineManager(hooked, now::get);
+        LeaseHandle first = holdWithWaitingNode(a);
+        AtomicReference<CompletableFuture<LeaseHandle>> inWindow = new AtomicReference<>();
+        hooked.afterDelete.set(() -> inWindow.set(a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture()));
+        a.release(first);
+        assertNotNull(inWindow.get(), "the acquire ran between the delete and the end of the release");
+        assertFalse(inWindow.get().isDone(), "the key was released to b: this node's acquire yields, even right after the delete");
+        assertTrue(a.hasHoldback("c.conv1"));
+        assertEquals(1, bus.releasesTo("b"));
+
+        now.addAndGet(config.leaseHandoffGrace().toNanos() + 1); // b never claimed it
+        bus.publishReleased("c.conv1");
+        LeaseHandle second = inWindow.get().get(5, TimeUnit.SECONDS);
+        assertFalse(a.hasHoldback("c.conv1"), "the grant clears the grace");
+        a.release(second); // nobody waits now
+        assertFalse(a.hasHoldback("c.conv1"), "a release without waiting nodes installs none");
+        var free = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(free.isDone(), "nothing re-armed a grace after the newer grant");
+    }
+
+    @Test
+    @DisplayName("a delayed release installs no grace over a newer grant and release of the key")
+    void delayedReleaseInstallsNoStaleGrace() throws Exception {
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        AtomicReference<Runnable> duringRead = new AtomicReference<>();
+        // The release samples the grace clock for the hold-back it installs; the hook
+        // runs in that moment — the release thread delayed there.
+        KvLeaseManager a = inlineManager(() -> {
+            long sample = now.get();
+            Runnable hook = duringRead.getAndSet(null);
+            if (hook != null) {
+                hook.run();
+            }
+            return sample;
+        });
+        LeaseHandle first = holdWithWaitingNode(a);
+        AtomicReference<LeaseHandle> second = new AtomicReference<>();
+        duringRead.set(() -> {
+            // Meanwhile an acquire of this node finds the key free (it deletes the
+            // record nobody here holds any more as an orphan, if the release has not
+            // deleted it yet), takes it, and its turn releases it with nobody waiting.
+            try {
+                second.set(get(a.acquire("conv1", Duration.ofSeconds(5))));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            a.release(second.get());
+        });
+        a.release(first);
+        assertNull(duringRead.get(), "the release sampled the grace clock");
+        assertNotNull(second.get(), "the newer acquire took the key and released it");
+        assertFalse(a.hasHoldback("c.conv1"), "the delayed release must not re-arm a grace after the newer grant");
+        var free = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(free.isDone(), "the key is free and nothing holds this node back");
+        assertNotNull(free.get());
+    }
+
+    @Test
+    @DisplayName("an acquire whose write landed without a reply during the grace withdraws that write instead of keeping the key")
+    void lostWriteDuringGraceIsWithdrawn() throws Exception {
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        HookKv hooked = new HookKv(kv, new AtomicBoolean());
+        KvLeaseManager a = inlineManager(hooked, now::get);
+        LeaseHandle first = holdWithWaitingNode(a);
+        // The acquire passes the hold-back check; the release runs while it reads the
+        // key, so it finds the key free and writes — and that write's reply is lost.
+        hooked.beforeLatest.set(() -> a.release(first));
+        hooked.loseNextWrite.set(true);
+        var waiter = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertNull(hooked.beforeLatest.get(), "the release ran inside the acquire");
+        assertFalse(hooked.loseNextWrite.get(), "the acquire's write landed and its reply was lost");
+        assertFalse(waiter.isDone(), "the acquire yields to b");
+        assertTrue(kv.get("c.conv1").isEmpty(), "the landed write is withdrawn, so b finds the key free as it was told");
+        waiter.cancel(false);
+    }
+
+    @Test
+    @DisplayName("an acquire that gives up while its write's outcome is unknown deletes that write")
+    void lostWriteWithdrawnOnGiveUp() throws Exception {
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        AtomicBoolean down = new AtomicBoolean();
+        HookKv hooked = new HookKv(kv, down);
+        KvLeaseManager a = inlineManager(hooked, now::get);
+        LeaseHandle first = holdWithWaitingNode(a);
+        hooked.beforeLatest.set(() -> a.release(first));
+        hooked.loseNextWrite.set(true);
+        hooked.downAfterLostWrite = true; // and NATS stays unreachable for the retry
+        var waiter = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertFalse(hooked.loseNextWrite.get(), "the acquire's write landed and its reply was lost");
+        assertTrue(kv.get("c.conv1").isPresent(), "nothing could withdraw it while NATS was unreachable");
+        down.set(false);
+        waiter.cancel(false); // the caller gives up
+        assertTrue(kv.get("c.conv1").isEmpty(), "giving up deletes the write the acquire never took");
     }
 
     @Test
