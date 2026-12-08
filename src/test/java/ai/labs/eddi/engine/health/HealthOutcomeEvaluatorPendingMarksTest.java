@@ -276,7 +276,7 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     @DisplayName("after the keep, the stored marks are trimmed to their bound across shutdowns; what is trimmed is counted")
     void keptMarksAreTrimmed() throws Exception {
         deferWhileTheStoreIsDown(1);
-        when(outcomes.trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL)).thenReturn(7L);
+        when(outcomes.trimPendingMarks(eq(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL), any())).thenReturn(7L);
 
         evaluator.keepDeferredRatings();
 
@@ -284,7 +284,10 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
         InOrder order = inOrder(outcomes);
         order.verify(outcomes).savePendingMarks(anyMap());
-        order.verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
+        ArgumentCaptor<Duration> budget = ArgumentCaptor.forClass(Duration.class);
+        order.verify(outcomes).trimPendingMarks(eq(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL), budget.capture());
+        assertTrue(budget.getValue().compareTo(Duration.ZERO) > 0, "what is left of the grace: " + budget.getValue());
+        assertTrue(budget.getValue().compareTo(HealthOutcomeEvaluator.SHUTDOWN_GRACE) <= 0, "never more than the grace: " + budget.getValue());
         assertEquals(7.0, overflow(HealthMetrics.RESULT_TRIMMED));
         assertEquals(Map.of("c0", NOW), kept());
     }
@@ -295,7 +298,7 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         evaluator.shutdownGrace(Duration.ofSeconds(5));
         deferWhileTheStoreIsDown(1);
         AtomicBoolean trimmed = new AtomicBoolean();
-        when(outcomes.trimPendingMarks(anyInt())).thenAnswer(inv -> {
+        when(outcomes.trimPendingMarks(anyInt(), any())).thenAnswer(inv -> {
             Thread.sleep(200);
             trimmed.set(true);
             return 0L;
@@ -311,7 +314,7 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     void hangingTrimIsBounded() throws Exception {
         deferWhileTheStoreIsDown(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(outcomes.trimPendingMarks(anyInt())).thenAnswer(inv -> release.await(10, TimeUnit.SECONDS) ? 0L : 0L);
+        when(outcomes.trimPendingMarks(anyInt(), any())).thenAnswer(inv -> release.await(10, TimeUnit.SECONDS) ? 0L : 0L);
         try {
             long start = System.nanoTime();
             evaluator.keepDeferredRatings();
@@ -331,14 +334,43 @@ class HealthOutcomeEvaluatorPendingMarksTest {
             pending.add(mark("c" + i, NOW.minusSeconds(10_000 - i)));
         }
         when(outcomes.pendingMarks(anyInt())).thenReturn(pending);
-        when(outcomes.trimPendingMarks(anyInt())).thenReturn(3L);
+        when(outcomes.trimPendingMarks(anyInt(), any())).thenReturn(3L);
 
         evaluator.replayPendingMarks(null);
 
         InOrder order = inOrder(outcomes);
         order.verify(outcomes).deletePendingMarks(anyCollection());
-        order.verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL);
+        order.verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL, HealthOutcomeEvaluator.TRIM_BUDGET);
         assertEquals(3.0, overflow(HealthMetrics.RESULT_TRIMMED));
+    }
+
+    @Test
+    @DisplayName("the trim of a pass runs within what is left of the pass's deadline")
+    void replayTrimRespectsTheDeadline() {
+        when(outcomes.pendingMarks(anyInt())).thenReturn(fullPage());
+        when(outcomes.trimPendingMarks(anyInt(), any())).thenReturn(0L);
+
+        evaluator.replayPendingMarks(NOW.plusSeconds(7));
+
+        verify(outcomes).trimPendingMarks(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL, Duration.ofSeconds(7));
+    }
+
+    @Test
+    @DisplayName("a pass whose deadline has passed does not trim: the next pass, or the next shutdown, does")
+    void replayPastItsDeadlineDoesNotTrim() {
+        when(outcomes.pendingMarks(anyInt())).thenReturn(fullPage());
+
+        evaluator.replayPendingMarks(NOW);
+
+        verify(outcomes, never()).trimPendingMarks(anyInt(), any());
+    }
+
+    private static List<PendingMark> fullPage() {
+        List<PendingMark> pending = new ArrayList<>();
+        for (int i = 0; i <= HealthOutcomeEvaluator.PENDING_MARK_PAGE; i++) {
+            pending.add(mark("c" + i, NOW.minusSeconds(10_000 - i)));
+        }
+        return pending;
     }
 
     @Test
@@ -348,14 +380,14 @@ class HealthOutcomeEvaluatorPendingMarksTest {
 
         evaluator.replayPendingMarks(null);
 
-        verify(outcomes, never()).trimPendingMarks(anyInt());
+        verify(outcomes, never()).trimPendingMarks(anyInt(), any());
     }
 
     @Test
     @DisplayName("a trim that fails does not undo the keep")
     void failedTrimKeepsTheMarks() throws Exception {
         deferWhileTheStoreIsDown(1);
-        when(outcomes.trimPendingMarks(anyInt())).thenThrow(new HealthStoreException("down", null));
+        when(outcomes.trimPendingMarks(anyInt(), any())).thenThrow(new HealthStoreException("down", null));
 
         evaluator.keepDeferredRatings();
 

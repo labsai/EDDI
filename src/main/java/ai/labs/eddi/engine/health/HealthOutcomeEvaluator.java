@@ -210,6 +210,12 @@ public class HealthOutcomeEvaluator {
      * session keeps its outcome until it is judged again.
      */
     static final int MAX_PENDING_MARKS_TOTAL = 50_000;
+    /**
+     * The longest a trim of the kept rating marks may take when nothing else bounds
+     * it (a replay without a deadline); otherwise what is left of the pass's, or
+     * the shutdown's, time.
+     */
+    static final Duration TRIM_BUDGET = Duration.ofSeconds(30);
 
     /**
      * Where rating events are handed off: the rating request must never wait for
@@ -445,7 +451,7 @@ public class HealthOutcomeEvaluator {
         CompletableFuture<Integer> saved = new CompletableFuture<>();
         CompletableFuture<Long> trimmed = new CompletableFuture<>();
         try {
-            barrier.execute(runnable -> daemon("health-keep-rating-marks", runnable), () -> keepTracked(kept, now, saved, trimmed));
+            barrier.execute(runnable -> daemon("health-keep-rating-marks", runnable), () -> keepTracked(kept, now, deadline, saved, trimmed));
         } catch (RuntimeException e) {
             LOGGER.warnf("Agent Health could not keep %d rating mark(s) for the next pass: %s", kept.size(), sanitize(e.getMessage()));
             return;
@@ -487,7 +493,7 @@ public class HealthOutcomeEvaluator {
      * nothing; completes {@code trimmed} with the number trimmed once the trim
      * returned (0 when it failed, or did not run because nothing was kept).
      */
-    private void keepTracked(Map<String, Long> kept, Instant now, CompletableFuture<Integer> saved, CompletableFuture<Long> trimmed) {
+    private void keepTracked(Map<String, Long> kept, Instant now, long deadline, CompletableFuture<Integer> saved, CompletableFuture<Long> trimmed) {
         try {
             Set<String> erased;
             try {
@@ -518,21 +524,29 @@ public class HealthOutcomeEvaluator {
         }
         long removed = 0;
         try {
-            removed = trimPendingMarks();
+            // Within what is left of the shutdown's grace: the waiter gives up then, and
+            // a trim still running after it would only hold the store up.
+            removed = trimPendingMarks(Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
         } finally {
             trimmed.complete(removed);
         }
     }
 
     /**
-     * Trims the stored rating marks to {@link #MAX_PENDING_MARKS_TOTAL}, counting
-     * and logging what it removed. Never throws.
+     * Trims the stored rating marks to {@link #MAX_PENDING_MARKS_TOTAL} within
+     * {@code budget}, counting and logging what it removed. A budget already spent
+     * skips the trim. Never throws.
      *
-     * @return how many were removed (0 when the trim failed)
+     * @return how many were removed (0 when the trim failed or was skipped)
      */
-    private long trimPendingMarks() {
+    private long trimPendingMarks(Duration budget) {
+        if (budget.isZero() || budget.isNegative()) {
+            LOGGER.debugf("No time was left to trim the rating marks kept for the next pass; the next pass that finds more than %d, or the "
+                    + "next shutdown, trims them", PENDING_MARK_PAGE);
+            return 0;
+        }
         try {
-            long trimmed = outcomeStore.trimPendingMarks(MAX_PENDING_MARKS_TOTAL);
+            long trimmed = outcomeStore.trimPendingMarks(MAX_PENDING_MARKS_TOTAL, budget);
             if (trimmed > 0) {
                 metrics.ratingMarkOverflow(HealthMetrics.RESULT_TRIMMED, trimmed);
                 LOGGER.warnf("Agent Health removed the %d oldest rating mark(s) kept by earlier shutdowns: at most %d are kept; those sessions "
@@ -565,7 +579,9 @@ public class HealthOutcomeEvaluator {
      * {@link #MAX_PENDING_MARKS_TOTAL} — after its own removals, so the oldest it
      * just replayed are not what the trim takes — so the bound holds even when the
      * shutdown's trim failed or was late; below a page the bound cannot be exceeded
-     * and no trim runs. Never throws.
+     * and no trim runs. The trim runs within what is left of {@code deadline} (at
+     * most {@link #TRIM_BUDGET}); when none is left, it waits for the next pass.
+     * Never throws.
      */
     void replayPendingMarks(Instant deadline) {
         List<PendingMark> pending;
@@ -619,8 +635,14 @@ public class HealthOutcomeEvaluator {
                     more ? "; more are left for the next pass" : "");
         }
         if (pending.size() > PENDING_MARK_PAGE) {
-            trimPendingMarks();
+            // Within the replay's deadline, like the replay itself: the pass's other
+            // stages share what is left.
+            trimPendingMarks(deadline == null ? TRIM_BUDGET : min(TRIM_BUDGET, Duration.between(clock.instant(), deadline)));
         }
+    }
+
+    private static Duration min(Duration a, Duration b) {
+        return a.compareTo(b) <= 0 ? a : b;
     }
 
     /**

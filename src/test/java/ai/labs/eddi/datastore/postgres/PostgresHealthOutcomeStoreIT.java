@@ -5,27 +5,39 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.health.HealthOutcomeStoreContract;
+import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthOutcomeStore;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
+import ai.labs.eddi.engine.health.postgres.PostgresHealthDirtyDayStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthOutcomeStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -52,6 +64,100 @@ class PostgresHealthOutcomeStoreIT extends PostgresTestBase implements HealthOut
     @Override
     public IHealthOutcomeStore store() {
         return store;
+    }
+
+    @Test
+    @DisplayName("the trim holds other writers off: one with an uncommitted save makes it wait, and once that commits it trims exactly "
+            + "to the bound, the saved mark included")
+    void trimWaitsForAnUncommittedWriter() throws Exception {
+        store.savePendingMarks(Map.of("c0", Instant.parse("2026-11-10T10:00:00Z"), "c1", Instant.parse("2026-11-10T10:00:01Z")));
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection writer = DATA_SOURCE.getConnection()) {
+            writer.setAutoCommit(false);
+            try (Statement s = writer.createStatement()) {
+                s.executeUpdate("INSERT INTO health_pending_marks (conversation_id, at_ms, revision) VALUES ('c2', "
+                        + Instant.parse("2026-11-10T10:00:02Z").toEpochMilli() + ", 'r')");
+            }
+            Future<Long> trim = pool.submit(() -> store.trimPendingMarks(1, Duration.ofSeconds(30)));
+
+            assertThrows(TimeoutException.class, () -> trim.get(500, TimeUnit.MILLISECONDS), "waits for the writer");
+            writer.commit();
+
+            assertEquals(2L, trim.get(30, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(List.of("c2"), store.pendingMarks(10).stream().map(IHealthOutcomeStore.PendingMark::conversationId).toList());
+    }
+
+    @Test
+    @DisplayName("a trim that cannot get its lock within its budget fails fast and removes nothing")
+    void trimGivesUpWithinItsBudget() throws Exception {
+        store.savePendingMarks(Map.of("c0", Instant.parse("2026-11-10T10:00:00Z"), "c1", Instant.parse("2026-11-10T10:00:01Z")));
+        try (Connection writer = DATA_SOURCE.getConnection()) {
+            writer.setAutoCommit(false);
+            try (Statement s = writer.createStatement()) {
+                s.executeUpdate("INSERT INTO health_pending_marks (conversation_id, at_ms, revision) VALUES ('c2', 0, 'r')");
+            }
+            long start = System.nanoTime();
+            assertThrows(HealthStoreException.class, () -> store.trimPendingMarks(1, Duration.ofMillis(300)));
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(4)) < 0, "bounded by the budget, not the 5 s");
+            writer.rollback();
+        }
+        assertEquals(2, store.pendingMarks(10).size());
+    }
+
+    @Test
+    @DisplayName("the outcome and dirty-day stores of several nodes creating the shared rollup state table at once on a fresh schema all "
+            + "succeed: one schema step for both")
+    void sharedRollupStateSchemaStep() throws Exception {
+        String schema = "rollup_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection c = DATA_SOURCE.getConnection(); Statement s = c.createStatement()) {
+            s.execute("CREATE SCHEMA " + schema);
+        }
+        int nodes = 6;
+        List<Callable<Object>> tasks = new ArrayList<>();
+        for (int i = 0; i < nodes; i++) {
+            // A data source per node: the per-JVM record of completed steps does not
+            // hold one node back from another; only the database's schema lock does.
+            tasks.add(() -> new PostgresHealthOutcomeStore(createDataSourceInstance(onSchema(schema))).feedCursor());
+            tasks.add(() -> new PostgresHealthDirtyDayStore(createDataSourceInstance(onSchema(schema))).oldest(1));
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Object>> futures = new ArrayList<>();
+            for (Callable<Object> task : tasks) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return task.call();
+                }));
+            }
+            start.countDown();
+            for (Future<Object> f : futures) {
+                f.get(120, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        try (Connection c = onSchema(schema).getConnection();
+                Statement s = c.createStatement();
+                ResultSet r = s.executeQuery("SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() "
+                        + "AND table_name = 'health_rollup_state' AND column_name IN ('name', 'at_ms', 'ref')")) {
+            assertTrue(r.next());
+            assertEquals(3, r.getInt(1));
+        }
+    }
+
+    /** A data source on {@code schema}: a fresh one per call. */
+    private static DataSource onSchema(String schema) {
+        var base = (PGSimpleDataSource) createDataSource();
+        var ds = new PGSimpleDataSource();
+        ds.setUrl(base.getUrl());
+        ds.setUser(base.getUser());
+        ds.setPassword(base.getPassword());
+        ds.setCurrentSchema(schema);
+        return ds;
     }
 
     @Test
@@ -100,7 +206,7 @@ class PostgresHealthOutcomeStoreIT extends PostgresTestBase implements HealthOut
         }
         store.savePendingMarks(Map.of("new", at.plusSeconds(2)));
 
-        assertEquals(2, store.trimPendingMarks(1));
+        assertEquals(2, store.trimPendingMarks(1, null));
         assertEquals(List.of("new"), store.pendingMarks(10).stream().map(IHealthOutcomeStore.PendingMark::conversationId).toList());
     }
 

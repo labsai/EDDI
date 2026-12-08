@@ -27,6 +27,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -152,8 +153,16 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
      * conflicts with itself, so two trims run one after the other.
      */
     static final String LOCK_PENDING = "LOCK TABLE health_pending_marks IN SHARE ROW EXCLUSIVE MODE";
-    /** How long a trim waits for {@link #LOCK_PENDING}, this transaction only. */
-    static final String TRIM_LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'";
+    /**
+     * How long a trim waits for {@link #LOCK_PENDING}, this transaction only:
+     * {@code set_config(..., true)} is {@code SET LOCAL} with a bound value (in
+     * milliseconds; never 0, which would mean no limit).
+     */
+    static final String TRIM_LOCK_TIMEOUT = "SELECT set_config('lock_timeout', ?, true)";
+    /** How long each statement of a trim with a budget may run, as above. */
+    static final String TRIM_STATEMENT_TIMEOUT = "SELECT set_config('statement_timeout', ?, true)";
+    /** The longest a trim waits for {@link #LOCK_PENDING}. */
+    static final Duration TRIM_LOCK_WAIT = Duration.ofSeconds(5);
     /**
      * Removes every mark beyond the newest {@code ?} by (time, conversation), each
      * only while it is the row ranked — the same time and revision ({@code NULL}
@@ -688,17 +697,37 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         });
     }
 
+    /**
+     * One transaction: the timeouts, the lock ({@link #LOCK_PENDING}), the delete.
+     * The lock wait is at most {@link #TRIM_LOCK_WAIT} and at most {@code budget};
+     * with a budget the statements together run at most that long as well
+     * ({@code statement_timeout} per statement, each bounded by what is left), so a
+     * trim out of time fails — rolled back, nothing removed — and the next trim
+     * tries again.
+     */
     @Override
-    public long trimPendingMarks(int max) {
+    public long trimPendingMarks(int max, Duration budget) {
+        long deadline = budget == null ? 0 : System.nanoTime() + Math.max(0, budget.toNanos());
+        if (budget != null && remainingMillis(deadline) <= 0) {
+            return 0;
+        }
         try (Connection connection = connection()) {
             boolean autoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
+                // Bounded: a trim that cannot get the lock soon fails (the next trim
+                // tries again) rather than queueing saves and replay deletes behind it.
+                long lockWait = budget == null ? TRIM_LOCK_WAIT.toMillis() : Math.min(TRIM_LOCK_WAIT.toMillis(), remainingMillis(deadline));
+                setTimeout(connection, TRIM_LOCK_TIMEOUT, lockWait);
+                if (budget != null) {
+                    setTimeout(connection, TRIM_STATEMENT_TIMEOUT, remainingMillis(deadline));
+                }
                 try (Statement lock = connection.createStatement()) {
-                    // Bounded: a trim that cannot get the lock soon fails (the next trim
-                    // tries again) rather than queueing saves and replay deletes behind it.
-                    lock.execute(TRIM_LOCK_TIMEOUT);
                     lock.execute(LOCK_PENDING);
+                }
+                if (budget != null) {
+                    // What the lock wait left, for the delete.
+                    setTimeout(connection, TRIM_STATEMENT_TIMEOUT, remainingMillis(deadline));
                 }
                 long removed;
                 try (PreparedStatement s = connection.prepareStatement(TRIM_PENDING)) {
@@ -716,6 +745,29 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         } catch (SQLException e) {
             throw new HealthStoreException("Could not trim the pending health rating marks", e);
         }
+    }
+
+    /**
+     * Sets one of the trim transaction's timeouts; a budget already spent (0 left)
+     * fails the trim rather than setting 0, which would mean no limit.
+     */
+    private static void setTimeout(Connection connection, String sql, long millis) throws SQLException {
+        if (millis <= 0) {
+            throw new SQLException("The trim of the pending health rating marks ran out of time", "57014");
+        }
+        try (PreparedStatement s = connection.prepareStatement(sql)) {
+            s.setString(1, millis + "ms");
+            s.execute();
+        }
+    }
+
+    /**
+     * Milliseconds left until {@code deadline} ({@link System#nanoTime}), at least
+     * 1 while any remain.
+     */
+    static long remainingMillis(long deadline) {
+        long nanos = deadline - System.nanoTime();
+        return nanos <= 0 ? 0 : Math.max(1, nanos / 1_000_000);
     }
 
     @Override

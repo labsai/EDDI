@@ -504,7 +504,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("trimPendingMarks keeps the newest marks up to the bound — by time, then by conversation id — and removes the rest")
     default void pendingMarksAreTrimmed() {
-        assertEquals(0, store().trimPendingMarks(10), "nothing to trim");
+        assertEquals(0, store().trimPendingMarks(10, null), "nothing to trim");
         Map<String, Instant> marks = new LinkedHashMap<>();
         for (int i = 0; i < 6; i++) {
             marks.put("c" + i, T0.plusSeconds(i));
@@ -513,15 +513,15 @@ public interface HealthOutcomeStoreContract {
         marks.put("d1", T0.plusSeconds(10));
         marks.put("d2", T0.plusSeconds(10));
         store().savePendingMarks(marks);
-        assertEquals(0, store().trimPendingMarks(8), "at the bound");
+        assertEquals(0, store().trimPendingMarks(8, null), "at the bound");
 
-        assertEquals(5, store().trimPendingMarks(3));
+        assertEquals(5, store().trimPendingMarks(3, null));
         assertEquals(List.of("c5", "d1", "d2"), List.copyOf(pendingTimes(10).keySet()));
-        assertEquals(1, store().trimPendingMarks(2));
+        assertEquals(1, store().trimPendingMarks(2, null));
         assertEquals(List.of("d1", "d2"), List.copyOf(pendingTimes(10).keySet()));
-        assertEquals(1, store().trimPendingMarks(1));
+        assertEquals(1, store().trimPendingMarks(1, null));
         assertEquals(List.of("d2"), List.copyOf(pendingTimes(10).keySet()));
-        assertEquals(1, store().trimPendingMarks(0));
+        assertEquals(1, store().trimPendingMarks(0, null));
         assertTrue(store().pendingMarks(10).isEmpty());
     }
 
@@ -538,8 +538,23 @@ public interface HealthOutcomeStoreContract {
         // the oldest.
         store().savePendingMarks(Map.of("c0", T0.plusSeconds(100), "c1", T0));
 
-        assertEquals(2, store().trimPendingMarks(3));
+        assertEquals(2, store().trimPendingMarks(3, null));
         assertEquals(List.of("c3", "c4", "c0"), List.copyOf(pendingTimes(10).keySet()));
+    }
+
+    @Test
+    @DisplayName("trimPendingMarks with a budget already spent removes nothing; within a budget it trims as without one")
+    default void pendingMarkTrimRespectsItsBudget() {
+        Map<String, Instant> marks = new LinkedHashMap<>();
+        for (int i = 0; i < 5; i++) {
+            marks.put("c" + i, T0.plusSeconds(i));
+        }
+        store().savePendingMarks(marks);
+
+        assertEquals(0, store().trimPendingMarks(2, Duration.ZERO));
+        assertEquals(5, store().pendingMarks(10).size());
+        assertEquals(3, store().trimPendingMarks(2, Duration.ofSeconds(30)));
+        assertEquals(List.of("c3", "c4"), List.copyOf(pendingTimes(10).keySet()));
     }
 
     /** The pending marks, oldest first, as conversation id to time. */

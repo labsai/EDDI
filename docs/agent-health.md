@@ -1010,7 +1010,13 @@ could not keep it for the next pass (`dropped` too, with a WARN). The marks
 shutdowns keep are bounded at 50,000 in all: after each keep, and after a pass
 that found more than a page of them to replay, the oldest beyond
 that are removed (`trimmed`, with a WARN), so repeated shutdowns with no pass
-in between cannot grow the table without bound. All should stay at zero.
+in between cannot grow the table without bound. A trim runs within what is left
+of the shutdown's grace, or of the pass's time (at most 30 s); one cut short
+leaves the rest to the next. On PostgreSQL it holds other writers of the table
+off and is exact; on MongoDB it counts the surplus before every round and
+removes at most half of it per round, so a mark another writer removes meanwhile
+shortens the trim — except in the last round, where it can still cost one mark.
+All should stay at zero.
 
 `eddi_health_dropped_total` should stay at zero for `queue_full`, `store_error`
 and `shutdown`. `erased` and `orphaned` are rows withheld or removed because

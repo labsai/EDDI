@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
@@ -192,14 +193,22 @@ public interface IHealthOutcomeStore {
      * beyond it (ranked by their time, then their conversation id; the newest
      * {@code max} stay), so repeated shutdowns cannot grow the table without bound.
      * A mark kept again while the trim runs is never removed by it. PostgreSQL
-     * holds other writers off for the trim, so it is exact; on MongoDB a trim
-     * racing another writer can leave a few more than {@code max} (corrected by the
-     * next trim) or, when a mark among the newest {@code max} is removed meanwhile,
-     * remove up to as many more than needed.
+     * holds other writers off for the trim, so it is exact. MongoDB has no such
+     * lock: it counts the surplus afresh before every delete and removes at most
+     * half of it per round (the last one alone), so a mark another writer removes
+     * meanwhile shortens the trim instead of costing a mark — except between the
+     * last count and the last delete, where it still can: one mark more than needed
+     * per mark removed in that window. Either store may leave more than {@code max}
+     * when a writer keeps marks while it runs; the next trim takes them.
+     * <p>
+     * {@code budget} bounds the trim's own time ({@code null}: only the store's own
+     * bounds): MongoDB starts no round after it, PostgreSQL waits for its lock (5 s
+     * at most either way) and runs its delete within it. A trim cut short leaves
+     * the rest to the next.
      *
      * @return how many were removed
      */
-    long trimPendingMarks(int max);
+    long trimPendingMarks(int max, Duration budget);
 
     /**
      * The pending rating marks, oldest first (by time, then conversation id), at

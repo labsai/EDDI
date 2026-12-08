@@ -99,7 +99,7 @@ class MongoHealthOutcomeStoreIT extends MongoTestBase implements HealthOutcomeSt
                 new Document("_id", "old2").append("at", Date.from(at.plusSeconds(1)))));
         store.savePendingMarks(Map.of("new", at.plusSeconds(2)));
 
-        assertEquals(2, store.trimPendingMarks(1));
+        assertEquals(2, store.trimPendingMarks(1, null));
         assertEquals(List.of("new"), store.pendingMarks(10).stream().map(IHealthOutcomeStore.PendingMark::conversationId).toList());
     }
 
