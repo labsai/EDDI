@@ -253,12 +253,22 @@ They are recomputed, never incremented:
    daily rows with the result, and clears the entry **only if it was not marked
    again meanwhile** (a token per mark). A turn written while its day was being
    recomputed therefore keeps the day dirty for the next pass. A pass stops after
-   90 seconds and leaves the rest for the next — but the drain gets at least
-   45 seconds from its own start. The outcome evaluation runs on its own thread,
-   and the pass stops waiting for it 5 seconds after its deadline, so one blocked
-   store call cannot starve the drain; no new evaluation starts on that node
-   until it has returned. The whole pass ends 30 seconds (at most a quarter of
-   the timeout) before `eddi.schedule.fire-timeout`. A day whose rollup fails moves
+   90 seconds and leaves the rest for the next — but the drain gets 45 seconds
+   from its own start, as far as the pass's deadline below leaves room. The
+   outcome evaluation runs on its own thread, and the pass stops waiting for it
+   5 seconds after its deadline, and never later than 45 seconds before the
+   pass's deadline, so one blocked store call cannot starve the drain; no new
+   evaluation starts on that node until it has returned. **The exception is a
+   short fire timeout**: when the pass is shorter than 90 seconds
+   (`eddi.schedule.fire-timeout` under two minutes) the drain keeps half of the
+   pass instead of 45 seconds, the evaluation gets the other half, and the wait
+   for it loses its 5 seconds of slack. Only the self-heal, which runs just
+   before the drain, takes from the drain's share. The pass's deadline is
+   30 seconds (at most a quarter of the timeout) before
+   `eddi.schedule.fire-timeout` — a deadline the drain checks **between store
+   calls, not a guaranteed end**: a daily-row store call (or the self-heal) that
+   blocks runs past it, up to the scheduler's own timeout. The evaluation's
+   separate thread bounds only the wait for the outcome evaluation. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
    retried every pass, with a WARN once it has failed five times.
@@ -452,11 +462,22 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    the session it was in before is not known). The rating request never waits
    for this: the mark is handed to a worker thread. Besides its due time, a
    session holds the time of the latest rating mark not yet judged, which only
-   ever moves forward — an older mark stored late never replaces a newer one. An
-   evaluation's write clears only a mark older than the evaluation's start (the
-   ratings it read, on MongoDB from the primary, include that rating); a later
-   mark survives the write and keeps the session due, even when the session was
-   already overdue. A session the evaluation creates did not exist to take a mark, so when
+   ever moves forward — an older mark stored late never replaces a newer one —
+   and a store-internal **revision**, which every mark and every write of the
+   session moves on (a back-off does not). An evaluation observes the revisions
+   (and marks) of the conversation's sessions **before** it reads anything, and
+   its write of a session is conditional on both being unchanged — checked by
+   the database at the write, not by any clock. So the write clears only a mark
+   the evaluation observed (it read the ratings after it); a session marked
+   while it ran, even by a node whose clock runs behind, or written meanwhile by
+   another node's evaluation (one that outlived its schedule claim, say), is not
+   overwritten: it keeps what is stored and becomes due at once, so the next
+   pass judges it with what changed. Sessions the evaluation would have deleted
+   (see below) are then left to the due pass too, and a session deleted
+   meanwhile is not written back. During a rolling upgrade a node that predates
+   revisions writes without this check, as before, and its marks do not move a
+   revision; the stored mark is compared as well, so such a mark is still
+   caught unless the session already held a later one. A session the evaluation creates did not exist to take a mark, so when
    such a new row is written final from ratings it read, the ratings are read
    once more after the write, and a change makes the row due. A mark that cannot
    be stored when it arrives — the worker's queue (1,000) is full, or the store
@@ -501,7 +522,9 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    paged by each conversation's newest capture (then its id), oldest first.
    Where it stands is a **cursor** of two such (capture, conversation) pairs
    (`healthrollupstate` document `outcomes` / `health_rollup_state` rows
-   `outcomes` and `outcomes.replay`, written together), so a pass can stop
+   `outcomes` and `outcomes.replay`, written together, and only while they are
+   still what the pass read at its start — a pass that ran past its schedule
+   claim never sets back a cursor a later pass moved on), so a pass can stop
    anywhere — even inside a run of more than a page, or more than a pass, of
    conversations sharing one capture millisecond — and the next resumes right
    after the last conversation read. Each pass has two parts:

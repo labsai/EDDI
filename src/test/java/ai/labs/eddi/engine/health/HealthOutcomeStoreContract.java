@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
 import ai.labs.eddi.engine.health.model.HealthSessionQuery;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
@@ -21,7 +22,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,12 +54,27 @@ public interface HealthOutcomeStoreContract {
     }
 
     /**
-     * Upserts the rows as written right at the latest of their {@code evaluatedAt}
-     * ({@link #T0} without one) — an evaluation that wrote at once.
+     * Upserts the rows as an evaluation that observed each conversation right
+     * before its write: nothing changed in between, so every row is written.
      */
     default void upsert(List<HealthOutcome> rows) {
-        Instant writtenAt = rows.stream().map(HealthOutcome::evaluatedAt).filter(Objects::nonNull).max(Instant::compareTo).orElse(T0);
-        store().upsert(rows, writtenAt);
+        Map<String, List<HealthOutcome>> byConversation = new LinkedHashMap<>();
+        rows.forEach(row -> byConversation.computeIfAbsent(row.conversationId(), k -> new ArrayList<>()).add(row));
+        byConversation.forEach((conversation, sessions) -> assertEquals(Set.of(), store().upsert(sessions, store().revisions(conversation))));
+    }
+
+    /**
+     * A judged (closed) version of session 0 of {@code c1}, evaluated at
+     * {@code evaluatedAt}.
+     */
+    private static HealthOutcome judged(Instant evaluatedAt) {
+        return new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
+                LocalDate.ofInstant(T0, ZoneOffset.UTC), null, 0, List.of(), evaluatedAt);
+    }
+
+    /** An open session 0 of {@code c1}, its window closing in a day. */
+    private static HealthOutcome openSession() {
+        return session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
     }
 
     private static HealthUsageQuery query(LocalDate from, LocalDate to, Integer version, String... origins) {
@@ -112,102 +127,102 @@ public interface HealthOutcomeStoreContract {
     }
 
     @Test
-    @DisplayName("a due mark newer than the evaluation that writes the row survives it, as the earlier time; an older one does not")
-    default void markSurvivesUpsert() {
+    @DisplayName("a rating mark moves the revision: an evaluation that observed the row before it loses its write, the row keeps its "
+            + "outcome and is due")
+    default void markDuringEvaluationMakesTheWriteLose() {
+        upsert(List.of(openSession()));
+        Map<Integer, HealthOutcomeRevision> observed = store().revisions("c1");
+        assertEquals(Set.of(0), observed.keySet());
         Instant evaluatedAt = T0.plusSeconds(100);
-        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        upsert(List.of(open));
-        // A rating arrives while the next evaluation runs (it started at evaluatedAt).
-        store().markDue("c1", null, evaluatedAt.plusSeconds(5));
-        HealthOutcome closed = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
-                open.day(), null, 0, List.of(), evaluatedAt);
-        upsert(List.of(closed));
-        assertEquals(evaluatedAt.plusSeconds(5), store().findByConversation("c1").get(0).dueAt(), "the mark is kept");
+        // A rating arrives while the evaluation runs.
+        assertEquals(1, store().markDue("c1", null, evaluatedAt.plusSeconds(5)));
+        assertTrue(store().revisions("c1").get(0).number() > observed.get(0).number(), "the mark moved the revision");
 
-        HealthOutcome later = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
-                open.day(), null, 0, List.of(), evaluatedAt.plusSeconds(60));
-        upsert(List.of(later));
-        assertEquals(null, store().findByConversation("c1").get(0).dueAt(), "evaluated after the mark: cleared");
-        assertTrue(store().findDue(T0.plus(Duration.ofDays(9)), 10).isEmpty());
+        assertEquals(Set.of(0), store().upsert(List.of(judged(evaluatedAt)), observed));
+        HealthOutcome stored = store().findByConversation("c1").get(0);
+        assertEquals("OPEN", stored.outcome(), "not replaced");
+        assertEquals(evaluatedAt, stored.dueAt(), "due at the earlier of its due time and the losing evaluation's start");
+        assertEquals(List.of("c1"), store().findDue(evaluatedAt, 10).stream().map(HealthOutcome::conversationId).toList());
     }
 
     @Test
-    @DisplayName("a rating mark on a session already overdue when its evaluation started survives that evaluation's upsert")
-    default void markOnOverdueSessionSurvivesUpsert() {
-        HealthOutcome overdue = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(10));
-        upsert(List.of(overdue));
-        // The evaluation of the overdue session starts at evaluatedAt; a rating
-        // arrives while it runs.
+    @DisplayName("a rating mark from a node whose clock runs slow — earlier than the evaluation's start — still makes its write lose")
+    default void slowClockMarkIsNotCleared() {
+        upsert(List.of(openSession()));
+        Map<Integer, HealthOutcomeRevision> observed = store().revisions("c1");
         Instant evaluatedAt = T0.plusSeconds(100);
-        assertEquals(1, store().markDue("c1", List.of(0), evaluatedAt.plusSeconds(5)));
-        HealthOutcome closed = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
-                overdue.day(), null, 0, List.of(), evaluatedAt);
-        upsert(List.of(closed));
-        assertEquals(evaluatedAt.plusSeconds(5), store().findByConversation("c1").get(0).dueAt(), "judged again with the new rating");
+        // Saved a second after the evaluation read the ratings, by a node two seconds
+        // slow.
+        Instant slowMark = evaluatedAt.minusSeconds(1);
+        store().markDue("c1", null, slowMark);
+
+        assertEquals(Set.of(0), store().upsert(List.of(judged(evaluatedAt)), observed));
+        assertEquals(slowMark, store().findByConversation("c1").get(0).dueAt(), "the mark and its due time are kept");
+        assertEquals(slowMark, store().revisions("c1").get(0).ratingMarkAt());
     }
 
     @Test
-    @DisplayName("a rating mark never moves back: an older mark stored after a newer one leaves the newer one, which an evaluation that "
-            + "started between the two keeps")
-    default void ratingMarkIsMonotonic() {
-        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        upsert(List.of(open));
-        Instant older = T0.plusSeconds(100);
-        Instant newer = T0.plusSeconds(110);
-        // The second rating's handler marks first; the first one's, slow, marks after.
-        assertEquals(1, store().markDue("c1", List.of(0), newer));
-        assertEquals(1, store().markDue("c1", List.of(0), older), "matched, though nothing moved");
-        // An evaluation that started between the two read the ratings before the newer
-        // one was stored.
-        Instant evaluatedAt = T0.plusSeconds(105);
-        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
-                open.day(), null, 0, List.of(), evaluatedAt)));
-        assertEquals(newer, store().findByConversation("c1").get(0).dueAt(), "the newer rating is judged again");
-        assertEquals(List.of("c1"), store().findDue(newer, 10).stream().map(HealthOutcome::conversationId).toList());
-
-        // An evaluation that started after the newer mark observed it: cleared.
-        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
-                open.day(), null, 0, List.of(), newer.plusSeconds(1))));
-        assertNull(store().findByConversation("c1").get(0).dueAt());
-    }
-
-    @Test
-    @DisplayName("the window a rating mark is kept in runs from the write, not the evaluation's start: a slow evaluation keeps a mark set "
-            + "after its window from the start, a mark far ahead of the write is still cleared")
-    default void markWindowRunsFromTheWrite() {
-        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        HealthOutcome other = session("c2", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        upsert(List.of(open, other));
-        // An evaluation starts, reads the ratings, and writes 15 minutes later; a
-        // rating arrives 12 minutes after it started — beyond the window from the
-        // start.
-        Instant evaluatedAt = T0.plusSeconds(100);
-        Instant writtenAt = evaluatedAt.plus(Duration.ofMinutes(15));
-        Instant mark = evaluatedAt.plus(Duration.ofMinutes(12));
+    @DisplayName("an evaluation that observed the mark clears it: the row is replaced, no longer due, and its revision moves on")
+    default void observedMarkIsCleared() {
+        upsert(List.of(openSession()));
+        Instant mark = T0.plusSeconds(100);
         store().markDue("c1", null, mark);
-        // A node whose clock runs far ahead marks the other conversation.
-        Instant farAhead = writtenAt.plusMillis(IHealthOutcomeStore.MARK_WINDOW_MS).plusSeconds(60);
-        store().markDue("c2", null, farAhead);
-        store().upsert(List.of(
-                new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false, open.day(), null,
-                        0, List.of(), evaluatedAt),
-                new HealthOutcome("c2", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false, open.day(), null,
-                        0, List.of(), evaluatedAt)),
-                writtenAt);
-        assertEquals(mark, store().findByConversation("c1").get(0).dueAt(), "the rating that arrived during the slow evaluation is judged");
-        assertNull(store().findByConversation("c2").get(0).dueAt(), "a mark beyond the window from the write is cleared");
+        Map<Integer, HealthOutcomeRevision> observed = store().revisions("c1");
+        assertEquals(mark, observed.get(0).ratingMarkAt());
+
+        assertEquals(Set.of(), store().upsert(List.of(judged(mark.plusSeconds(1))), observed));
+        HealthOutcome stored = store().findByConversation("c1").get(0);
+        assertEquals("ASSUMED_RESOLVED", stored.outcome());
+        assertNull(stored.dueAt());
+        assertTrue(store().findDue(T0.plus(Duration.ofDays(9)), 10).isEmpty());
+        HealthOutcomeRevision after = store().revisions("c1").get(0);
+        assertNull(after.ratingMarkAt(), "the observed mark is consumed");
+        assertTrue(after.number() > observed.get(0).number(), "a write moves the revision");
     }
 
     @Test
-    @DisplayName("a mark at the very time the evaluation started is kept: it may postdate the ratings read")
-    default void ratingMarkAtTheEvaluationStartIsKept() {
-        HealthOutcome open = session("c1", 0, "agent", "u", T0, "api", true, "OPEN", null, true, T0.plusSeconds(86_400));
-        upsert(List.of(open));
-        Instant evaluatedAt = T0.plusSeconds(100);
-        store().markDue("c1", null, evaluatedAt);
-        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "OPEN", null, true, open.day(),
-                T0.plusSeconds(86_400), 0, List.of(), evaluatedAt)));
-        assertEquals(evaluatedAt, store().findByConversation("c1").get(0).dueAt(), "the earlier of the mark and the window close");
+    @DisplayName("a stale evaluation cannot overwrite a newer one: the later write of an older observation loses and leaves the row due")
+    default void staleRevisionDoesNotReplace() {
+        upsert(List.of(openSession()));
+        Map<Integer, HealthOutcomeRevision> stale = store().revisions("c1");
+        // Another node evaluates and writes meanwhile.
+        HealthOutcome newer = new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "FAILED", "structural", false,
+                LocalDate.ofInstant(T0, ZoneOffset.UTC), null, 0, List.of(), T0.plusSeconds(200));
+        assertEquals(Set.of(), store().upsert(List.of(newer), store().revisions("c1")));
+
+        // The first one resumes and writes what it read before.
+        assertEquals(Set.of(0), store().upsert(List.of(judged(T0.plusSeconds(100))), stale));
+        HealthOutcome stored = store().findByConversation("c1").get(0);
+        assertEquals("FAILED", stored.outcome(), "the newer result stays");
+        assertEquals(T0.plusSeconds(100), stored.dueAt(), "and is judged again");
+    }
+
+    @Test
+    @DisplayName("a new session is inserted only where none is stored; an observed session deleted meanwhile is not written back")
+    default void newAndDeletedSessions() {
+        Map<Integer, HealthOutcomeRevision> none = store().revisions("c1");
+        assertTrue(none.isEmpty());
+        assertEquals(Set.of(), store().upsert(List.of(openSession()), none));
+        // A second evaluation that also saw no session.
+        assertEquals(Set.of(0), store().upsert(List.of(judged(T0.plusSeconds(100))), none));
+        assertEquals("OPEN", store().findByConversation("c1").get(0).outcome());
+        assertEquals(T0.plusSeconds(100), store().findByConversation("c1").get(0).dueAt(), "the earlier due time: the loser's start");
+
+        Map<Integer, HealthOutcomeRevision> observed = store().revisions("c1");
+        store().deleteSessions("c1", List.of(0));
+        assertEquals(Set.of(0), store().upsert(List.of(judged(T0.plusSeconds(300))), observed));
+        assertTrue(store().findByConversation("c1").isEmpty(), "the delete is newer than the observation");
+    }
+
+    @Test
+    @DisplayName("upsert takes the sessions of one conversation")
+    default void upsertIsPerConversation() {
+        try {
+            store().upsert(List.of(closed("c1", 0, T0, "FAILED", "structural"), closed("c2", 0, T0, "FAILED", "structural")), Map.of());
+            throw new AssertionError("expected an IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(store().findByConversation("c1").isEmpty());
+        }
     }
 
     @Test
@@ -226,10 +241,14 @@ public interface HealthOutcomeStoreContract {
         assertEquals(2, store().scheduleDue("c1", null, T0.plusSeconds(1)), "earlier too, every session");
         assertEquals(T0.plusSeconds(1), store().findByConversation("c1").get(1).dueAt());
 
-        // An evaluation that started before the mark still keeps it.
-        upsert(List.of(new HealthOutcome("c1", 0, "agent", 2, "u", "api", true, T0, T0, 4, 0.25, 1, "ASSUMED_RESOLVED", "silence", false,
-                open.day(), null, 0, List.of(), mark.minusSeconds(10))));
-        assertEquals(mark, store().findByConversation("c1").get(0).dueAt(), "the rating mark outlived the back-off");
+        // A back-off moves neither the mark nor the revision: an evaluation that
+        // observed the row before it still writes, and consumes the mark it observed.
+        Map<Integer, HealthOutcomeRevision> observed = store().revisions("c1");
+        assertEquals(mark, observed.get(0).ratingMarkAt(), "the rating mark outlived the back-off");
+        assertEquals(1, store().scheduleDue("c1", List.of(0), later));
+        assertEquals(observed, store().revisions("c1"));
+        assertEquals(Set.of(), store().upsert(List.of(judged(mark.plusSeconds(10))), observed));
+        assertNull(store().findByConversation("c1").get(0).dueAt());
     }
 
     @Test
@@ -353,23 +372,42 @@ public interface HealthOutcomeStoreContract {
         assertTrue(store().feedCursor().isEmpty());
         assertTrue(store().watermark().isEmpty());
 
-        store().setFeedCursor(HealthFeedCursor.at(T0));
+        assertTrue(store().setFeedCursor(null, HealthFeedCursor.at(T0)));
         assertEquals(HealthFeedCursor.at(T0), store().feedCursor().orElseThrow());
         assertEquals(T0, store().watermark().orElseThrow());
 
         String longId = "c".repeat(200);
         HealthFeedCursor both = new HealthFeedCursor(T0.plusSeconds(5), longId, T0.minusSeconds(60), "r1");
-        store().setFeedCursor(both);
+        assertTrue(store().setFeedCursor(HealthFeedCursor.at(T0), both));
         assertEquals(both, store().feedCursor().orElseThrow());
         assertEquals(T0.plusSeconds(5), store().watermark().orElseThrow());
 
         HealthFeedCursor replayFromStart = new HealthFeedCursor(T0.plusSeconds(6), null, T0.minusSeconds(30), null);
-        store().setFeedCursor(replayFromStart);
+        assertTrue(store().setFeedCursor(both, replayFromStart));
         assertEquals(replayFromStart, store().feedCursor().orElseThrow());
 
         HealthFeedCursor replayDone = new HealthFeedCursor(T0.plusSeconds(7), "a1", null, null);
-        store().setFeedCursor(replayDone);
+        assertTrue(store().setFeedCursor(replayFromStart, replayDone));
         assertEquals(replayDone, store().feedCursor().orElseThrow());
+    }
+
+    @Test
+    @DisplayName("the feed cursor is a compare-and-set: a pass that read an older cursor cannot set it back, nor a first cursor replace "
+            + "one stored meanwhile")
+    default void feedCursorIsCompareAndSet() {
+        HealthFeedCursor first = new HealthFeedCursor(T0, "a", T0.minusSeconds(60), "r");
+        assertTrue(store().setFeedCursor(null, first));
+        assertFalse(store().setFeedCursor(null, HealthFeedCursor.at(T0.minusSeconds(600))), "a cursor is stored already");
+
+        HealthFeedCursor moved = new HealthFeedCursor(T0.plusSeconds(60), "b", null, null);
+        assertTrue(store().setFeedCursor(first, moved));
+        // A pass that read `first`, outlived its claim and writes now.
+        assertFalse(store().setFeedCursor(first, new HealthFeedCursor(T0.plusSeconds(10), "a2", T0, null)));
+        assertEquals(moved, store().feedCursor().orElseThrow(), "the newer cursor stays");
+        // Expected positions that differ in one field only.
+        assertFalse(store().setFeedCursor(new HealthFeedCursor(T0.plusSeconds(60), "c", null, null), first));
+        assertFalse(store().setFeedCursor(new HealthFeedCursor(T0.plusSeconds(60), "b", T0, null), first));
+        assertEquals(moved, store().feedCursor().orElseThrow());
     }
 
     @Test
@@ -514,7 +552,7 @@ public interface HealthOutcomeStoreContract {
         assertTrue(store().advanceOrphanScanPosition(longId, "b"));
         assertEquals("b", store().orphanScanPosition().orElseThrow());
         // The feed cursor shares the state table and is not touched.
-        store().setFeedCursor(HealthFeedCursor.at(T0));
+        assertTrue(store().setFeedCursor(null, HealthFeedCursor.at(T0)));
         assertEquals("b", store().orphanScanPosition().orElseThrow());
         assertTrue(store().advanceOrphanScanPosition("b", null));
         assertTrue(store().orphanScanPosition().isEmpty());

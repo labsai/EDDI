@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.health.HealthConfigPolicy.Resolved;
 import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.ratings.ConversationRatingSaved;
 import ai.labs.eddi.engine.ratings.ConversationRatingWithdrawn;
@@ -101,10 +102,10 @@ class HealthOutcomeEvaluatorTest {
         cursors = new ArrayList<>();
         when(outcomes.feedCursor()).thenAnswer(inv -> Optional.ofNullable(cursor));
         doAnswer(inv -> {
-            cursor = inv.getArgument(0);
+            cursor = inv.getArgument(1);
             cursors.add(cursor);
-            return null;
-        }).when(outcomes).setFeedCursor(any());
+            return true;
+        }).when(outcomes).setFeedCursor(any(), any());
         evaluator = new HealthOutcomeEvaluator(turns, outcomes, policy, ratings, fence, HealthSettings.defaults(), new HealthMetrics(registry),
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -190,11 +191,28 @@ class HealthOutcomeEvaluatorTest {
             assertEquals(HealthOutcomes.ASSUMED_RESOLVED, s.outcome());
             assertEquals(HealthOutcomes.EVIDENCE_SILENCE, s.evidence());
             assertTrue(s.engaged());
-            assertEquals(NOW, s.evaluatedAt(), "the evaluation's start: a mark after it survives the upsert");
+            assertEquals(NOW, s.evaluatedAt(), "the evaluation's start: a losing write makes the session due from it");
             assertEquals(HealthFeedCursor.at(NOW.minus(HealthOutcomeEvaluator.GRACE)), cursor);
             assertEquals(1, result.conversations());
             assertEquals(1, result.sessions());
             assertEquals(1.0, registry.get(HealthMetrics.OUTCOME_SESSIONS).counter().count());
+        }
+
+        @Test
+        @DisplayName("the cursor is written only over the one the pass read — none on the first pass — and a pass that lost the "
+                + "compare-and-set leaves the newer cursor and does not fail")
+        void cursorIsCompareAndSet() {
+            when(turns.conversationsUpdatedBetween(any(), any(), any(), anyInt())).thenReturn(List.of());
+
+            evaluator.run(NOW.plusSeconds(60));
+            HealthFeedCursor first = HealthFeedCursor.at(NOW.minus(HealthOutcomeEvaluator.GRACE));
+            verify(outcomes).setFeedCursor(isNull(), eq(first));
+
+            // Another pass moves the cursor while this one runs.
+            doReturn(false).when(outcomes).setFeedCursor(any(), any());
+            HealthOutcomeEvaluator.Result result = evaluator.run(NOW.plusSeconds(60));
+            verify(outcomes, atLeastOnce()).setFeedCursor(eq(first), any());
+            assertEquals(0, result.failed());
         }
 
         @Test
@@ -344,7 +362,7 @@ class HealthOutcomeEvaluatorTest {
         void nothingPastTheDeadline() {
             HealthOutcomeEvaluator.Result result = evaluator.run(NOW);
             verify(turns, never()).conversationsUpdatedBetween(any(), any(), any(), anyInt());
-            verify(outcomes, never()).setFeedCursor(any());
+            verify(outcomes, never()).setFeedCursor(any(), any());
             assertTrue(result.isEmpty());
         }
 
@@ -774,6 +792,30 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("the write is fenced on the revisions observed before anything was read; when a session loses, the stale rows are "
+                + "left to the due pass instead of being deleted from an outdated view")
+        void lostWriteLeavesStaleRowsToTheDuePass() {
+            Instant at = NOW.minus(Duration.ofDays(2));
+            serve(List.of(discarded("c1", 10, at.minusSeconds(60)), turn("c1", 11, at, true, true, "user")));
+            HealthOutcome old = stored("c1", 10, at.minusSeconds(60));
+            Map<Integer, HealthOutcomeRevision> observed = Map.of(10, new HealthOutcomeRevision(3, null));
+            when(outcomes.revisions("c1")).thenReturn(observed);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(old));
+            // Another node inserted session 11 meanwhile.
+            when(outcomes.upsert(any(), eq(observed))).thenReturn(Set.of(11));
+
+            assertEquals(0, evaluator.evaluate("c1", null), "nothing written");
+
+            InOrder order = inOrder(outcomes, turns);
+            order.verify(outcomes).revisions("c1");
+            order.verify(outcomes).findByConversation("c1");
+            order.verify(turns).findByConversationSteps(eq("c1"), anyInt(), any(), anyInt());
+            order.verify(outcomes).scheduleDue("c1", Set.of(10), NOW);
+            order.verify(outcomes).upsert(any(), eq(observed));
+            verify(outcomes, never()).deleteSessions(any(), any());
+        }
+
+        @Test
         @DisplayName("m2: a stored session whose first turns the retention removed keeps its key")
         void retentionKeepsKey() {
             HealthOutcome latest = stored("c1", 4, NOW.minus(Duration.ofDays(89)));
@@ -1075,7 +1117,7 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
-        @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark survives the upsert): no extra mark")
+        @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark moves its revision, so the write loses and leaves it due): no extra mark")
         void ratingsUnchangedNoMark() {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             when(ratings.readByConversationCommitted("c1")).thenReturn(List.of());

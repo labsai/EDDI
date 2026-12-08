@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health;
 
+import java.util.ArrayList;
 import java.util.function.BiConsumer;
 import java.util.TreeSet;
 import java.util.HashSet;
@@ -435,11 +436,69 @@ class HealthRollupServiceTest {
             assertTrue(!outcome.isAfter(NOW.plus(Duration.between(NOW, passBound).dividedBy(2))), "the drain keeps half for " + timeout);
             assertTrue(!HealthRollupService.drainDeadline(NOW, outcome, HealthRollupService.OUTCOME_BUDGET, HealthRollupService.DRAIN_MIN_BUDGET,
                     passBound).isAfter(passBound));
+            // The wait for the evaluation leaves the drain its reserve before the bound:
+            // 45 s, or half of the pass when the pass is shorter than 90 s.
+            Duration half = Duration.between(NOW, passBound).dividedBy(2);
+            Duration reserve = HealthRollupService.DRAIN_MIN_BUDGET.compareTo(half) < 0 ? HealthRollupService.DRAIN_MIN_BUDGET : half;
+            Instant wait = HealthRollupService.outcomeWaitUntil(NOW, outcome, passBound, HealthRollupService.OUTCOME_WAIT_SLACK,
+                    HealthRollupService.DRAIN_MIN_BUDGET);
+            assertTrue(!wait.isAfter(passBound.minus(reserve)), "the drain keeps its reserve for " + timeout);
+            assertTrue(!wait.isBefore(outcome), "the evaluation is waited for until its deadline for " + timeout);
         }
+        // The default: the full slack fits.
+        assertEquals(NOW.plus(HealthRollupService.OUTCOME_BUDGET).plus(HealthRollupService.OUTCOME_WAIT_SLACK),
+                HealthRollupService.outcomeWaitUntil(NOW, NOW.plus(HealthRollupService.OUTCOME_BUDGET), bound, HealthRollupService.OUTCOME_WAIT_SLACK,
+                        HealthRollupService.DRAIN_MIN_BUDGET));
+        // A one-minute timeout: the wait ends at the evaluation's deadline, half of the
+        // pass, without the slack.
+        assertEquals(NOW.plusMillis(22_500), HealthRollupService.outcomeWaitUntil(NOW, NOW.plusMillis(22_500), NOW.plusSeconds(45),
+                HealthRollupService.OUTCOME_WAIT_SLACK, HealthRollupService.DRAIN_MIN_BUDGET));
         // A one-minute timeout: the bound is 45 s, the evaluation gets 22.5 s of it.
         assertEquals(NOW.plusSeconds(45), HealthRollupService.passBound(NOW, Duration.ofMinutes(1)));
         assertEquals(NOW.plusMillis(22_500),
                 HealthRollupService.outcomeDeadline(NOW, NOW.plusSeconds(45), HealthRollupService.OUTCOME_BUDGET));
+    }
+
+    @Test
+    @DisplayName("under a short fire timeout a blocked outcome evaluation still leaves the drain its reserve: the dirty day is rolled up "
+            + "before the pass's bound")
+    void shortFireTimeoutKeepsTheDrain() throws Exception {
+        // A clock that follows real time from NOW: the pass waits for the evaluation in
+        // real time, and the drain reads the time it left.
+        Clock clock = Clock.offset(Clock.systemUTC(), Duration.between(Instant.now(), NOW));
+        HealthRollupService shortPass = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry), clock);
+        // Bound: 8 s less a quarter = 6 s after the start; the evaluation's deadline is
+        // half of that, and the wait ends there, leaving the drain 3 s. Before the fix
+        // the wait ran to the bound (deadline + 5 s slack is past it) and the drain
+        // never started.
+        shortPass.fireTimeout(Duration.ofSeconds(8));
+        CountDownLatch release = new CountDownLatch(1);
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        when(evaluator.run(any())).thenAnswer(inv -> {
+            // A store call that blocks far beyond the pass.
+            release.await(10, TimeUnit.SECONDS);
+            return new HealthOutcomeEvaluator.Result(1, 1, 0);
+        });
+        shortPass.outcomeEvaluator = evaluatorInstance(evaluator);
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        List<Instant> clearedAt = new ArrayList<>();
+        when(dirty.clear(entry)).thenAnswer(inv -> {
+            clearedAt.add(clock.instant());
+            return true;
+        });
+        try {
+            Instant started = clock.instant();
+            HealthRollupService.Result result = shortPass.run();
+            Instant bound = HealthRollupService.passBound(started, Duration.ofSeconds(8));
+            assertEquals(1, result.days(), "the drain rolled the dirty day");
+            assertEquals(0, result.sessions(), "the blocked evaluation was not waited for");
+            assertEquals(1, clearedAt.size());
+            assertTrue(clearedAt.get(0).isBefore(bound), "rolled up before the bound " + bound + ": " + clearedAt.get(0));
+        } finally {
+            release.countDown();
+            shortPass.stop();
+        }
     }
 
     @Test

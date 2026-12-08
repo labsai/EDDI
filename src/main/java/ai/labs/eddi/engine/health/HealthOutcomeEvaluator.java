@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.health.IHealthOutcomeStore.PendingMark;
 import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.ratings.ConversationRatingSaved;
 import ai.labs.eddi.engine.ratings.ConversationRatingWithdrawn;
@@ -680,7 +681,11 @@ public class HealthOutcomeEvaluator {
         Instant until = now.minus(GRACE);
         Instant oldest = now.minus(settings.factsRetention());
         Duration overlap = settings.outcomeFeedOverlap();
-        HealthFeedCursor cursor = outcomeStore.feedCursor().orElse(HealthFeedCursor.at(oldest));
+        // The cursor as stored (none before the first pass): the write at the end is
+        // conditional on it, so a pass that outlived its schedule claim cannot set back
+        // a cursor another node's pass has since moved on.
+        HealthFeedCursor storedCursor = outcomeStore.feedCursor().orElse(null);
+        HealthFeedCursor cursor = storedCursor != null ? storedCursor : HealthFeedCursor.at(oldest);
         Instant watermark = cursor.watermark();
         String afterId = cursor.afterId();
         // The replay of the overlap: resumed where the last pass left it, else afresh.
@@ -816,7 +821,11 @@ public class HealthOutcomeEvaluator {
             forwardAt = nextReplayAt.plus(overlap);
             forwardAfter = null;
         }
-        outcomeStore.setFeedCursor(new HealthFeedCursor(forwardAt, forwardAfter, nextReplayAt, nextReplayAfter));
+        if (!outcomeStore.setFeedCursor(storedCursor, new HealthFeedCursor(forwardAt, forwardAfter, nextReplayAt, nextReplayAfter))) {
+            // Another pass moved the cursor while this one ran: what this pass read again
+            // is harmless, and the newer cursor stays.
+            LOGGER.info("The Agent Health outcome feed cursor was moved by another pass while this one ran; it is left where that pass put it");
+        }
     }
 
     /**
@@ -993,6 +1002,11 @@ public class HealthOutcomeEvaluator {
 
     private int evaluateTracked(String conversationId, Integer fromSession) {
         Instant evaluatedAt = clock.instant();
+        // Observed before anything is read: the write below is fenced on these
+        // revisions, so a rating mark or another node's write that lands after this
+        // point makes it lose (and leaves the session due) instead of being overwritten
+        // with what this evaluation read before it.
+        Map<Integer, HealthOutcomeRevision> observed = outcomeStore.revisions(conversationId);
         TreeMap<Integer, HealthOutcome> stored = new TreeMap<>();
         for (HealthOutcome o : outcomeStore.findByConversation(conversationId)) {
             stored.put(o.sessionNo(), o);
@@ -1071,8 +1085,9 @@ public class HealthOutcomeEvaluator {
             // stale row's own range, finds it empty and deletes it.
             outcomeStore.scheduleDue(conversationId, stale, evaluatedAt);
         }
+        Set<Integer> lost;
         try {
-            outcomeStore.upsert(sessions, clock.instant());
+            lost = outcomeStore.upsert(sessions, observed);
         } catch (RuntimeException e) {
             // Part of the bulk write may have landed.
             boolean withheld = guardWritten(conversationId, sessions, admission);
@@ -1089,6 +1104,17 @@ public class HealthOutcomeEvaluator {
         if (guardWritten(conversationId, sessions, admission)) {
             // An erasure started while this conversation was evaluated.
             return 0;
+        }
+        if (lost != null && !lost.isEmpty()) {
+            // The conversation changed since it was observed (a rating, another node's
+            // evaluation): the sessions that lost are due again, and so are the stale ones
+            // (made due above) — the next due pass judges them from what is stored now,
+            // rather than this evaluation deleting them from an outdated view.
+            LOGGER.debugf("Sessions %s of conversation %s changed while they were evaluated; they are judged again", lost,
+                    sanitize(conversationId));
+            List<HealthOutcome> written = sessions.stream().filter(s -> !lost.contains(s.sessionNo())).toList();
+            recheckRatings(conversationId, stored.keySet(), written, ratings);
+            return written.size();
         }
         recheckRatings(conversationId, stored.keySet(), sessions, ratings);
         outcomeStore.deleteSessions(conversationId, stale);
@@ -1157,11 +1183,12 @@ public class HealthOutcomeEvaluator {
 
     /**
      * A rating saved or withdrawn while this evaluation ran is marked on the
-     * sessions that existed then, which an existing row's upsert keeps — but a
-     * session this evaluation inserted did not exist yet, so its mark went nowhere.
-     * When such a new row was written as final (no due time that would read the
-     * ratings again) from ratings read during the evaluation, they are read once
-     * more; if they changed, the new final rows are made due now.
+     * sessions that existed then, which moves their revision so this evaluation's
+     * write of them loses and leaves them due — but a session this evaluation
+     * inserted did not exist yet, so its mark went nowhere. When such a new row was
+     * written as final (no due time that would read the ratings again) from ratings
+     * read during the evaluation, they are read once more; if they changed, the new
+     * final rows are made due now.
      */
     private void recheckRatings(String conversationId, Set<Integer> storedBefore, List<HealthOutcome> written, LazyRatings ratings) {
         if (!ratings.wasRead()) {

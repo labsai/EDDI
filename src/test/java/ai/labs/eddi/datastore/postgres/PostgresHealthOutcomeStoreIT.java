@@ -6,6 +6,8 @@ package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.health.HealthOutcomeStoreContract;
 import ai.labs.eddi.engine.health.IHealthOutcomeStore;
+import ai.labs.eddi.engine.health.model.HealthOutcome;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthOutcomeStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -19,6 +21,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -98,6 +102,46 @@ class PostgresHealthOutcomeStoreIT extends PostgresTestBase implements HealthOut
 
         assertEquals(2, store.trimPendingMarks(1));
         assertEquals(List.of("new"), store.pendingMarks(10).stream().map(IHealthOutcomeStore.PendingMark::conversationId).toList());
+    }
+
+    @Test
+    @DisplayName("a table created before revisions gets the column on first use, its rows read revision 0 and are replaced on that "
+            + "observation; a rating mark of a node that predates revisions still makes an observed write lose; markDue moves the revision")
+    void rowsWithoutARevision() throws Exception {
+        execute("ALTER TABLE health_outcomes DROP COLUMN revision");
+        long t0 = HealthOutcomeStoreContract.T0.toEpochMilli();
+        for (String conversation : List.of("c1", "c2")) {
+            execute("INSERT INTO health_outcomes (conversation_id, session_no, agent_id, agent_version, origin, outcome, provisional, day, "
+                    + "last_actions, evaluated_at_ms) VALUES ('" + conversation + "', 0, 'agent', 2, 'api', 'OPEN', TRUE, DATE '2026-11-10', "
+                    + "'{}', " + t0 + ")");
+        }
+        // A fresh store (a fresh data source runs the schema step again): adds the
+        // column.
+        store = new PostgresHealthOutcomeStore(createDataSourceInstance());
+        Map<Integer, HealthOutcomeRevision> observed = store.revisions("c1");
+        assertEquals(new HealthOutcomeRevision(0, null), observed.get(0));
+
+        // An older node marks the session: the mark moves, the revision does not.
+        Instant mark = HealthOutcomeStoreContract.T0.plusSeconds(5);
+        execute("UPDATE health_outcomes SET rating_mark_ms = " + mark.toEpochMilli() + " WHERE conversation_id = 'c1'");
+        HealthOutcome judged = HealthOutcomeStoreContract.closed("c1", 0, HealthOutcomeStoreContract.T0, "FAILED", "structural");
+        assertEquals(Set.of(0), store.upsert(List.of(judged), observed), "the older node's mark is caught");
+        assertEquals("OPEN", store.findByConversation("c1").get(0).outcome());
+
+        observed = store.revisions("c1");
+        assertEquals(new HealthOutcomeRevision(0, mark), observed.get(0));
+        assertEquals(Set.of(), store.upsert(List.of(judged), observed), "observed as it is: written");
+        assertEquals(new HealthOutcomeRevision(1, null), store.revisions("c1").get(0));
+        assertEquals("FAILED", store.findByConversation("c1").get(0).outcome());
+
+        assertEquals(1, store.markDue("c2", null, mark));
+        assertEquals(1, store.revisions("c2").get(0).number());
+    }
+
+    private static void execute(String sql) throws Exception {
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute(sql);
+        }
     }
 
     private static List<String> indexesOf(String table) throws Exception {
