@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -100,11 +101,20 @@ class DynamicAgentCrossTurnStateTest {
 
     @Test
     @DisplayName("M-T2: an agent retained on turn 1 is still protected from teardown on turn 2")
-    void retainFlagSurvivesTheTurn() {
+    void retainFlagSurvivesTheTurn() throws Exception {
         var memory = memory();
         memory.getCurrentStep().storeData(new Data<Object>(MemoryKeys.DYNAMIC_CREATED_AGENT_IDS, List.of("sub-1")));
         memory.getCurrentStep().storeData(new Data<Object>(MemoryKeys.DYNAMIC_RETAINED_AGENT_IDS, Set.of("sub-1")));
         memory.startNextStep();
+        // Created here, before the agent's own retain flag existed: the carried-over
+        // list decides.
+        AgentStorePrimaryReads.fromStubs(agentStore);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(agentStore.getCurrentResourceId("sub-1")).thenReturn(current);
+        var configuration = new AgentConfiguration();
+        configuration.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("agent-1", "conv-1", null, "user-1"));
+        when(agentStore.read("sub-1", 1)).thenReturn(configuration);
 
         String result = build(memory, "teardown_agent", TeardownAgentTool.class).teardownAgent("sub-1", true);
 

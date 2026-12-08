@@ -522,7 +522,8 @@ public class PendingSubAgentDeletes {
         if (exhausted) {
             count("exhausted");
             LOGGER.errorf("[DYNAMIC] Gave up on the pending delete of sub-agent '%s' (%s) after %d attempts — check it by hand: if its "
-                    + "configuration exists, redeploy it, otherwise remove what is left; its pending-delete marker (id '%s') stays, marked exhausted",
+                    + "configuration exists, redeploy it only if it should serve (a teardown may have undeployed it on purpose), otherwise "
+                    + "remove what is left; its pending-delete marker (id '%s') stays, marked exhausted",
                     sanitize(agentId), what, attempts, sanitize(agentId));
         } else {
             count("retry_failed");

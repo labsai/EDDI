@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService.CapabilityMatch;
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
@@ -1519,6 +1520,7 @@ class DynamicAgentToolsTest {
         void setUp() throws Exception {
             agentFactory = mock(IAgentFactory.class);
             agentStore = mock(IAgentStore.class);
+            AgentStorePrimaryReads.fromStubs(agentStore);
             deploymentStore = mock(IDeploymentStore.class);
             createdAgentIds = new CopyOnWriteArrayList<>(List.of("created-1", "created-2"));
             retainedAgentIds = ConcurrentHashMap.newKeySet();
@@ -1827,6 +1829,100 @@ class DynamicAgentToolsTest {
             order.verify(pending).clearRestoreRecords("created-1");
             order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
             verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("an explicit teardown clears an earlier teardown's restore token on records already undeployed")
+        void teardownAgent_clearsEarlierRestoreTokensOnUndeployedRecords() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            // Left undeployed, stamped, by an earlier standalone teardown in the test
+            // environment: a sweep that read its marker before still holds the token.
+            var undeployed = new DeploymentInfo();
+            undeployed.setEnvironment(Environment.test);
+            undeployed.setAgentId("created-1");
+            undeployed.setAgentVersion(1);
+            undeployed.setDeploymentStatus(DeploymentInfo.DeploymentStatus.undeployed);
+            when(deploymentStore.getDeploymentInfo("test", "created-1", 1)).thenReturn(undeployed);
+
+            String result = toolWithPendingDeletes(pending).teardownAgent("created-1", false);
+
+            assertTrue(result.contains("undeployed successfully"), result);
+            InOrder order = inOrder(pending, deploymentStore, agentFactory);
+            order.verify(pending).clearRestoreRecords("created-1");
+            // Rewritten as it is: the write clears the token the sweep would match on.
+            order.verify(deploymentStore).setDeploymentInfo("test", "created-1", 1, DeploymentInfo.DeploymentStatus.undeployed);
+            order.verify(agentFactory).undeployAgent(any(Environment.class), eq("created-1"), isNull());
+        }
+
+        @Test
+        @DisplayName("a guard lost while the intent is written changes no deployment record and withdraws the intent")
+        void teardownAgent_guardLostAfterTheIntentChangesNothing() throws Exception {
+            PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+            AtomicBoolean lost = new AtomicBoolean();
+            TeardownAgentTool teardown = toolWithPendingDeletes(pending, leasesLostWhen(lost));
+            when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenAnswer(invocation -> {
+                lost.set(true);
+                return true;
+            });
+
+            String result = teardown.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("not torn down"), result);
+            ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+            verify(pending).recordIntent(eq("created-1"), intent.capture(), eq(List.of()), eq(true));
+            verify(pending).withdrawIntent("created-1", intent.getValue());
+            verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+        }
+
+        @Test
+        @DisplayName("the stored retain flag is read under the guard, from the primary: a retain the turn has not seen is refused")
+        void teardownAgent_retainStoredByAnotherTurnIsRefused() throws Exception {
+            // The nearest read (and this turn's list) still say not retained.
+            stubOrigin("created-1", originHere(false));
+            var onPrimary = new AgentConfiguration();
+            onPrimary.setDynamicOrigin(originHere(true));
+            doReturn(new IAgentStore.CurrentAgent(2, onPrimary)).when(agentStore).readCurrentOnPrimary("created-1");
+
+            String result = tool.teardownAgent("created-1", true);
+
+            assertTrue(result.contains("retained"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+            verify(agentStore, never()).deleteAllPermanently(anyString());
+        }
+
+        @Test
+        @DisplayName("an agent the primary cannot answer for is not torn down")
+        void teardownAgent_unreadablePrimaryIsRefused() throws Exception {
+            doThrow(new IResourceStore.ResourceStoreException("primary unreachable")).when(agentStore).readCurrentOnPrimary("created-1");
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("could not be verified"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("an un-retain stored on the agent wins over this turn's stale retained list")
+        void teardownAgent_storedUnretainWinsOverTheTurnList() throws Exception {
+            stubOrigin("created-1", originHere(false));
+            retainedAgentIds.add("created-1");
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("undeployed successfully"), result);
+        }
+
+        @Test
+        @DisplayName("an agent without a stored retain flag falls back to this turn's retained list")
+        void teardownAgent_legacyAgentUsesTheTurnList() throws Exception {
+            retainedAgentIds.add("created-1");
+
+            String result = tool.teardownAgent("created-1", false);
+
+            assertTrue(result.contains("retained"), result);
+            verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
         }
 
         @Test

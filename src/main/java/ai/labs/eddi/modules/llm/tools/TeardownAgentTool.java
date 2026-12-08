@@ -189,13 +189,6 @@ public class TeardownAgentTool {
                         .formatted(agentId);
             }
 
-            // --- Check if retained ---
-            if (retainedAgentIds.contains(agentId)) {
-                return "⚠️ Agent '%s' has been marked as retained and cannot be torn down. "
-                        .formatted(agentId)
-                        + "Remove the retain flag first if you want to tear it down.";
-            }
-
             // --- Security: the agent itself must say it was created here ---
             String originRefusal = refuseUnlessCreatedHere(agentId);
             if (originRefusal != null) {
@@ -229,9 +222,41 @@ public class TeardownAgentTool {
         }
     }
 
+    private static String retainedRefusal(String agentId) {
+        return "⚠️ Agent '%s' has been marked as retained and cannot be torn down. ".formatted(agentId)
+                + "Remove the retain flag first if you want to tear it down.";
+    }
+
     /** Undeploys and optionally deletes {@code agentId}, holding its guard. */
     private String teardownGuarded(String agentId, Boolean delete, SubAgentLocks.Guard guard) {
         boolean deleteRequested = Boolean.TRUE.equals(delete);
+        // --- Under the guard, from the primary ---
+        // What the agent says now decides, not what was read before the guard: a
+        // retain_agent of another turn may have stored retained=true and released the
+        // guard in between, and a lagging secondary may not show it yet.
+        IAgentStore.CurrentAgent stored;
+        try {
+            stored = agentStore.readCurrentOnPrimary(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("[TEARDOWN] Could not read agent '%s' from the primary — refusing: %s", sanitize(agentId), sanitize(e.getMessage()));
+            return "⚠️ Cannot tear down agent '%s' — its origin could not be verified. Try again later.".formatted(agentId);
+        }
+        if (stored == null || stored.configuration() == null) {
+            // Gone on the primary: deleted meanwhile (a sweep finishing an earlier
+            // delete, say). Tracked, it would hold a creation slot for good.
+            forget(agentId);
+            return noSuchAgent(agentId);
+        }
+        DynamicOrigin origin = stored.configuration().getDynamicOrigin();
+        if (origin == null || !origin.namesConversationOrDiscussion(conversationId, groupConversationId)) {
+            return "⚠️ Cannot tear down agent '%s' — it was not created during this discussion.".formatted(agentId);
+        }
+        // The agent's own flag decides; this turn's list only for an agent created
+        // before the flag existed.
+        Boolean retainedFlag = origin.getRetained();
+        if (retainedFlag != null ? retainedFlag : retainedAgentIds.contains(agentId)) {
+            return retainedRefusal(agentId);
+        }
         // --- Before anything changes ---
         // An explicit undeploy is the newer decision: deployment records an earlier
         // failed teardown left for the pending-delete sweep to put back must not undo
@@ -258,6 +283,20 @@ public class TeardownAgentTool {
                 return "❌ Agent '%s' was not undeployed: an earlier teardown's pending redeploy could not be cancelled, so nothing was changed. "
                         .formatted(agentId) + "Try again.";
             }
+            if (!guard.stillHeld()) {
+                // Lost while the marker was written: another node may be changing the
+                // agent now, so no deployment write and no undeploy without the guard.
+                // The intent goes; cancelled restores stay cancelled (the undeploy was
+                // asked for).
+                if (intentRecorded) {
+                    pendingDeletes.withdrawIntent(agentId, intentId);
+                }
+                return "⚠️ Agent '%s' was not torn down: it is being changed elsewhere. Try again.".formatted(agentId);
+            }
+            // The marker no longer names the records an earlier teardown left to put
+            // back, but a sweep that read it before may still be writing them: their
+            // write tokens are cleared, so its conditional writes find nothing to undo.
+            invalidateEarlierRestores(agentId, stored.version());
         }
 
         // --- Undeploy ---
@@ -514,14 +553,45 @@ public class TeardownAgentTool {
         try {
             for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)) {
                 if (info.getEnvironment() == DEFAULT_ENV && agentId.equals(info.getAgentId())) {
-                    deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, info.getAgentVersion(), DeploymentStatus.undeployed);
+                    // Listed before the write: the store commits it before announcing it,
+                    // so a throw after the commit still leaves it to be put back.
                     flipped.add(info.getAgentVersion());
+                    deploymentStore.setDeploymentInfo(DEFAULT_ENV.toString(), agentId, info.getAgentVersion(), DeploymentStatus.undeployed);
                 }
             }
         } catch (Exception e) {
             LOGGER.warnf("[TEARDOWN] Could not mark the deployment record(s) of agent '%s' undeployed: %s", sanitize(agentId), e.getMessage());
         }
         return flipped;
+    }
+
+    /**
+     * Rewrites every deployment record of the agent that says undeployed — in every
+     * environment, versions 1 to {@code currentVersion}, by point reads — which
+     * clears the write token an earlier teardown stamped on it. The pending-delete
+     * sweep sets a record deployed again only while it still carries that token
+     * ({@link IDeploymentStore#setDeployedIfUnchanged}), so an explicit teardown
+     * now supersedes a restore even from a sweep that read its marker before this
+     * one cancelled it. Best effort: the marker no longer names these records, so
+     * only such a sweep could still write them; a failure is logged.
+     */
+    private void invalidateEarlierRestores(String agentId, int currentVersion) {
+        if (deploymentStore == null) {
+            return;
+        }
+        for (Environment environment : Environment.values()) {
+            for (int version = 1; version <= currentVersion; version++) {
+                try {
+                    DeploymentInfo info = deploymentStore.getDeploymentInfo(environment.toString(), agentId, version);
+                    if (info != null && info.getDeploymentStatus() == DeploymentStatus.undeployed) {
+                        deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentStatus.undeployed);
+                    }
+                } catch (Exception e) {
+                    LOGGER.warnf("[TEARDOWN] Could not clear an earlier teardown's restore token on the %s record of agent '%s' version %d: %s",
+                            environment, sanitize(agentId), version, sanitize(e.getMessage()));
+                }
+            }
+        }
     }
 
     /** Puts back the records {@link #markDeploymentRecordsUndeployed} flipped. */

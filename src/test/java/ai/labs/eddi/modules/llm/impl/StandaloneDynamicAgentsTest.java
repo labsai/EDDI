@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
@@ -65,6 +66,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -92,6 +94,7 @@ class StandaloneDynamicAgentsTest {
     @BeforeEach
     void setUp() {
         agentStore = mock(IAgentStore.class);
+        AgentStorePrimaryReads.fromStubs(agentStore);
         agentFactory = mock(IAgentFactory.class);
         deploymentStore = mock(IDeploymentStore.class);
         // Records the tests stub as deployed flip, and records flipped back while they
@@ -1354,9 +1357,92 @@ class StandaloneDynamicAgentsTest {
         ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
         verify(pending).recordIntent(eq("sub-1"), intent.capture(), any(), eq(false));
         InOrder order = inOrder(deploymentStore, pending);
-        order.verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
+        // The token stamped on the row: a rollback passing any other would be refused
+        // by the real store and leave the row undeployed.
+        order.verify(deploymentStore).setDeployedIfUnchanged("production", "sub-1", 1, intent.getValue());
         order.verify(pending).withdrawIntent("sub-1", intent.getValue());
         verify(pending, never()).clearIntent(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a record whose flip commits and then throws is put back with the flip's token")
+    void flipThatThrowsAfterCommitIsPutBack() throws Exception {
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        // Cluster mode: the store commits the flip, then publishing the change throws.
+        doThrow(new IllegalStateException("event bus down")).when(deploymentStore).setUndeployedIfDeployed(eq("production"), eq("sub-1"), eq(1),
+                anyString());
+        StandaloneDynamicAgents service = serviceWithPendingDeletes(pending);
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+        verify(pending).recordIntent(eq("sub-1"), intent.capture(), any(), eq(false));
+        verify(deploymentStore).setDeployedIfUnchanged("production", "sub-1", 1, intent.getValue());
+        verify(pending).withdrawIntent("sub-1", intent.getValue());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+    }
+
+    @Test
+    @DisplayName("the retain flag is read from the primary: one a lagging replica does not show yet keeps the agent")
+    void retainSeenOnlyOnThePrimaryKeepsTheAgent() throws Exception {
+        // The ordinary (nearest) read still answers the version before retain_agent.
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        DynamicOrigin retained = released();
+        retained.setRetained(true);
+        AgentConfiguration onPrimary = new AgentConfiguration();
+        onPrimary.setDynamicOrigin(retained);
+        doReturn(new IAgentStore.CurrentAgent(2, onPrimary)).when(agentStore).readCurrentOnPrimary("sub-1");
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        StandaloneDynamicAgents service = service(20);
+        service.meterRegistry = registry;
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore, never()).setUndeployedIfDeployed(anyString(), anyString(), any(), anyString());
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "retained").count());
+    }
+
+    @Test
+    @DisplayName("a retain stored on the primary while the agent was undeployed keeps it, whatever a replica answers")
+    void retainOnThePrimaryBeforeTheDeleteKeepsTheAgent() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        AgentConfiguration before = new AgentConfiguration();
+        before.setDynamicOrigin(released());
+        DynamicOrigin retained = released();
+        retained.setRetained(true);
+        AgentConfiguration after = new AgentConfiguration();
+        after.setDynamicOrigin(retained);
+        doReturn(new IAgentStore.CurrentAgent(1, before), new IAgentStore.CurrentAgent(2, after)).when(agentStore).readCurrentOnPrimary("sub-1");
+        StandaloneDynamicAgents service = service(20);
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+        verify(deploymentStore).setDeployedIfUnchanged(eq("production"), eq("sub-1"), eq(1), anyString());
+    }
+
+    @Test
+    @DisplayName("an agent the primary cannot answer for is kept and nothing is changed")
+    void unreadablePrimaryKeepsTheAgent() throws Exception {
+        agent("sub-1", released());
+        recordDeployed(Environment.production, "sub-1");
+        doThrow(new IResourceStore.ResourceStoreException("primary unreachable")).when(agentStore).readCurrentOnPrimary("sub-1");
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        StandaloneDynamicAgents service = service(20);
+        service.meterRegistry = registry;
+
+        service.cleanup(CONVERSATION, memoryThatCreated(List.of("sub-1"), Set.of()));
+
+        verify(deploymentStore, never()).setUndeployedIfDeployed(anyString(), anyString(), any(), anyString());
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(anyString());
+        assertEquals(1.0, registry.counter(StandaloneDynamicAgents.CLEANUP_METRIC, "outcome", "failed").count());
     }
 
     @Test

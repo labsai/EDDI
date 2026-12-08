@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
@@ -11,6 +12,7 @@ import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo.DeploymentStatus;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
@@ -83,6 +85,7 @@ class GroupLifecycleOpsTest {
 
     private IAgentFactory agentFactory;
     private IAgentStore agentStore;
+    private IAgentGroupStore groupStore;
     private IGroupConversationStore conversationStore;
     private IDeploymentStore deploymentStore;
 
@@ -92,11 +95,13 @@ class GroupLifecycleOpsTest {
     private GroupLifecycleOps ops() {
         agentFactory = mock(IAgentFactory.class);
         agentStore = mock(IAgentStore.class);
+        AgentStorePrimaryReads.fromStubs(agentStore);
         conversationStore = mock(IGroupConversationStore.class);
         deploymentStore = mock(IDeploymentStore.class);
         sharedArtifactStore = mock(ISharedArtifactStore.class);
         attachmentStore = mock(IAttachmentStore.class);
-        return new GroupLifecycleOps(conversationStore, mock(IAgentGroupStore.class),
+        groupStore = mock(IAgentGroupStore.class);
+        return new GroupLifecycleOps(conversationStore, groupStore,
                 mock(IConversationService.class), agentFactory, agentStore, deploymentStore,
                 sharedArtifactStore, attachmentStore,
                 ConcurrentHashMap.newKeySet(), new ConcurrentHashMap<String, DiscussionControlToken>(),
@@ -177,16 +182,105 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
-    void cleanupEphemeralAgents_intentNotRecorded_undeploysButDoesNotDelete() throws Exception {
+    void cleanupEphemeralAgents_intentNotRecorded_changesNothing() throws Exception {
         var ops = ops();
         PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
         ops.setPendingDeletes(pending);
         stubOrigin(AGENT_A, "gc-1");
 
+        int left = ops.cleanupEphemeralAgentsCountingPending(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        assertEquals(1, left);
+        verify(deploymentStore, never()).setDeploymentInfo(any(), anyString(), any(), any());
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_recordsTheIntentBeforeTheFirstDeploymentChange() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        when(deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)).thenReturn(List.of(record(AGENT_A, 1, Environment.production)));
+
         ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
 
-        verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+        var order = inOrder(pending, deploymentStore, agentFactory, agentStore);
+        order.verify(pending).recordIntent(eq(AGENT_A), anyString(), eq(List.of()), eq(true));
+        order.verify(deploymentStore).setDeploymentInfo("production", AGENT_A, 1, DeploymentStatus.undeployed);
+        order.verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+        order.verify(agentStore).deleteAllPermanently(AGENT_A);
+    }
+
+    @Test
+    void cleanupEphemeralAgents_failedUndeployPutsTheRecordsBackAndWithdrawsTheIntent() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        when(deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)).thenReturn(List.of(record(AGENT_A, 1, Environment.production)));
+        doThrow(new RuntimeException("registry down")).when(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+
+        int left = ops.cleanupEphemeralAgentsCountingPending(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        assertEquals(1, left);
+        ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+        verify(pending).recordIntent(eq(AGENT_A), intent.capture(), eq(List.of()), eq(true));
+        verify(deploymentStore).setDeploymentInfo("production", AGENT_A, 1, DeploymentStatus.deployed);
+        verify(pending).withdrawIntent(AGENT_A, intent.getValue());
         verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_recordFlipThatThrowsAfterCommitIsPutBack() throws Exception {
+        var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
+        when(deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)).thenReturn(List.of(record(AGENT_A, 1, Environment.production)));
+        // Cluster mode: the store commits the write, then announcing it throws.
+        doThrow(new IllegalStateException("event bus down")).when(deploymentStore).setDeploymentInfo("production", AGENT_A, 1,
+                DeploymentStatus.undeployed);
+        doThrow(new RuntimeException("registry down")).when(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        verify(deploymentStore).setDeploymentInfo("production", AGENT_A, 1, DeploymentStatus.deployed);
+    }
+
+    @Test
+    void cleanupEphemeralAgents_deleteFailsWithTheConfigurationIntact_withdrawsTheIntentAndStaysPending() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently(AGENT_A);
+        when(agentStore.hasCurrentVersionOnPrimary(AGENT_A)).thenReturn(true);
+
+        int left = ops.cleanupEphemeralAgentsCountingPending(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        assertEquals(1, left);
+        verify(pending).withdrawIntent(eq(AGENT_A), anyString());
+        verify(pending, never()).record(anyString(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_deleteOutcomeUnreadable_keepsTheIntentAndStaysPending() throws Exception {
+        var ops = ops();
+        PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
+        when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
+        ops.setPendingDeletes(pending);
+        stubOrigin(AGENT_A, "gc-1");
+        doThrow(new IllegalStateException("delete failed")).when(agentStore).deleteAllPermanently(AGENT_A);
+        when(agentStore.hasCurrentVersionOnPrimary(AGENT_A)).thenThrow(new IllegalStateException("primary unreachable"));
+
+        int left = ops.cleanupEphemeralAgentsCountingPending(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        assertEquals(1, left);
+        verify(pending, never()).withdrawIntent(anyString(), anyString());
+        verify(pending, never()).clearIntent(anyString(), anyString());
     }
 
     @Test
@@ -310,7 +404,7 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
-    void cleanupEphemeralAgents_leaseLostDuringTheUndeploy_noIntentNoDelete() throws Exception {
+    void cleanupEphemeralAgents_leaseLostDuringTheUndeploy_intentWithdrawnNoDelete() throws Exception {
         var ops = ops();
         PendingSubAgentDeletes pending = mock(PendingSubAgentDeletes.class);
         when(pending.recordIntent(anyString(), anyString(), any(), anyBoolean())).thenReturn(true);
@@ -326,7 +420,9 @@ class GroupLifecycleOpsTest {
         ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
 
         verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
-        verify(pending, never()).recordIntent(anyString(), anyString(), any(), anyBoolean());
+        ArgumentCaptor<String> intent = ArgumentCaptor.forClass(String.class);
+        verify(pending).recordIntent(eq(AGENT_A), intent.capture(), eq(List.of()), eq(true));
+        verify(pending).withdrawIntent(AGENT_A, intent.getValue());
         verify(agentStore, never()).deleteAllPermanently(any());
     }
 
@@ -366,6 +462,39 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void cleanupEphemeralAgents_agentDecides_storedUnretainWinsOverAStaleListEntry() throws Exception {
+        // unretain_agent stored retained=false; the discussion's list still names it.
+        var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
+        agentStore.read(AGENT_A, 1).getDynamicOrigin().setRetained(false);
+        var gc = gc(AGENT_A);
+        gc.getRetainedAgentIds().add(AGENT_A);
+
+        ops.cleanupEphemeralAgents(gc, configWithPolicy(LifecyclePolicy.AGENT_DECIDES));
+
+        verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+        verify(agentStore).deleteAllPermanently(AGENT_A);
+    }
+
+    @Test
+    void cleanupEphemeralAgents_agentDecides_retainSeenOnlyOnThePrimaryKeepsTheAgent() throws Exception {
+        // A lagging replica still answers the version before retain_agent.
+        var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
+        agentStore.read(AGENT_A, 1).getDynamicOrigin().setRetained(false);
+        var onPrimary = new AgentConfiguration();
+        var origin = new DynamicOrigin("parent", "member-conv", "gc-1", "user");
+        origin.setRetained(true);
+        onPrimary.setDynamicOrigin(origin);
+        doReturn(new IAgentStore.CurrentAgent(2, onPrimary)).when(agentStore).readCurrentOnPrimary(AGENT_A);
+
+        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.AGENT_DECIDES));
+
+        verify(agentFactory, never()).undeployAgent(any(), anyString(), any());
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
     void cleanupEphemeralAgents_keepDeployedPolicy_noCleanup() {
         var ops = ops();
         ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.KEEP_DEPLOYED));
@@ -387,6 +516,7 @@ class GroupLifecycleOpsTest {
         // A record left saying deployed is redeployed by the next deployment sweep,
         // which deploys what is recorded and no longer served.
         var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
         when(deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)).thenReturn(List.of(record(AGENT_A, 1, Environment.production),
                 record(AGENT_A, 2, Environment.production), record(AGENT_A, 1, Environment.test), record("other", 1, Environment.production)));
 
@@ -403,6 +533,7 @@ class GroupLifecycleOpsTest {
         // The sweep deploys what is recorded deployed and not served: a sweep between a
         // registry drop and the record write would deploy the agent again.
         var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
         when(deploymentStore.readDeploymentInfos(DeploymentStatus.deployed)).thenReturn(List.of(record(AGENT_A, 1, Environment.production)));
 
         ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.UNDEPLOY_ONLY));
@@ -436,14 +567,17 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
-    void cleanupEphemeralAgents_agentDecidesPolicy_retainedAgentSkipped() {
+    void cleanupEphemeralAgents_agentDecidesPolicy_retainedAgentWithoutAFlagSkipped() throws Exception {
+        // No retain flag on the agent (created before it existed): the list decides.
         var ops = ops();
+        stubOrigin(AGENT_A, "gc-1");
         var gc = gc(AGENT_A);
         gc.getRetainedAgentIds().add(AGENT_A);
 
         ops.cleanupEphemeralAgents(gc, configWithPolicy(LifecyclePolicy.AGENT_DECIDES));
 
-        verifyNoInteractions(agentFactory, agentStore);
+        verifyNoInteractions(agentFactory);
+        verify(agentStore, never()).deleteAllPermanently(any());
     }
 
     @Test
@@ -483,14 +617,97 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
-    void cleanupEphemeralAgents_unreadableOrigin_undeployedButNeverDeleted() throws Exception {
+    void cleanupEphemeralAgents_unreadableAgent_leftUntouchedAndPending() throws Exception {
         var ops = ops();
         when(agentStore.getCurrentResourceId(AGENT_A)).thenThrow(new RuntimeException("store down"));
 
-        ops.cleanupEphemeralAgents(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+        int left = ops.cleanupEphemeralAgentsCountingPending(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
 
-        verify(agentFactory).undeployAgent(any(), eq(AGENT_A), isNull());
+        assertEquals(1, left);
+        verifyNoInteractions(agentFactory);
         verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void cleanupEphemeralAgents_agentAlreadyGone_isDone() throws Exception {
+        var ops = ops();
+        when(agentStore.getCurrentResourceId(AGENT_A)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        int left = ops.cleanupEphemeralAgentsCountingPending(gc(AGENT_A), configWithPolicy(LifecyclePolicy.EPHEMERAL));
+
+        assertEquals(0, left);
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void deleteGroupConversation_agentLeftForALaterCleanup_keepsTheDocumentSoTheDeleteCanBeRetried() throws Exception {
+        var ops = ops();
+        var gc = gc(AGENT_A);
+        gc.setGroupId("group-1");
+        gc.setState(GroupConversationState.COMPLETED);
+        doReturn(gc).when(conversationStore).read("gc-1");
+        stubGroup(LifecyclePolicy.EPHEMERAL);
+        // The agent's guard cannot be had: degraded cluster coordination.
+        ops.setLeaseManager(leases(false, new AtomicBoolean()));
+        stubOrigin(AGENT_A, "gc-1");
+
+        assertThrows(GroupDiscussionException.class, () -> ops.deleteGroupConversation("gc-1"));
+
+        verify(conversationStore, never()).delete("gc-1");
+        verify(sharedArtifactStore, never()).deleteByGroupConversationId("gc-1");
+        verify(agentStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    void deleteGroupConversation_retriedAfterTheAgentWasDeleted_deletesTheDocument() throws Exception {
+        var ops = ops();
+        var gc = gc(AGENT_A);
+        gc.setGroupId("group-1");
+        gc.setState(GroupConversationState.COMPLETED);
+        doReturn(gc).when(conversationStore).read("gc-1");
+        stubGroup(LifecyclePolicy.EPHEMERAL);
+        // An earlier attempt deleted the agent; its id is still on the created list.
+        when(agentStore.getCurrentResourceId(AGENT_A)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        ops.deleteGroupConversation("gc-1");
+
+        verify(conversationStore).delete("gc-1");
+    }
+
+    @Test
+    void deleteGroupConversation_groupConfigurationUnreadable_keepsTheDocument() throws Exception {
+        var ops = ops();
+        var gc = gc(AGENT_A);
+        gc.setGroupId("group-1");
+        gc.setState(GroupConversationState.COMPLETED);
+        doReturn(gc).when(conversationStore).read("gc-1");
+        when(groupStore.getCurrentResourceId("group-1")).thenThrow(new RuntimeException("store down"));
+
+        assertThrows(GroupDiscussionException.class, () -> ops.deleteGroupConversation("gc-1"));
+
+        verify(conversationStore, never()).delete("gc-1");
+    }
+
+    @Test
+    void deleteGroupConversation_groupConfigurationGone_deletesTheDocument() throws Exception {
+        var ops = ops();
+        var gc = gc(AGENT_A);
+        gc.setGroupId("group-1");
+        gc.setState(GroupConversationState.COMPLETED);
+        doReturn(gc).when(conversationStore).read("gc-1");
+        when(groupStore.getCurrentResourceId("group-1")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        ops.deleteGroupConversation("gc-1");
+
+        verify(conversationStore).delete("gc-1");
+        verifyNoInteractions(agentFactory);
+    }
+
+    private void stubGroup(LifecyclePolicy policy) throws Exception {
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(groupStore.getCurrentResourceId("group-1")).thenReturn(current);
+        when(groupStore.read("group-1", 1)).thenReturn(configWithPolicy(policy));
     }
 
     @Test

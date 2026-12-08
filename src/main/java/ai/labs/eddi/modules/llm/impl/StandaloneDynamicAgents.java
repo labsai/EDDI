@@ -824,8 +824,21 @@ public class StandaloneDynamicAgents {
 
     /** @return whether the agent was deleted */
     private boolean teardownLocked(String agentId, String conversationId, SubAgentLocks.Guard guard) {
-        Integer versionRead = versionOf(agentId);
-        DynamicOrigin origin = originOf(agentId);
+        // Version and origin in one read from the primary, under the guard: a lagging
+        // secondary could still answer the version before a retain_agent stored
+        // retained=true, and both this read and the recheck before the delete would
+        // agree on it.
+        IAgentStore.CurrentAgent read;
+        try {
+            read = agentStore.readCurrentOnPrimary(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("[DYNAMIC] Sub-agent '%s' cannot be read from the primary — kept (conversation %s): %s", sanitize(agentId),
+                    sanitize(conversationId), sanitize(e.getMessage()));
+            countCleanup("failed");
+            return false;
+        }
+        Integer versionRead = read != null ? read.version() : null;
+        DynamicOrigin origin = read != null && read.configuration() != null ? read.configuration().getDynamicOrigin() : null;
         if (origin != null && origin.isRetained()) {
             // The flag on the agent is the authority (retain_agent / unretain_agent
             // write it at once); it may be newer than any stored memory.
@@ -921,8 +934,10 @@ public class StandaloneDynamicAgents {
                 countCleanup("skipped");
                 return false;
             }
-            DynamicOrigin latest = originOf(agentId);
-            Integer versionNow = versionOf(agentId);
+            // From the primary again; unreadable keeps the agent (latest stays null).
+            IAgentStore.CurrentAgent now = readCurrentOnPrimaryOrNull(agentId);
+            DynamicOrigin latest = now != null && now.configuration() != null ? now.configuration().getDynamicOrigin() : null;
+            Integer versionNow = now != null ? now.version() : null;
             if (latest == null || latest.isRetained() || !versionRead.equals(versionNow)) {
                 LOGGER.warnf("[DYNAMIC] Sub-agent '%s' was retained or changed while it was undeployed — not deleted (conversation %s)",
                         sanitize(agentId), sanitize(conversationId));
@@ -1111,16 +1126,20 @@ public class StandaloneDynamicAgents {
      * decided, unstamped, and is never put back.
      *
      * @param flipped
-     *            receives each record this flipped, for {@link #restoreRecords} —
-     *            also those flipped before a failure
+     *            receives each record this tried to flip, for
+     *            {@link #restoreRecords} — also the one whose write failed, which
+     *            may have committed
      * @return {@code false} when a record could not be written (logged)
      */
     private boolean markRecordsUndeployed(String agentId, List<FlippedRecord> records, String writeToken, List<FlippedRecord> flipped) {
         try {
             for (FlippedRecord record : records) {
-                if (deploymentStore.setUndeployedIfDeployed(record.environment().toString(), agentId, record.version(), writeToken)) {
-                    flipped.add(record);
-                }
+                // Listed before the write: the store commits the flip before it announces
+                // it, so a throw after the commit still leaves the record to be put back.
+                // The restore matches on the write token, so a record this write did not
+                // flip is never set deployed by it.
+                flipped.add(record);
+                deploymentStore.setUndeployedIfDeployed(record.environment().toString(), agentId, record.version(), writeToken);
             }
             return true;
         } catch (Exception e) {
@@ -1153,12 +1172,15 @@ public class StandaloneDynamicAgents {
         return all;
     }
 
-    /** The agent's current version, or {@code null} when unreadable. */
-    private Integer versionOf(String agentId) {
+    /**
+     * {@link IAgentStore#readCurrentOnPrimary}, or {@code null} when the agent has
+     * no current version or cannot be read.
+     */
+    private IAgentStore.CurrentAgent readCurrentOnPrimaryOrNull(String agentId) {
         try {
-            IResourceStore.IResourceId current = agentStore.getCurrentResourceId(agentId);
-            return current != null ? current.getVersion() : null;
+            return agentStore.readCurrentOnPrimary(agentId);
         } catch (Exception e) {
+            LOGGER.debugf("[DYNAMIC] Could not read agent '%s' from the primary: %s", sanitize(agentId), sanitize(e.getMessage()));
             return null;
         }
     }

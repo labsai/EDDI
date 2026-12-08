@@ -1598,16 +1598,30 @@ the teardown read the record is left as it is.
 
 All three hold the agent's guard (the `subagent.<agentId>` cluster lease that
 `retain_agent`, `unretain_agent` and the sweep below take) from before they read
-the agent until the delete is settled. A discussion's ephemeral cleanup that
-cannot get it — held elsewhere, or the lease manager degraded (NATS unreachable)
-— leaves that agent as it is, deployed and still in the discussion's created
-list, and logs a WARN naming it; closing or deleting the group conversation runs
-the cleanup again. A lease lost part-way starts nothing irreversible: lost before
-the undeploy, nothing changes; lost after it, the agent stays undeployed and is
-not deleted (an intent already written is withdrawn). Under `agent-decides` the
-cleanup also reads the agent's own retain flag under the guard, so an agent
-retained a moment ago is kept even when the discussion's retained list has not
-caught up.
+the agent until the delete is settled, and read its configuration — origin and
+retain flag together — from the primary under it, so a retain stored a moment
+ago on another node is seen even when a lagging replica does not show it yet.
+An agent that cannot be read there is not touched that time. The ephemeral
+cleanup writes its intent before it marks any deployment record undeployed, and
+`teardown_agent` checks the guard again once its marker write is done.
+
+A discussion's ephemeral cleanup that cannot finish an agent — its guard held
+elsewhere or the lease manager degraded (NATS unreachable), the lease lost
+part-way, the agent unreadable, the intent not written, the undeploy failing, or
+the delete failing with the configuration still there or its outcome unknown —
+leaves it in the discussion's created list and logs a WARN naming it. Closing
+the discussion leaves it at that (a closed discussion cannot be closed again),
+and **deleting the group conversation refuses** (`409`, the document kept) for
+as long as any such agent is left, so retrying the delete runs the cleanup again
+until it goes through; an agent already deleted counts as cleaned up. The one
+exception is a discussion whose group configuration no longer exists: its
+lifecycle policy cannot be read, so the delete goes ahead and the created agents
+are left as they are for an administrator. A lease lost part-way starts nothing
+irreversible: lost before the undeploy, nothing changes; lost after it, the agent
+stays undeployed and is not deleted, and the intent is withdrawn. Under
+`agent-decides` the agent's own retain flag decides — written at once by
+`retain_agent` and `unretain_agent` under the same guard — and the discussion's
+retained list only for an agent created before the flag existed.
 
 When the teardown finishes, it settles its intent: nothing left, and the marker
 is dropped; the agent kept (its configuration survived a failed delete, or it
@@ -1677,6 +1691,15 @@ an agent it undeployed. The cancellation stands even when the undeploy then
 fails: the explicit decision is the newer one. Outcomes are counted on
 `eddi_subagents_pending_delete_total` (see [Metrics](metrics.md)).
 
+**A surviving configuration is not retried by the sweep.** When the sweep finds
+an intent's configuration still there, it only puts back what the automatic
+teardown named and drops the marker; it never retries a delete. Whoever tracks
+the agent does: a discussion's ephemeral cleanup and `teardown_agent` keep a
+survivor in their created list (the cleanup withdraws its intent itself when the
+delete fails with the configuration intact), and a group conversation cannot be
+deleted while one is left. A survivor of a discussion deleted without its group
+configuration (above) has no such owner left: remove its configuration by hand.
+
 **Exhausted markers.** A marker that ends exhausted is never retried again. The
 ERROR log names the agent (`Gave up … sub-agent '<agentId>'`) and the marker's
 id, which is the agent id, in `subagentpendingdeletes` (MongoDB) or
@@ -1684,7 +1707,8 @@ id, which is the agent id, in `subagentpendingdeletes` (MongoDB) or
 `eddi_subagents_pending_delete_total{outcome="exhausted"}` deliberately carries
 no agent label, so alert on it and take the agent from the log or from the
 store's exhausted markers. If the agent's configuration exists, it survived its
-delete: redeploy it if it should serve. Otherwise remove its version history
+delete: redeploy it only if it should serve (`teardown_agent` and the ephemeral
+cleanup undeploy on purpose). Otherwise remove its version history
 and deployment records by hand. Either way, delete the marker afterwards.
 
 **Rolling upgrades on PostgreSQL.** The write token lives in the

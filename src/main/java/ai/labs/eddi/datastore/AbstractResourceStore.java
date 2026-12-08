@@ -6,6 +6,8 @@ package ai.labs.eddi.datastore;
 
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 
+import java.util.Map;
+
 /**
  * Generic, database-agnostic base class for configuration stores.
  * <p>
@@ -121,6 +123,11 @@ public abstract class AbstractResourceStore<T> implements IResourceStore<T> {
     /** @see HistorizedResourceStore#hasCurrentVersionOnPrimary(String) */
     public boolean hasCurrentVersionOnPrimary(String id) {
         return resourceStore.hasCurrentVersionOnPrimary(id);
+    }
+
+    /** @see HistorizedResourceStore#readCurrentOnPrimary(String) */
+    protected Map.Entry<Integer, T> readCurrentEntryOnPrimary(String id) throws ResourceStoreException {
+        return resourceStore.readCurrentOnPrimary(id);
     }
 
     @Override

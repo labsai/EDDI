@@ -54,6 +54,23 @@ public interface IAgentStore extends IResourceStore<AgentConfiguration> {
     boolean hasCurrentVersionOnPrimary(String id);
 
     /**
+     * The agent's current version and its configuration, read together from the
+     * authoritative copy (the replica-set primary on MongoDB). For a decision that
+     * deletes or undeploys on what the configuration says — a sub-agent's retain
+     * flag, say: a lagging secondary can still answer the version before a
+     * {@code retain_agent} stored {@code retained=true}.
+     *
+     * @return {@code null} when the agent has no current version
+     * @throws IResourceStore.ResourceStoreException
+     *             when it cannot be read — never taken as "no current version"
+     */
+    CurrentAgent readCurrentOnPrimary(String id) throws IResourceStore.ResourceStoreException;
+
+    /** An agent's current version and its configuration, read together. */
+    record CurrentAgent(int version, AgentConfiguration configuration) {
+    }
+
+    /**
      * Removes the agent's version history, but only while it has no current
      * version; a current version is never removed. For finishing a permanent delete
      * that removed the current version and then failed — a retry must not erase an
