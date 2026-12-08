@@ -57,6 +57,9 @@ class AttachmentContextExtractorPartsTest {
     private static Map<String, Object> ref(Object... fields) {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("storageRef", REF);
+        if (fields.length % 2 != 0) {
+            throw new IllegalArgumentException("ref(...) takes name/value pairs");
+        }
         for (int i = 0; i < fields.length; i += 2) {
             value.put((String) fields[i], fields[i + 1]);
         }
