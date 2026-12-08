@@ -1520,9 +1520,9 @@ jobs:
       # absent, so a renamed or empty artifact would turn the gate into a check of
       # less data — or of nothing — that still reports green. Refuse to run without
       # both. jacoco-quarkus.exec is not required: since Quarkus 4 its data is part of
-      # jacoco-it.exec (see the upload step in Integration Tests); without
-      # quarkus-jacoco an IT run covers about a third fewer classes, which the 90/80
-      # gate below grades.
+      # jacoco-it.exec (see the upload step in Integration Tests). That the @QuarkusTest
+      # data really is in there is proven after the merge, by "The integration data
+      # holds the @QuarkusTest-only classes".
       - name: Every execution-data file is present
         run: |
           set -euo pipefail
@@ -1551,22 +1551,39 @@ jobs:
             exit 1
           fi
 
-      # Since Quarkus 4 quarkus-jacoco writes no file of its own: its probes are
-      # recorded into jacoco-it.exec, so the presence check above cannot see whether
-      # they arrived. This proves they did. RestAgentEngine is reached only over HTTP
-      # inside the running @QuarkusTest application; without those probes the IT-only
-      # report lists it with zero covered instructions (measured: the failsafe agent
-      # alone records no data for it).
-      - name: The integration data holds the @QuarkusTest coverage
+      # The presence check above cannot see whether jacoco-it.exec still carries the
+      # quarkus-jacoco probes of the @QuarkusTest application; without them the IT data
+      # covers about a third fewer classes and the merged gate would still pass. So the
+      # integration-only report (never the merged one: unit tests cover these classes
+      # too) must credit each canary below. They were picked from the Quarkus 3.40 data,
+      # where they appear in jacoco-quarkus.exec and in no failsafe-agent data: they run
+      # only inside the @QuarkusTest app, no IT constructs them, and as @ApplicationScoped
+      # beans with only an injecting constructor ArC rewrites their bytecode (it adds a
+      # no-args constructor), so a plain agent's data would not match target/classes.
+      # BuildQualityGatesTest pins this list and checks each class still exists.
+      - name: The integration data holds the @QuarkusTest-only classes
         run: |
           set -euo pipefail
           csv=target/site/jacoco-it/jacoco.csv
-          covered=$(awk -F, '$2=="ai.labs.eddi.engine.internal" && $3=="RestAgentEngine" {print $5}' "$csv")
-          if [ -z "$covered" ] || [ "$covered" -eq 0 ]; then
-            echo "::error::$csv records no coverage for ai.labs.eddi.engine.internal.RestAgentEngine: the @QuarkusTest (quarkus-jacoco) probes are missing from the integration data, so the gate graded about a third fewer classes"
+          if [ ! -s "$csv" ]; then
+            echo "::error::$csv is missing: the integration-only report did not run"
             exit 1
           fi
-          echo "RestAgentEngine: $covered instructions covered by the integration tests"
+          for cls in \
+            ai.labs.eddi.engine.internal,RestAgentEngine \
+            ai.labs.eddi.engine.internal,ConversationService \
+            ai.labs.eddi.configs.agents.rest,RestAgentStore; do
+            covered=$(awk -F, -v key="$cls" '$2 "," $3 == key { print $5 }' "$csv")
+            if ! [[ "$covered" =~ ^[0-9]+$ ]]; then
+              echo "::error::$csv has no single row for $cls, so it cannot show that the @QuarkusTest data is there"
+              exit 1
+            fi
+            if [ "$covered" -eq 0 ]; then
+              echo "::error::$cls has no covered instruction in the integration data: the @QuarkusTest (quarkus-jacoco) probes did not reach jacoco-it.exec"
+              exit 1
+            fi
+            echo "$cls: $covered instructions covered by integration tests"
+          done
 
       - name: Upload integration coverage report
         if: always()

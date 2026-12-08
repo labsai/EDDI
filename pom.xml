@@ -800,6 +800,37 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- Enforcer: no vulnerable Jackson 3 (tools.jackson.*) in the dependency tree.
+                 Quarkus 4 depends on Jackson 3, so the old blanket ban-jackson3 rule cannot
+                 stay. The Quarkus BOM manages every tools.jackson artifact (3.1.8 for 4.0.1),
+                 which is the primary control; this rule is the backstop for a BOM downgrade,
+                 a direct version override or an artifact the BOM does not manage. Floor 3.1.7:
+                 the first 3.1.x with every advisory known on 2026-12-08 fixed, including the
+                 3.0.0 that elasticsearch-java asks for (WS-2026-0003 / CVE-2026-29062,
+                 fixed in 3.1.0). Raise the floor when a new advisory lands; never lower it. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.7.0</version>
+                <executions>
+                    <execution>
+                        <id>ban-vulnerable-jackson3</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>tools.jackson.*:*:(,3.1.7)</exclude>
+                                    </excludes>
+                                    <message>Jackson 3 (tools.jackson.*) below 3.1.7 carries known advisories (e.g. WS-2026-0003 / CVE-2026-29062 in the 3.0.0 elasticsearch-java declares). Let the Quarkus BOM manage the version; do not override it downwards.</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
@@ -897,33 +928,6 @@
                         <maven.home>${maven.home}</maven.home>
                     </systemPropertyVariables>
                 </configuration>
-            </plugin>
-            <!-- Enforcer: no Jackson 3 below 3.1.0. Quarkus 4 itself runs on Jackson 3
-                 (managed at 3.1.x by the platform BOM), so Jackson 3 is no longer banned
-                 outright. What must not come back is the 3.0.0 that elasticsearch-java
-                 declares (WS-2026-0003 / CVE-2026-29062): the BOM mediates it up today,
-                 and this fails the build if a BOM change or a new dependency ever lets
-                 it resolve. Checked against the resolved tree, transitives included. -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-enforcer-plugin</artifactId>
-                <version>3.7.0</version>
-                <executions>
-                    <execution>
-                        <id>ban-vulnerable-jackson3</id>
-                        <goals><goal>enforce</goal></goals>
-                        <configuration>
-                            <rules>
-                                <bannedDependencies>
-                                    <excludes>
-                                        <exclude>tools.jackson.core:*:(,3.1.0)</exclude>
-                                    </excludes>
-                                    <message>Jackson 3 below 3.1.0 (tools.jackson 3.0.x, WS-2026-0003) must not resolve: manage it to the Quarkus BOM's 3.1.x.</message>
-                                </bannedDependencies>
-                            </rules>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
             <!-- Checkstyle: code style enforcement.
                  failOnViolation was false, which made the whole ruleset decorative:

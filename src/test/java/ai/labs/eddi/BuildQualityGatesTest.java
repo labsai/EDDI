@@ -85,6 +85,14 @@ class BuildQualityGatesTest {
     private static final Path POM = Path.of("pom.xml");
     private static final Path CHECKSTYLE = Path.of("checkstyle.xml");
     private static final Path CI_WORKFLOW = Path.of(".github", "workflows", "ci.yml");
+    /**
+     * Classes, relative to {@code ai/labs/eddi}, that only the {@code @QuarkusTest}
+     * application covers and only quarkus-jacoco can credit; the Coverage Gate
+     * requires each to be covered in the integration-only report (see
+     * {@code ci.yml}).
+     */
+    private static final List<String> QUARKUS_TEST_CANARIES = List.of("engine/internal/RestAgentEngine",
+            "engine/internal/ConversationService", "configs/agents/rest/RestAgentStore");
     private static final Path AGENTS_MD = Path.of("AGENTS.md");
     private static final Path BASE_IMAGE_WORKFLOW = Path.of(".github", "workflows", "base-image-check.yml");
     private static final Path WORKFLOWS = Path.of(".github", "workflows");
@@ -661,17 +669,31 @@ class BuildQualityGatesTest {
                 gateJob + " must not use continue-on-error: it turns a failed coverage check into a green job");
         // jacoco-quarkus.exec is not on this list: since Quarkus 4 the quarkus-jacoco
         // probes are recorded into jacoco-it.exec (same JaCoCo runtime as the failsafe
-        // agent), so the separate file is no longer written.
+        // agent), so the separate file is no longer written. What replaces requiring it
+        // is the canary check below.
         for (String data : List.of("target/jacoco.exec", "target/jacoco-it.exec")) {
             assertTrue(gateBlock.contains(data),
                     gateJob + " must check that " + data + " is present before merging: JaCoCo skips a missing"
                             + " file with an info line, so the gate would grade less data, or none, and pass");
         }
-        assertTrue(gateBlock.contains("target/site/jacoco-it/jacoco.csv") && gateBlock.contains("\"RestAgentEngine\""),
-                gateJob + " must prove the @QuarkusTest (quarkus-jacoco) probes are in the integration data: since Quarkus 4"
-                        + " they are recorded into jacoco-it.exec, so no file of their own can be checked for");
         assertTrue(gateBlock.contains("[ ! -s \"$f\" ]") && gateBlock.contains("target/site/jacoco-merged/jacoco.csv"),
                 gateJob + " must fail on an empty or missing data file and on a missing merged report");
+
+        // Presence of jacoco-it.exec does not show that the @QuarkusTest probes are in
+        // it; without them the IT data covers about a third fewer classes and the
+        // merged gate can still pass. So the gate grades the integration-only report
+        // for classes only quarkus-jacoco can credit, and each canary must exist.
+        assertTrue(gateBlock.contains("- name: The integration data holds the @QuarkusTest-only classes")
+                && gateBlock.contains("csv=target/site/jacoco-it/jacoco.csv"),
+                gateJob + " must check the integration-only report (target/site/jacoco-it/jacoco.csv) for the"
+                        + " @QuarkusTest-only canary classes: without it, losing the quarkus-jacoco data stays green");
+        for (String canary : QUARKUS_TEST_CANARIES) {
+            assertTrue(gateBlock.contains("ai.labs.eddi." + canary.replace('/', '.').replaceFirst("\\.([^.]+)$", ",$1")),
+                    gateJob + " must require IT coverage of the @QuarkusTest-only canary " + canary);
+            assertTrue(Files.isRegularFile(Path.of("src", "main", "java", "ai", "labs", "eddi", canary + ".java")),
+                    "the coverage canary " + canary + " no longer exists under src/main/java: pick another class"
+                            + " that only the @QuarkusTest application covers and update ci.yml with it");
+        }
         assertTrue(ciJobNeeds(jobs.get("docker")).contains(gateJob),
                 "docker must need " + gateJob + ", or an image below the coverage threshold is still published");
 
