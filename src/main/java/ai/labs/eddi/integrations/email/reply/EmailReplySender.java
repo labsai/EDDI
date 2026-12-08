@@ -851,12 +851,8 @@ public class EmailReplySender {
      * @return whether the report applied to a reply
      */
     public boolean applyDeliveryReport(String integrationId, DeliveryReport report, Instant now) {
-        if (report == null || report.originalMessageId() == null) {
-            return false;
-        }
-        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
-        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
-        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
             return false;
         }
         LedgerEntry row = sent.get();
@@ -884,6 +880,39 @@ public class EmailReplySender {
             }
         }
         return applied;
+    }
+
+    /**
+     * Whether {@link #applyDeliveryReport} would look at this report at all: it
+     * names a reply this integration sent, and that reply's recipient. Reads only.
+     */
+    public boolean namesSentReply(String integrationId, DeliveryReport report) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
+            return false;
+        }
+        for (DeliveryReport.Recipient block : report.recipients()) {
+            String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
+            if (address != null && address.equals(sent.get().recipient())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The reply row {@code report} is about, if it is one this integration sent.
+     */
+    private Optional<LedgerEntry> reportedReply(String integrationId, DeliveryReport report) {
+        if (report == null || report.originalMessageId() == null) {
+            return Optional.empty();
+        }
+        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
+        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
+        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+            return Optional.empty();
+        }
+        return sent;
     }
 
     /**

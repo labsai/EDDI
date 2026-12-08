@@ -147,3 +147,22 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   `MongoEmailMessageLedgerIT` now runs the ledger contracts without the late indexes (as on a node whose build has not
   finished) and checks against a real MongoDB that the build creates both;
   `docs/email-integration.md` gains an "Upgrading on MongoDB" note with the `mongosh` statements to build them ahead.
+- Merging main (Quarkus 4, #1489's vector-space grant among others): `tool-scopes.ts` keeps both sides' read grants,
+  the prompt lineage is the union of both sides' hashes (through revision 95), and the operator revision moves to 96.
+- CodeRabbit's review of `78ffbdac`, architecture (minor): a digest that had already read the settings mailed every
+  owner it had read, even one an editor removed (or a digest switched off) while the ledger was counted or earlier
+  owners were mailed. `EmailOwnerNotifier.sendDigestIfDue` now takes a re-read of the current settings and checks it
+  before each owner's send; the sweeper passes a fresh `EmailIntegrationDirectory.find`. An owner no longer listed or
+  allowed, a digest switched off, a deleted integration or a failed re-read is not mailed (`EmailOwnerDigestTest`:
+  `ownerRemovedDuringTheDigest`, `digestStoppedDuringTheDigest`, `sweepPassesAFreshReRead`).
+- Same review, architecture (trivial): classifying loops before the temporary-verdict deferral also let an unsigned
+  delivery report change a reply's state and suppress its recipient during the deferral window. A report about a reply
+  this integration sent (`EmailReplySender.namesSentReply`, read-only) is deferred again under a temporary verdict, loop
+  or not, as before this PR; any other automated mail, a digest's bounce included, is still refused as a loop at once,
+  so a deferred row can never be a digest's own echo (`EmailConversationModeTest`: `temporaryVerdictDefersReports`,
+  `temporaryVerdictRefusesUnrelatedReports`). A report whose application throws still settles its row, unchanged
+  from main.
+- CodeRabbit's architecture finding on `04c3ec8`: `IF NOT EXISTS` skips an index an interrupted concurrent build left
+  invalid, so the PostgreSQL prebuild statements were no recovery procedure. `docs/email-integration.md` now has the
+  operator check `indisvalid` for both indexes on the ledger table itself and, once no build is in
+  progress, drop and re-run an invalid one.

@@ -43,6 +43,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -212,6 +213,19 @@ public class EmailOwnerNotifier {
      * @return whether this call sent (or tried to send) the digest
      */
     public boolean sendDigestIfDue(String integrationId, String integrationName, EmailChannelSettings settings, Instant now) {
+        return sendDigestIfDue(integrationId, integrationName, settings, () -> settings, now);
+    }
+
+    /**
+     * As {@link #sendDigestIfDue(String, String, EmailChannelSettings, Instant)},
+     * with {@code current} read again right before each owner's send: counting the
+     * ledger and mailing earlier owners take time, and an owner an editor removed
+     * meanwhile — or a digest switched off — must not be mailed from the settings
+     * read before. {@code current} returns null when the integration is gone; a
+     * read that throws stops the remaining sends (fail closed).
+     */
+    public boolean sendDigestIfDue(String integrationId, String integrationName, EmailChannelSettings settings,
+                                   Supplier<EmailChannelSettings> current, Instant now) {
         if (settings == null || !settings.dailyOwnerDigest() || settings.ownerNotifyAddresses().isEmpty() || mailer == null
                 || !mailer.isEnabled()) {
             return false;
@@ -263,9 +277,29 @@ public class EmailOwnerNotifier {
         String subject = "[EDDI] Daily mail digest: " + flatten(integrationName == null ? integrationId : integrationName);
         String text = digestText(integrationId, integrationName, yesterdayStart, counts, total, mailLogUrl(integrationId));
         for (String recipient : allowedOwners(settings, true)) {
+            if (!stillDigestOwner(integrationId, current, recipient)) {
+                continue;
+            }
             send(integrationId, Reason.DIGEST, day, from, recipient, subject, text, now);
         }
         return true;
+    }
+
+    /**
+     * Whether {@code recipient} is still, per the integration's current settings,
+     * an owner the digest goes to: the digest is still on and the address is still
+     * listed and allowed. A failed read answers no.
+     */
+    private boolean stillDigestOwner(String integrationId, Supplier<EmailChannelSettings> current, String recipient) {
+        EmailChannelSettings latest;
+        try {
+            latest = current.get();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email integration %s: could not re-read its settings before a digest send; not sent: %s", sanitize(integrationId),
+                    e.getMessage());
+            return false;
+        }
+        return latest != null && latest.dailyOwnerDigest() && allowedOwners(latest, false).contains(recipient);
     }
 
     /** The digest goes out from this time of the UTC day on. */

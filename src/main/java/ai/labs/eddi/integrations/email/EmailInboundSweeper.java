@@ -178,17 +178,17 @@ public class EmailInboundSweeper {
     }
 
     /**
-     * Sends the daily owner digest of every integration that asked for one and has
-     * not had today's yet ({@code ownerDigest: daily}); the notifier claims each
-     * once cluster-wide. Returns how many went out.
-     */
-    /**
      * The time each digest is judged at, read right before its send: earlier sends
      * in one sweep take time, and a sweep that started before midnight must not
      * judge a later integration by the previous day.
      */
     Supplier<Instant> clock = Instant::now;
 
+    /**
+     * Sends the daily owner digest of every integration that asked for one and has
+     * not had today's yet ({@code ownerDigest: daily}); the notifier claims each
+     * once cluster-wide. Returns how many went out.
+     */
     int sendDigests(List<EmailIntegration> integrations, Supplier<Instant> clock) {
         int sent = 0;
         // integrations: the sweep's fresh directory read (see sweep()). Nothing else
@@ -205,7 +205,12 @@ public class EmailInboundSweeper {
                 if (settings == null || !settings.dailyOwnerDigest()) {
                     continue;
                 }
-                if (ownerNotifier.sendDigestIfDue(integration.id(), integration.configuration().getName(), settings, clock.get())) {
+                // ...and again before each owner's send (the notifier counts the ledger
+                // and mails owners one after another): an owner removed or a digest
+                // switched off during that time is not mailed.
+                String id = integration.id();
+                if (ownerNotifier.sendDigestIfDue(id, integration.configuration().getName(), settings,
+                        () -> directory.find(id).map(EmailIntegration::settings).orElse(null), clock.get())) {
                     sent++;
                 }
             } catch (RuntimeException e) {

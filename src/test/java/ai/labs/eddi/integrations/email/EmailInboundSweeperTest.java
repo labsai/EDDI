@@ -142,7 +142,7 @@ class EmailInboundSweeperTest {
         verify(directory, times(1)).scan();
         verify(scheduler).ensure(eq("plain"), any());
         verify(directory, never()).find(any());
-        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any());
+        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any(), any());
 
         // One opted in: still one scan, and only its fresh re-read before the send.
         var dailyIntegration = new EmailIntegration("daily", daily, EmailChannelSettings.from(daily.getPlatformConfig()));
@@ -155,7 +155,7 @@ class EmailInboundSweeperTest {
         verify(directory, times(2)).scan();
         verify(directory, times(1)).find("daily");
         verify(directory, never()).find("plain");
-        verify(ownerNotifier).sendDigestIfDue(eq("daily"), any(), any(), any());
+        verify(ownerNotifier).sendDigestIfDue(eq("daily"), any(), any(), any(), any());
     }
 
     @Test
@@ -168,7 +168,7 @@ class EmailInboundSweeperTest {
 
         assertEquals(State.REFUSED, ledger.findById("lost").orElseThrow().state());
         verify(scheduler, never()).ensure(any(), any());
-        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any());
+        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any(), any());
     }
 
     private static SimpleConversationMemorySnapshot conversation(String... mailIds) {

@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -211,6 +212,72 @@ class EmailOwnerDigestTest {
         assertEquals(List.of("ops@contoso.com"), recipients.getValue().stream().map(MailAddress::address).toList());
     }
 
+    private static EmailChannelSettings owners(String addresses, String digest) {
+        return EmailChannelSettings.from(new HashMap<>(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                "address", "invoices@contoso.com", "ownerNotifyAddresses", addresses, "ownerDigest", digest)));
+    }
+
+    private List<String> mailedOwners(int sends) throws Exception {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MailAddress>> recipients = ArgumentCaptor.forClass(List.class);
+        verify(mailer, times(sends)).send(any(), recipients.capture());
+        return recipients.getAllValues().stream().flatMap(List::stream).map(MailAddress::address).toList();
+    }
+
+    @Test
+    @DisplayName("the current settings are read again before each owner's send: an owner removed after the claim is not mailed")
+    void ownerRemovedDuringTheDigest() throws Exception {
+        inbound("int1", State.DONE, null, YESTERDAY_NOON);
+        EmailChannelSettings captured = owners("a@contoso.com,b@contoso.com", "daily");
+        // The first send takes time; meanwhile an editor removes b.
+        var reads = new ArrayDeque<>(List.of(captured, owners("a@contoso.com", "daily")));
+
+        assertTrue(notifier.sendDigestIfDue("int1", "Invoices", captured, reads::poll, TODAY_0010));
+
+        assertEquals(List.of("a@contoso.com"), mailedOwners(1));
+        assertEquals(1, digestRows(), "no row for the owner that was not mailed");
+    }
+
+    @Test
+    @DisplayName("a digest switched off, an integration deleted or a failed re-read after the claim mails nobody")
+    void digestStoppedDuringTheDigest() throws Exception {
+        inbound("int1", State.DONE, null, YESTERDAY_NOON);
+        inbound("int2", State.DONE, null, YESTERDAY_NOON);
+        inbound("int3", State.DONE, null, YESTERDAY_NOON);
+        EmailChannelSettings captured = owners("a@contoso.com", "daily");
+
+        assertTrue(notifier.sendDigestIfDue("int1", "Invoices", captured, () -> owners("a@contoso.com", "off"), TODAY_0010));
+        assertTrue(notifier.sendDigestIfDue("int2", "Invoices", captured, () -> null, TODAY_0010));
+        assertTrue(notifier.sendDigestIfDue("int3", "Invoices", captured, () -> {
+            throw new IllegalStateException("store down");
+        }, TODAY_0010));
+
+        verify(mailer, never()).send(any(), anyList());
+        assertEquals(0, digestRows());
+    }
+
+    @Test
+    @DisplayName("the sweep hands the notifier a re-read of the directory, not the settings it read before")
+    void sweepPassesAFreshReRead() {
+        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+        EmailOwnerNotifier owner = mock(EmailOwnerNotifier.class);
+        var config = new ChannelIntegrationConfiguration();
+        config.setName("Daily");
+        EmailChannelSettings before = owners("a@contoso.com,b@contoso.com", "daily");
+        EmailChannelSettings after = owners("a@contoso.com", "daily");
+        when(directory.find("int-a")).thenReturn(Optional.of(new EmailIntegration("int-a", config, before)),
+                Optional.of(new EmailIntegration("int-a", config, after)));
+        var sweeper = new EmailInboundSweeper(ledger, mock(IConversationService.class), directory, mock(EmailPollScheduler.class), owner,
+                new SimpleMeterRegistry(), Duration.ofMinutes(30));
+
+        sweeper.sendDigests(List.of(new EmailIntegration("int-a", config, before)), () -> TODAY_0010);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Supplier<EmailChannelSettings>> current = ArgumentCaptor.forClass(Supplier.class);
+        verify(owner).sendDigestIfDue(eq("int-a"), eq("Daily"), eq(before), current.capture(), eq(TODAY_0010));
+        assertEquals(after, current.getValue().get());
+    }
+
     @Test
     @DisplayName("the inbound sweep asks the notifier for each integration that set ownerDigest: daily, and only those")
     void sweepSendsDigests() {
@@ -230,16 +297,16 @@ class EmailOwnerDigestTest {
         // Switched off after the scan: the fresh read right before the send wins.
         when(directory.find("int-turned-off")).thenReturn(Optional.of(new EmailIntegration("int-turned-off", daily, settings("off"))));
         when(owner.sendDigestIfDue(eq("int-daily"), eq("Daily"),
-                argThat(s -> s != null && s.ownerNotifyAddresses().equals(List.of("fresh@contoso.com"))), eq(TODAY_0010))).thenReturn(true);
+                argThat(s -> s != null && s.ownerNotifyAddresses().equals(List.of("fresh@contoso.com"))), any(), eq(TODAY_0010))).thenReturn(true);
         var sweeper = new EmailInboundSweeper(ledger, mock(IConversationService.class), directory, mock(EmailPollScheduler.class), owner,
                 new SimpleMeterRegistry(), Duration.ofMinutes(30));
 
         assertEquals(1, sweeper.sendDigests(directory.scan(), () -> TODAY_0010));
-        verify(owner, never()).sendDigestIfDue(eq("int-none"), any(), any(), any());
-        verify(owner, never()).sendDigestIfDue(eq("int-turned-off"), any(), any(), any());
+        verify(owner, never()).sendDigestIfDue(eq("int-none"), any(), any(), any(), any());
+        verify(owner, never()).sendDigestIfDue(eq("int-turned-off"), any(), any(), any(), any());
         // Only the fresh owner list reaches the notifier, never the scan's.
         verify(owner, never()).sendDigestIfDue(eq("int-daily"), any(),
-                argThat(s -> s == null || !s.ownerNotifyAddresses().equals(List.of("fresh@contoso.com"))), any());
+                argThat(s -> s == null || !s.ownerNotifyAddresses().equals(List.of("fresh@contoso.com"))), any(), any());
         verify(directory, never()).all(); // never the last-good fallback, which may name a removed owner
     }
 
@@ -263,8 +330,8 @@ class EmailOwnerDigestTest {
 
         sweeper.sendDigests(directory.scan(), times::poll);
 
-        verify(owner).sendDigestIfDue(eq("int-a"), any(), any(), eq(beforeMidnight));
-        verify(owner).sendDigestIfDue(eq("int-b"), any(), any(), eq(afterMidnight));
+        verify(owner).sendDigestIfDue(eq("int-a"), any(), any(), any(), eq(beforeMidnight));
+        verify(owner).sendDigestIfDue(eq("int-b"), any(), any(), any(), eq(afterMidnight));
     }
 
     @Test

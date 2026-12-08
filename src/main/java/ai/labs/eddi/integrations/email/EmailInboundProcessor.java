@@ -345,9 +345,15 @@ public class EmailInboundProcessor {
         // unsigned), so it needs no final verdict. An automated mail deferred as
         // auth_temporary instead would count as deferred mail in the daily digest, and
         // a digest that reached a polled mailbox during a DNS outage would then make
-        // the next day's digest send itself.
+        // the next day's digest send itself. The exception is a delivery report about
+        // a reply this integration sent: applying it changes the reply's state and can
+        // suppress its recipient, so an unsigned one still waits for the final verdict
+        // (or the end of the window), as before loops were classified first. Such a
+        // report is about a reply, never about a digest (a NOTICE row), so deferring
+        // it cannot make a digest resend itself.
         Optional<String> loop = EmailLoopGuard.check(asReceived, id, ownSenders(settings), ctx.otherIntegrationAddresses(), ledger);
-        if (loop.isEmpty() && authentication.temporary() && !authenticated && row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
+        if (authentication.temporary() && !authenticated && row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)
+                && (loop.isEmpty() || reportNamesSentReply(id, asReceived))) {
             return defer(ctx, row, now.plus(RETRY_SHORT), "auth_temporary", EmailMetrics.DEFERRED, now);
         }
 
@@ -1141,6 +1147,22 @@ public class EmailInboundProcessor {
     }
 
     /** Hands a delivery report to the reply sender; never throws. */
+    /**
+     * Whether {@code mail} is a delivery report about a reply this integration
+     * sent. A failed read answers yes: the mail is then deferred, which retries it.
+     */
+    private boolean reportNamesSentReply(String integrationId, InboundMail mail) {
+        if (mail.deliveryReport() == null) {
+            return false;
+        }
+        try {
+            return replies.namesSentReply(integrationId, mail.deliveryReport());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Email integration %s: could not match a delivery report to a reply: %s", sanitize(integrationId), e.getMessage());
+            return true;
+        }
+    }
+
     private boolean applyDeliveryReport(String integrationId, InboundMail mail, Instant now) {
         try {
             return replies.applyDeliveryReport(integrationId, mail.deliveryReport(), now);

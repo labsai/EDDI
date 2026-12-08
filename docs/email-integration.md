@@ -771,6 +771,15 @@ ahead of an upgrade instead:
 and
 `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);`
 (the first needs the `thread_key` column, which the first start of this version adds).
+A statement that ran without an error has not necessarily built a usable index: `IF NOT EXISTS` skips any index of
+that name, including one an earlier interrupted `CONCURRENTLY` build left **invalid**, and such an index serves no
+query (a node of this version would drop and rebuild it in the background). So check both on the ledger table itself
+before relying on them:
+`SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created');`
+must return both names with `true`. An index is also `false` while its build is still running, so first make sure
+`SELECT * FROM pg_stat_progress_create_index;` shows no build (yours or a node's) in progress; only then is a `false`
+row a leftover: run `DROP INDEX CONCURRENTLY IF EXISTS <name>;`, then its statement above again, and check once more.
+A name missing from the result was not created on this table.
 
 **Upgrading on MongoDB.** The same two indexes (`idx_email_ledger_thread` and `idx_email_ledger_integration_created`)
 are built on a background thread the first time the ledger is used, not while the ledger starts: mail processing never
@@ -790,7 +799,7 @@ build ends. So do not start or restart an earlier-version node while the build r
 build finish: it is done once `SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_email_ledger_integration_created'::regclass`
 (and the same for `idx_email_ledger_thread`) returns `true` (`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build
 to finish first. Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the
-background.
+background once the validity check above returns `true` for both.
 
 | Property | Default | |
 |---|---|---|
