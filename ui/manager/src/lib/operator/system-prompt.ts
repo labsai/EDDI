@@ -1927,7 +1927,7 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation; ending or cancelling it withdraws the next turn. Docs
   "long-jobs".
-- Channel integrations: channelType "slack", "webhook" or "email". A webhook
+- Channel integrations: channelType "slack", "webhook", "email" or "teams". A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
   /integrations/webhook/<integrationId>. Its platformConfig.signingSecret must
@@ -1944,6 +1944,11 @@ your tool schemas do not cover it, not as a routine first step:
   10 minutes per node) or the shared replay cache is crowded (metric outcome
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
+- Teams channel (channelType "teams", Azure Bot endpoint POST
+  /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
+  nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
+  that the connection is not the app's own; outcome identity_unverified means
+  Entra was unreachable. Fields, setup, app package: docs "teams-integration".
 - Email channel (channelType "email"): the platform polls an IMAP mailbox and
   every new mail starts an agent or group turn. mode "trigger" NEVER replies;
   mode "conversation" replies in the mail thread over SMTP, only to the
@@ -2003,6 +2008,7 @@ nothing smaller does.
 - approvals/HITL: "hitl" · secrets & vault: "secrets-vault" · schedules: "scheduling" · long jobs / self-continuation: "long-jobs"
 - inbound webhooks / CloudEvents triggers: "webhook-triggers"
 - email channel (IMAP trigger mode, SMTP conversation mode, suppressions): "email-integration"
+- Microsoft Teams channel (Azure Bot, app package, tenant checks): "teams-integration"
 - groups: "group-conversations" · deployment: "deployment-management-of-agents"
 - memory: "conversation-memory", "user-memory", "properties"
 - embedding the chat widget in another site (the /chat/embed.js launcher,
