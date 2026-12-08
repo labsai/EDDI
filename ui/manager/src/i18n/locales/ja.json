@@ -33,12 +33,25 @@
     "license": "EDDI は Apache License 2.0 でライセンスされたオープンソースソフトウェアです。",
     "licenseLink": "ライセンスを読む"
   },
-  "auth": {
-    "logout": "ログアウト",
-    "userMenu": "ユーザーメニュー",
-    "signedIn": "サインイン済み"
+  "access": {
+    "title": "お使いのロールでは利用できません",
+    "body": "{{held}}としてサインインしています。このページには{{needed}}ロールが必要です。",
+    "role": {
+      "admin": "管理者",
+      "editor": "編集者",
+      "user": "ユーザー",
+      "viewer": "閲覧者",
+      "approver": "承認者",
+      "none": "ロールなし"
+    },
+    "guidedSetup": "ガイド付きセットアップは API キーをボールトに保存するため、管理者が必要です。編集者は「エージェント」ページのクイック作成でエージェントを作成し、後から設定できます。",
+    "quickCreate": "エージェントを開く（クイック作成）",
+    "goTo": "{{page}}へ移動",
+    "openWorkforce": "Workforce を開く"
   },
+  "auth": {},
   "nav": {
+    "health": "エージェントの健全性",
     "dashboard": "ダッシュボード",
     "agents": "エージェント",
     "packages": "ワークフロー",
@@ -219,7 +232,8 @@
       "forbidden": "これを表示する権限がありません。",
       "notFound": "見つかりません。削除された可能性があります。"
     },
-    "rename": "名前を変更"
+    "rename": "名前を変更",
+    "versionLookupFailed": "現在のバージョンが見つかりませんでした。"
   },
   "agents": {
     "confirmDeleteDescription": "この操作は元に戻せません。エージェントとそのすべてのデータが完全に削除されます。",
@@ -267,7 +281,13 @@
     "deployFailedIn": "{{environment}} へのデプロイに失敗しました",
     "undeployCompatibleHint": "互換性のあるデプロイ済みバージョンで続行できる会話は終了されず、次のターンでそのバージョンに移ります。",
     "sortLoadingAll": "並べ替えを完全にするため、すべてのエージェントを読み込んでいます…",
-    "createNamingFailed": "エージェントは作成されましたが、名前を保存できませんでした。エージェントのページで名前を変更してください。"
+    "createNamingFailed": "エージェントは作成されましたが、名前を保存できませんでした。エージェントのページで名前を変更してください。",
+    "deleted": "{{name}} を削除しました",
+    "confirmDeleteNamed": "{{name}} を削除しますか？",
+    "deleteReload": "現在のバージョンを再読み込み",
+    "deleteOpenConversations": "削除されていません: このエージェントはデプロイ済みで、アクティブな会話が {{n}} 件あります。削除するとそれらは終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
+    "deleteOpenConversationsNoCount": "削除されていません: このエージェントはデプロイ済みで、アクティブな会話があります。削除するとそれらは終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
+    "deleteEndConversationsConfirm": "会話を終了して削除"
   },
   "agentDetail": {
     "a2aDescHint": "エージェントカードに表示され、他のエージェントがこのエージェントの機能を理解するのに役立ちます",
@@ -511,6 +531,7 @@
     "removeWorkflow": "エージェントからワークフローを削除",
     "a2aAddSkill": "スキルを追加",
     "saveConflict": "開いた後にこのエージェントが別の場所で変更されました。編集内容は保持されています。確認してから再度保存してください。",
+    "saveWaitForVersion": "最新バージョンをまだ読み込んでいます。少ししてからもう一度保存してください。",
     "saveBeforeDeploy": "デプロイする前に変更を保存または破棄してください",
     "reviewChanges": "変更を確認",
     "unsavedSections": "未保存の変更があるセクション: {{count}}",
@@ -524,7 +545,8 @@
     "hitlNotifyRecipients": "宛先（カンマ区切り、または 1 行に 1 件）",
     "hitlNotifyPlaceholder": "approvers@example.com, ops-lead@example.com",
     "hitlNotifyHint": "一時停止ごとに 1 通、このデプロイのシステムメーラー（eddi.mail.smtp.*、運用者が設定）から、運用者が許可したドメインにのみ送信されます。承認ページへのリンクを含み、何かを承認することはできません。ユーザーのメッセージやエージェントの応答は含みません。ツール呼び出しの一時停止では、保留中のツールを、伏せ字にして短縮した引数とともに一覧表示します。",
-    "hitlNotifyFixBeforeSave": "保存する前に、承認メールの宛先を修正するか、メール通知をオフにしてください。",
+    "reviewPendingHitl": "保存できない Human-in-the-Loop の値が保留中です（強調表示されたフィールドを確認してください）。下のドキュメントには含まれていません。",
+    "hitlNotifyFixBeforeSave": "保存する前に、強調表示されている Human-in-the-Loop の設定（承認メールの宛先、Slack 連携名、承認コンテキスト）を修正するか、オフにしてください。",
     "hitlNotifyEmpty": "アドレスを 1 件以上追加するか、メール通知をオフにしてください。",
     "hitlNotifyTooMany": "アドレスは最大 {{max}} 件です。それ以上は配布リストを使ってください。",
     "hitlNotifyInvalid": "{{position}} 件目は name@example.com のような通常のアドレスではありません。",
@@ -692,7 +714,11 @@
     "step_llm": "モデル",
     "step_apispec": "API 仕様",
     "step_features": "機能",
-    "step_review": "確認"
+    "step_review": "確認",
+    "providerResetNote": "プロバイダーを切り替えたため {{fields}} をリセットしました。以前のプロバイダーの値なので、戻すと復元されます。",
+    "resetModel": "モデル名",
+    "resetApiKey": "API キー",
+    "resetBaseUrl": "ベース URL"
   },
   "packages": {
     "confirmDeleteDescription": "この操作は元に戻せません。ワークフローとそのすべてのデータが完全に削除されます。",
@@ -785,6 +811,8 @@
     "monitorActive": "アクティブを監視",
     "filterByAgent": "エージェントで絞り込み",
     "filterByVersion": "エージェントバージョンで絞り込み",
+    "agentFilterActive": "エージェントの絞り込み: {{agent}}",
+    "clearAgentFilter": "エージェントの絞り込みを解除",
     "allVersions": "すべてのバージョン",
     "version": "v{{version}}",
     "showingRange": "{{from}}–{{to}} を表示",
@@ -845,7 +873,10 @@
     "endReasonRetired": "終了：エージェントのバージョンが廃止されました",
     "waitingForPause": "一時停止の保存を待っています…",
     "searchTranscriptLabel": "トランスクリプトを検索",
-    "matchCount": "一致したステップ: {{matches}}"
+    "matchCount": "一致したステップ: {{matches}}",
+    "errorTitle": "この会話はエラー状態です",
+    "errorNoDetail": "エンジンは理由を記録していません。失敗したターンのサーバーログに詳細があります。",
+    "errorStep": "ステップ {{step}}"
   },
   "resources": {
     "backToWorkflow": "ワークフローに戻る",
@@ -963,7 +994,12 @@
     "updateAgentAndSave": "エージェントを更新して保存",
     "keepEditing": "編集を続ける",
     "discardChanges": "変更を破棄",
-    "deployDone": "デプロイしました — 変更が反映されています"
+    "deployDone": "デプロイしました — 変更が反映されています",
+    "loadingEditor": "エディターを読み込んでいます…",
+    "saveErrorReason": "保存されませんでした: {{reason}}",
+    "savedWithWarnings": "保存しました（警告あり）",
+    "documentCheckFailed": "このドキュメントはエディターで確認できない形をしています。保存する前に JSON タブで修正してください。",
+    "dismissWarnings": "閉じる"
   },
   "rulesEditor": {
     "condCapabilityMatch": "capabilityMatch",
@@ -1099,6 +1135,25 @@
     "defaultMaxChars": "デフォルトの最大文字数",
     "defaultMaxCharsHint": "（50000 で約 12k トークン）",
     "enableSummary": "ローリング要約を有効化",
+    "toolContext": "ツールコンテキスト（以前のターン）",
+    "toolContextDesc": "モデルの履歴はメッセージのみを保持するため、以前のツール呼び出しの ID や結果は次のターンで失われます。有効にすると、このタスクの以前のツール呼び出しの短い要約（引数、結果、縮約した結果）がシステムメッセージに追加されます。変更系の呼び出しは固定され、最も長く保持されます。",
+    "enableToolContext": "以前のツール呼び出しをモデルに表示する",
+    "toolContextMaxTurns": "表示する以前のターン数",
+    "toolContextMaxTokens": "トークン予算",
+    "toolContextMaxPinned": "固定する呼び出しの上限",
+    "toolContextIncludeFailed": "失敗・拒否・却下された呼び出しを含める",
+    "toolContextPin": "固定するツール（ターンウィンドウを超えて保持）",
+    "toolContextExclude": "除外するツール",
+    "toolContextArgumentsOnly": "引数のみ（結果は表示しない）",
+    "toolContextPatternPlaceholder": "例: http.post:* または mcp:create_*",
+    "toolContextResult": "結果の要約",
+    "toolContextMaxChars": "結果ごとの文字数",
+    "toolContextMaxArrayItems": "配列ごとの項目数",
+    "toolContextMaxStringChars": "値ごとの文字数",
+    "toolContextMaxDepth": "ネストの深さ",
+    "toolContextItemFields": "配列の項目に残すフィールド",
+    "toolContextDropFields": "すべての場所で削除するフィールド",
+    "toolContextFieldPlaceholder": "例: *Id",
     "enableWorkflowRag": "ワークフロー RAG を自動検出",
     "excludeProps": "要約からプロパティを除外",
     "excludePropsDesc": "永続プロパティとして既に記録された事実をスキップし、推論と暗黙のコンテキストに焦点を当てます",
@@ -1602,6 +1657,11 @@
     "grAdd": "ガードレールを追加",
     "grStreamingBuffered": "このタスクではストリーミングがオフです。ブロック、マスク、再プロンプトを行う出力ガードレールがあると、審査が終わるまで回答を保留し、クライアントには一度に届きます。ストリーミングを維持するには警告を使用してください。",
     "grStreamingNote": "すでにストリーミングされたトークンは取り消せないため、ブロック、マスク、再プロンプトを行う出力ガードレールがあると、タスクは審査が終わるまで回答を保留します。警告のみのガードレールはストリーミングを維持します。",
+    "grStreaming": "回答のストリーミング中",
+    "grStreamingHint": "バッファーは、このガードレールが確認するまで回答を保留します。取り消しは回答をストリーミングし、このガードレールが変更またはブロックした場合に取り消します。ユーザーはテキストを見たあとになります。取り消しは品質・トーン・形式のチェックにのみ使い、安全性・コンプライアンス・個人データには決して使わないでください。",
+    "grStreamingBuffer": "バッファー（既定）",
+    "grStreamingRetract": "ストリーミングし、変更時に取り消す",
+    "grRetractSafety": "このガードレールはテキストをユーザーに見せないためのものですが、取り消しでは先に表示されます。安全性・コンプライアンス・個人データのチェックにはバッファーを使ってください。",
     "toolQuotasTitle": "ツールのクォータ",
     "toolQuotasHint": "ツールの実行頻度を制限します。ユーザーごとに期間内で（会話をまたいで）数えるか、実行ごと（スケジュール実行1回、グループ討議1回、または会話1つ）に数えます。上限を超えた呼び出しは実行されず、上限が最終であることがモデルに伝えられます。同じプールのツールは1つのカウンターを共有し、上限と期間も同じにする必要があります。",
     "toolQuotasSubject": "カウント単位",
@@ -1634,7 +1694,11 @@
     "agentOpsFollowUpDesc": "エージェント自身の会話または新しい会話向けに、1回限りのフォローアップを予約・一覧・キャンセルします。各実行にはコスト上限があります。",
     "agentOpsMaxPending": "同時に待機できる数",
     "agentOpsHorizon": "期間（日、最大90）",
-    "agentOpsCostPerFire": "実行あたりのコスト上限（$）"
+    "agentOpsCostPerFire": "実行あたりのコスト上限（$）",
+    "temperatureBlocksSave": "temperature は 0 以上の数値にしてください。保存する前に修正してください。",
+    "grPatternBlocksSave": "regex-filter ガードレールに無効なパターンがあります（{{line}} 行目）。保存する前に修正してください。",
+    "grPatternInvalid": "{{line}} 行目は有効な正規表現ではありません: {{detail}}",
+    "grPatternUnchecked": "{{lines}} 行目はこのページでは検証できない構文を使っています。サーバーは保存時にもデプロイ時にもパターンを検証しません。コンパイルできない行は実行時に無視されます。"
   },
   "outputEditor": {
     "labelPlaceholder": "リンクラベル...",
@@ -1956,7 +2020,9 @@
     "noMatchesHint": "検索の対象はここに読み込み済みのエントリのみです。さらに過去を調べるには、古いエントリを読み込むか、フィルターを調整してください。",
     "searchLogsLabel": "読み込み済みのログエントリを検索",
     "errorCount_one": "エラー {{count}} 件",
-    "warnCount_one": "警告 {{count}} 件"
+    "warnCount_one": "警告 {{count}} 件",
+    "filteredCountLoaded": "読み込み済み {{total}} 件中 {{shown}} 件",
+    "filterLoadedOnly": "レベルフィルターと件数は、これまでに読み込んだ項目だけが対象です。より古い項目も一致する可能性があります。さらに遡って検索するには古い項目を読み込んでください。"
   },
   "secrets": {
     "loadError": "シークレットを読み込めませんでした",
@@ -2638,7 +2704,15 @@
       "title": "検索をテスト",
       "saveFirst": "検索するには、まずこのナレッジベースを保存してください。"
     },
-    "legacyIngestionNote": "一度きりのテキスト用です。ここで追加したドキュメントは後から一覧表示・更新・削除できません。継続して管理するドキュメントは、代わりに「取り込みソース」でファイルソースを追加してください。"
+    "legacyIngestionNote": "一度きりのテキスト用です。ここで追加したドキュメントは後から一覧表示・更新・削除できません。継続して管理するドキュメントは、代わりに「取り込みソース」でファイルソースを追加してください。",
+    "statusTooLarge": "失敗: {{name}} は {{max}} MB を超えているため、ここでは読み込まれませんでした。取り込みソースのファイルソースならより大きなファイルを扱えます。",
+    "statusUploadRejected": "失敗: サーバーがアップロードを拒否しました（{{detail}}）",
+    "reembedWarning": "このナレッジベースには取り込み済みのドキュメントがあり、{{what}}を変更しました。保存しても再埋め込みは行われません。保存済みのベクトルはそのままなので、ドキュメントを再取り込みする（または新しいナレッジベースを作成する）まで、検索結果が悪くなるか得られない可能性があります。",
+    "reembedWarningUnknown": "{{what}}を変更しました。このナレッジベースにすでにドキュメントがある場合（このページでは判断できません。たとえば以前に手動で取り込んだテキストなど）、保存しても再埋め込みされず、再度取り込むまで検索結果が不十分になるか何も返らない可能性があります。",
+    "reembedProvider": "埋め込みプロバイダー",
+    "reembedModel": "埋め込みモデル",
+    "reembedDimension": "ベクトルの次元数",
+    "reembedChunking": "チャンク設定"
   },
   "onboarding": {
     "welcome": {
@@ -2846,7 +2920,8 @@
     "quickCreateDesc": "名前と説明を設定し、詳細は後で設定します。",
     "guidedSetup": "ガイド付きセットアップ",
     "guidedSetupDesc": "LLMプロバイダー、プロンプトを含むステップバイステップのウィザード。",
-    "guidedSetupDescGroup": "チーム、ディスカッションスタイル、任意の承認を順に設定するウィザードです。メンバーのエージェントも作成できます。"
+    "guidedSetupDescGroup": "チーム、ディスカッションスタイル、任意の承認を順に設定するウィザードです。メンバーのエージェントも作成できます。",
+    "guidedSetupAdminOnly": "ガイド付きセットアップは API キーをボールトに保存するため、管理者が必要です。クイック作成を使い、後からエージェントを設定してください。"
   },
   "groups": {
     "actionConflict": "別の操作がまだ進行中か、このディスカッションはそのアクションを受け付けなくなりました。再試行してください。",
@@ -2996,7 +3071,8 @@
     "discardEditsDescription": "設定のセクションがまだ編集中です。パネルを閉じると、そこでの変更は破棄されます。",
     "discardEditsConfirm": "破棄",
     "keepEditing": "編集を続ける",
-    "streamInterrupted": "ライブ接続が切断されました。保存済みのディスカッションを表示しています。実行中は引き続き更新されます。"
+    "streamInterrupted": "ライブ接続が切断されました。保存済みのディスカッションを表示しています。実行中は引き続き更新されます。",
+    "inputDisabledNoMembers": "ディスカッションを始めるには、このグループにメンバーを 1 人以上追加してください"
   },
   "memories": {
     "title": "ユーザーメモリ",
@@ -3420,7 +3496,9 @@
     "presetsNote": "これはこのウィザードに内容を入力するスターターのプリセットです。調整済みのパッケージ化されたディスカッションを使い、既存のエージェントをそのロールに割り当てるには、次をご覧ください：",
     "presetsLink": "グループテンプレート",
     "agentNotDeployed": "エージェントは作成されましたが、デプロイされていません",
-    "deployingAgents": "エージェントをデプロイしています..."
+    "deployingAgents": "エージェントをデプロイしています...",
+    "blockerCreateNeedsAdmin": "{{member}}：新しいエージェントの作成には管理者が必要です。既存のエージェントを選んでください。",
+    "createNewAdminOnly": "新しいエージェントの作成には管理者が必要です。既存のエージェントを使用してください。"
   },
   "groupTemplates": {
     "assignRoles": "役割を割り当て",
@@ -3474,7 +3552,8 @@
     "targetsCol": "ターゲット",
     "type": "タイプ",
     "unnamed": "名前なしチャネル",
-    "version": "バージョン"
+    "version": "バージョン",
+    "duplicated": "チャネルを複製しました"
   },
   "channelDetail": {
     "saveSuccess": "チャンネルを保存しました",
@@ -3525,7 +3604,295 @@
     "selectGroup": "グループを選択…",
     "unknownGroup": "{{id}}（見つかりません）",
     "plaintextSecret": "{{fields}} はシークレットボールトに保存し、${vault:…} で参照してください。平文の認証情報は保存されません。",
-    "plaintextStored": "このチャネルは {{fields}} を平文で保存しています。シークレットボールトに移し、保存して参照に置き換えてください。"
+    "plaintextStored": "このチャネルは {{fields}} を平文で保存しています。シークレットボールトに移し、保存して参照に置き換えてください。",
+    "triggerReserved": "「help」は予約語です。ボットは対象の一覧で応答するため、トリガーにはできません。",
+    "triggerDuplicate": "このトリガーはすでにこの対象にあります。",
+    "channelIdEmpty": "チャンネル ID がないと、ルーターはこの連携を無視します。Slack のメッセージは届きません。",
+    "routerRefreshNote": "メッセージルーターは約 1 分以内に変更を反映します。"
+  },
+  "health": {
+    "title": "健全性",
+    "subtitle": "このエージェントは役割を果たしていますか？",
+    "compare": {
+      "open": "バージョンを比較",
+      "measure": "指標",
+      "change": "変化",
+      "verdict": "判定",
+      "better": "改善",
+      "worse": "悪化",
+      "noDirection": "変化あり",
+      "noChange": "明確な変化なし",
+      "significant": "（有意）",
+      "title": "バージョンを比較",
+      "older": "古い方",
+      "newer": "新しい方",
+      "same": "異なる2つのバージョンを選択してください。",
+      "olderWindow": "古いバージョンの直近",
+      "needTwo": "このエージェントにはバージョンが1つしかないため、まだ比較するものがありません。"
+    },
+    "profile": {
+      "open": "プロファイル",
+      "saved": "健全性プロファイルを保存しました",
+      "defaults": "保存されたプロファイルはまだありません。これはデフォルト値です。保存するとこのエージェント用に保持されます。",
+      "preset": "プリセット",
+      "critical": "重要な指標",
+      "criticalHint": "重要な指標が赤になると、エージェント全体が要注意になります。",
+      "thresholds": "しきい値",
+      "addThreshold": "しきい値を追加",
+      "budgetsAndSlo": "予算とサービスレベル",
+      "costPerResolved": "解決済みセッションあたりのコスト（USD）",
+      "sloSuccess": "ターン成功率の目標（%）",
+      "sloApdex": "Apdex の目標時間（ミリ秒）",
+      "sloMinTurns": "消費アラートを出すまでの最小ターン数",
+      "overrides": "一時的な例外",
+      "overridesHint": "理由を添えて、一定期間ある指標を無視します。期限切れの例外は通知なく破棄されます。",
+      "confirmReset": "確認: デフォルトに戻す",
+      "reset": "デフォルトに戻す",
+      "title": "健全性プロファイル",
+      "noThresholds": "しきい値なし: プリセットのデフォルトが適用されます。",
+      "thresholdUnits": "割合はパーセントで、その他の指標は各自の単位（ドル、ミリ秒）で入力します。",
+      "overrideUntil": "無視する期限",
+      "overrideReason": "理由",
+      "overrideReasonPlaceholder": "この指標を無視する理由は？",
+      "removeOverride": "例外を削除",
+      "addOverride": "例外を追加",
+      "green": "{{measure}}: 緑のしきい値",
+      "red": "{{measure}}: 赤のしきい値",
+      "overrideTarget": "指標またはセクション",
+      "overrideSections": "セクション",
+      "overrideMeasures": "指標",
+      "badNumber": "数値でない項目があります。修正してからもう一度保存してください。",
+      "otherProblems": "その他の問題"
+    },
+    "reports": {
+      "open": "レポートリンク",
+      "copied": "リンクをコピーしました",
+      "copyFailed": "リンクをコピーできませんでした",
+      "title": "オーナー向けレポートリンク",
+      "intro": "リンクを使うと、Manager のアカウントを持たない人にもこのエージェントの健全性を見せられます。読み取り専用で、会話やユーザーデータは含まれず、期限切れまたは取り消しで無効になります。",
+      "expires": "有効期間",
+      "sections": "含めるセクション",
+      "qualityDenied": "評価を読み取る権限がないため、共有できません。",
+      "create": "リンクを作成",
+      "copy": "リンクをコピー",
+      "shownOnce": "今のうちにコピーしてください。リンクは再表示されません。",
+      "existing": "有効なリンク",
+      "none": "リンクはまだありません。",
+      "revoke": "取り消す",
+      "expiresOn": "{{date}} に期限切れ",
+      "revokeLabel": "{{date}} に期限切れとなるリンクを取り消す",
+      "noUrl": "リンクは作成されましたが、サーバーから返されませんでした。下で取り消して、作り直してください。",
+      "revokeConfirm": "このリンクを完全に取り消しますか？",
+      "revokeYes": "はい、取り消す"
+    },
+    "forbidden": "このエージェントの健全性を表示する権限がありません。",
+    "allAgents": "すべてのエージェント",
+    "period": "{{from}} から {{to}}",
+    "dataThrough": "{{date}} までのデータ",
+    "preset": "プリセット: {{preset}}",
+    "check": {
+      "stale": "古い",
+      "pass": "合格",
+      "fail": "不合格",
+      "unknown": "未実行"
+    },
+    "export": {
+      "label": "エクスポート",
+      "json": "JSON をエクスポート",
+      "csv": "CSV をエクスポート",
+      "note": "エクスポートは選択した期間のみが対象で、バージョンや発信元の絞り込みは反映されません。"
+    },
+    "filters": {
+      "period": "期間",
+      "version": "バージョン",
+      "allVersions": "すべてのバージョン",
+      "originsDefault": "発信元: デフォルト",
+      "originsHint": "何も選択しない場合は、プリセットの対話型の発信元が使われます。エージェントのテストは、選択しない限り常に除外されます。",
+      "originsCount_other": "発信元: {{count}} 件選択",
+      "originsCount_one": "発信元: {{count}} 件選択"
+    },
+    "delta": {
+      "better": "改善",
+      "worse": "悪化",
+      "vsBaseline": "前の期間との比較",
+      "significant": "有意",
+      "notSignificant": "通常の変動の範囲内"
+    },
+    "critical": "重要な指標: エージェントのステータスを左右します",
+    "informational": "参考情報",
+    "intervalHint": "サンプル数から見た妥当な範囲",
+    "thresholds": {
+      "higher": "{{green}} 以上で緑、{{red}} 未満で赤",
+      "lower": "{{green}} 以下で緑、{{red}} 以上で赤"
+    },
+    "sampleSize": "n={{n}}",
+    "interval": "範囲 {{range}}",
+    "suggestions": {
+      "title": "アクションを結果に対応付ける",
+      "intro": "解決・エスカレーション・離脱は、エージェントが各アクションの意味を示して初めて判定できます。以下のセッションは、これらのアクションで終わることが最も多いものです。",
+      "empty": "候補はまだありません。判別できるアクションで終わるセッションが少なすぎます。",
+      "howTitle": "対応付けの適用方法",
+      "how": "エージェントの設定の healthConfig.outcomes に各アクションを追加します（例: \"order_confirmed\": \"RESOLVED\"）。その後、保存して新しいバージョンをデプロイしてください。",
+      "openConfig": "Agent Studio でエージェントを開く"
+    },
+    "resolution": {
+      "noSplit": "確認済み・エージェント終了・無反応への内訳はまだ利用できません。",
+      "mostlySilence": "大半が無反応による推定: 解決の {{share}} % は確認済みの結果ではなく、ユーザーが書き込みをやめたものです。",
+      "confirmed": "確認済み",
+      "agentClosed": "エージェント終了",
+      "silence": "無反応",
+      "confirmedHint": "結果イベントまたは対応付けたアクションが、問題の解決を示しました。",
+      "agentClosedHint": "エージェントが成功したターンの後に会話を終了しました。",
+      "silenceHint": "成功したターンの後、ユーザーが書き込みをやめました。",
+      "selfReported": "自己申告",
+      "selfReportedHint": "エージェント自身のモデルが問題の解決を報告しました。根拠は弱いです。",
+      "shareNote": "解決済みセッションの内訳",
+      "whatMeans": "これらは何を意味しますか？"
+    },
+    "restricted": "このセクションにはアクセスできません。",
+    "noMeasures": "このセクションにはまだ指標がありません。",
+    "viewSessions": "セッションを表示",
+    "mapOutcomes": "結果を対応付ける",
+    "coverage": "結果のカバー率 {{value}}",
+    "sessions": {
+      "reviewDisabledTitle": "このバージョンでは会話レビューが無効です",
+      "reviewDisabledBody": "健全性の数値には不要ですが、その元になったセッションを一覧するには必要です。エージェントの設定で会話レビューを有効にし、新しいバージョンをデプロイしてください。",
+      "forbiddenTitle": "このエージェントの会話を読み取る権限がありません",
+      "forbiddenBody": "セッションを一覧するには、エージェントの会話を読み取る権限が必要です。エージェントのオーナーにアクセスを依頼してください。",
+      "title": "セッション",
+      "empty": "一致するセッションはありません。",
+      "started": "開始",
+      "outcome": "結果",
+      "evidenceCol": "根拠",
+      "origin": "発信元",
+      "turns": "ターン",
+      "cost": "コスト",
+      "provisional": "暫定",
+      "open": "開く",
+      "more": "次のページ",
+      "evidence": "根拠: {{list}}",
+      "previous": "前のページ"
+    },
+    "noTrend": "傾向を示すには、データのある日数が足りません。",
+    "seriesError": "一部の傾向を読み込めませんでした。",
+    "sparklineLabel": "期間中の{{label}}（{{min}} から {{max}}）",
+    "noReasons": "注意が必要な指標はありません。",
+    "overview": {
+      "noStatus": "ステータスはまだありません",
+      "affected": "プラットフォーム障害の影響あり",
+      "title": "エージェントの健全性",
+      "sort": "並べ替え",
+      "statusFilter": "ステータス",
+      "incidentTitle": "プラットフォーム障害が複数のエージェントに影響しました",
+      "incidentBody": "これらの失敗はモデルプロバイダーまたはプラットフォームに起因し、エージェントの設定が原因ではないため、エージェントの失敗には数えません。",
+      "empty": "一致するエージェントはありません。",
+      "sortAttention": "要対応を先頭に",
+      "sortName": "名前",
+      "sortTraffic": "トラフィック",
+      "incident_other": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}",
+      "loadMore": "さらに読み込む",
+      "incident_one": "{{failureClass}}: {{count}} エージェント、{{from}} から {{to}}"
+    },
+    "measures": {
+      "agentFailureRate": "エージェント起因の失敗",
+      "platformFailureRate": "プラットフォームの失敗",
+      "apdex": "Apdex",
+      "turnDurationP95": "ターン所要時間（p95）",
+      "fallbackRate": "フォールバック率",
+      "resolutionRate": "解決",
+      "escalationRate": "エスカレーション",
+      "abandonmentRate": "離脱",
+      "deflectionRate": "振り分け",
+      "outcomeCoverage": "結果のカバー率",
+      "ratingScore": "評価",
+      "ratingResponseRate": "評価の回答率",
+      "replyThumbsUp": "役に立ったと評価された返信",
+      "guardrailTripRate": "ガードレールの発動",
+      "costPerSession": "セッションあたりのコスト",
+      "costPerResolvedSession": "解決済みセッションあたりのコスト",
+      "tokensPerTurn": "ターンあたりのトークン数",
+      "sessions": "セッション",
+      "engagedSessions": "やり取りのあったセッション",
+      "distinctUsers": "ユニークユーザー",
+      "returningUserShare": "リピーター",
+      "turnsPerSession": "セッションあたりのターン数"
+    },
+    "sections": {
+      "reliability": "信頼性",
+      "effectiveness": "有効性",
+      "quality": "品質",
+      "efficiency": "効率",
+      "adoption": "利用状況",
+      "business": "ビジネス成果"
+    },
+    "band": {
+      "green": "目標内",
+      "amber": "要観察",
+      "red": "目標外",
+      "grey": "未評価"
+    },
+    "status": {
+      "healthy": "良好",
+      "watch": "要観察",
+      "needsAttention": "要注意",
+      "notEnoughData": "データ不足"
+    },
+    "drill": {
+      "resolved": "解決済みのセッション",
+      "escalated": "エスカレーションされたセッション",
+      "abandoned": "離脱したセッション",
+      "deflected": "振り分けられたセッション",
+      "confirmed": "解決が確認されたセッション",
+      "agentClosed": "エージェントが終了したセッション",
+      "silence": "無反応により解決とみなしたセッション",
+      "selfReported": "エージェントが解決済みと報告したセッション"
+    },
+    "count": {
+      "sessions_other": "{{count}} セッション",
+      "sessions_one": "{{count}} セッション"
+    },
+    "unit": {
+      "pp": "ポイント"
+    },
+    "enums": {
+      "outcome": {
+        "RESOLVED": "解決済み",
+        "ASSUMED_RESOLVED": "解決とみなし",
+        "ESCALATED": "エスカレーション",
+        "ABANDONED": "離脱",
+        "FAILED": "失敗",
+        "DEFLECTED": "振り分け",
+        "ENDED_QUIETLY": "無反応で終了",
+        "OPEN": "継続中"
+      },
+      "evidence": {
+        "external_event": "外部イベント",
+        "conversation_id_event": "会話別イベント",
+        "agent_action": "エージェントのアクション",
+        "agent_closed": "エージェント終了",
+        "silence": "無反応",
+        "self_reported": "自己申告",
+        "structural": "構造的",
+        "inferred": "推定",
+        "judged": "判定"
+      },
+      "origin": {
+        "api": "API",
+        "v1": "v1-API",
+        "mcp": "MCP",
+        "email": "メール",
+        "slack": "Slack",
+        "webhook": "Webhook",
+        "schedule": "スケジュール",
+        "a2a": "A2A",
+        "group_member": "グループメンバー",
+        "delegated": "委任",
+        "agent_test": "エージェントテスト"
+      }
+    },
+    "markers": {
+      "title": "この期間の変更"
+    }
   },
   "hitl": {
     "loadingApprovalDetails": "承認の詳細を読み込んでいます…",
@@ -4016,7 +4383,7 @@
       "safetyPreamble": "安全上のルール（編集不可）",
       "safetyPreambleHint": "常に先頭に付加され、ツールが返すものはすべて信頼できないデータとして扱うようオペレーターに指示します。",
       "promptBody": "オペレーターへの指示",
-      "promptBodyHint": "オペレーターの自己紹介や進め方を編集できます。",
+      "promptBodyHint": "オペレーターの自己紹介や進め方を編集できます。テキストは入力したとおりに送信されます。波括弧はそのままの文字として扱われますが、画面コンテキストの式（{context.screen} や {#if context.screen} など）は毎ターン埋め込まれます。",
       "tools": "付与されるツール（{{toolCount}} 件）",
       "activate": "有効にしてデプロイ",
       "callerIdentityNote": "{{productName}} は呼び出し時にトークンを差し込みます。会話には保存されず、この環境にのみ送られます。",
@@ -4249,6 +4616,10 @@
       "blockerCredential": "モデルキーが平文で入力されており、平文は保存されません。アップグレードするには再入力してください。",
       "reviewAction": "確認してアップグレード",
       "instructionsUnknown": "オペレーターの指示が現在のデフォルトと異なります。古いデフォルトか、あなたの編集のどちらかです。",
+      "instructionsTrimmed": "オペレーターの指示は、デフォルトを短くしたもの、または古いデフォルトです。",
+      "lineageOnlyRemoves": "テキストはデフォルトから行を削除しているだけで、独自の行は追加されていないため、置き換えが事前選択されています。",
+      "lineageOlderDefault": "テキストはデフォルトから行を削除しているか、以前のデフォルトの文言を残しているだけで、独自の行は追加されていないため、置き換えが事前選択されています。",
+      "lineageEdited": "テキストに Manager が出荷したどのデフォルトにもない行があるため、保持が事前選択されています。",
       "instructionsCustomized": "オペレーターの指示を編集しています。",
       "confirmTitle": "Platform Operator をアップグレードしますか？",
       "removedTools_other": "{{count}} 件のツールを削除",
@@ -4515,7 +4886,10 @@
       "missingCode": "プロバイダーから認可コードが返りませんでした。何も連携されていません — もう一度お試しください。",
       "connectionRemoved": "その接続はもう存在しません — 連携の途中で管理者が削除しました。",
       "exchangeFailed": "プロバイダーが連携を完了できませんでした。もう一度お試しください。続けて失敗する場合は、管理者がこの接続の設定を確認する必要があります。",
-      "unknown": "連携は完了しませんでした。何も変更されていません — もう一度お試しください。"
+      "unknown": "連携は完了しませんでした。何も変更されていません — もう一度お試しください。",
+      "mailboxAccountMismatch": "メールボックスではないアカウントでサインインしたため、何も連携されませんでした。最初からやり直し、メールボックス自体としてサインインしてください。",
+      "mailboxAccountUnverified": "Gmail API からメールボックスのアカウントを読み取れなかったため（API がエラーを返したか応答しませんでした）、何も連携されませんでした。OAuth クライアントのプロジェクトで Gmail API が有効になっていて、https://mail.google.com/ スコープが許可されていることを確認してから、再度連携してください。",
+      "mailboxIsOwn": "それはあなた自身のメールボックスで、自分のアドレスは連携できません。代わりに専用メールボックスを連携してください。"
     },
     "validation": {
       "nameRequired": "名前は必須です — ${connection:name} が指すのはこの名前です。",
@@ -4546,7 +4920,9 @@
       "paramValueTooLong": "パラメーター値は 512 文字以内です。",
       "paramValueCredentialShaped": "これらの値のいずれかがキーまたはトークンのように見えます。このマップは平文で保存され URL で送信されます。ここに置けるのは秘密でないプロトコルパラメーターだけです。",
       "thumbprintFormat": "正しい長さのサムプリントではありません。x5t#S256 には SHA-256、x5t には SHA-1 のサムプリントが必要です（16 進数または base64url）。",
-      "thumbprintRequiredEntra": "Microsoft Entra はキーを証明書のサムプリントでのみ識別します。アプリ登録にアップロードした証明書のサムプリントを貼り付けてください。"
+      "thumbprintRequiredEntra": "Microsoft Entra はキーを証明書のサムプリントでのみ識別します。アプリ登録にアップロードした証明書のサムプリントを貼り付けてください。",
+      "accountCheckRequired": "専用メールボックス接続では、連携したアカウントがそのメールボックスであることの確認方法を指定する必要があります。",
+      "accountCheckOriginRequired": "許可オリジンに https://gmail.googleapis.com を追加してください。メールボックスのアカウントは Gmail API から読み取られます。"
     },
     "backToList": "接続一覧に戻る",
     "headerSecret": "保存済みシークレット",
@@ -4558,7 +4934,9 @@
     "bindingChooser": "キーの出どころ",
     "bindingChoice": {
       "serviceBody": "ボールト内の 1 つのキーを全員に送信します。シンプルですが、エージェントはそのキーで届く範囲すべてにアクセスできます。",
-      "callerSuppliedBody": "{{productName}} は何も保存しません。{{productName}} を呼び出すシステムがリクエストごとに各ユーザー自身の資格情報を送るため、エージェントはそのユーザーができることしかできません。境界となるのは送信先の権限です。"
+      "callerSuppliedBody": "{{productName}} は何も保存しません。{{productName}} を呼び出すシステムがリクエストごとに各ユーザー自身の資格情報を送るため、エージェントはそのユーザーができることしかできません。境界となるのは送信先の権限です。",
+      "perUserBody": "各ユーザーが自分のアカウントを連携し、エージェントはそのユーザーとして動作します。",
+      "mailboxBody": "管理者がメール連携用の専用メールボックス（Google Workspace）を連携します。そのメールボックスのメールの読み取りと返信にのみ使用され、ツールからは決して使用されません。"
     },
     "callerSuppliedHeaderTitle": "呼び出し元システムが送るもの",
     "callerSuppliedHeaderBody": "リクエストごとにヘッダーを 1 つ: 接続名、スペース、続いて {{header}} として送る値全体です。スキームも含めるので「Bearer abc」にエスケープは不要です。資格情報はそのリクエストの間だけ存在し、保存されることはありません。",
@@ -4592,6 +4970,31 @@
         "label": "Google サービス アカウント (JSON キー)",
         "description": "サービス アカウントとして Google API を使い、その秘密鍵で署名します (RFC 7523 JWT ベアラー)。ダウンロードした JSON キー ファイルを Vault の 1 つのエントリとして保存し、秘密鍵として参照してください。発行者とキー ID はそこから読み取られます。https://oauth2.googleapis.com を認証情報エンドポイントの許可リストに追加してください。ドメイン全体の委任がない場合、アカウントは共有されたものしか参照できません。"
       }
+    },
+    "readOnlyForRole": "読み取り専用：接続の変更には管理者ロールが必要です。",
+    "bindingChooserOAuth": "誰のアカウントを連携するか",
+    "bindingMailboxTitle": "専用メールボックスとして解決",
+    "bindingMailboxBody": "管理者は各専用メールボックスとしてサインインして連携します。これらの許可を使用できるのはメールチャネルの IMAP と SMTP のログインのみで、httpcalls、MCP、A2A、ツールは拒否されます。",
+    "accountCheck": "アカウント確認",
+    "accountCheckNone": "メールボックスの確認方法を選択",
+    "accountCheckGoogle": "google-gmail-profile — Gmail プロフィールがそのメールボックスであること",
+    "accountCheckHint": "メールボックスの連携時とトークン更新のたびに、{{productName}} は Gmail API からアカウントを読み取り、アカウントがそのメールボックスでない許可を拒否します。https://gmail.googleapis.com を許可オリジンに追加してください。",
+    "mailbox": {
+      "title": "メールボックスの許可",
+      "description": "メール連携がこの接続で読み取る各専用メールボックスは一度連携する必要があります。自分ではなく、メールボックス自体として Google にサインインしてください。アカウントがそのアドレスでない場合、許可は拒否されます。",
+      "loadFailed": "連携済みのメールボックスを読み込めませんでした。",
+      "empty": "まだ連携済みのメールボックスはありません。",
+      "relink": "プロバイダーがこの許可を拒否しました。メールボックスを再度連携してください。",
+      "unlink": "連携解除",
+      "address": "メールボックスのアドレス",
+      "link": "メールボックスを連携",
+      "saveFirst": "先に変更を保存するか破棄してください。連携するとこのページを離れます。",
+      "linkStartFailed": "メールボックスの連携を開始できませんでした。",
+      "unlinkFailed": "メールボックスの連携を解除できませんでした。",
+      "unlinked": "{{address}} の連携を解除しました。再度連携するまで、そのメール連携はメールを読み取りません。",
+      "unlinkTitle": "このメールボックスの連携を解除しますか？",
+      "unlinkBody": "{{address}} はこの接続で読み取れなくなり、メールボックスを再度連携するまで、そのメール連携は未接続として失敗します。",
+      "linked": "メールボックスを「{{name}}」に連携しました。そのメール連携は次回のポーリングからメールを読み取ります。"
     }
   },
   "workspaces": {
@@ -5503,7 +5906,7 @@
     "modeNote": "トリガーモード：メールがエージェントのターンを開始します。返信は一切送信されません。",
     "openTriggerWarning": "インターネット上の誰でもこのエージェントを実行させられます。送信者の許可リストがなく、DKIM/DMARC アラインメントに失敗したメールも処理されます。許可する送信者を追加するか、認証を必須にしてください。",
     "connection": "接続",
-    "connectionHint": "必須。許可リストに imaps://<host> または imap://<host>:143 を含む、OAUTH2_CLIENT_CREDENTIALS（XOAUTH2）または BASIC（アプリパスワード）接続の名前。",
+    "connectionHint": "必須。OAUTH2_CLIENT_CREDENTIALS（XOAUTH2）または BASIC（アプリパスワード）接続の名前、またはこのアドレスが連携済みの MAILBOX バインドの OAUTH2_AUTHORIZATION_CODE 接続の名前（Google Workspace）。その許可リストには imaps://<host> または imap://<host>:143 が必要です。",
     "address": "メールボックスのアドレス",
     "addressHint": "必須。各メールボックスは 1 つの統合にのみ属せます。",
     "host": "IMAP ホスト",
@@ -5575,13 +5978,26 @@
       "fromNameInvalid": "送信者名は改行を含まず、最大 {{max}} 文字までです。",
       "replyTemplateTooLong": "返信テンプレートは最大 {{max}} 文字までです。",
       "aiDisclosureTooLong": "AI の開示文は最大 {{max}} 文字までです。",
-      "maxRepliesPerThreadPerHour": "返信の上限は 1 から 1000 までの整数である必要があります。"
+      "maxRepliesPerThreadPerHour": "返信の上限は 1 から 1000 までの整数である必要があります。",
+      "aliasesTooMany": "エイリアスは最大 {{max}} 件までです。",
+      "aliasesInvalid": "各エイリアスは有効なメールアドレスである必要があります。",
+      "aliasIsAddress": "メールボックスのアドレス自体はエイリアスではありません。追加のアドレスのみを指定してください。",
+      "mentionInvalid": "メンションは 1～40 文字の英字・数字・_・- で、英字か数字で始め、@ を付けずに書きます。",
+      "mentionsTooMany": "1 つのターゲットのメンションは最大 {{max}} 件です。",
+      "mentionDuplicate": "各メンションが指せるターゲットは 1 つだけです。",
+      "targetAddressInvalid": "各ターゲットアドレスは有効なメールアドレスである必要があります。",
+      "targetAddressNotReceived": "ターゲットアドレスは、メールボックスが受信できるよう、エイリアスのいずれかかメールボックスアドレスのプラスアドレスである必要があります。",
+      "targetAddressDuplicate": "各ターゲットアドレスが指せるターゲットは 1 つだけです。",
+      "targetAllowedSendersInvalid": "ターゲットの各許可送信者は user@domain、*@domain、*@*.domain のいずれかである必要があります。"
     },
     "warning": {
       "openTrigger": "保存しましたが、インターネット上の誰でもこのエージェントを実行させられます。送信者の許可リストがなく、認証されていないメールも処理されます。",
       "toolsWithoutApprovals": "保存しましたが、この統合が対象とするエージェントにツールがあり、ツールの承認がありません。メールの内容は信頼できない入力です。変更を加えるツールには hitlConfig.toolApprovals を追加してください。",
       "aiDisclosureDisabled": "保存しましたが、返信に AI が作成したことが記載されなくなりました。EU AI 法などの透明性ルールは、人々が AI と対話していることを知っているべきだとしています。",
-      "honorReplyTo": "保存しましたが、返信は DMARC が認証しない Reply-To アドレスに送られます。許可されたドメインから認証済みメールを送れる人なら誰でも返信先を決められます。"
+      "honorReplyTo": "保存しましたが、返信は DMARC が認証しない Reply-To アドレスに送られます。許可されたドメインから認証済みメールを送れる人なら誰でも返信先を決められます。",
+      "allowlistEmptied": "保存しましたが、許可リストが空になりました。送信者認証以外の制限なく、どの送信者でもエージェントを動かせます。",
+      "allowlistBroad": "保存しましたが、許可リストのエントリが公開サフィックス全体（*@*.co.uk など）またはこの統合自身のドメインを許可しています。正確なアドレスを使用してください。",
+      "mailboxNotLinked": "保存しましたが、メールボックスはまだ専用メールボックス接続に連携されていないため読み取れません。管理者が「接続 → メールボックスの許可」で連携します。"
     },
     "defaultTargetHint": "既定のターゲットは、プラスタグ（invoices+urgent@…）や件名が他のどのターゲットのトリガーにも一致しないメールをすべて受け取ります。作成後にターゲットを追加できます。",
     "triggerLabel": "プラスタグまたは件名の単語",
@@ -5614,7 +6030,43 @@
     "replyTemplate": "返信テンプレート",
     "replyTemplateHint": "エージェントの回答を包みます。回答はテキストとして挿入され、テンプレートとして実行されることはありません。変数：",
     "noteDkim": "返信には、メールボックスのドメインについて送信メールに DKIM 署名するメールサーバーと、そのドメインの DMARC レコードが必要です。{{productName}} は署名しません。これらがないと返信は迷惑メールになるか拒否されます。Exchange Online と多くのホスティング事業者は、ドメインで DKIM を有効にすると送信されたメールに署名します。",
-    "noteBounces": "恒久的にバウンスした返信は、そのアドレスをこの統合の抑制リストに追加し、管理者が解除するまで {{productName}} はそのアドレスに何も送りません（POST /channelstore/channels/<id>/email-suppressions/clear）。"
+    "noteBounces": "恒久的にバウンスした返信は、そのアドレスをこの統合の抑制リストに追加し、管理者が解除するまで {{productName}} はそのアドレスに何も送りません（POST /channelstore/channels/<id>/email-suppressions/clear）。",
+    "addressingSection": "宛先指定",
+    "actWhen": "処理対象",
+    "actWhenAddressed": "{{productName}} 宛てのメールのみ",
+    "actWhenAlways": "すべてのメール",
+    "actWhenHint": "宛先指定とは、{{productName}} が送信したメールへの返信、送信者自身の本文でのターゲットへのメンション（@finance）、または新たに To に追加されたメールボックスです。それ以外（他人のスレッドで Cc に入っているだけなど）は「宛先指定なし」として記録され、何も実行されません。これはノイズフィルターであり、誰がエージェントを動かせるかは引き続き送信者の設定で決まります。",
+    "aliases": "エイリアス",
+    "aliasesHint": "このメールボックスに配信される他のアドレス（エイリアス、配布リスト）。カンマ区切りで最大 20 件。メールボックス自身のアドレスとして扱われ、これら宛てのメールは宛先指定となり、これらからのメールは無視されます。",
+    "targetMentions": "メンション",
+    "targetMentionsHint": "送信者自身の本文に @finance と書くとメールはここに振り分けられます（引用履歴、転送メール、署名内は対象外）。ターゲットごとに最大 10 件、ターゲット間で一意。",
+    "targetAddresses": "アドレス",
+    "targetAddressesHint": "To または Cc にこれらのいずれかが含まれるメールは、まずここに振り分けられます。各アドレスは連携のエイリアスか、そのメールボックスのプラスアドレス（invoices+finance@…）である必要があります。",
+    "targetAllowedSenders": "このターゲットに許可する送信者",
+    "targetAllowedSendersHint": "設定すると、メールの振り分け方法にかかわらず、いずれかに一致する認証済み送信者だけがこのターゲットに届きます。それ以外は拒否され、代わりに既定のターゲットへ送られることはありません。",
+    "mailboxLinked": "このメールボックスは接続に連携済みです。",
+    "mailboxNotLinked": "このメールボックスはまだ接続に連携されていないため読み取れません。「接続 → メールボックスの許可」で連携してください。"
+  },
+  "emailSenders": {
+    "loading": "送信者リストを読み込んでいます…",
+    "invalidEntry": "user@domain、*@domain、*@*.domain のいずれかを使用してください。",
+    "onBothLists": "この送信者はもう一方のリストにあります。先にそちらから削除してください。",
+    "saved": "送信者リストをバージョン {{version}} として保存しました。",
+    "nothingChanged": "変更はありません。これらのエントリはすでにその状態でした。",
+    "conflict": "この間に誰かがこの統合を変更しました。リストを再読み込みしたので、確認してからもう一度適用してください。",
+    "emptyAllowlist": "なし — すべての送信者が許可されます（送信者認証の対象）。",
+    "emptyBlocklist": "なし。",
+    "keep": "{{entry}} を残す",
+    "remove": "{{entry}} を削除",
+    "addLabel": "{{list}} に追加",
+    "add": "追加",
+    "hint": "正確なアドレスを推奨します。適用した変更はそれぞれこの統合の新しいバージョンになり、可能な限り理由とともに監査ログに記録されます。メールで開始された会話がこれらのリストを変更することはできません。",
+    "saveFirst": "先にほかの変更を保存または破棄してください。送信者リストは単独で適用されます。",
+    "reason": "理由（監査ログ用）",
+    "reasonPlaceholder": "例：新しい仕入先、契約 2026-114",
+    "confirmOpen": "許可リストが空だと、どの送信者でもエージェントを動かせることを理解しています。",
+    "apply": "送信者の変更を適用",
+    "discard": "破棄"
   },
   "feedback": {
     "title": "フィードバック",

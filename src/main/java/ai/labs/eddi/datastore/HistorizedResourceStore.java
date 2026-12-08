@@ -219,6 +219,11 @@ public class HistorizedResourceStore<T> implements IResourceStore<T> {
      * soft delete, the version that was deleted. Unlike
      * {@link #getCurrentResourceId}, this still answers for a soft-deleted
      * resource, whose last version {@link #readIncludingDeleted} can read.
+     * <p>
+     * Read from the primary ({@link IResourceStorage#primaryReads()}): a permanent
+     * delete checks every version up to this one against the in-use guard and then
+     * removes them all, so a lagging secondary that answered an older version left
+     * the newer ones unchecked.
      *
      * @throws ResourceNotFoundException
      *             if no version is left at all: the resource never existed, or was
@@ -228,11 +233,12 @@ public class HistorizedResourceStore<T> implements IResourceStore<T> {
 
         checkNotNull(id, "id");
 
-        Integer current = resourceStorage.getCurrentVersion(id);
+        IResourceStorage<T> storage = resourceStorage.primaryReads();
+        Integer current = storage.getCurrentVersion(id);
         if (current != -1) {
             return current;
         }
-        var historyLatest = resourceStorage.readHistoryLatest(id);
+        var historyLatest = storage.readHistoryLatest(id);
         if (historyLatest == null) {
             throw new ResourceNotFoundException("No version left for id (" + id + ")");
         }

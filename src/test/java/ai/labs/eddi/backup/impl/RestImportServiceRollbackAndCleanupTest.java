@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import java.util.Optional;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -83,6 +84,7 @@ import static org.mockito.Mockito.when;
  * the four paths that unpack a ZIP.</li>
  * </ul>
  */
+@SharedWorkingDirTmp
 class RestImportServiceRollbackAndCleanupTest {
 
     private static final String AGENT_ORIGIN_ID = "aaaa11112222333344445555";
@@ -145,7 +147,7 @@ class RestImportServiceRollbackAndCleanupTest {
 
                 verify(workflowStore).create(any());
                 verify(workflowStore).deleteAllPermanently(NEW_WORKFLOW_ID);
-                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID);
+                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID, ChangeKind.ROLLBACK);
             }
         }
 
@@ -172,7 +174,7 @@ class RestImportServiceRollbackAndCleanupTest {
                 assertNotNull(thrown.getCause());
                 assertEquals("agent store unavailable", thrown.getCause().getMessage());
                 // the descriptor cleanup still runs even though the store delete blew up
-                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID);
+                verify(documentDescriptorStore).deleteAllDescriptor(NEW_WORKFLOW_ID, ChangeKind.ROLLBACK);
             }
         }
 
@@ -203,7 +205,7 @@ class RestImportServiceRollbackAndCleanupTest {
 
                 verify(restSnippetStore).createSnippet(any());
                 verify(snippetStore).deleteAllPermanently(NEW_SNIPPET_ID);
-                verify(documentDescriptorStore).deleteAllDescriptor(NEW_SNIPPET_ID);
+                verify(documentDescriptorStore).deleteAllDescriptor(NEW_SNIPPET_ID, ChangeKind.ROLLBACK);
             }
         }
 
@@ -372,7 +374,7 @@ class RestImportServiceRollbackAndCleanupTest {
 
                 assertEquals(201, response.getStatus());
                 verify(workflowStore, never()).deleteAllPermanently(anyString());
-                verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString());
+                verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString(), any());
             }
         }
     }
@@ -418,7 +420,8 @@ class RestImportServiceRollbackAndCleanupTest {
                 // The current descriptor, with the snapshot's metadata put back on it.
                 verify(documentDescriptorStore).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                         argThat((DocumentDescriptor d) -> d != previousDescriptor && "Before".equals(d.getName())
-                                && d.getResource().toString().endsWith(LOCAL_WORKFLOW_ID + "?version=5")));
+                                && d.getResource().toString().endsWith(LOCAL_WORKFLOW_ID + "?version=5")),
+                        any());
                 verify(workflowStore, never()).deleteAllPermanently(LOCAL_WORKFLOW_ID);
             }
         }
@@ -452,9 +455,10 @@ class RestImportServiceRollbackAndCleanupTest {
 
             verify(documentDescriptorStore).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
                     argThat((DocumentDescriptor d) -> "Before".equals(d.getName()) && "private".equals(d.getVisibility())
-                            && "owner-1".equals(d.getOwnerId())));
+                            && "owner-1".equals(d.getOwnerId())),
+                    any());
             verify(documentDescriptorStore, never()).setDescriptor(eq(LOCAL_WORKFLOW_ID), eq(3),
-                    argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())));
+                    argThat((DocumentDescriptor d) -> "shared".equals(d.getVisibility())), any());
         }
 
         private static DocumentDescriptor privateDescriptor() {

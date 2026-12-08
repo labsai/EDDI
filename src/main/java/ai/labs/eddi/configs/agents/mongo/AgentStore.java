@@ -13,16 +13,26 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.ResourceUtilities;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.mongo.WorkflowStore;
 import ai.labs.eddi.datastore.AbstractResourceStore;
+import ai.labs.eddi.datastore.HistorizedResourceStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
+import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+
+import java.io.IOException;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -61,6 +71,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
     public IResourceStore.IResourceId create(AgentConfiguration agentConfiguration) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkCollectionNoNullElements(agentConfiguration.getWorkflows(), WORKFLOWS_FIELD);
         validateWorkflowUris(agentConfiguration);
+        canonicalizeWorkflowUris(agentConfiguration);
         HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
         validateUserMemoryConfig(agentConfiguration);
         validateContinuation(agentConfiguration);
@@ -69,6 +80,50 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         // duplicate or an import — starts its own chain, compatible with nothing.
         agentConfiguration.setCompatibilityGeneration(FIRST_COMPATIBILITY_GENERATION);
         return super.create(agentConfiguration);
+    }
+
+    /**
+     * A versioned update from the primary: the marker lands on a new version, the
+     * successor of {@code version}, guarded on {@code version} still being current.
+     * <p>
+     * Not a rewrite of {@code version} in place. A PUT that read {@code version}
+     * before the stamp carries the unmarked value it read (engine-owned fields are
+     * copied from the stored version); an in-place stamp left {@code version}
+     * current, so that PUT's version check still passed and its successor erased
+     * the marker. Here the version moves on, and that PUT is refused as modified.
+     * <p>
+     * Not through {@link #update} either: that reads from the nearest member, which
+     * right after the create may not have the agent yet, and its generation rule
+     * would make this an incompatible change. The stored configuration is written
+     * back unchanged except for the marker, so its generation is kept.
+     * <p>
+     * The {@link HistorizedResourceStore} over the primary view is built per call,
+     * so its per-id locks do not serialise the stamp against a same-node permanent
+     * delete; the storage's version-checked write decides between them.
+     */
+    @Override
+    public Integer stampDynamicOrigin(String id, Integer version, AgentConfiguration.DynamicOrigin dynamicOrigin)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        RuntimeUtilities.checkNotNull(id, "id");
+        RuntimeUtilities.checkNotNull(version, "version");
+        RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
+        // From the primary: this runs right after the create, and a lagging nearest
+        // member would answer "not found" and fail the setup. The update below reads
+        // through the same view and archives the version it read.
+        IResourceStorage<AgentConfiguration> primary = resourceStorage.primaryReads();
+        IResourceStorage.IResource<AgentConfiguration> current = primary.read(id, version);
+        if (current == null) {
+            throw new IResourceStore.ResourceNotFoundException(
+                    String.format("Agent version not current, cannot record its dynamicOrigin (id=%s, version=%s)", id, version));
+        }
+        AgentConfiguration stored;
+        try {
+            stored = current.getData();
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the agent's dynamicOrigin: " + e.getMessage(), e);
+        }
+        stored.setDynamicOrigin(dynamicOrigin);
+        return new HistorizedResourceStore<>(primary).update(id, version, stored);
     }
 
     /** A breaking change: every new version is one unless declared compatible. */
@@ -85,6 +140,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         RuntimeUtilities.checkCollectionNoNullElements(agentConfiguration.getWorkflows(), WORKFLOWS_FIELD);
         validateWorkflowUris(agentConfiguration);
+        canonicalizeWorkflowUris(agentConfiguration);
         HitlConfigValidation.validate(agentConfiguration.getHitlConfig());
         validateUserMemoryConfig(agentConfiguration);
         validateContinuation(agentConfiguration);
@@ -137,6 +193,36 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
                 throw new IllegalArgumentException("workflows[" + i + "] must be a workflow resource URI of the form "
                         + WORKFLOW_RESOURCE_URI + "<id>" + VERSION_QUERY_PARAM + "<version>, got: " + uri);
             }
+        }
+    }
+
+    /**
+     * Stores every entry of {@code workflows} in its canonical form,
+     * {@code <path>?version=<n>} ({@link WorkflowStore#canonicalReference}). The
+     * runtime reads only the id and the version, so {@code ?version=1&extra=x}
+     * resolves like {@code ?version=1}; the in-use guard's reverse lookup
+     * ({@link #findAgentVersionsListing}) is an exact match on the stored string,
+     * and did not find such an entry, so the workflow version it names could be
+     * deleted while the agent still used it.
+     */
+    static void canonicalizeWorkflowUris(AgentConfiguration agentConfiguration) {
+        var workflows = agentConfiguration.getWorkflows();
+        if (workflows == null) {
+            return;
+        }
+        List<URI> canonical = new ArrayList<>(workflows.size());
+        boolean changed = false;
+        for (URI workflow : workflows) {
+            String stored = WorkflowStore.canonicalReference(workflow.toString());
+            if (stored.equals(workflow.toString())) {
+                canonical.add(workflow);
+            } else {
+                canonical.add(URI.create(stored));
+                changed = true;
+            }
+        }
+        if (changed) {
+            agentConfiguration.setWorkflows(canonical);
         }
     }
 
@@ -234,6 +320,23 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         } while (includePreviousVersions && workflowVersion >= 1);
 
         return ret;
+    }
+
+    @Override
+    public ReferringVersions findAgentVersionsListing(Collection<String> workflowUris) {
+        List<IResourceStore.IResourceId> live = new ArrayList<>();
+        List<IResourceStore.IResourceId> historical = new ArrayList<>();
+        List<String> uris = new ArrayList<>(new LinkedHashSet<>(workflowUris));
+        // From the primary: the delete guard acts on this answer, and a lagging
+        // secondary that has not seen the latest agent version would let a workflow
+        // that version lists be deleted.
+        var storage = resourceStorage.primaryReads();
+        for (int from = 0; from < uris.size(); from += REFERENCE_QUERY_CHUNK) {
+            List<String> chunk = uris.subList(from, Math.min(uris.size(), from + REFERENCE_QUERY_CHUNK));
+            live.addAll(storage.findResourceIdsContainingAny(WORKFLOWS_FIELD, chunk));
+            historical.addAll(storage.findHistoryResourceIdsContainingAny(WORKFLOWS_FIELD, chunk));
+        }
+        return new ReferringVersions(live, historical);
     }
 
     /** The workflow's live version from its own store, or null when it has none. */

@@ -33,12 +33,25 @@
     "license": "EDDI ist Open-Source-Software unter der Apache License 2.0.",
     "licenseLink": "Lizenz lesen"
   },
-  "auth": {
-    "logout": "Abmelden",
-    "userMenu": "Benutzermenü",
-    "signedIn": "Angemeldet"
+  "access": {
+    "title": "Für Ihre Rolle nicht verfügbar",
+    "body": "Sie sind als {{held}} angemeldet. Diese Seite erfordert die Rolle {{needed}}.",
+    "role": {
+      "admin": "Administrator",
+      "editor": "Editor",
+      "user": "Benutzer",
+      "viewer": "Betrachter",
+      "approver": "Freigeber",
+      "none": "keine Rolle"
+    },
+    "guidedSetup": "Die geführte Einrichtung speichert API-Schlüssel im Tresor und erfordert daher einen Administrator. Als Editor können Sie auf der Seite „Agenten“ mit „Schnell erstellen“ einen Agenten anlegen und ihn danach konfigurieren.",
+    "quickCreate": "Agenten öffnen (Schnell erstellen)",
+    "goTo": "Zu {{page}}",
+    "openWorkforce": "Workforce öffnen"
   },
+  "auth": {},
   "nav": {
+    "health": "Agent-Gesundheit",
     "dashboard": "Dashboard",
     "agents": "Agenten",
     "packages": "Workflows",
@@ -219,7 +232,8 @@
       "forbidden": "Sie haben keine Berechtigung, dies anzuzeigen.",
       "notFound": "Nicht gefunden – möglicherweise wurde es gelöscht."
     },
-    "rename": "Umbenennen"
+    "rename": "Umbenennen",
+    "versionLookupFailed": "Die aktuelle Version konnte nicht ermittelt werden."
   },
   "agents": {
     "confirmDeleteDescription": "Diese Aktion kann nicht rückgängig gemacht werden. Der Agent und alle seine Daten werden dauerhaft entfernt.",
@@ -267,7 +281,13 @@
     "deployFailedIn": "Bereitstellung in {{environment}} fehlgeschlagen",
     "undeployCompatibleHint": "Unterhaltungen, die eine kompatible bereitgestellte Version fortsetzen kann, werden nicht beendet: Sie wechseln bei ihrem nächsten Zug zu ihr.",
     "sortLoadingAll": "Alle Agents werden geladen, damit die Sortierung vollständig ist…",
-    "createNamingFailed": "Agent erstellt, aber sein Name konnte nicht gespeichert werden. Benennen Sie ihn auf seiner Seite um."
+    "createNamingFailed": "Agent erstellt, aber sein Name konnte nicht gespeichert werden. Benennen Sie ihn auf seiner Seite um.",
+    "deleted": "{{name}} gelöscht",
+    "confirmDeleteNamed": "{{name}} löschen?",
+    "deleteReload": "Aktuelle Version neu laden",
+    "deleteOpenConversations": "Nicht gelöscht: Der Agent ist bereitgestellt und hat {{n}} aktive Unterhaltung(en). Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "deleteOpenConversationsNoCount": "Nicht gelöscht: Der Agent ist bereitgestellt und hat aktive Unterhaltungen. Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "deleteEndConversationsConfirm": "Unterhaltungen beenden und löschen"
   },
   "agentDetail": {
     "a2aDescHint": "Wird in der Agent Card angezeigt — hilft anderen Agenten zu verstehen, was dieser Agent tut",
@@ -511,6 +531,7 @@
     "removeWorkflow": "Workflow vom Agent entfernen",
     "a2aAddSkill": "Skill hinzufügen",
     "saveConflict": "Dieser Agent wurde seit dem Öffnen an anderer Stelle geändert. Ihre Änderungen bleiben erhalten: prüfen Sie sie und speichern Sie erneut.",
+    "saveWaitForVersion": "Die neueste Version wird noch geladen – speichere gleich noch einmal.",
     "saveBeforeDeploy": "Speichern oder verwerfen Sie Ihre Änderungen vor dem Deployment",
     "reviewChanges": "Änderungen prüfen",
     "unsavedSections": "Abschnitte mit ungespeicherten Änderungen: {{count}}",
@@ -524,7 +545,8 @@
     "hitlNotifyRecipients": "Empfänger (durch Komma getrennt oder einer pro Zeile)",
     "hitlNotifyPlaceholder": "freigabe@example.com, ops-leitung@example.com",
     "hitlNotifyHint": "Eine E-Mail pro Pause, versendet über den System-Mailer dieser Installation (eddi.mail.smtp.*, vom Betreiber konfiguriert), nur an Domains, die der Betreiber zulässt. Sie verlinkt die Seite Genehmigungen und kann nichts genehmigen. Sie enthält keine Nachrichten der Nutzer und keine Antworten des Agenten; bei einer Pause für einen Tool-Aufruf listet sie die ausstehenden Tools mit geschwärzten, gekürzten Argumenten auf.",
-    "hitlNotifyFixBeforeSave": "Korrigiere die Empfänger der Genehmigungs-E-Mail oder schalte die E-Mail-Benachrichtigungen aus, bevor du speicherst.",
+    "reviewPendingHitl": "Ein nicht speicherbarer Human-in-the-Loop-Wert steht aus (siehe das markierte Feld). Er ist nicht Teil des Dokuments unten.",
+    "hitlNotifyFixBeforeSave": "Korrigiere die markierten Human-in-the-Loop-Einstellungen (Empfänger der Genehmigungs-E-Mail, Name der Slack-Integration, Freigabekontext) oder schalte sie aus, bevor du speicherst.",
     "hitlNotifyEmpty": "Mindestens eine Adresse eintragen oder die E-Mail-Benachrichtigung ausschalten.",
     "hitlNotifyTooMany": "Höchstens {{max}} Adressen — für mehr eine Verteilerliste verwenden.",
     "hitlNotifyInvalid": "Eintrag {{position}} ist keine einfache Adresse wie name@example.com.",
@@ -692,7 +714,11 @@
     "step_llm": "Modell",
     "step_apispec": "API-Spezifikation",
     "step_features": "Funktionen",
-    "step_review": "Überprüfen"
+    "step_review": "Überprüfen",
+    "providerResetNote": "Der Anbieterwechsel hat zurückgesetzt: {{fields}}. Sie gehören zum vorherigen Anbieter; wechseln Sie zurück, dann sind sie wieder da.",
+    "resetModel": "Modellname",
+    "resetApiKey": "API-Schlüssel",
+    "resetBaseUrl": "Basis-URL"
   },
   "packages": {
     "confirmDeleteDescription": "Diese Aktion kann nicht rückgängig gemacht werden. Der Workflow und alle seine Daten werden dauerhaft entfernt.",
@@ -785,6 +811,8 @@
     "monitorActive": "Aktive überwachen",
     "filterByAgent": "Nach Agent filtern",
     "filterByVersion": "Nach Agent-Version filtern",
+    "agentFilterActive": "Agent-Filter: {{agent}}",
+    "clearAgentFilter": "Agent-Filter entfernen",
     "allVersions": "Alle Versionen",
     "version": "v{{version}}",
     "showingRange": "{{from}}–{{to}} werden angezeigt",
@@ -845,7 +873,10 @@
     "endReasonRetired": "Beendet: Die Agent-Version wurde außer Betrieb genommen",
     "waitingForPause": "Warten, bis die Pause gespeichert ist…",
     "searchTranscriptLabel": "Im Verlauf suchen",
-    "matchCount": "Passende Schritte: {{matches}}"
+    "matchCount": "Passende Schritte: {{matches}}",
+    "errorTitle": "Diese Konversation befindet sich in einem Fehlerzustand",
+    "errorNoDetail": "Die Engine hat dafür keinen Grund aufgezeichnet. Das Server-Log des fehlgeschlagenen Schritts enthält die Details.",
+    "errorStep": "Schritt {{step}}"
   },
   "resources": {
     "backToWorkflow": "Zurück zum Workflow",
@@ -963,7 +994,12 @@
     "updateAgentAndSave": "Agent aktualisieren und speichern",
     "keepEditing": "Weiter bearbeiten",
     "discardChanges": "Änderungen verwerfen",
-    "deployDone": "Bereitgestellt — die Änderung ist aktiv"
+    "deployDone": "Bereitgestellt — die Änderung ist aktiv",
+    "loadingEditor": "Editor wird geladen …",
+    "saveErrorReason": "Nicht gespeichert: {{reason}}",
+    "savedWithWarnings": "Gespeichert, mit Warnungen",
+    "documentCheckFailed": "Dieses Dokument hat eine Form, die der Editor nicht prüfen kann – korrigiere es im JSON-Tab, bevor du speicherst.",
+    "dismissWarnings": "Schließen"
   },
   "rulesEditor": {
     "condCapabilityMatch": "capabilityMatch",
@@ -1099,6 +1135,25 @@
     "defaultMaxChars": "Standard-Max.-Zeichen",
     "defaultMaxCharsHint": "(~12k Tokens bei 50000)",
     "enableSummary": "Fortlaufende Zusammenfassung aktivieren",
+    "toolContext": "Tool-Kontext (frühere Runden)",
+    "toolContextDesc": "Der Verlauf des Modells enthält nur die Nachrichten, daher gehen IDs und Ergebnisse früherer Tool-Aufrufe eine Runde später verloren. Wenn aktiviert, wird eine kurze Zusammenfassung der früheren Tool-Aufrufe dieser Aufgabe (Argumente, Ergebnisstatus und ein verkürztes Ergebnis) zur Systemnachricht hinzugefügt. Änderungen werden angeheftet und am längsten behalten.",
+    "enableToolContext": "Frühere Tool-Aufrufe dem Modell zeigen",
+    "toolContextMaxTurns": "Gezeigte frühere Runden",
+    "toolContextMaxTokens": "Token-Budget",
+    "toolContextMaxPinned": "Höchstens angeheftete Aufrufe",
+    "toolContextIncludeFailed": "Fehlgeschlagene, abgewiesene und abgelehnte Aufrufe einbeziehen",
+    "toolContextPin": "Angeheftete Tools (über das Rundenfenster hinaus behalten)",
+    "toolContextExclude": "Ausgeschlossene Tools",
+    "toolContextArgumentsOnly": "Nur Argumente (ohne Ergebnis)",
+    "toolContextPatternPlaceholder": "z. B. http.post:* oder mcp:create_*",
+    "toolContextResult": "Ergebnis-Zusammenfassung",
+    "toolContextMaxChars": "Zeichen pro Ergebnis",
+    "toolContextMaxArrayItems": "Einträge pro Array",
+    "toolContextMaxStringChars": "Zeichen pro Wert",
+    "toolContextMaxDepth": "Verschachtelungstiefe",
+    "toolContextItemFields": "Felder, die in Array-Einträgen bleiben",
+    "toolContextDropFields": "Überall entfernte Felder",
+    "toolContextFieldPlaceholder": "z. B. *Id",
     "enableWorkflowRag": "Workflow-RAG automatisch erkennen",
     "excludeProps": "Eigenschaften aus Zusammenfassung ausschließen",
     "excludePropsDesc": "Bereits als persistente Eigenschaften erfasste Fakten überspringen — Fokus auf Schlussfolgerungen und impliziten Kontext",
@@ -1602,6 +1657,11 @@
     "grAdd": "Guardrail hinzufügen",
     "grStreamingBuffered": "Streaming ist für diese Aufgabe deaktiviert: Ein Ausgabe-Guardrail, das blockiert, schwärzt oder erneut anfragt, lässt die Antwort zurückhalten, bis sie geprüft ist; der Client erhält sie auf einmal. Mit Warnen bleibt Streaming erhalten.",
     "grStreamingNote": "Bereits gestreamte Tokens lassen sich nicht zurücknehmen. Ein Ausgabe-Guardrail, das blockiert, schwärzt oder erneut anfragt, lässt die Aufgabe ihre Antwort daher zurückhalten, bis sie geprüft ist. Guardrails, die nur warnen, behalten das Streaming bei.",
+    "grStreaming": "Während die Antwort gestreamt wird",
+    "grStreamingHint": "Puffern hält die Antwort zurück, bis dieser Guardrail sie geprüft hat. Zurückziehen lässt sie streamen und nimmt sie zurück, wenn dieser Guardrail sie ändert oder blockiert: Der Nutzer hat den Text dann bereits gesehen. Zurückziehen nur für Qualitäts-, Ton- oder Formatprüfungen verwenden, nie für Sicherheit, Compliance oder personenbezogene Daten.",
+    "grStreamingBuffer": "Puffern (Standard)",
+    "grStreamingRetract": "Streamen, bei Änderung zurückziehen",
+    "grRetractSafety": "Dieser Guardrail soll Text vom Nutzer fernhalten, und Zurückziehen zeigt ihn zuerst. Für Sicherheits-, Compliance- und Datenschutzprüfungen Puffern verwenden.",
     "toolQuotasTitle": "Tool-Kontingente",
     "toolQuotasHint": "Begrenzt, wie oft ein Tool laufen darf: pro Nutzer in einem Zeitfenster (über Konversationen hinweg gezählt) oder pro Lauf (ein geplanter Aufruf, eine Gruppendiskussion oder eine Konversation). Ein Aufruf über dem Limit wird nicht ausgeführt; das Modell erfährt, dass das Limit endgültig ist. Tools im selben Pool teilen sich einen Zähler und müssen Limit und Zeitfenster teilen.",
     "toolQuotasSubject": "Zählen pro",
@@ -1634,7 +1694,11 @@
     "agentOpsFollowUpDesc": "Einmalige Wiedervorlagen für die eigene Unterhaltung des Agenten oder eine neue buchen, auflisten und stornieren. Jeder Lauf hat eine Kostenobergrenze.",
     "agentOpsMaxPending": "Gleichzeitig wartend",
     "agentOpsHorizon": "Horizont (Tage, max. 90)",
-    "agentOpsCostPerFire": "Kostenobergrenze pro Lauf ($)"
+    "agentOpsCostPerFire": "Kostenobergrenze pro Lauf ($)",
+    "temperatureBlocksSave": "Die Temperatur muss eine Zahl ab 0 sein – bitte vor dem Speichern korrigieren.",
+    "grPatternBlocksSave": "Ein Regex-Filter-Guardrail hat ein ungültiges Muster (Zeile {{line}}) – vor dem Speichern korrigieren.",
+    "grPatternInvalid": "Zeile {{line}} ist kein gültiger regulärer Ausdruck: {{detail}}",
+    "grPatternUnchecked": "Zeile {{lines}} verwendet Syntax, die diese Seite nicht prüfen kann. Der Server prüft Muster weder beim Speichern noch beim Deployment: Eine Zeile, die er nicht kompilieren kann, wird zur Laufzeit ignoriert."
   },
   "outputEditor": {
     "labelPlaceholder": "Link-Beschriftung...",
@@ -1956,7 +2020,9 @@
     "copied": "Log-Eintrag kopiert",
     "noMatches": "Keine geladenen Einträge entsprechen Ihrer Suche.",
     "noMatchesHint": "Die Suche umfasst nur die hier bereits geladenen Einträge. Laden Sie ältere Einträge oder passen Sie die Filter an, um weiter zurückzusuchen.",
-    "searchLogsLabel": "Geladene Log-Einträge durchsuchen"
+    "searchLogsLabel": "Geladene Log-Einträge durchsuchen",
+    "filteredCountLoaded": "{{shown}} von {{total}} geladenen Einträgen",
+    "filterLoadedOnly": "Der Level-Filter und die Zähler beziehen sich nur auf die bisher geladenen Einträge; ältere Einträge können trotzdem passen. Laden Sie ältere Einträge, um weiter zurückzusuchen."
   },
   "secrets": {
     "loadError": "Secrets konnten nicht geladen werden",
@@ -2638,7 +2704,15 @@
       "title": "Retrieval testen",
       "saveFirst": "Speichern Sie diese Wissensbasis zuerst, um sie zu durchsuchen."
     },
-    "legacyIngestionNote": "Für einmalige Texte. Hier hinzugefügte Dokumente können später weder aufgelistet, aktualisiert noch entfernt werden – für Dokumente, die Sie pflegen werden, fügen Sie stattdessen unter Aufnahmequellen eine Dateien-Quelle hinzu."
+    "legacyIngestionNote": "Für einmalige Texte. Hier hinzugefügte Dokumente können später weder aufgelistet, aktualisiert noch entfernt werden – für Dokumente, die Sie pflegen werden, fügen Sie stattdessen unter Aufnahmequellen eine Dateien-Quelle hinzu.",
+    "statusTooLarge": "Fehlgeschlagen: {{name}} ist größer als {{max}} MB und wurde hier nicht gelesen. Eine Dateiquelle unter Ingestion-Quellen nimmt größere Dateien an.",
+    "statusUploadRejected": "Fehlgeschlagen: Der Server hat den Upload abgelehnt ({{detail}})",
+    "reembedWarning": "Diese Wissensbasis enthält bereits eingelesene Dokumente, und Sie haben {{what}} geändert. Beim Speichern werden sie nicht neu eingebettet: Die gespeicherten Vektoren bleiben unverändert, daher liefern Suchen möglicherweise schlechte oder keine Treffer, bis die Dokumente erneut eingelesen werden (oder eine neue Wissensbasis angelegt wird).",
+    "reembedWarningUnknown": "Du hast {{what}} geändert. Falls diese Wissensdatenbank bereits Dokumente enthält – diese Seite kann das nicht erkennen, etwa bei früher von Hand eingespieltem Text –, werden sie beim Speichern nicht neu eingebettet, und Suchen liefern möglicherweise schlechte oder keine Treffer, bis sie erneut eingespielt werden.",
+    "reembedProvider": "den Embedding-Anbieter",
+    "reembedModel": "das Embedding-Modell",
+    "reembedDimension": "die Vektordimension",
+    "reembedChunking": "die Chunk-Einstellungen"
   },
   "onboarding": {
     "welcome": {
@@ -2846,7 +2920,8 @@
     "quickCreateDesc": "Legen Sie Name und Beschreibung fest. Details konfigurieren Sie später.",
     "guidedSetup": "Geführtes Setup",
     "guidedSetupDesc": "Schrittweises Setup mit LLM-Provider, Prompts und Deployment.",
-    "guidedSetupDescGroup": "Schritt-für-Schritt-Assistent für Team, Diskussionsstil und optionale Freigaben – er kann auch die Mitglieder-Agenten erstellen."
+    "guidedSetupDescGroup": "Schritt-für-Schritt-Assistent für Team, Diskussionsstil und optionale Freigaben – er kann auch die Mitglieder-Agenten erstellen.",
+    "guidedSetupAdminOnly": "Die geführte Einrichtung erfordert einen Administrator, da sie API-Schlüssel im Tresor speichert. Nutzen Sie „Schnell erstellen“ und konfigurieren Sie den Agenten danach."
   },
   "groups": {
     "actionConflict": "Ein anderer Vorgang läuft noch, oder diese Diskussion akzeptiert diese Aktion nicht mehr. Bitte erneut versuchen.",
@@ -2996,7 +3071,8 @@
     "discardEditsDescription": "Ein Abschnitt der Konfiguration wird noch bearbeitet. Wenn Sie das Panel schließen, gehen Ihre Änderungen dort verloren.",
     "discardEditsConfirm": "Verwerfen",
     "keepEditing": "Weiter bearbeiten",
-    "streamInterrupted": "Die Live-Verbindung wurde unterbrochen. Angezeigt wird die gespeicherte Diskussion, die sich weiter aktualisiert, solange sie läuft."
+    "streamInterrupted": "Die Live-Verbindung wurde unterbrochen. Angezeigt wird die gespeicherte Diskussion, die sich weiter aktualisiert, solange sie läuft.",
+    "inputDisabledNoMembers": "Fügen Sie dieser Gruppe mindestens ein Mitglied hinzu, um eine Diskussion zu starten"
   },
   "groupWizard": {
     "groupMemberHint": "Diese Gruppe nimmt als verschachtelte Untergruppe an der Diskussion teil.",
@@ -3157,7 +3233,9 @@
     "presetsNote": "Das sind Starter-Vorlagen, die diesen Assistenten ausfüllen. Wenn du stattdessen eine vorgefertigte, abgestimmte Diskussion nutzen und deine vorhandenen Agenten ihren Rollen zuweisen möchtest, siehe",
     "presetsLink": "Gruppenvorlagen",
     "agentNotDeployed": "Agent erstellt, aber nicht bereitgestellt",
-    "deployingAgents": "Agenten werden bereitgestellt ..."
+    "deployingAgents": "Agenten werden bereitgestellt ...",
+    "blockerCreateNeedsAdmin": "{{member}}: Ein neuer Agent kann nur von einem Administrator erstellt werden. Wählen Sie stattdessen einen vorhandenen Agenten.",
+    "createNewAdminOnly": "Ein neuer Agent kann nur von einem Administrator erstellt werden. Nutzen Sie einen vorhandenen Agenten."
   },
   "groupTemplates": {
     "assignRoles": "Rollen zuweisen",
@@ -3474,7 +3552,8 @@
     "targetsCol": "Ziele",
     "type": "Typ",
     "unnamed": "Unbenannter Kanal",
-    "version": "Version"
+    "version": "Version",
+    "duplicated": "Kanal dupliziert"
   },
   "channelDetail": {
     "saveSuccess": "Kanal gespeichert",
@@ -3525,7 +3604,295 @@
     "selectGroup": "Gruppe auswählen …",
     "unknownGroup": "{{id}} (nicht gefunden)",
     "plaintextSecret": "Legen Sie {{fields}} im Secrets-Tresor ab und referenzieren Sie es als ${vault:…} — Zugangsdaten im Klartext werden nicht gespeichert.",
-    "plaintextStored": "Dieser Channel speichert {{fields}} im Klartext. Legen Sie es im Secrets-Tresor ab und speichern Sie, um es durch eine Referenz zu ersetzen."
+    "plaintextStored": "Dieser Channel speichert {{fields}} im Klartext. Legen Sie es im Secrets-Tresor ab und speichern Sie, um es durch eine Referenz zu ersetzen.",
+    "triggerReserved": "„help“ ist reserviert: Der Bot beantwortet es mit der Liste der Ziele und kann daher kein Trigger sein.",
+    "triggerDuplicate": "Dieser Trigger ist bei diesem Ziel bereits vorhanden.",
+    "channelIdEmpty": "Ohne Kanal-ID ignoriert der Router diese Integration: Keine Slack-Nachricht erreicht sie.",
+    "routerRefreshNote": "Der Nachrichten-Router übernimmt Änderungen innerhalb von etwa einer Minute."
+  },
+  "health": {
+    "title": "Gesundheit",
+    "subtitle": "Erfüllt dieser Agent seine Aufgabe?",
+    "compare": {
+      "open": "Versionen vergleichen",
+      "measure": "Messwert",
+      "change": "Änderung",
+      "verdict": "Bewertung",
+      "better": "Besser",
+      "worse": "Schlechter",
+      "noDirection": "Geändert",
+      "noChange": "Keine klare Änderung",
+      "significant": "(signifikant)",
+      "title": "Versionen vergleichen",
+      "older": "Älter",
+      "newer": "Neuer",
+      "same": "Wählen Sie zwei verschiedene Versionen.",
+      "olderWindow": "Letzte Zeit der älteren Version",
+      "needTwo": "Dieser Agent hat nur eine Version, es gibt also noch nichts zu vergleichen."
+    },
+    "profile": {
+      "open": "Profil",
+      "saved": "Gesundheitsprofil gespeichert",
+      "defaults": "Noch kein Profil gespeichert: Das sind die Standardwerte. Beim Speichern werden sie für diesen Agent abgelegt.",
+      "preset": "Vorlage",
+      "critical": "Kritische Messwerte",
+      "criticalHint": "Ein kritischer Messwert im roten Bereich setzt den ganzen Agent auf \"Braucht Aufmerksamkeit\".",
+      "thresholds": "Schwellenwerte",
+      "addThreshold": "Schwellenwert hinzufügen",
+      "budgetsAndSlo": "Budgets und Service-Level",
+      "costPerResolved": "Kosten pro gelöster Sitzung (USD)",
+      "sloSuccess": "Ziel für erfolgreiche Turns (%)",
+      "sloApdex": "Apdex-Zielzeit (ms)",
+      "sloMinTurns": "Mindestanzahl Turns vor einem Burn-Alarm",
+      "overrides": "Befristete Ausnahmen",
+      "overridesHint": "Einen Messwert eine Zeit lang mit Begründung ignorieren. Eine abgelaufene Ausnahme wird stillschweigend verworfen.",
+      "confirmReset": "Bestätigen: zurück zu den Standardwerten",
+      "reset": "Auf Standard zurücksetzen",
+      "title": "Gesundheitsprofil",
+      "noThresholds": "Keine Schwellenwerte: Es gelten die Standardwerte der Vorlage.",
+      "thresholdUnits": "Verhältnisse werden in Prozent eingegeben, andere Messwerte in ihrer eigenen Einheit (Dollar, Millisekunden).",
+      "overrideUntil": "Ignorieren bis",
+      "overrideReason": "Begründung",
+      "overrideReasonPlaceholder": "Warum wird dieser Messwert ignoriert?",
+      "removeOverride": "Ausnahme entfernen",
+      "addOverride": "Ausnahme hinzufügen",
+      "green": "{{measure}}: Schwellenwert für Grün",
+      "red": "{{measure}}: Schwellenwert für Rot",
+      "overrideTarget": "Messwert oder Bereich",
+      "overrideSections": "Bereiche",
+      "overrideMeasures": "Messwerte",
+      "badNumber": "Einige Felder enthalten keine Zahl. Korrigieren Sie sie und speichern Sie erneut.",
+      "otherProblems": "Weitere Probleme"
+    },
+    "reports": {
+      "open": "Berichtslinks",
+      "copied": "Link kopiert",
+      "copyFailed": "Der Link konnte nicht kopiert werden",
+      "title": "Berichtslinks für Eigentümer",
+      "intro": "Ein Link zeigt die Gesundheit dieses Agents Personen ohne Manager-Zugang. Er ist schreibgeschützt, enthält keine Unterhaltungen oder Nutzerdaten und funktioniert nicht mehr, sobald er abläuft oder widerrufen wird.",
+      "expires": "Läuft ab nach",
+      "sections": "Bereiche",
+      "qualityDenied": "Sie dürfen Bewertungen nicht lesen und können sie daher nicht teilen.",
+      "create": "Link erstellen",
+      "copy": "Link kopieren",
+      "shownOnce": "Jetzt kopieren: Der Link wird nicht erneut angezeigt.",
+      "existing": "Aktive Links",
+      "none": "Noch keine Links.",
+      "revoke": "Widerrufen",
+      "expiresOn": "Läuft ab am {{date}}",
+      "revokeLabel": "Den Link widerrufen, der am {{date}} abläuft",
+      "noUrl": "Der Link wurde erstellt, aber der Server hat ihn nicht zurückgegeben. Widerrufen Sie ihn unten und erstellen Sie einen neuen.",
+      "revokeConfirm": "Diesen Link endgültig widerrufen?",
+      "revokeYes": "Ja, widerrufen"
+    },
+    "forbidden": "Sie dürfen die Gesundheit dieses Agents nicht einsehen.",
+    "allAgents": "Alle Agents",
+    "period": "{{from}} bis {{to}}",
+    "dataThrough": "Daten bis {{date}}",
+    "preset": "Vorlage: {{preset}}",
+    "check": {
+      "stale": "veraltet",
+      "pass": "Bestanden",
+      "fail": "Fehlgeschlagen",
+      "unknown": "Nicht ausgeführt"
+    },
+    "export": {
+      "label": "Export",
+      "json": "JSON exportieren",
+      "csv": "CSV exportieren",
+      "note": "Exporte umfassen nur den gewählten Zeitraum, nicht die Filter für Version oder Herkunft."
+    },
+    "filters": {
+      "period": "Zeitraum",
+      "version": "Version",
+      "allVersions": "Alle Versionen",
+      "originsDefault": "Herkunft: Standard",
+      "originsHint": "Ohne Auswahl gelten die interaktiven Herkünfte der Vorlage. Agent-Tests sind immer ausgeschlossen, solange sie nicht gewählt werden.",
+      "originsCount_one": "Herkunft: {{count}} gewählt",
+      "originsCount_other": "Herkunft: {{count}} gewählt"
+    },
+    "delta": {
+      "better": "besser",
+      "worse": "schlechter",
+      "vsBaseline": "gegenüber dem Vorzeitraum",
+      "significant": "signifikant",
+      "notSignificant": "im normalen Schwankungsbereich"
+    },
+    "critical": "Kritischer Messwert: bestimmt den Status des Agents",
+    "informational": "Zur Information",
+    "intervalHint": "Plausibler Bereich bei dieser Stichprobengröße",
+    "thresholds": {
+      "higher": "Grün ab {{green}}, rot unter {{red}}",
+      "lower": "Grün bis {{green}}, rot ab {{red}}"
+    },
+    "sampleSize": "n={{n}}",
+    "interval": "Bereich {{range}}",
+    "suggestions": {
+      "title": "Aktionen Ergebnissen zuordnen",
+      "intro": "Lösung, Eskalation und Abbruch lassen sich nur bestimmen, wenn der Agent angibt, was seine Aktionen bedeuten. Die folgenden Sitzungen enden am häufigsten mit diesen Aktionen.",
+      "empty": "Noch keine Kandidaten: Zu wenige Sitzungen enden mit einer erkennbaren Aktion.",
+      "howTitle": "So wenden Sie eine Zuordnung an",
+      "how": "Tragen Sie jede Aktion in der Konfiguration des Agents unter healthConfig.outcomes ein, zum Beispiel \"order_confirmed\": \"RESOLVED\", und speichern und deployen Sie dann die neue Version.",
+      "openConfig": "Agent in Agent Studio öffnen"
+    },
+    "resolution": {
+      "noSplit": "Die Aufteilung in bestätigt, vom Agent beendet und Stille ist noch nicht verfügbar.",
+      "mostlySilence": "Überwiegend aus Stille angenommen: {{share}} % der Lösungen sind Nutzer, die nicht mehr schreiben, keine bestätigten Ergebnisse.",
+      "confirmed": "Bestätigt",
+      "agentClosed": "Vom Agent beendet",
+      "silence": "Stille",
+      "confirmedHint": "Ein Ergebnisereignis oder eine zugeordnete Aktion meldete das Problem als gelöst.",
+      "agentClosedHint": "Der Agent beendete die Unterhaltung nach einem erfolgreichen Turn.",
+      "silenceHint": "Der Nutzer schrieb nach einem erfolgreichen Turn einfach nicht mehr.",
+      "selfReported": "Selbst gemeldet",
+      "selfReportedHint": "Das eigene Modell des Agents meldete das Problem als gelöst. Schwacher Beleg.",
+      "shareNote": "Woher die gelösten Sitzungen stammen",
+      "whatMeans": "Was bedeutet das?"
+    },
+    "restricted": "Sie haben keinen Zugriff auf diesen Bereich.",
+    "noMeasures": "In diesem Bereich gibt es noch keine Messwerte.",
+    "viewSessions": "Sitzungen anzeigen",
+    "mapOutcomes": "Ergebnisse zuordnen",
+    "coverage": "Ergebnisabdeckung {{value}}",
+    "sessions": {
+      "reviewDisabledTitle": "Die Unterhaltungsprüfung ist für diese Version ausgeschaltet",
+      "reviewDisabledBody": "Die Gesundheitswerte brauchen sie nicht, die Auflistung der Sitzungen dahinter aber schon. Aktivieren Sie die Unterhaltungsprüfung in der Konfiguration des Agents und deployen Sie eine neue Version.",
+      "forbiddenTitle": "Sie dürfen die Unterhaltungen dieses Agents nicht lesen",
+      "forbiddenBody": "Zum Auflisten der Sitzungen ist die Berechtigung zum Lesen der Unterhaltungen des Agents nötig. Bitten Sie den Eigentümer des Agents um Zugriff.",
+      "title": "Sitzungen",
+      "empty": "Keine passenden Sitzungen.",
+      "started": "Beginn",
+      "outcome": "Ergebnis",
+      "evidenceCol": "Beleg",
+      "origin": "Herkunft",
+      "turns": "Turns",
+      "cost": "Kosten",
+      "provisional": "vorläufig",
+      "open": "Öffnen",
+      "more": "Nächste Seite",
+      "evidence": "Beleg: {{list}}",
+      "previous": "Vorherige Seite"
+    },
+    "noTrend": "Zu wenige Tage mit Daten für einen Trend.",
+    "seriesError": "Einige Trends konnten nicht geladen werden.",
+    "sparklineLabel": "{{label}} im Zeitraum, von {{min}} bis {{max}}",
+    "noReasons": "Kein Messwert braucht Aufmerksamkeit.",
+    "overview": {
+      "noStatus": "Status noch nicht verfügbar",
+      "affected": "Von einem Plattform-Vorfall betroffen",
+      "title": "Agent-Gesundheit",
+      "sort": "Sortierung",
+      "statusFilter": "Status",
+      "incidentTitle": "Ein Plattform-Vorfall betraf mehrere Agents",
+      "incidentBody": "Diese Fehler stammen von den Modellanbietern oder der Plattform, nicht von der Konfiguration der Agents, und werden den Agents daher nicht angelastet.",
+      "empty": "Keine passenden Agents.",
+      "sortAttention": "Dringendes zuerst",
+      "sortName": "Name",
+      "sortTraffic": "Aufkommen",
+      "incident_one": "{{failureClass}}: {{count}} Agent, {{from}} bis {{to}}",
+      "incident_other": "{{failureClass}}: {{count}} Agents, {{from}} bis {{to}}",
+      "loadMore": "Mehr laden"
+    },
+    "measures": {
+      "agentFailureRate": "Vom Agent verursachte Fehler",
+      "platformFailureRate": "Plattformfehler",
+      "apdex": "Apdex",
+      "turnDurationP95": "Turn-Dauer (p95)",
+      "fallbackRate": "Fallback-Rate",
+      "resolutionRate": "Lösung",
+      "escalationRate": "Eskalation",
+      "abandonmentRate": "Abbruch",
+      "deflectionRate": "Umleitung",
+      "outcomeCoverage": "Ergebnisabdeckung",
+      "ratingScore": "Bewertung",
+      "ratingResponseRate": "Bewertungsquote",
+      "replyThumbsUp": "Als hilfreich bewertete Antworten",
+      "guardrailTripRate": "Guardrail-Auslösungen",
+      "costPerSession": "Kosten pro Sitzung",
+      "costPerResolvedSession": "Kosten pro gelöster Sitzung",
+      "tokensPerTurn": "Tokens pro Turn",
+      "sessions": "Sitzungen",
+      "engagedSessions": "Aktive Sitzungen",
+      "distinctUsers": "Verschiedene Nutzer",
+      "returningUserShare": "Wiederkehrende Nutzer",
+      "turnsPerSession": "Turns pro Sitzung"
+    },
+    "sections": {
+      "reliability": "Zuverlässigkeit",
+      "effectiveness": "Wirksamkeit",
+      "quality": "Qualität",
+      "efficiency": "Effizienz",
+      "adoption": "Nutzung",
+      "business": "Geschäftsergebnisse"
+    },
+    "band": {
+      "green": "Im Ziel",
+      "amber": "Beobachten",
+      "red": "Außerhalb des Ziels",
+      "grey": "Nicht bewertet"
+    },
+    "status": {
+      "healthy": "Gesund",
+      "watch": "Beobachten",
+      "needsAttention": "Braucht Aufmerksamkeit",
+      "notEnoughData": "Zu wenige Daten"
+    },
+    "drill": {
+      "resolved": "Gelöste Sitzungen",
+      "escalated": "Eskalierte Sitzungen",
+      "abandoned": "Abgebrochene Sitzungen",
+      "deflected": "Umgeleitete Sitzungen",
+      "confirmed": "Sitzungen mit bestätigter Lösung",
+      "agentClosed": "Vom Agent beendete Sitzungen",
+      "silence": "Sitzungen, die aus Stille als gelöst gelten",
+      "selfReported": "Sitzungen, die der Agent als gelöst meldete"
+    },
+    "count": {
+      "sessions_one": "{{count}} Sitzung",
+      "sessions_other": "{{count}} Sitzungen"
+    },
+    "unit": {
+      "pp": "PP"
+    },
+    "enums": {
+      "outcome": {
+        "RESOLVED": "Gelöst",
+        "ASSUMED_RESOLVED": "Vermutlich gelöst",
+        "ESCALATED": "Eskaliert",
+        "ABANDONED": "Abgebrochen",
+        "FAILED": "Fehlgeschlagen",
+        "DEFLECTED": "Umgeleitet",
+        "ENDED_QUIETLY": "Ohne Rückmeldung beendet",
+        "OPEN": "Offen"
+      },
+      "evidence": {
+        "external_event": "Externes Ereignis",
+        "conversation_id_event": "Ereignis zur Unterhaltung",
+        "agent_action": "Aktion des Agents",
+        "agent_closed": "Vom Agent beendet",
+        "silence": "Stille",
+        "self_reported": "Selbst gemeldet",
+        "structural": "Strukturell",
+        "inferred": "Abgeleitet",
+        "judged": "Bewertet"
+      },
+      "origin": {
+        "api": "API",
+        "v1": "v1-API",
+        "mcp": "MCP",
+        "email": "E-Mail",
+        "slack": "Slack",
+        "webhook": "Webhook",
+        "schedule": "Zeitplan",
+        "a2a": "A2A",
+        "group_member": "Gruppenmitglied",
+        "delegated": "Delegiert",
+        "agent_test": "Agent-Test"
+      }
+    },
+    "markers": {
+      "title": "Änderungen in diesem Zeitraum"
+    }
   },
   "hitl": {
     "loadingApprovalDetails": "Freigabedetails werden geladen …",
@@ -4016,7 +4383,7 @@
       "safetyPreamble": "Sicherheitsregeln (nicht bearbeitbar)",
       "safetyPreambleHint": "Wird immer vorangestellt. Sie weist den Operator an, alles von seinen Tools Zurückgelieferte als nicht vertrauenswürdige Daten zu behandeln.",
       "promptBody": "Anweisungen für den Operator",
-      "promptBodyHint": "Passen Sie an, wie sich der Operator vorstellt und wie er arbeitet.",
+      "promptBodyHint": "Passen Sie an, wie sich der Operator vorstellt und wie er arbeitet. Der Text wird so gesendet, wie er geschrieben ist: geschweifte Klammern sind wörtlich gemeint, außer bei den Ausdrücken für den Bildschirmkontext (etwa {context.screen} und {#if context.screen}), die in jeder Runde ausgefüllt werden.",
       "tools": "Tools, die er erhält ({{toolCount}})",
       "activate": "Aktivieren & deployen",
       "callerIdentityNote": "{{productName}} setzt Ihr Token erst beim Aufruf ein. Es wird nie in der Konversation gespeichert und ausschließlich an diese Installation zurückgesendet.",
@@ -4249,6 +4616,10 @@
       "blockerCredential": "Sein Modellschlüssel wurde als Klartext eingegeben und daher nie gespeichert — gib ihn für das Update erneut ein.",
       "reviewAction": "Prüfen und aktualisieren",
       "instructionsUnknown": "Die Anweisungen des Operators weichen vom aktuellen Standard ab — entweder ein älterer Standard oder deine eigenen Änderungen.",
+      "instructionsTrimmed": "Die Anweisungen des Operators sind eine gekürzte oder ältere Fassung des Standards.",
+      "lineageOnlyRemoves": "Dein Text entfernt nur Zeilen aus dem Standard und fügt keine eigenen hinzu, daher ist Ersetzen vorausgewählt.",
+      "lineageOlderDefault": "Dein Text entfernt nur Zeilen aus dem Standard oder behält Formulierungen eines früheren Standards und fügt keine eigenen hinzu, daher ist Ersetzen vorausgewählt.",
+      "lineageEdited": "Dein Text enthält Zeilen, die in keinem vom Manager ausgelieferten Standard vorkommen, daher ist Beibehalten vorausgewählt.",
       "instructionsCustomized": "Du hast die Anweisungen des Operators bearbeitet.",
       "confirmTitle": "Platform Operator aktualisieren?",
       "removedTools_other": "{{count}} Werkzeuge entfernt",
@@ -4515,7 +4886,10 @@
       "missingCode": "Der Anbieter hat keinen Autorisierungscode zurückgeschickt. Es wurde nichts verknüpft — bitte neu beginnen.",
       "connectionRemoved": "Diese Verbindung existiert nicht mehr — sie wurde während der Verknüpfung von einer Administratorin oder einem Administrator entfernt.",
       "exchangeFailed": "Der Anbieter hat die Verknüpfung nicht abgeschlossen. Versuchen Sie es erneut; bleibt es dabei, muss jemand mit Administrationsrechten die Einstellungen dieser Verbindung prüfen.",
-      "unknown": "Die Verknüpfung wurde nicht abgeschlossen. Es wurde nichts geändert — bitte neu beginnen."
+      "unknown": "Die Verknüpfung wurde nicht abgeschlossen. Es wurde nichts geändert — bitte neu beginnen.",
+      "mailboxAccountMismatch": "Sie haben sich mit einem Konto angemeldet, das nicht das Postfach ist, daher wurde nichts verknüpft. Beginnen Sie erneut und melden Sie sich als das Postfach selbst an.",
+      "mailboxAccountUnverified": "Das Konto des Postfachs konnte nicht über die Gmail-API gelesen werden (sie meldete einen Fehler oder antwortete nicht), daher wurde nichts verknüpft. Prüfen Sie, ob die Gmail-API für das Projekt des OAuth-Clients aktiviert ist und der Scope https://mail.google.com/ gewährt wurde, und verknüpfen Sie dann erneut.",
+      "mailboxIsOwn": "Das ist Ihr eigenes Postfach, und Ihre eigene Adresse kann nicht verknüpft werden. Verknüpfen Sie stattdessen ein dediziertes Postfach."
     },
     "validation": {
       "nameRequired": "Ein Name ist erforderlich — darauf verweist ${connection:name}.",
@@ -4546,7 +4920,9 @@
       "paramValueTooLong": "Ein Parameterwert hat höchstens 512 Zeichen.",
       "paramValueCredentialShaped": "Einer dieser Werte sieht wie ein Schlüssel oder Token aus. Diese Zuordnung wird im Klartext gespeichert und in einer URL gesendet – hierher gehören nur nicht geheime Protokollparameter.",
       "thumbprintFormat": "Kein Fingerabdruck der richtigen Länge: x5t#S256 braucht den SHA-256-Fingerabdruck, x5t den SHA-1-Fingerabdruck — als Hex oder base64url.",
-      "thumbprintRequiredEntra": "Microsoft Entra erkennt den Schlüssel nur am Fingerabdruck seines Zertifikats. Fügen Sie den Fingerabdruck des Zertifikats ein, das Sie in der App-Registrierung hochgeladen haben."
+      "thumbprintRequiredEntra": "Microsoft Entra erkennt den Schlüssel nur am Fingerabdruck seines Zertifikats. Fügen Sie den Fingerabdruck des Zertifikats ein, das Sie in der App-Registrierung hochgeladen haben.",
+      "accountCheckRequired": "Eine Verbindung für dedizierte Postfächer muss angeben, wie geprüft wird, dass das verknüpfte Konto das Postfach ist.",
+      "accountCheckOriginRequired": "Fügen Sie https://gmail.googleapis.com zu den erlaubten Origins hinzu: Das Konto des Postfachs wird über die Gmail-API gelesen."
     },
     "backToList": "Zurück zu den Verbindungen",
     "headerSecret": "Gespeichertes Geheimnis",
@@ -4558,7 +4934,9 @@
     "bindingChooser": "Woher der Schlüssel kommt",
     "bindingChoice": {
       "serviceBody": "Ein Schlüssel im Tresor, der für alle gesendet wird. Einfach – aber der Agent erreicht alles, was dieser Schlüssel erreicht.",
-      "callerSuppliedBody": "{{productName}} speichert nichts. Das System, das {{productName}} aufruft, sendet mit jeder Anfrage die Zugangsdaten des jeweiligen Nutzers, sodass der Agent nur tun kann, was dieser Nutzer tun darf – die Berechtigungen des Zielsystems sind die Grenze."
+      "callerSuppliedBody": "{{productName}} speichert nichts. Das System, das {{productName}} aufruft, sendet mit jeder Anfrage die Zugangsdaten des jeweiligen Nutzers, sodass der Agent nur tun kann, was dieser Nutzer tun darf – die Berechtigungen des Zielsystems sind die Grenze.",
+      "perUserBody": "Jede Person verbindet ihr eigenes Konto, und der Agent handelt in ihrem Namen.",
+      "mailboxBody": "Ein Administrator verknüpft dedizierte Postfächer (Google Workspace) für E-Mail-Integrationen. Nur zum Lesen und Beantworten der E-Mails dieses Postfachs nutzbar – nie von Tools."
     },
     "callerSuppliedHeaderTitle": "Was das aufrufende System sendet",
     "callerSuppliedHeaderBody": "Ein Header pro Anfrage: der Verbindungsname, ein Leerzeichen, dann der vollständige Wert, der als {{header}} gesendet wird – inklusive Schema, sodass „Bearer abc“ kein Escaping braucht. Die Zugangsdaten gelten nur für diese Anfrage und werden nie gespeichert.",
@@ -4592,6 +4970,31 @@
         "label": "Google-Dienstkonto (JSON-Schlüssel)",
         "description": "Google-APIs als Dienstkonto, signiert mit dessen privatem Schlüssel (RFC 7523 JWT Bearer). Legen Sie die heruntergeladene JSON-Schlüsseldatei als EINEN Vault-Eintrag ab und referenzieren Sie ihn als privaten Schlüssel; Aussteller und Schlüssel-ID werden daraus gelesen. Fügen Sie https://oauth2.googleapis.com zur Allowlist der Credential-Endpunkte hinzu. Ohne domainweite Delegierung sieht das Konto nur, was mit ihm geteilt wurde."
       }
+    },
+    "readOnlyForRole": "Schreibgeschützt: Das Ändern einer Verbindung erfordert die Administratorrolle.",
+    "bindingChooserOAuth": "Wessen Konto verknüpft wird",
+    "bindingMailboxTitle": "Wird als dediziertes Postfach aufgelöst",
+    "bindingMailboxBody": "Ein Administrator verknüpft jedes dedizierte Postfach, indem er sich als dieses anmeldet. Nur die IMAP- und SMTP-Anmeldung des E-Mail-Kanals kann diese Berechtigungen nutzen – httpcalls, MCP, A2A und Tools werden abgewiesen.",
+    "accountCheck": "Kontoprüfung",
+    "accountCheckNone": "Wählen Sie, wie das Postfach geprüft wird",
+    "accountCheckGoogle": "google-gmail-profile – das Gmail-Profil muss das Postfach sein",
+    "accountCheckHint": "Beim Verknüpfen eines Postfachs und nach jeder Token-Erneuerung liest {{productName}} das Konto über die Gmail-API und weist eine Berechtigung ab, deren Konto nicht das Postfach ist. Fügen Sie https://gmail.googleapis.com zu den erlaubten Origins hinzu.",
+    "mailbox": {
+      "title": "Postfach-Berechtigungen",
+      "description": "Jedes dedizierte Postfach, das eine E-Mail-Integration über diese Verbindung liest, muss einmal verknüpft werden: Melden Sie sich bei Google als das Postfach selbst an, nicht als Sie. Die Berechtigung wird abgewiesen, wenn das Konto nicht die Adresse ist.",
+      "loadFailed": "Die verknüpften Postfächer konnten nicht geladen werden.",
+      "empty": "Noch kein Postfach verknüpft.",
+      "relink": "Der Anbieter hat diese Berechtigung abgelehnt. Verknüpfen Sie das Postfach erneut.",
+      "unlink": "Trennen",
+      "address": "Postfachadresse",
+      "link": "Postfach verknüpfen",
+      "saveFirst": "Speichern oder verwerfen Sie zuerst Ihre Änderungen: Das Verknüpfen verlässt diese Seite.",
+      "linkStartFailed": "Das Verknüpfen des Postfachs konnte nicht gestartet werden.",
+      "unlinkFailed": "Das Postfach konnte nicht getrennt werden.",
+      "unlinked": "{{address}} ist nicht mehr verknüpft. Seine E-Mail-Integration liest keine E-Mails mehr, bis es erneut verknüpft wird.",
+      "unlinkTitle": "Dieses Postfach trennen?",
+      "unlinkBody": "{{address}} ist über diese Verbindung nicht mehr lesbar, und seine E-Mail-Integration schlägt als nicht verbunden fehl, bis das Postfach erneut verknüpft wird.",
+      "linked": "Postfach mit „{{name}}“ verknüpft. Seine E-Mail-Integration liest ab der nächsten Abfrage E-Mails."
     }
   },
   "workspaces": {
@@ -5503,7 +5906,7 @@
     "modeNote": "Trigger-Modus: E-Mails starten Agenten-Turns; es wird nie eine Antwort gesendet.",
     "openTriggerWarning": "Jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und E-Mails ohne gültige DKIM/DMARC-Ausrichtung werden verarbeitet. Fügen Sie erlaubte Absender hinzu oder verlangen Sie Authentifizierung.",
     "connection": "Verbindung",
-    "connectionHint": "Pflichtfeld. Der Name einer OAUTH2_CLIENT_CREDENTIALS- (XOAUTH2) oder BASIC-Verbindung (App-Passwort), deren Allowlist imaps://<host> oder imap://<host>:143 enthält.",
+    "connectionHint": "Pflichtfeld. Der Name einer OAUTH2_CLIENT_CREDENTIALS- (XOAUTH2) oder BASIC-Verbindung (App-Passwort) oder einer MAILBOX-gebundenen OAUTH2_AUTHORIZATION_CODE-Verbindung, mit der diese Adresse verknüpft ist (Google Workspace). Ihre Allowlist muss imaps://<host> oder imap://<host>:143 enthalten.",
     "address": "Postfachadresse",
     "addressHint": "Pflichtfeld. Jedes Postfach kann nur zu einer Integration gehören.",
     "host": "IMAP-Host",
@@ -5575,13 +5978,26 @@
       "fromNameInvalid": "Der Absendername darf höchstens {{max}} Zeichen lang sein, ohne Zeilenumbrüche.",
       "replyTemplateTooLong": "Die Antwortvorlage darf höchstens {{max}} Zeichen lang sein.",
       "aiDisclosureTooLong": "Der KI-Hinweis darf höchstens {{max}} Zeichen lang sein.",
-      "maxRepliesPerThreadPerHour": "Das Antwortlimit muss eine ganze Zahl von 1 bis 1000 sein."
+      "maxRepliesPerThreadPerHour": "Das Antwortlimit muss eine ganze Zahl von 1 bis 1000 sein.",
+      "aliasesTooMany": "Höchstens {{max}} Aliase angeben.",
+      "aliasesInvalid": "Jeder Alias muss eine gültige E-Mail-Adresse sein.",
+      "aliasIsAddress": "Die Postfachadresse selbst ist kein Alias; nur zusätzliche Adressen angeben.",
+      "mentionInvalid": "Eine Erwähnung besteht aus 1–40 Buchstaben, Ziffern, _ oder -, beginnt mit einem Buchstaben oder einer Ziffer und wird ohne @ geschrieben.",
+      "mentionsTooMany": "Ein Ziel kann höchstens {{max}} Erwähnungen haben.",
+      "mentionDuplicate": "Jede Erwähnung kann nur ein Ziel adressieren.",
+      "targetAddressInvalid": "Jede Zieladresse muss eine gültige E-Mail-Adresse sein.",
+      "targetAddressNotReceived": "Eine Zieladresse muss einer der Aliase oder eine Plus-Adresse der Postfachadresse sein, damit das Postfach sie empfängt.",
+      "targetAddressDuplicate": "Jede Zieladresse kann nur ein Ziel adressieren.",
+      "targetAllowedSendersInvalid": "Jeder erlaubte Absender eines Ziels muss user@domain, *@domain oder *@*.domain sein."
     },
     "warning": {
       "openTrigger": "Gespeichert, aber jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und nicht authentifizierte E-Mails werden verarbeitet.",
       "toolsWithoutApprovals": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat Tools ohne Tool-Freigaben. E-Mail-Inhalt ist nicht vertrauenswürdige Eingabe: Fügen Sie hitlConfig.toolApprovals für Tools hinzu, die etwas verändern.",
       "aiDisclosureDisabled": "Gespeichert, aber Antworten sagen nicht mehr, dass eine KI sie geschrieben hat. Transparenzregeln wie der EU AI Act erwarten, dass Menschen wissen, dass sie mit einer KI sprechen.",
-      "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht."
+      "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht.",
+      "allowlistEmptied": "Gespeichert, aber die Allowlist ist jetzt leer: Jeder Absender kann den Agenten starten, begrenzt nur durch die Absender-Authentifizierung.",
+      "allowlistBroad": "Gespeichert, aber ein Allowlist-Eintrag lässt ein ganzes öffentliches Suffix (etwa *@*.co.uk) oder die eigene Domain dieser Integration zu. Verwenden Sie lieber genaue Adressen.",
+      "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen."
     },
     "defaultTargetHint": "Das Standardziel erhält jede E-Mail, deren Plus-Tag (invoices+urgent@…) oder Betreff zu keinem Trigger eines anderen Ziels passt. Weitere Ziele können Sie nach dem Erstellen hinzufügen.",
     "triggerLabel": "Plus-Tags oder Betreffwörter",
@@ -5614,7 +6030,43 @@
     "replyTemplate": "Antwortvorlage",
     "replyTemplateHint": "Umschließt die Antwort des Agenten, die als Text eingefügt und nie als Vorlage ausgeführt wird. Variablen:",
     "noteDkim": "Antworten brauchen einen Mailserver, der ausgehende E-Mails für die Domain des Postfachs mit DKIM signiert, und einen DMARC-Eintrag für diese Domain — {{productName}} signiert nicht. Ohne beides landen Antworten im Spam oder werden abgelehnt. Exchange Online und die meisten Hoster signieren eingelieferte E-Mails, sobald DKIM für die Domain aktiviert ist.",
-    "noteBounces": "Eine Antwort, die dauerhaft unzustellbar ist, setzt die Adresse auf die Sperrliste dieser Integration, und {{productName}} sendet ihr nichts mehr, bis ein Administrator den Eintrag löscht (POST /channelstore/channels/<id>/email-suppressions/clear)."
+    "noteBounces": "Eine Antwort, die dauerhaft unzustellbar ist, setzt die Adresse auf die Sperrliste dieser Integration, und {{productName}} sendet ihr nichts mehr, bis ein Administrator den Eintrag löscht (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "addressingSection": "Adressierung",
+    "actWhen": "Reagieren auf",
+    "actWhenAddressed": "Nur E-Mails, die {{productName}} adressieren",
+    "actWhenAlways": "Jede E-Mail",
+    "actWhenHint": "Adressiert: eine Antwort auf eine E-Mail von {{productName}}, eine Erwähnung eines Ziels (@finance) im eigenen Text des Absenders oder das Postfach neu in An. Alles andere — das Postfach nur in Cc eines fremden Threads — wird als nicht adressiert vermerkt und löst nichts aus. Ein Rauschfilter: Wer einen Agenten auslösen darf, entscheiden weiterhin die Absender-Einstellungen.",
+    "aliases": "Aliase",
+    "aliasesHint": "Weitere Adressen, die in dieses Postfach zustellen (ein Alias, ein Verteiler), kommagetrennt, höchstens 20. Sie gelten als eigene Adressen des Postfachs: E-Mails an sie adressieren es, E-Mails von ihnen werden ignoriert.",
+    "targetMentions": "Erwähnungen",
+    "targetMentionsHint": "@finance im eigenen Text des Absenders leitet die E-Mail hierher — nie in zitiertem Verlauf, einer weitergeleiteten E-Mail oder einer Signatur. Bis zu 10 je Ziel, eindeutig über alle Ziele.",
+    "targetAddresses": "Adressen",
+    "targetAddressesHint": "E-Mails an eine dieser Adressen in An oder Cc gehen zuerst hierher. Jede muss ein Alias der Integration oder eine Plus-Adresse ihres Postfachs sein (invoices+finance@…).",
+    "targetAllowedSenders": "Erlaubte Absender für dieses Ziel",
+    "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet.",
+    "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
+    "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen."
+  },
+  "emailSenders": {
+    "loading": "Absenderlisten werden geladen…",
+    "invalidEntry": "Verwenden Sie user@domain, *@domain oder *@*.domain.",
+    "onBothLists": "Dieser Absender steht auf der anderen Liste. Entfernen Sie ihn dort zuerst.",
+    "saved": "Absenderlisten als Version {{version}} gespeichert.",
+    "nothingChanged": "Nichts geändert: Diese Einträge waren bereits in diesem Zustand.",
+    "conflict": "Jemand hat diese Integration inzwischen geändert. Die Listen wurden neu geladen; prüfen Sie sie und wenden Sie die Änderung erneut an.",
+    "emptyAllowlist": "Keine – jeder Absender ist zugelassen (vorbehaltlich der Absender-Authentifizierung).",
+    "emptyBlocklist": "Keine.",
+    "keep": "{{entry}} behalten",
+    "remove": "{{entry}} entfernen",
+    "addLabel": "Zu {{list}} hinzufügen",
+    "add": "Hinzufügen",
+    "hint": "Verwenden Sie lieber genaue Adressen. Jede angewendete Änderung ist eine neue Version dieser Integration und wird, soweit möglich, mit ihrem Grund im Audit-Log festgehalten. Eine Unterhaltung, die eine E-Mail gestartet hat, kann diese Listen nie ändern.",
+    "saveFirst": "Speichern oder verwerfen Sie zuerst Ihre anderen Änderungen; die Absenderlisten werden für sich angewendet.",
+    "reason": "Warum (für das Audit-Log)",
+    "reasonPlaceholder": "z. B. neuer Lieferant, Vertrag 2026-114",
+    "confirmOpen": "Mir ist klar: Mit einer leeren Allowlist kann jeder Absender den Agenten starten.",
+    "apply": "Absenderänderungen anwenden",
+    "discard": "Verwerfen"
   },
   "feedback": {
     "title": "Feedback",

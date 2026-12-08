@@ -34,13 +34,22 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @DisplayName("KvLeaseManager")
 class KvLeaseManagerTest {
+
+    /**
+     * How long a renewal pass whose outcome the test asserts may take: a loaded
+     * runner can stall the I/O executor past the one-heartbeat budget of the real
+     * tick.
+     */
+    private static final Duration RENEWALS_DONE = Duration.ofSeconds(10);
 
     /**
      * Core NATS between the managers sharing it: broadcasts reach every manager,
@@ -185,6 +194,46 @@ class KvLeaseManagerTest {
     }
 
     @Test
+    @DisplayName("confirmHeld asks the bucket: true while the key is this lease, false once it was taken over or released")
+    void confirmHeldAsksTheBucket() throws Exception {
+        KvLeaseManager a = manager("a", "a1");
+        KvLeaseManager b = manager("b", "b1");
+        LeaseHandle first = get(a.acquire("conv1", Duration.ofSeconds(1)));
+        assertTrue(first.confirmHeld());
+
+        // an administrator force-releases it and b takes it before a's heartbeat
+        // notices
+        long revision = kv.getConsistent("c.conv1").orElseThrow().revision();
+        assertTrue(kv.delete("c.conv1", revision));
+        LeaseHandle second = get(b.acquire("conv1", Duration.ofSeconds(1)));
+        assertFalse(first.confirmHeld(), "the key holds b's lease now");
+        assertTrue(second.confirmHeld());
+
+        b.release(second);
+        assertFalse(second.confirmHeld(), "a released lease is never confirmed");
+    }
+
+    @Test
+    @DisplayName("liftFence only ever raises the fence, and leaves the renewal revision alone")
+    void liftFenceOnlyRaises() throws Exception {
+        KvLeaseManager a = manager("a", "a1");
+        LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
+        long acquired = lease.fence();
+        lease.liftFence(acquired + 413);
+        assertEquals(acquired + 413, lease.fence());
+        lease.liftFence(acquired);
+        assertEquals(acquired + 413, lease.fence(), "never lowered");
+        assertTrue(lease.confirmHeld(), "the KV value is untouched by the lift");
+        assertFalse(lease.fenceEstablished(), "a lifted fence is not established until it is put on the conversation");
+        lease.establishFence();
+        assertTrue(lease.fenceEstablished());
+        lease.liftFence(acquired + 500);
+        assertFalse(lease.fenceEstablished(), "a later lift needs establishing again");
+        a.release(lease);
+        assertTrue(a.peek("conv1").isEmpty(), "the release deletes at the KV revision, not at the lifted fence");
+    }
+
+    @Test
     @DisplayName("a held lease parks the second node, which wakes on the release notification with a larger fence")
     void contendedLeaseWakesOnRelease() throws Exception {
         KvLeaseManager a = manager("a", "a1");
@@ -267,7 +316,7 @@ class KvLeaseManagerTest {
         // re-acquired).
         kv.delete("c.conv1");
         kv.create("c.conv1", "{\"node\":\"b\",\"boot\":\"b1\",\"since\":1}".getBytes(StandardCharsets.UTF_8));
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertTrue(lost.get());
         assertTrue(lease.isLost());
         assertEquals(0, a.heldCount());
@@ -282,12 +331,17 @@ class KvLeaseManagerTest {
         InMemorySharedKv backing = new InMemorySharedKv("LEASES", Duration.ofSeconds(20));
         AtomicBoolean down = new AtomicBoolean();
         ISharedKv flaky = new FlakyKv(backing, down);
-        KvLeaseManager a = manager(flaky, "a", "a1");
+        // The renewal runs on this thread: on the shared pool, an I/O worker that
+        // started it more than the 200 ms validity after the acquire found the lease
+        // already expired and lost it before the first assertion.
+        view.live.put("a", "a1");
+        KvLeaseManager a = new KvLeaseManager(flaky, new NodeIdentity("a", "a1"), config, scheduler, Runnable::run, bus, view,
+                new SimpleMeterRegistry());
         LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
         AtomicBoolean lostFired = new AtomicBoolean();
         lease.onLost(() -> lostFired.set(true));
         down.set(true);
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertFalse(lease.isLost(), "one missed renewal is within the margin");
         assertEquals(1, a.heldCount());
         // test config: ttl 400 ms, heartbeat 100 ms -> validity 200 ms
@@ -381,8 +435,17 @@ class KvLeaseManagerTest {
     void handoffGraceYieldsToOtherNode() throws Exception {
         config = ClusterConfig.defaults().withMessagingType("nats")
                 .withLeaseTimings(Duration.ofSeconds(2), Duration.ofMillis(500), Duration.ofSeconds(5));
-        KvLeaseManager a = manager("a", "a1");
-        KvLeaseManager b = manager("b", "b1");
+        // The grace (25 ms by default) runs on a clock the test moves by hand. On the
+        // system clock, a runner that stalled the main or an I/O thread for longer than
+        // the grace let a re-acquire before b, nobody released a, and b's wait timed
+        // out.
+        AtomicLong graceNow = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        view.live.put("a", "a1");
+        view.live.put("b", "b1");
+        KvLeaseManager a = new KvLeaseManager(kv, new NodeIdentity("a", "a1"), config, scheduler, io, bus, view,
+                new SimpleMeterRegistry(), graceNow::get);
+        KvLeaseManager b = new KvLeaseManager(kv, new NodeIdentity("b", "b1"), config, scheduler, io, bus, view,
+                new SimpleMeterRegistry(), graceNow::get);
         LeaseHandle first = get(a.acquire("conv1", Duration.ofSeconds(1)));
         var bWaiting = b.acquire("conv1", Duration.ofSeconds(15)).toCompletableFuture();
         // wait until b has registered its waiter marker
@@ -396,13 +459,139 @@ class KvLeaseManagerTest {
         var aAgain = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
         bus.deliver = true;
         bus.publishReleased("c.conv1");
-        // generous: b's poll fallback is the only timing here, and a loaded CI runner
-        // can stall it
+        // The grace is frozen, so a holds back however long any thread stalls; the
+        // timeout only bounds b's wake-up (or its poll fallback).
         LeaseHandle bLease = bWaiting.get(10, TimeUnit.SECONDS);
         assertNotNull(bLease);
         assertFalse(aAgain.isDone(), "a must not re-acquire ahead of the waiting node");
+        graceNow.addAndGet(config.leaseHandoffGrace().toNanos() + 1); // the grace ends
         b.release(bLease);
         assertNotNull(aAgain.get(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("a handoff grace too long for nanoseconds still lets the release tell the waiting node")
+    void handoffGraceBeyondNanosStillNotifiesWaiter() throws Exception {
+        // ~1000 years: fits in milliseconds, overflows a long of nanoseconds.
+        config.withLeaseHandoffGrace(Duration.ofDays(365L * 1000));
+        KvLeaseManager a = manager("a", "a1");
+        KvLeaseManager b = manager("b", "b1");
+        LeaseHandle first = get(a.acquire("conv1", Duration.ofSeconds(1)));
+        var bWaiting = b.acquire("conv1", Duration.ofSeconds(15)).toCompletableFuture();
+        long deadline = System.currentTimeMillis() + 2000;
+        while (kv.get("w.c.conv1").isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(kv.get("w.c.conv1").isPresent());
+        assertDoesNotThrow(() -> a.release(first));
+        assertEquals(1, bus.releasesTo("b"), "the waiting node is told the lease is free");
+        assertNotNull(bWaiting.get(10, TimeUnit.SECONDS));
+    }
+
+    /**
+     * {@code a}, whose I/O runs inline on the calling thread and whose grace clock
+     * is {@code clock}, holding {@code c.conv1} while node {@code b} — no manager,
+     * only its "waiting" notice — waits for it. Returns {@code a}'s lease.
+     */
+    private LeaseHandle holdWithWaitingNode(KvLeaseManager a) throws Exception {
+        LeaseHandle lease = get(a.acquire("conv1", Duration.ofSeconds(1)));
+        bus.nodes.get("a").waiting("c.conv1", "b");
+        return lease;
+    }
+
+    private KvLeaseManager inlineManager(LongSupplier graceClock) {
+        view.live.put("a", "a1");
+        return new KvLeaseManager(kv, new NodeIdentity("a", "a1"), config, scheduler, Runnable::run, bus, view,
+                new SimpleMeterRegistry(), graceClock);
+    }
+
+    @Test
+    @DisplayName("a sweep that read the clock before a release installed a saturated grace keeps the holdback")
+    void sweepWithStaleClockKeepsSaturatedHoldback() throws Exception {
+        config.withLeaseHandoffGrace(Duration.ofDays(365L * 1000)); // saturates at Long.MAX_VALUE ns
+        AtomicLong now = new AtomicLong(TimeUnit.SECONDS.toNanos(1));
+        AtomicReference<Runnable> duringRead = new AtomicReference<>();
+        // The clock is sampled, then — before the caller uses the sample — the hook
+        // runs: a heartbeat sweep interleaved with a concurrent release.
+        KvLeaseManager a = inlineManager(() -> {
+            long sample = now.get();
+            Runnable hook = duringRead.getAndSet(null);
+            if (hook != null) {
+                hook.run();
+            }
+            return sample;
+        });
+        LeaseHandle first = holdWithWaitingNode(a);
+        duringRead.set(() -> {
+            now.addAndGet(1_000);
+            a.release(first);
+        });
+        a.expireUnconfirmed();
+        assertNull(duringRead.get(), "the sweep read the grace clock");
+        assertEquals(1, bus.releasesTo("b"), "the release ran inside the sweep and told the waiting node");
+        var aAgain = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertFalse(aAgain.isDone(), "the sweep must not drop the holdback the release installed");
+        aAgain.cancel(false);
+    }
+
+    @Test
+    @DisplayName("an acquire with no holdback is not held back when the grace clock reads negative")
+    void negativeGraceClockDoesNotHoldBackPlainAcquire() throws Exception {
+        KvLeaseManager a = inlineManager(() -> Long.MIN_VALUE + 1_000);
+        var lease = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(lease.isDone(), "nothing was released to another node, so nothing holds the acquire back");
+        assertNotNull(lease.get());
+    }
+
+    @Test
+    @DisplayName("the handoff grace holds back across the grace clock wrapping from Long.MAX_VALUE to Long.MIN_VALUE")
+    void handoffGraceSurvivesClockWrap() throws Exception {
+        long grace = config.leaseHandoffGrace().toNanos();
+        AtomicLong now = new AtomicLong(Long.MAX_VALUE - grace / 2);
+        KvLeaseManager a = inlineManager(now::get);
+        a.release(holdWithWaitingNode(a));
+        now.addAndGet(grace / 4); // still before the wrap
+        a.expireUnconfirmed();
+        now.addAndGet(grace / 2); // past Long.MAX_VALUE, inside the grace
+        assertTrue(now.get() < 0, "the clock wrapped");
+        a.expireUnconfirmed();
+        var held = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
+        assertFalse(held.isDone(), "the grace has not run out");
+        held.cancel(false);
+
+        // Once more, letting the grace run out past the wrap.
+        now.set(Long.MAX_VALUE - grace / 2);
+        a.release(holdWithWaitingNode(a));
+        now.addAndGet(grace + 1);
+        a.expireUnconfirmed();
+        var free = a.acquire("conv1", Duration.ofSeconds(5)).toCompletableFuture();
+        assertTrue(free.isDone(), "the grace ran out");
+        assertNotNull(free.get());
+    }
+
+    @Test
+    @DisplayName("an acquire whose wait is too long for nanoseconds waits instead of throwing")
+    void maxWaitBeyondNanosDoesNotThrow() throws Exception {
+        KvLeaseManager a = manager("a", "a1");
+        CompletionStage<LeaseHandle> stage = assertDoesNotThrow(() -> a.acquire("conv1", Duration.ofDays(365L * 1000)));
+        assertNotNull(get(stage));
+    }
+
+    @Test
+    @DisplayName("a holdback compares elapsed time, never a wrapped deadline")
+    void holdbackRemaining() {
+        long max = Long.MAX_VALUE;
+        assertEquals(max, new KvLeaseManager.Holdback(100, max).remainingNanos(100));
+        assertEquals(max, new KvLeaseManager.Holdback(100, max).remainingNanos(40), "a sample older than the release");
+        assertEquals(max - 50, new KvLeaseManager.Holdback(100, max).remainingNanos(150));
+        assertEquals(max - 50, new KvLeaseManager.Holdback(max - 10, max).remainingNanos(Long.MIN_VALUE + 39), "across the wrap");
+        assertEquals(25, new KvLeaseManager.Holdback(5, 30).remainingNanos(10));
+        assertEquals(30, new KvLeaseManager.Holdback(5, 30).remainingNanos(-5), "a sample older than the release");
+        assertTrue(new KvLeaseManager.Holdback(5, 30).remainingNanos(35) <= 0);
+        assertTrue(new KvLeaseManager.Holdback(max - 10, 30).remainingNanos(Long.MIN_VALUE + 30) <= 0, "ran out across the wrap");
+        assertEquals(0, KvLeaseManager.saturatedNanos(Duration.ofSeconds(-1)));
+        assertEquals(max, KvLeaseManager.saturatedNanos(Duration.ofDays(365L * 1000)));
+        assertEquals(25_000_000, KvLeaseManager.saturatedNanos(Duration.ofMillis(25)));
     }
 
     @Test
@@ -803,7 +992,7 @@ class KvLeaseManagerTest {
         assertTrue(a.tryAcquireKey("leader.hitl-recovery").isEmpty(), "a drained node does not lead");
         assertTrue(kv.get("c.conv1").isPresent(), "a running turn keeps its conversation lease through a drain");
         assertFalse(running.isLost());
-        a.heartbeatAll();
+        a.heartbeatAll(RENEWALS_DONE);
         assertTrue(b.tryAcquireKey("leader.hitl-recovery").isPresent(), "the drained node's heartbeat must not take it back");
     }
 

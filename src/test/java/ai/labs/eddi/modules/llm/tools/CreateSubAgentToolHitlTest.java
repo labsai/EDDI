@@ -4,10 +4,15 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
+import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.setup.AgentSetupService;
@@ -21,6 +26,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Map;
@@ -66,6 +72,75 @@ class CreateSubAgentToolHitlTest {
     }
 
     @Test
+    void theSubAgentIsWrittenAsTheParentAgentsChangeByTheVerifiedCaller() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        ChangeContext derived = new ChangeContext("alice", ChangeOrigin.AGENT, null, "sub-agent of parent-1", null, "cs", null, null);
+        when(changes.derive(ChangeOrigin.AGENT, "sub-agent of parent-1")).thenReturn(derived);
+        tool.withChangeContext(changes);
+        AtomicReference<ChangeContext> bound = new AtomicReference<>();
+        SetupResult setupResult = SetupResult.builder()
+                .action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
+                .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build();
+        when(agentSetupService.setupAgent(any(), any())).thenAnswer(invocation -> {
+            bound.set(ConfigChangeContext.bound());
+            return setupResult;
+        });
+
+        Instant before = ChangeContext.admittedNow();
+        tool.createSubAgent("helper", "You help.", null, null, null, false);
+        Instant after = ChangeContext.admittedNow();
+
+        assertNotNull(bound.get().admittedAt());
+        assertEquals(derived.withAdmittedAt(bound.get().admittedAt()), bound.get(),
+                "the actor is the verified caller, not the conversation's userId (user-1)");
+        assertFalse(bound.get().admittedAt().isBefore(before), "admitted when the tool call began");
+        assertFalse(bound.get().admittedAt().isAfter(after));
+        assertNull(ConfigChangeContext.bound(), "restored after the setup");
+    }
+
+    @Test
+    void theSubAgentsWritesAreAdmittedWhenTheToolCallBeganNotWhenTheContextWasDerived() throws Exception {
+        // derive() runs after the parent profile is read; an erasure finishing in
+        // between must still be after the admission time the recorder checks against.
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        Instant later = Instant.now().plusSeconds(3600);
+        when(changes.derive(ChangeOrigin.AGENT, "sub-agent of parent-1"))
+                .thenReturn(new ChangeContext("alice", ChangeOrigin.AGENT, null, "sub-agent of parent-1", null, "cs", null, null, later));
+        tool.withChangeContext(changes);
+        AtomicReference<ChangeContext> bound = new AtomicReference<>();
+        when(agentSetupService.setupAgent(any(), any())).thenAnswer(invocation -> {
+            bound.set(ConfigChangeContext.bound());
+            return SetupResult.builder().action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
+                    .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build();
+        });
+
+        Instant before = ChangeContext.admittedNow();
+        tool.createSubAgent("helper", "You help.", null, null, null, false);
+
+        assertTrue(bound.get().admittedAt().isBefore(later), "the tool call's own admission, not the later derivation");
+        assertFalse(bound.get().admittedAt().isBefore(before));
+    }
+
+    @Test
+    void anEarlierAdmissionOfTheOuterRequestIsKept() throws Exception {
+        ConfigChangeContext changes = mock(ConfigChangeContext.class);
+        Instant earlier = ChangeContext.admittedNow().minusSeconds(60);
+        ChangeContext derived = new ChangeContext("alice", ChangeOrigin.AGENT, null, "sub-agent of parent-1", null, "cs", null, null, earlier);
+        when(changes.derive(ChangeOrigin.AGENT, "sub-agent of parent-1")).thenReturn(derived);
+        tool.withChangeContext(changes);
+        AtomicReference<ChangeContext> bound = new AtomicReference<>();
+        when(agentSetupService.setupAgent(any(), any())).thenAnswer(invocation -> {
+            bound.set(ConfigChangeContext.bound());
+            return SetupResult.builder().action("setup_complete").agentId("sub-1").agentName("parent-1/helper")
+                    .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build();
+        });
+
+        tool.createSubAgent("helper", "You help.", null, null, null, false);
+
+        assertEquals(derived, bound.get());
+    }
+
+    @Test
     void initialTurnSkipped_busy_reportsRetry_notStaleReply() throws Exception {
         // F15/H7: the initial say() is skipped (busy) — the previous-turn output must
         // NOT be reported as the "Initial response".
@@ -86,6 +161,25 @@ class CreateSubAgentToolHitlTest {
         assertTrue(result.contains("busy"), result);
         assertTrue(result.contains("not delivered"), result);
         assertFalse(result.contains("PAUSED_FOR_APPROVAL"), result);
+    }
+
+    @Test
+    void initialTurnNotStored_isNeverReportedAsTheInitialResponse() throws Exception {
+        // S4: the initial turn ran but was not stored in the sub-agent's conversation.
+        var snapshot = new SimpleConversationMemorySnapshot();
+        TurnNotStored.withoutAnswer(snapshot, TurnNotStored.Reason.CONFLICT.error());
+
+        Answer<Void> deliver = invocation -> {
+            ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(snapshot);
+            return null;
+        };
+        doAnswer(deliver).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"),
+                any(), any(), any(), any(), anyBoolean(), any());
+
+        String result = tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertTrue(result.contains("Initial message storage problem"), result);
     }
 
     @Test

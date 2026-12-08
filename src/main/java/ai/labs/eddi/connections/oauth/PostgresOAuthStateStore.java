@@ -7,6 +7,9 @@ package ai.labs.eddi.connections.oauth;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.getUtc;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
 
+import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.datastore.postgres.PostgresText;
 import ai.labs.eddi.datastore.postgres.PostgresTimestamps;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -19,8 +22,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -75,6 +78,14 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
     private static final String ADD_CONNECTION_ID_COLUMN = "ALTER TABLE connection_oauth_states ADD COLUMN IF NOT EXISTS connection_id VARCHAR(255)";
 
     /**
+     * Added for mailbox links ({@code Binding.MAILBOX}). Nullable: NULL is an
+     * ordinary per-user link, which every row written before the columns existed
+     * was.
+     */
+    private static final String ADD_MAILBOX_ADDRESS_COLUMN = "ALTER TABLE connection_oauth_states ADD COLUMN IF NOT EXISTS mailbox_address VARCHAR(320)";
+    private static final String ADD_LINKER_EMAIL_HASH_COLUMN = "ALTER TABLE connection_oauth_states ADD COLUMN IF NOT EXISTS linker_email_hash VARCHAR(128)";
+
+    /**
      * Resolved lazily, never at construction.
      * <p>
      * On a MongoDB deployment the datasource bean is INACTIVE, and Quarkus resolves
@@ -88,32 +99,52 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
 
     @Inject
     public PostgresOAuthStateStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void createSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(ADD_NONCE_COLUMN);
-            statement.execute(ADD_CONNECTION_ID_COLUMN);
-            statement.execute(CREATE_INDEX);
+        try {
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresOAuthStateStore", "connection_oauth_states",
+                    List.of("nonce_hash", "connection_id", "mailbox_address", "linker_email_hash"), statement -> {
+                        statement.execute(CREATE_TABLE);
+                        statement.execute(ADD_NONCE_COLUMN);
+                        statement.execute(ADD_CONNECTION_ID_COLUMN);
+                        statement.execute(ADD_MAILBOX_ADDRESS_COLUMN);
+                        statement.execute(ADD_LINKER_EMAIL_HASH_COLUMN);
+                        statement.execute(CREATE_INDEX);
+                    });
             schemaInitialized = true;
         } catch (SQLException e) {
-            LOGGER.errorf(e, "Failed to create the connection_oauth_states schema");
+            throw new IllegalStateException("Failed to create the connection_oauth_states schema", e);
         }
+    }
+
+    /**
+     * Whether {@code principal} is stored exactly as given. The sanitising data
+     * source replaces U+0000 and unpaired surrogates with U+FFFD, which is not
+     * injective, and the callback links the account to the principal this store
+     * hands back. A principal that would change is therefore refused, as
+     * {@code PostgresConnectionGrantStore} refuses it, never rewritten into another
+     * principal's name.
+     */
+    private static boolean storable(String principal) {
+        return principal == null || PostgresText.text(principal).equals(principal);
     }
 
     @Override
     public void create(OAuthState state) {
+        if (!storable(state.getPrincipal())) {
+            throw new IllegalArgumentException("An OAuth state principal must not contain U+0000 or an unpaired surrogate");
+        }
         createSchema();
         String sql = """
                 INSERT INTO connection_oauth_states
                     (state, tenant_id, connection_name, principal, code_verifier, redirect_uri, return_to, nonce_hash,
-                     created_at, expires_at, connection_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     created_at, expires_at, connection_id, mailbox_address, linker_email_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, state.getState());
@@ -127,6 +158,8 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
             setUtc(statement, 9, state.getCreatedAt());
             setUtc(statement, 10, state.getExpiresAt());
             statement.setString(11, state.getConnectionId());
+            statement.setString(12, state.getMailboxAddress());
+            statement.setString(13, state.getLinkerEmailHash());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to store an OAuth state", e);
@@ -150,7 +183,7 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
                    SET consumed_at = ?
                  WHERE state = ? AND consumed_at IS NULL AND expires_at > ?
                 RETURNING state, tenant_id, connection_name, principal, code_verifier, redirect_uri, return_to,
-                          nonce_hash, created_at, expires_at, consumed_at, connection_id
+                          nonce_hash, created_at, expires_at, consumed_at, connection_id, mailbox_address, linker_email_hash
                 """;
         Instant now = Instant.now();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -184,6 +217,9 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
 
     @Override
     public int deleteByPrincipal(String principal) {
+        if (!storable(principal)) {
+            return 0; // nothing can have been stored under it
+        }
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM connection_oauth_states WHERE principal = ?")) {
@@ -224,6 +260,8 @@ public class PostgresOAuthStateStore implements IOAuthStateStore {
         state.setRedirectUri(rows.getString("redirect_uri"));
         state.setReturnTo(rows.getString("return_to"));
         state.setNonceHash(rows.getString("nonce_hash"));
+        state.setMailboxAddress(rows.getString("mailbox_address"));
+        state.setLinkerEmailHash(rows.getString("linker_email_hash"));
         state.setCreatedAt(getUtc(rows, "created_at"));
         state.setExpiresAt(getUtc(rows, "expires_at"));
         state.setConsumedAt(getUtc(rows, "consumed_at"));
