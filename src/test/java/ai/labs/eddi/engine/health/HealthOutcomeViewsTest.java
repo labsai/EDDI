@@ -76,6 +76,10 @@ class HealthOutcomeViewsTest {
 
             when(store.sessions(any())).thenReturn(List.of(session("c1")));
             assertNull(views.sessions("agent", WINDOW, Set.of(3), List.of("api"), List.of(), List.of(), 2, 0).nextCursor());
+
+            // A cursor near Integer.MAX_VALUE: no next cursor, never an overflowed one.
+            when(store.sessions(any())).thenReturn(List.of(session("c1"), session("c2"), session("c3")));
+            assertNull(views.sessions("agent", WINDOW, Set.of(3), List.of("api"), List.of(), List.of(), 2, Integer.MAX_VALUE - 1).nextCursor());
         }
 
         @Test

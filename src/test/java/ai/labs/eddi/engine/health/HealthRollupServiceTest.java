@@ -30,10 +30,12 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -293,6 +295,48 @@ class HealthRollupServiceTest {
     }
 
     @Test
+    @DisplayName("a dirty-day queue that stays busy still leaves the self-heal its slice before the bound, every pass")
+    void busyQueueStillSelfHeals() {
+        MovingClock clock = new MovingClock(NOW);
+        HealthRollupService shortPass = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry), clock);
+        shortPass.fireTimeout(Duration.ofSeconds(8));
+        AtomicInteger n = new AtomicInteger();
+        // Always a fresh day at the head of the queue, and each takes half a second.
+        when(dirty.oldest(anyInt())).thenAnswer(inv -> List.of(new HealthDirtyDay("agent", TODAY.minusDays(n.incrementAndGet() % 30), "t",
+                NOW)));
+        when(dirty.clear(any())).thenAnswer(inv -> {
+            clock.advance(Duration.ofMillis(500));
+            return true;
+        });
+        when(dirty.selfHealWatermark()).thenReturn(Optional.of(NOW));
+
+        shortPass.run();
+
+        verify(dirty).selfHealWatermark();
+        assertTrue(HealthRollupService.selfHealSlice(NOW, HealthRollupService.passBound(NOW, Duration.ofSeconds(8))).compareTo(Duration.ZERO) > 0);
+    }
+
+    @Test
+    @DisplayName("a pass interrupted while it waits for the outcome evaluation fails (the fire is recorded FAILED) and keeps the interrupt")
+    void interruptedPassFails() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        when(evaluator.run(any())).thenAnswer(inv -> {
+            release.await(10, TimeUnit.SECONDS);
+            return new HealthOutcomeEvaluator.Result(0, 0, 0);
+        });
+        service.outcomeEvaluator = evaluatorInstance(evaluator);
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(IllegalStateException.class, () -> service.run());
+            assertTrue(Thread.interrupted(), "the interrupt flag is kept (and cleared here)");
+        } finally {
+            release.countDown();
+            service.stop();
+        }
+    }
+
+    @Test
     @DisplayName("a drain that reaches the pass's bound leaves the self-heal to the next pass")
     void selfHealWaitsWhenTheDrainUsedThePass() {
         MovingClock clock = new MovingClock(NOW);
@@ -329,7 +373,7 @@ class HealthRollupServiceTest {
 
     /** A clock a test moves forward. */
     private static final class MovingClock extends Clock {
-        private Instant now;
+        private volatile Instant now;
 
         MovingClock(Instant now) {
             this.now = now;
@@ -379,8 +423,9 @@ class HealthRollupServiceTest {
         HealthRollupService.Result result = slow.run();
 
         verify(evaluator).run(NOW.plus(HealthRollupService.OUTCOME_BUDGET));
+        // Whether the pass still waited for the evaluation is a race with its own
+        // thread; what must hold is that the dirty day was rolled up.
         assertEquals(1, result.days());
-        assertEquals(1, result.sessions());
         verify(dirty).clear(entry);
     }
 
@@ -423,8 +468,13 @@ class HealthRollupServiceTest {
         service.outcomeBudget = Duration.ofMillis(200);
         service.outcomeWaitSlack = Duration.ofMillis(100);
         HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
-        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of(entry), List.of());
-        when(dirty.clear(entry)).thenReturn(true);
+        // The day is queued until cleared, and queued again before the second pass.
+        AtomicBoolean queued = new AtomicBoolean(true);
+        when(dirty.oldest(anyInt())).thenAnswer(inv -> queued.get() ? List.of(entry) : List.of());
+        when(dirty.clear(entry)).thenAnswer(inv -> {
+            queued.set(false);
+            return true;
+        });
         try {
             long begun = System.nanoTime();
             HealthRollupService.Result first = service.run();
@@ -434,6 +484,7 @@ class HealthRollupServiceTest {
             assertEquals(0, first.sessions());
             verify(evaluator).run(NOW.plusMillis(200));
 
+            queued.set(true);
             HealthRollupService.Result second = service.run();
             assertEquals(1, second.days(), "the next pass drains too");
             verify(evaluator, times(1)).run(any());

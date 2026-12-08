@@ -1167,10 +1167,12 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     @Override
     public Set<String> existingConversationIds(Collection<String> conversationIds) {
         Set<String> existing = new HashSet<>();
-        Map<ObjectId, String> requested = new HashMap<>();
+        // Every requested spelling of an id (hex is case-insensitive): each is returned
+        // when the conversation exists.
+        Map<ObjectId, List<String>> requested = new HashMap<>();
         for (String conversationId : conversationIds) {
             if (conversationId != null && ObjectId.isValid(conversationId)) {
-                requested.put(new ObjectId(conversationId), conversationId);
+                requested.computeIfAbsent(new ObjectId(conversationId), k -> new ArrayList<>()).add(conversationId);
             }
         }
         if (requested.isEmpty()) {
@@ -1179,9 +1181,9 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         MongoCollection<Document> primary = conversationCollectionDocument.withReadPreference(ReadPreference.primary())
                 .withReadConcern(ReadConcern.DEFAULT);
         for (Document document : primary.find(Filters.in(OBJECT_ID, requested.keySet())).projection(Projections.include(OBJECT_ID))) {
-            String conversationId = requested.get(document.getObjectId(OBJECT_ID));
-            if (conversationId != null) {
-                existing.add(conversationId);
+            List<String> spellings = requested.get(document.getObjectId(OBJECT_ID));
+            if (spellings != null) {
+                existing.addAll(spellings);
             }
         }
         return existing;

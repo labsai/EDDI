@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IRestAgentHealth;
 import ai.labs.eddi.engine.api.IRestHealthPortfolio;
+import ai.labs.eddi.engine.health.HealthDrillDownAccess;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -48,6 +49,11 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
 public class McpHealthTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpHealthTools.class);
+
+    /** The drill-down's refusal codes and the stable text each answers with. */
+    static final Map<String, String> SESSIONS_REFUSALS = Map.of(HealthDrillDownAccess.REASON_FORBIDDEN,
+            "Listing sessions needs EDIT on the agent (the people who maintain it)", HealthDrillDownAccess.REASON_REVIEW_DISABLED,
+            "Conversation review is not enabled on the agent version whose sessions were asked for");
 
     private static final String ORIGINS_ARG = "Comma-separated origins to include (api, v1, mcp, email, slack, webhook, schedule, a2a, "
             + "group-member, delegated, agent-test). Default: the interactive ones (or all but agent-test for an agent driven only by "
@@ -154,8 +160,10 @@ public class McpHealthTools {
         } catch (ClientErrorException e) {
             // The drill-down's 403 says why — FORBIDDEN or REVIEW_DISABLED — as its code.
             Object entity = e.getResponse() == null ? null : e.getResponse().getEntity();
-            if (entity instanceof Map<?, ?> body && body.get("reason") instanceof String reason) {
-                return errorJson(String.valueOf(body.get("message")), reason, null);
+            // Answered with a stable text per code: the response's own message is not
+            // echoed into a tool result.
+            if (entity instanceof Map<?, ?> body && body.get("reason") instanceof String reason && SESSIONS_REFUSALS.containsKey(reason)) {
+                return errorJson(SESSIONS_REFUSALS.get(reason), reason, null);
             }
             return codedFailure(LOGGER, "list_agent_health_sessions", e);
         } catch (Exception e) {

@@ -316,13 +316,21 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     @Test
     @DisplayName("a trim that hangs is given up within the keep's grace: one deadline for the write and the trim")
     void hangingTrimIsBounded() throws Exception {
+        // Long enough for the worker to reach the trim, short enough to show the bound.
+        evaluator.shutdownGrace(Duration.ofSeconds(1));
         deferWhileTheStoreIsDown(1);
+        CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(outcomes.trimPendingMarks(anyInt(), any())).thenAnswer(inv -> release.await(10, TimeUnit.SECONDS) ? 0L : 0L);
+        when(outcomes.trimPendingMarks(anyInt(), any())).thenAnswer(inv -> {
+            entered.countDown();
+            return release.await(10, TimeUnit.SECONDS) ? 0L : 0L;
+        });
         try {
             long start = System.nanoTime();
             evaluator.keepDeferredRatings();
             assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(3)) < 0, "bounded by the grace");
+            assertEquals(0, entered.getCount(), "the trim was reached");
+            assertEquals(1, release.getCount(), "and the shutdown returned while it was still blocked");
         } finally {
             release.countDown();
         }
@@ -390,12 +398,15 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     @Test
     @DisplayName("a trim that fails does not undo the keep")
     void failedTrimKeepsTheMarks() throws Exception {
+        // Time enough for the worker to reach the trim after the keep.
+        evaluator.shutdownGrace(Duration.ofSeconds(5));
         deferWhileTheStoreIsDown(1);
         when(outcomes.trimPendingMarks(anyInt(), any())).thenThrow(new HealthStoreException("down", null));
 
         evaluator.keepDeferredRatings();
 
         assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
+        verify(outcomes).trimPendingMarks(anyInt(), any());
         assertEquals(Map.of("c0", NOW), kept());
         reset(outcomes);
         evaluator.drainDeferredRatings();

@@ -7,6 +7,8 @@ package ai.labs.eddi.configs.connections.names;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
@@ -65,6 +67,9 @@ class MongoConnectionNameClaimStoreTest {
         MongoDatabase database = mock(MongoDatabase.class);
         claims = mock(MongoCollection.class);
         when(database.getCollection("connection_name_claims")).thenReturn(claims);
+        // The lookup reads the primary at majority; the stubs below answer it.
+        when(claims.withReadPreference(ReadPreference.primary())).thenReturn(claims);
+        when(claims.withReadConcern(ReadConcern.MAJORITY)).thenReturn(claims);
         store = new MongoConnectionNameClaimStore(database);
     }
 
@@ -128,6 +133,7 @@ class MongoConnectionNameClaimStoreTest {
         when(claims.find(any(Bson.class))).thenReturn(iterable);
 
         assertEquals(new NameClaim(TENANT, NAME, "t", "c1"), store.find(TENANT, NAME).orElseThrow());
+        verify(claims).withReadPreference(ReadPreference.primary());
     }
 
     @Test

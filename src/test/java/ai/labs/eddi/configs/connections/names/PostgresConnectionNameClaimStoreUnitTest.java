@@ -99,6 +99,15 @@ class PostgresConnectionNameClaimStoreUnitTest {
         verify(preparedStatement, times(invocations(connection, "prepareStatement"))).close();
     }
 
+    /**
+     * The result set the scenario's query handed out was closed — the store reads
+     * it in try-with-resources. (One mock stands for every result set, and the
+     * schema check shares it, so the count is not per query.)
+     */
+    private void assertEveryResultSetClosed() throws SQLException {
+        verify(resultSet, atLeastOnce()).close();
+    }
+
     private static int invocations(Object mock, String method) {
         return (int) mockingDetails(mock).getInvocations().stream().filter(invocation -> invocation.getMethod().getName().equals(method))
                 .count();
@@ -306,6 +315,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(claim.abandoned());
         assertFalse(claim.withdrawing(), "a mark naming another connection than the claim holds is unset");
         assertEquals(List.of(new IConnectionNameClaimStore.Reliant("c1", "import-a")), claim.reliants());
+        assertEveryResultSetClosed();
     }
 
     @Test
@@ -328,6 +338,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         verify(preparedStatement).setString(5, NAME);
         verify(resultSet).close();
         assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
     }
 
     @Test
@@ -341,6 +352,8 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertEquals(IConnectionNameClaimStore.Reliance.WITHDRAWING, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
         assertEquals(IConnectionNameClaimStore.Reliance.OTHER_HOLDER, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
         assertEquals(IConnectionNameClaimStore.Reliance.NO_CLAIM, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+        assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
     }
 
     @Test
@@ -370,6 +383,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(cancel.contains("SET withdrawing_connection_id = NULL") && cancel.contains("withdrawing_connection_id = connection_id"), cancel);
         verify(preparedStatement, times(4)).setString(3, "c1");
         assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
     }
 
     @Test
@@ -389,6 +403,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(sql.getValue().contains("WHEN connection_id = ? THEN connection_id ELSE relied_on_connection_id END"), sql.getValue());
         verify(preparedStatement, times(2)).setString(1, "c1:import-a");
         assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
     }
 
     @Test
@@ -414,6 +429,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         verify(connection).commit();
         verify(connection).setAutoCommit(true);
         assertEveryConnectionAndStatementClosed();
+        assertEveryResultSetClosed();
     }
 
     @Test

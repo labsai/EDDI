@@ -117,11 +117,12 @@ public interface HealthOutcomeStoreContract {
     @DisplayName("a conversation's sessions come oldest first; deleteSessions removes only the named ones")
     default void conversationSessions() {
         upsert(List.of(closed("c1", 7, T0.plusSeconds(100_000), "FAILED", "structural"), closed("c1", 0, T0, "ABANDONED", "inferred"),
-                closed("c2", 0, T0, "ABANDONED", "inferred")));
+                closed("c2", 7, T0, "ABANDONED", "inferred")));
         assertEquals(List.of(0, 7), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
         assertEquals(1, store().deleteSessions("c1", List.of(7, 99)));
         assertEquals(List.of(0), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
-        assertEquals(1, store().findByConversation("c2").size(), "another conversation's session 7 namesake is not touched");
+        assertEquals(List.of(7), store().findByConversation("c2").stream().map(HealthOutcome::sessionNo).toList(),
+                "another conversation's session 7 namesake is not touched");
         assertEquals(0, store().deleteSessions("c1", List.of()));
     }
 

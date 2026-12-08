@@ -36,6 +36,7 @@ import org.junit.jupiter.api.*;
 import javax.sql.DataSource;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.TreeSet;
@@ -1744,6 +1745,17 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
             assertEquals(Set.of(liveId), existing);
             assertEquals(store.loadListingSummaries(List.of(liveId, deletedId)).keySet(), existing,
                     "the same answer as the listing read on a single node");
+        }
+
+        @Test
+        @DisplayName("PostgreSQL: every requested spelling of a stored id is returned, so none is taken for a missing conversation")
+        void everySpellingOfAStoredId() throws Exception {
+            String liveId = store.storeConversationMemorySnapshot(
+                    createSnapshot(null, "existsAgent", 1, "exists-user", ConversationState.READY));
+            String upper = liveId.toUpperCase();
+
+            assertEquals(new HashSet<>(List.of(liveId, upper)), store.existingConversationIds(List.of(liveId, upper)));
+            assertEquals(Set.of(upper), store.existingConversationIds(List.of(upper)), "a single spelling still works");
         }
 
         @Test

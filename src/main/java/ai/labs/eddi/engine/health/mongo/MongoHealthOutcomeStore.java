@@ -761,6 +761,9 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     private long trimHoldingTheLease(int max, Duration budget, long deadline) {
+        // The count and the selection read the primary: a lagging secondary would
+        // count a surplus that is already gone, or select marks already removed.
+        MongoCollection<Document> current = pending.withReadPreference(ReadPreference.primary());
         try {
             int keep = Math.max(0, max);
             long removed = 0;
@@ -768,13 +771,13 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
                 if (budget != null && System.nanoTime() - deadline >= 0) {
                     break;
                 }
-                long surplus = pending.countDocuments() - keep;
+                long surplus = current.countDocuments() - keep;
                 if (surplus <= 0) {
                     break;
                 }
                 int take = (int) Math.min(TRIM_BATCH, (surplus + 1) / 2);
                 List<WriteModel<Document>> deletes = new ArrayList<>(take);
-                for (Document d : pending.find().projection(Projections.include("_id", FIELD_AT, FIELD_REVISION))
+                for (Document d : current.find().projection(Projections.include("_id", FIELD_AT, FIELD_REVISION))
                         .sort(Sorts.ascending(FIELD_AT, "_id")).limit(take)) {
                     PendingMark mark = pendingMark(d);
                     if (mark != null) {

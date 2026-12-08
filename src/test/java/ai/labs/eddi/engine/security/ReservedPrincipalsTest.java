@@ -51,6 +51,8 @@ class ReservedPrincipalsTest {
             Map.entry("owner:", "descriptor access token (Subjects.OWNER_TOKEN_PREFIX)"),
             Map.entry("space:", "descriptor access token (Subjects.SPACE_TOKEN_PREFIX)"),
             Map.entry("conversation:", "attachment lock key"),
+            Map.entry("session:",
+                    "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),
             Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),

@@ -31,6 +31,7 @@ import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -344,8 +345,8 @@ public class RestConnectionStore implements IRestConnectionStore {
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;
         } catch (Exception e) {
-            throw new BadRequestException("Could not check whether connection " + connectionId + ", which holds the name '" + name
-                    + "', still exists (" + e.getClass().getSimpleName() + "). Retry once the configuration store is reachable.", e);
+            throw new ServiceUnavailableException("Could not check whether connection " + connectionId + ", which holds the name '" + name
+                    + "', still exists (" + e.getClass().getSimpleName() + "). Retry once the configuration store is reachable.", (Long) null, e);
         }
     }
 
@@ -369,8 +370,8 @@ public class RestConnectionStore implements IRestConnectionStore {
             releaseClaimQuietly(tenant, name, token);
             // A store that cannot be read must not silently permit a duplicate: the
             // damage from an ambiguous name is a credential sent to the wrong host.
-            throw new BadRequestException("Could not verify that the connection name is unique (" + e.getClass().getSimpleName()
-                    + "). Retry once the configuration store is reachable.", e);
+            throw new ServiceUnavailableException("Could not verify that the connection name is unique (" + e.getClass().getSimpleName()
+                    + "). Retry once the configuration store is reachable.", (Long) null, e);
         }
         if (holder == null) {
             return;
@@ -439,9 +440,10 @@ public class RestConnectionStore implements IRestConnectionStore {
     }
 
     /**
-     * Runs one claim-store call, turning a store failure into a refusal the author
-     * can retry. Nothing has been created when these run, so there is nothing to
-     * undo.
+     * Runs one claim-store call, turning a store failure into a 503 the author can
+     * retry — an outage, not a refusal of the document, so a caller such as an
+     * archive import can tell it from a validation 400. Nothing has been created
+     * when these run, so there is nothing to undo.
      */
     private static <T> T claimStore(String name, Supplier<T> call) {
         try {
@@ -449,8 +451,9 @@ public class RestConnectionStore implements IRestConnectionStore {
         } catch (WebApplicationException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new BadRequestException("Could not claim the connection name '" + name + "' (" + e.getClass().getSimpleName()
-                    + "), so its uniqueness cannot be guaranteed and nothing was created. Retry once the configuration store is reachable.", e);
+            throw new ServiceUnavailableException("Could not claim the connection name '" + name + "' (" + e.getClass().getSimpleName()
+                    + "), so its uniqueness cannot be guaranteed and nothing was created. Retry once the configuration store is reachable.",
+                    (Long) null, e);
         }
     }
 
@@ -777,8 +780,8 @@ public class RestConnectionStore implements IRestConnectionStore {
         } catch (IResourceStore.ResourceStoreException e) {
             // A store that cannot be read must not silently permit a duplicate: the
             // damage from an ambiguous name is a credential sent to the wrong host.
-            throw new BadRequestException("Could not verify that the connection name is unique (" + e.getClass().getSimpleName()
-                    + "). Retry once the configuration store is reachable.", e);
+            throw new ServiceUnavailableException("Could not verify that the connection name is unique (" + e.getClass().getSimpleName()
+                    + "). Retry once the configuration store is reachable.", (Long) null, e);
         }
     }
 

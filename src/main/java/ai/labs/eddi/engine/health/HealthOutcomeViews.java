@@ -82,7 +82,10 @@ public class HealthOutcomeViews {
                     o.endedAt() == null ? null : o.endedAt().toString(), o.agentVersion(), o.origin(), o.engaged(), o.outcome(), o.evidence(),
                     o.provisional(), o.turns(), o.costUsd(), o.failures()));
         }
-        return new SessionPage(items, more ? String.valueOf(offset + size) : null);
+        // The offset comes from the caller's cursor: a page past Integer.MAX_VALUE has
+        // no next cursor rather than one that overflowed into a negative offset.
+        boolean nextFits = offset >= 0 && offset <= Integer.MAX_VALUE - size;
+        return new SessionPage(items, more && nextFits ? String.valueOf(offset + size) : null);
     }
 
     /**

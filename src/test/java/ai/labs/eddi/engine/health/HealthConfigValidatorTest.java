@@ -59,8 +59,10 @@ class HealthConfigValidatorTest {
             assertDoesNotThrow(() -> HealthConfigValidator.validate(agent(null)));
             assertDoesNotThrow(() -> HealthConfigValidator.validate(agent(new HealthConfig())));
             HealthConfig health = outcomes("order_confirmed", "RESOLVED");
-            health.getOutcomes().put("CONVERSATION_END", "DEFLECTED");
-            health.getOutcomes().put("STOP_CONVERSATION", "FAILED");
+            Map<String, String> mapped = health.getOutcomes();
+            mapped.put("CONVERSATION_END", "DEFLECTED");
+            mapped.put("STOP_CONVERSATION", "FAILED");
+            health.setOutcomes(mapped);
             health.setInactivityWindowHours(Map.of("email", 96, "api", 1));
             assertDoesNotThrow(() -> HealthConfigValidator.validate(agent(health)));
         }
@@ -93,9 +95,11 @@ class HealthConfigValidatorTest {
             assertThrows(BadRequestException.class, () -> HealthConfigValidator.validate(agent(outcomes(" ", "RESOLVED"))));
             assertThrows(BadRequestException.class, () -> HealthConfigValidator.validate(agent(outcomes("a".repeat(129), "RESOLVED"))));
             HealthConfig many = new HealthConfig();
+            Map<String, String> manyMapped = new LinkedHashMap<>();
             for (int i = 0; i <= HealthConfigValidator.MAX_OUTCOME_MAPPINGS; i++) {
-                many.getOutcomes().put("a" + i, "RESOLVED");
+                manyMapped.put("a" + i, "RESOLVED");
             }
+            many.setOutcomes(manyMapped);
             assertThrows(BadRequestException.class, () -> HealthConfigValidator.validate(agent(many)));
             for (Map<String, Integer> windows : List.of(Map.of("api", 0), Map.of("api", 721), Map.of("chat", 24))) {
                 HealthConfig health = new HealthConfig();
@@ -131,8 +135,10 @@ class HealthConfigValidatorTest {
         void lenientAndCached() throws Exception {
             IAgentStore store = mock(IAgentStore.class);
             HealthConfig health = outcomes("ok", "RESOLVED");
-            health.getOutcomes().put("bad", "SOLVED");
-            health.getOutcomes().put("CONVERSATION_START", "RESOLVED");
+            Map<String, String> mapped = health.getOutcomes();
+            mapped.put("bad", "SOLVED");
+            mapped.put("CONVERSATION_START", "RESOLVED");
+            health.setOutcomes(mapped);
             health.setInactivityWindowHours(new LinkedHashMap<>(Map.of("email", 96, "api", 9_999, "chat", 3)));
             health.setSelfReportTool(true);
             health.setAssumeResolvedOnSilence(false);

@@ -90,6 +90,8 @@ class MongoHealthOutcomeStoreTest {
             + "time are the ones read, so a mark kept again after the selection survives; a round that deletes nothing ends the trim")
     void trimSelectsByRankAndDeletesOnlyUnchangedMarks() {
         MongoCollection<Document> pending = mock(MongoCollection.class);
+        // The trim reads the primary.
+        when(pending.withReadPreference(ReadPreference.primary())).thenReturn(pending);
         FindIterable<Document> found = mock(FindIterable.class);
         when(pending.countDocuments()).thenReturn(7L);
         when(pending.find()).thenReturn(found);
@@ -111,6 +113,7 @@ class MongoHealthOutcomeStoreTest {
         // Both were kept again (or removed) after the selection: nothing deleted.
         assertEquals(0, store.trimPendingMarks(3, null));
 
+        verify(pending).withReadPreference(ReadPreference.primary());
         verify(found).sort(Sorts.ascending(MongoHealthOutcomeStore.FIELD_AT, "_id"));
         verify(found).limit(2); // a surplus of 4: half of it, so a mark removed meanwhile costs none of the
                                 // newest
@@ -127,6 +130,8 @@ class MongoHealthOutcomeStoreTest {
     @DisplayName("a trim with its budget spent reads and deletes nothing")
     void trimWithoutBudgetDoesNothing() {
         MongoCollection<Document> pending = mock(MongoCollection.class);
+        // The trim reads the primary.
+        when(pending.withReadPreference(ReadPreference.primary())).thenReturn(pending);
         MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(mock(MongoCollection.class), mock(MongoCollection.class), pending);
 
         assertEquals(0, store.trimPendingMarks(3, Duration.ZERO));
@@ -140,6 +145,8 @@ class MongoHealthOutcomeStoreTest {
     @DisplayName("a trim at or below the bound reads no marks")
     void trimAtTheBoundSelectsNothing() {
         MongoCollection<Document> pending = mock(MongoCollection.class);
+        // The trim reads the primary.
+        when(pending.withReadPreference(ReadPreference.primary())).thenReturn(pending);
         when(pending.countDocuments()).thenReturn(3L);
         MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(mock(MongoCollection.class), mock(MongoCollection.class), pending);
 
@@ -258,6 +265,8 @@ class MongoHealthOutcomeStoreTest {
     void removalLeaseHeldElsewhere() {
         MongoCollection<Document> state = mock(MongoCollection.class);
         MongoCollection<Document> pending = mock(MongoCollection.class);
+        // The trim reads the primary.
+        when(pending.withReadPreference(ReadPreference.primary())).thenReturn(pending);
         when(state.updateOne(any(Bson.class), any(Bson.class), any(UpdateOptions.class)))
                 .thenThrow(new MongoWriteException(new WriteError(11000, "duplicate key", new BsonDocument()), new ServerAddress(), Set.of()));
         MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(mock(MongoCollection.class), state, pending);

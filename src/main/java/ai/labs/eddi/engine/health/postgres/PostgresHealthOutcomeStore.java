@@ -432,6 +432,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     private Set<Integer> upsertLocked(Connection connection, String conversationId, Collection<HealthOutcome> rows, List<HealthOutcome> replaces,
                                       List<HealthOutcome> inserts, Map<Integer, HealthOutcomeRevision> observed)
             throws SQLException {
+        Map<Integer, HealthOutcomeRevision> seen = observed == null ? Map.of() : observed;
         try (PreparedStatement s = connection.prepareStatement(CONVERSATION_LOCK)) {
             s.setString(1, upsertLockKey(conversationId));
             s.execute();
@@ -440,12 +441,12 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         if (!replaces.isEmpty()) {
             try (PreparedStatement s = connection.prepareStatement(REPLACE)) {
                 for (HealthOutcome row : replaces) {
-                    HealthOutcomeRevision seen = observed.get(row.sessionNo());
+                    HealthOutcomeRevision revision = seen.get(row.sessionNo());
                     int i = bindValues(connection, s, row, 1);
                     s.setString(i++, row.conversationId());
                     s.setInt(i++, row.sessionNo());
-                    s.setLong(i++, seen.number());
-                    setLong(s, i, millis(seen.ratingMarkAt()));
+                    s.setLong(i++, revision.number());
+                    setLong(s, i, millis(revision.ratingMarkAt()));
                     s.addBatch();
                 }
                 collectLost(s.executeBatch(), replaces, lost);
@@ -453,7 +454,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         }
         if (!inserts.isEmpty()) {
             boolean updateLost = !lost.isEmpty();
-            boolean unobserved = !updateLost && !(observed == null ? Set.<Integer>of() : observed.keySet())
+            boolean unobserved = !updateLost && !seen.keySet()
                     .containsAll(sessionNos(connection, conversationId));
             if (updateLost || unobserved) {
                 inserts.forEach(row -> lost.add(row.sessionNo()));

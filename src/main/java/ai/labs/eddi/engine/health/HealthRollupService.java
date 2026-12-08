@@ -54,18 +54,19 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * stored cursor.</li>
  * <li><b>Self-heal</b> — run <em>after</em> the drain below, and only while the
  * pass's bound has not passed, so it never takes from the drain's reserve; the
- * days it marks are rolled up by the next pass: re-marks dirty the (agent, day)
- * pairs of turn rows written, or discarded by an undo, since the last pass (a
- * durable watermark in the dirty store, minus a {@link #SELF_HEAL_GRACE} so a
- * row whose own mark is still on its way is covered next time). A mark lost on
- * a node — killed before its debounced flush — therefore never leaves a day
- * stale; the re-mark of a day already dirty only gives its entry a new token.
- * At most {@link #SELF_HEAL_MAX} pairs per pass: a window holding more is
- * halved until one fits, and the watermark moves only to the end of what was
- * marked; a window already {@link #SELF_HEAL_MIN_WINDOW} wide that still holds
- * more is streamed whole, in chunks, rather than cut — so the watermark never
- * passes a pair it did not mark. A row that reaches the store after the grace
- * has passed its capture time is written with the time of its write as well
+ * days it marks are drained right after it while the drain's deadline leaves
+ * time, and by the next pass otherwise: re-marks dirty the (agent, day) pairs
+ * of turn rows written, or discarded by an undo, since the last pass (a durable
+ * watermark in the dirty store, minus a {@link #SELF_HEAL_GRACE} so a row whose
+ * own mark is still on its way is covered next time). A mark lost on a node —
+ * killed before its debounced flush — therefore never leaves a day stale; the
+ * re-mark of a day already dirty only gives its entry a new token. At most
+ * {@link #SELF_HEAL_MAX} pairs per pass: a window holding more is halved until
+ * one fits, and the watermark moves only to the end of what was marked; a
+ * window already {@link #SELF_HEAL_MIN_WINDOW} wide that still holds more is
+ * streamed whole, in chunks, rather than cut — so the watermark never passes a
+ * pair it did not mark. A row that reaches the store after the grace has passed
+ * its capture time is written with the time of its write as well
  * ({@link IHealthTurnStore}'s {@code lateWrittenAt}), and this scan matches
  * that too: the watermark may already be past the row's capture time, never
  * past its write.</li>
@@ -96,7 +97,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * from its own start, so an outcome evaluation that used its wait slack
  * (bounded by the wait above) moves the pass's end later (up to 95 seconds with
  * the defaults) instead of starving the drain. The self-heal runs after the
- * drain and takes nothing from it. The drain's deadline never passes
+ * drain and takes nothing from its reserve. The drain's deadline never passes
  * {@code eddi.schedule.fire-timeout} (the poller interrupts a fire after it
  * plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}. The wait for the outcome
  * evaluation always ends {@link #DRAIN_MIN_BUDGET} before that bound — or half
@@ -129,6 +130,12 @@ public class HealthRollupService {
      * time — or, for a late row, of its write — less the clock skew between nodes.
      */
     static final Duration SELF_HEAL_GRACE = Duration.ofMinutes(1);
+    /**
+     * How long before the pass's bound the first drain stops, at most, so the
+     * self-heal gets its turn even while the dirty-day queue stays busy
+     * ({@link #selfHealSlice}).
+     */
+    static final Duration SELF_HEAL_SLICE = Duration.ofSeconds(10);
     /** How far back the first self-heal pass looks. */
     static final Duration SELF_HEAL_FIRST_WINDOW = Duration.ofDays(1);
     /** The most (agent, day) pairs one self-heal pass re-marks. */
@@ -274,35 +281,70 @@ public class HealthRollupService {
             } catch (InterruptedException e) {
                 // The fire is being cut off (the poller's watchdog, or shutdown): end the
                 // pass; the dirty days wait for the next one.
+                // Not an empty pass: the fire is recorded FAILED, and the thread keeps its
+                // interrupt flag for whoever cut it off.
                 Thread.currentThread().interrupt();
-                LOGGER.warn("The Agent Health rollup pass was interrupted while waiting for the outcome evaluation; the next pass drains");
-                return new Result(0, 0, 0, 0, 0, 0);
+                throw new IllegalStateException("The Agent Health rollup pass was interrupted while waiting for the outcome evaluation; the "
+                        + "next pass drains", e);
             }
         }
         // The drain gets drainMinBudget of its own: an outcome evaluation that ran long
         // must not leave the dirty days unrolled pass after pass. The fire timeout's
         // bound still ends the pass; the wait above stopped early enough to leave the
-        // drain its reserve before it. The self-heal runs after the drain, so however
-        // long it takes it cannot eat into that reserve; the days it marks are the
-        // next pass's.
+        // drain its reserve before it. The self-heal runs after that drain, so however
+        // long it takes it cannot eat into the reserve; what it marks is drained right
+        // after it while the same deadline leaves time, and by the next pass otherwise.
         Instant deadline = drainDeadline(started, clock.instant(), outcomeBudget, drainMinBudget, bound);
-        Result drained = drain(started, deadline);
-        if (clock.instant().isBefore(bound)) {
-            selfHeal(clock.instant());
-        } else {
+        // Days whose rollup failed in this pass wait for the next, in either drain.
+        Set<String> deferred = new HashSet<>();
+        // The first drain stops a self-heal slice before the bound, so a queue that
+        // stays busy cannot keep the self-heal — the only thing that finds a write
+        // whose
+        // mark never reached the store — from running pass after pass.
+        Instant firstDeadline = earlier(deadline, bound.minus(selfHealSlice(started, bound)));
+        Result drained = drain(started, firstDeadline, deferred);
+        if (!clock.instant().isBefore(bound)) {
             LOGGER.debugf("The Agent Health rollup pass reached its bound %s in the drain; the self-heal runs in the next pass", bound);
+            return withSessions(drained, sessions);
         }
+        selfHeal(clock.instant());
+        if (!clock.instant().isBefore(deadline)) {
+            return withSessions(drained, sessions);
+        }
+        Result healed = drain(started, deadline, deferred);
+        return new Result(drained.days() + healed.days(), drained.rows() + healed.rows(), drained.skipped() + healed.skipped(),
+                drained.failed() + healed.failed(), healed.pending(), sessions);
+    }
+
+    /**
+     * The time kept for the self-heal at the end of the pass:
+     * {@link #SELF_HEAL_SLICE}, or an eighth of the pass when that is shorter.
+     */
+    static Duration selfHealSlice(Instant started, Instant bound) {
+        Duration eighth = Duration.between(started, bound).dividedBy(8);
+        return SELF_HEAL_SLICE.compareTo(eighth) < 0 ? SELF_HEAL_SLICE : eighth;
+    }
+
+    private static Instant earlier(Instant a, Instant b) {
+        return a.isBefore(b) ? a : b;
+    }
+
+    private static Result withSessions(Result drained, int sessions) {
         return new Result(drained.days(), drained.rows(), drained.skipped(), drained.failed(), drained.pending(), sessions);
     }
 
-    /** The drain of the dirty-day queue, until {@code deadline}. */
-    private Result drain(Instant started, Instant deadline) {
+    /**
+     * The drain of the dirty-day queue, until {@code deadline}, leaving out the
+     * days in {@code deferred} — those whose rollup failed earlier in this pass —
+     * and adding the ones that fail now.
+     */
+    private Result drain(Instant started, Instant deadline, Set<String> deferred) {
+        Set<String> seen = new HashSet<>();
         LocalDate oldestRollable = LocalDate.ofInstant(started, ZoneOffset.UTC).minusDays(settings.factsRetentionDays());
         int days = 0;
         int rows = 0;
         int skipped = 0;
         int failed = 0;
-        Set<String> seen = new HashSet<>();
         boolean more = true;
         while (more && clock.instant().isBefore(deadline)) {
             List<HealthDirtyDay> batch = dirtyStore.oldest(BATCH);
@@ -313,7 +355,8 @@ public class HealthRollupService {
                     more = false;
                     break;
                 }
-                if (!seen.add(entry.agentId() + "|" + entry.day())) {
+                String key = entry.agentId() + "|" + entry.day();
+                if (deferred.contains(key) || !seen.add(key)) {
                     // Deferred earlier in this pass and back at the head: next pass.
                     continue;
                 }
@@ -331,6 +374,7 @@ public class HealthRollupService {
                 } catch (RuntimeException e) {
                     failed++;
                     progress++;
+                    deferred.add(key);
                     defer(entry, e);
                 }
             }

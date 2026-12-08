@@ -221,8 +221,9 @@ They are recomputed, never incremented:
    `eddi.health.rollup-interval`, default 5 minutes; created at startup, run by
    one node at a time under the schedule store's claim) **self-heals** — after
    its drain (below), while the pass's deadline has not passed, so a slow
-   self-heal never takes from the drain's time and the days it marks are rolled
-   up by the next pass. It re-marks dirty the (agent, day) pairs of turn rows written, or discarded
+   self-heal never takes from the drain's time; the days it marks are drained
+   right after it while the drain's deadline leaves time, and by the next pass
+   otherwise. It re-marks dirty the (agent, day) pairs of turn rows written, or discarded
    by an undo, since its last pass. A discard leaves the row's write time
    alone, so the time a row was first discarded is stored with it for this
    (a watermark kept in `healthrollupstate` / `health_rollup_state`, one
@@ -268,7 +269,9 @@ They are recomputed, never incremented:
    (`eddi.schedule.fire-timeout` under two minutes) the drain keeps half of the
    pass instead of 45 seconds, the evaluation gets the other half, and the wait
    for it loses its 5 seconds of slack. The self-heal runs after the drain and
-   takes nothing from its share. The pass's deadline is
+   takes nothing from its reserved share; the drain before it stops 10 seconds
+   (an eighth of a shorter pass) before the pass's deadline, so a queue that
+   stays busy cannot keep the self-heal from running. The pass's deadline is
    30 seconds (at most a quarter of the timeout) before
    `eddi.schedule.fire-timeout` — a deadline the drain checks **between store
    calls, not a guaranteed end**: a daily-row store call (or the self-heal after

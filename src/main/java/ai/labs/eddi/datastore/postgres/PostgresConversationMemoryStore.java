@@ -1146,11 +1146,14 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     @Override
     public Set<String> existingConversationIds(Collection<String> conversationIds) {
         Set<String> existing = new HashSet<>();
-        Map<UUID, String> requested = new HashMap<>();
+        // Every requested spelling of an id (upper and lower case parse to one UUID):
+        // each is returned when the conversation exists, so no caller mistakes one of
+        // them for a missing conversation.
+        Map<UUID, List<String>> requested = new HashMap<>();
         for (String conversationId : conversationIds) {
             try {
                 if (conversationId != null) {
-                    requested.put(UUID.fromString(conversationId), conversationId);
+                    requested.computeIfAbsent(UUID.fromString(conversationId), k -> new ArrayList<>()).add(conversationId);
                 }
             } catch (IllegalArgumentException e) {
                 // not a UUID, so not a conversation this store can hold
@@ -1165,9 +1168,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             ps.setArray(1, conn.createArrayOf("uuid", requested.keySet().toArray()));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    String conversationId = requested.get(rs.getObject("id", UUID.class));
-                    if (conversationId != null) {
-                        existing.add(conversationId);
+                    List<String> spellings = requested.get(rs.getObject("id", UUID.class));
+                    if (spellings != null) {
+                        existing.addAll(spellings);
                     }
                 }
             }

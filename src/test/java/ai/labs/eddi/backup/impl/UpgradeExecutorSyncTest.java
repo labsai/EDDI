@@ -642,6 +642,8 @@ class UpgradeExecutorSyncTest {
         verify(agentStore).updateAgent(eq(AGENT), eq(5), agent.capture(), eq(false));
         assertEquals("RESOLVED", agent.getValue().getHealthConfig().getOutcomes().get("order_done"));
         verify(snippetStore).createSnippet(any());
+        assertTrue(result.failures().isEmpty(), "a clean run: " + result.failures());
+        verify(descriptorStore).createDescriptor(eq(CREATED_SNIPPET), eq(1), any(), any());
         verify(workflowStore).updateWorkflow(eq(WF), eq(2), any());
     }
 
@@ -805,8 +807,10 @@ class UpgradeExecutorSyncTest {
     private void givenEverySourceResourceWouldBeWritten(DiffAction agentAction, String settings) throws Exception {
         var adopted = mapper.readValue(settings, AgentConfiguration.class);
         adopted.setWorkflows(new ArrayList<>(List.of(uri("workflow", WF, 2))));
-        lenient().when(snippetStore.createSnippet(any())).thenReturn(Response.created(
-                URI.create("eddi://ai.labs.snippet/snippetstore/snippets/" + CREATED_SNIPPET + "?version=1")).build());
+        // The header the run reads to write the snippet's descriptor
+        // (createDescriptorFor).
+        lenient().when(snippetStore.createSnippet(any())).thenReturn(Response.status(201)
+                .header("X-Resource-URI", "eddi://ai.labs.snippet/snippetstore/snippets/" + CREATED_SNIPPET + "?version=1").build());
         givenPreview(agentRow(agentAction, mapper.writeValueAsString(adopted)),
                 row(SRC_SNIPPET, "snippet", DiffAction.CREATE, null, null, -1),
                 row(SRC_WF, "workflow", DiffAction.UPDATE, WF, 2, 0),
