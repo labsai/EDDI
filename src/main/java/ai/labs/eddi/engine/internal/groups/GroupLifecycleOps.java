@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -171,6 +175,16 @@ public class GroupLifecycleOps {
      * agent's answer with. Without it the follow-up sees the transcript as stored
      * and its answer is recorded unsigned.
      */
+    /**
+     * Flags an ephemeral agent's descriptor when the cleanup deletes it;
+     * {@code null} in tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    public void setDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+    }
+
     public void setSigningGuard(GroupSigningGuard signingGuard) {
         this.signingGuard = signingGuard;
     }
@@ -886,7 +900,7 @@ public class GroupLifecycleOps {
         LOGGER.infof("Ephemeral cleanup: undeployed agent '%s'", agentId);
 
         if (shouldDelete) {
-            deleteEphemeralAgent(agentId, guard);
+            deleteEphemeralAgent(agentId, gc.getId(), guard);
         }
     }
 
@@ -1001,7 +1015,7 @@ public class GroupLifecycleOps {
      * pending-delete sweep. Without the intent, nothing is deleted; and nothing is
      * started once the agent's guard is lost.
      */
-    private void deleteEphemeralAgent(String agentId, SubAgentLocks.Guard guard) {
+    private void deleteEphemeralAgent(String agentId, String groupConversationId, SubAgentLocks.Guard guard) {
         if (!guard.stillHeld()) {
             LOGGER.warnf("Ephemeral cleanup: agent '%s' undeployed but not deleted — its lease was lost", LogSanitizer.sanitize(agentId));
             return;
@@ -1024,6 +1038,8 @@ public class GroupLifecycleOps {
         // A failure from here leaves the intent: the sweep reads the primary and
         // finishes the delete, or drops the marker if the configuration survived.
         agentStore.deleteAllPermanently(agentId);
+        ConfigChangeContext.run(ChangeContext.system("ephemeral cleanup of group conversation " + groupConversationId, null),
+                () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
         boolean recordsLeft = !retireDeploymentRecords(agentId);
         if (pendingDeletes != null) {
             if (recordsLeft) {

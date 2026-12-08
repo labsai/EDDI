@@ -124,7 +124,7 @@ class UpgradeExecutorAgentSettingsRefusalTest {
 
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
-        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test

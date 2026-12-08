@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -1368,7 +1369,7 @@ public class RestAgentStore implements IRestAgentStore {
             descriptor.setLastModifiedOn(new Date());
             descriptor.setResource(RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion));
             DescriptorAccess.rebuildIndex(descriptor);
-            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor);
+            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             log.errorf(e, "Agent %s was saved as version %d, but its descriptor could not be moved from version %d", sanitize(id), toVersion,
                     fromVersion);

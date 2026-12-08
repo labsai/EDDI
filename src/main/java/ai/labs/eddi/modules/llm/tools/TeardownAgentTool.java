@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
@@ -96,6 +101,15 @@ public class TeardownAgentTool {
      * @param groupConversationId
      *            the discussion that conversation belongs to, or {@code null}
      */
+    /** Flags a deleted agent's descriptor; {@code null} in hand-built tests. */
+    private IDocumentDescriptorStore descriptorStore;
+
+    /** The descriptor store a permanent delete flags and records through. */
+    public TeardownAgentTool withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+        return this;
+    }
+
     public TeardownAgentTool(IAgentFactory agentFactory,
             IAgentStore agentStore,
             IDeploymentStore deploymentStore,
@@ -321,6 +335,7 @@ public class TeardownAgentTool {
             historyLeft = !retryHistoryDelete(agentId);
         }
         dropFromRuntimeAfterDelete(agentId);
+        retireDescriptor(agentId);
         boolean recordsLeft = !retireDeploymentRecords(agentId);
         forget(agentId);
         LOGGER.infof("[TEARDOWN] Permanently deleted agent '%s'", agentId);
@@ -337,6 +352,16 @@ public class TeardownAgentTool {
             pendingDeletes.clearIntent(agentId, intentId);
         }
         return "✅ Agent '%s' has been undeployed and permanently deleted.".formatted(agentId);
+    }
+
+    /**
+     * Flags the deleted agent's descriptor and records the permanent delete: an
+     * agent's own decision, in the conversation that created it. Best effort.
+     */
+    private void retireDescriptor(String agentId) {
+        ConfigChangeContext.run(ChangeContext.system("teardown_agent in conversation " + conversationId, null)
+                .withOrigin(ChangeOrigin.AGENT, "teardown_agent in conversation " + conversationId),
+                () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
     }
 
     /**

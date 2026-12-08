@@ -358,7 +358,7 @@ class UpgradeExecutorReviewFixesTest {
 
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
-        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
 

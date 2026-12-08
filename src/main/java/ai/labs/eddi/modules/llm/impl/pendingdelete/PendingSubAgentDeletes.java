@@ -5,6 +5,10 @@
 package ai.labs.eddi.modules.llm.impl.pendingdelete;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -121,6 +125,12 @@ public class PendingSubAgentDeletes {
      * only.
      */
     private final IConversationLeaseManager leaseManager;
+    /**
+     * Flags the descriptor of an agent whose delete the sweep confirms. Field-
+     * injected; {@code null} where this bean is constructed directly.
+     */
+    @Inject
+    IDocumentDescriptorStore descriptorStore;
     /** The elapsed-time source for {@link #CLAIM_BUDGET}; replaced in tests. */
     LongSupplier nanoTime = System::nanoTime;
 
@@ -354,6 +364,11 @@ public class PendingSubAgentDeletes {
             return;
         }
         if (current == CurrentVersion.GONE) {
+            if (unconfirmed) {
+                // The teardown that wrote the intent never learned that its delete
+                // removed the configuration, so it did not flag the descriptor.
+                retireDescriptor(agentId);
+            }
             // Confirmed: from here a current version is a new write of the id, not the
             // survivor of the failed delete, and is left alone like any other.
             unconfirmed = false;
@@ -551,6 +566,12 @@ public class PendingSubAgentDeletes {
         } catch (Exception unreadable) {
             return CurrentVersion.UNREADABLE;
         }
+    }
+
+    /** Best effort: the agent is gone either way. */
+    private void retireDescriptor(String agentId) {
+        ConfigChangeContext.run(ChangeContext.system("pending sub-agent delete sweep", null),
+                () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
     }
 
     private static String describe(boolean historyLeft, boolean recordsLeft) {

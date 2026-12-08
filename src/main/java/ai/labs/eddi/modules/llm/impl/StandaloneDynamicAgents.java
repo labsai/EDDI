@@ -5,6 +5,10 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -156,6 +160,20 @@ public class StandaloneDynamicAgents {
      */
     public PendingSubAgentDeletes pendingDeletes() {
         return pendingDeletes;
+    }
+
+    /**
+     * Flags a deleted sub-agent's descriptor and records the permanent delete.
+     * Field-injected like {@link #meterRegistry}; {@code null} where this bean is
+     * constructed directly, and then nothing is flagged.
+     */
+    @Inject
+    IDocumentDescriptorStore descriptorStore;
+
+    /** Best effort: the agent is gone either way. */
+    private void retireDescriptor(String agentId, String conversationId) {
+        ConfigChangeContext.run(ChangeContext.system("sub-agent cleanup of conversation " + conversationId, null),
+                () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
     }
 
     /**
@@ -915,6 +933,7 @@ public class StandaloneDynamicAgents {
             agentStore.deleteAllPermanently(agentId);
             deleted = true;
             dropFromRuntime(agentId);
+            retireDescriptor(agentId, conversationId);
             boolean recordsLeft = false;
             try {
                 deploymentStore.deleteDeploymentInfos(agentId);
@@ -938,6 +957,7 @@ public class StandaloneDynamicAgents {
                 // retried once here.
                 deleted = true;
                 dropFromRuntime(agentId);
+                retireDescriptor(agentId, conversationId);
                 finishPartialDelete(agentId, intentId, intentRecorded);
                 countCleanup("deleted");
                 return true;

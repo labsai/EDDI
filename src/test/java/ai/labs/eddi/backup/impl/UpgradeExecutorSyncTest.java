@@ -249,7 +249,7 @@ class UpgradeExecutorSyncTest {
         UpgradeResult result = inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
 
         verify(outputDocuments, never()).create(any());
-        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
+        verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
         verify(workflowStore, never()).updateWorkflow(any(), any(), any());
         assertTrue(result.failures().stream().anyMatch(failure -> failure.reason().contains("restricted provider")),
                 result.failures().toString());
@@ -530,7 +530,7 @@ class UpgradeExecutorSyncTest {
         inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
 
         var descriptor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture());
+        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture(), any());
         assertEquals(4, descriptor.getValue().getSyncedVersion());
     }
 

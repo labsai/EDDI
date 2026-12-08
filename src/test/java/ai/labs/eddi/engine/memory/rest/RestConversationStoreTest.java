@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
@@ -833,7 +834,7 @@ class RestConversationStoreTest {
 
             assertEquals(1, result);
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-old");
-            verify(documentDescriptorStore).deleteAllDescriptor("conv-old");
+            verify(documentDescriptorStore).deleteAllDescriptor("conv-old", ChangeKind.NONE);
             verify(conversationDescriptorStore).deleteAllDescriptor("conv-old");
         }
 
@@ -889,7 +890,7 @@ class RestConversationStoreTest {
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-a");
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-b");
             verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot("conv-stuck");
-            verify(documentDescriptorStore, never()).deleteAllDescriptor("conv-stuck");
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(eq("conv-stuck"), any());
             assertEquals(Map.of("r2", "conv-stuck"), rows, "kept, with its rows, for the next run");
         }
 
@@ -951,7 +952,7 @@ class RestConversationStoreTest {
             assertEquals(0, restConversationStore.permanentlyDeleteEndedConversationLogs(30));
 
             verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot("conv-old");
-            verify(documentDescriptorStore, never()).deleteAllDescriptor("conv-old");
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(eq("conv-old"), any());
             verify(conversationDescriptorStore, never()).deleteAllDescriptor("conv-old");
         }
 

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -205,6 +207,27 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
 
     /** File sharing through delegation, or {@code null} for none. */
     private final FileSharing fileSharing;
+
+    /**
+     * For the teardown tool's permanent delete; {@code null} in hand-built tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    DynamicAgentToolsProvider withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+        return this;
+    }
+
+    /**
+     * Attributes a sub-agent's configuration writes; {@code null} in hand-built
+     * tests.
+     */
+    private ConfigChangeContext changeContext;
+
+    DynamicAgentToolsProvider withChangeContext(ConfigChangeContext changeContext) {
+        this.changeContext = changeContext;
+        return this;
+    }
 
     DynamicAgentToolsProvider(AgentSetupService agentSetupService, CapabilityRegistryService capabilityRegistryService,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
@@ -453,7 +476,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     afterCreate, releaseGate,
                     groupConversationId != null && liveDiscussionRegistry != null
                             ? liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId).orElse(null)
-                            : null));
+                            : null)
+                    .withChangeContext(changeContext));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
             anyDynamicToolAdded = true;
@@ -553,7 +577,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             tools.add(new TeardownAgentTool(agentFactory, agentStore, deploymentStore, sharedCreatedIds, sharedRetainedIds,
                     sharedTornDownIds, callerConversationId, groupConversationId,
                     standaloneAgents != null ? standaloneAgents.leaseManager() : null,
-                    standaloneAgents != null ? standaloneAgents.pendingDeletes() : null));
+                    standaloneAgents != null ? standaloneAgents.pendingDeletes() : null).withDescriptorStore(descriptorStore));
             LOGGER.debugf("[DYNAMIC] TeardownAgentTool enabled for agent='%s'", sanitize(parentAgentId));
             anyDynamicToolAdded = true;
         }

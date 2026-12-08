@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
@@ -243,6 +244,10 @@ public class GroupConversationService implements IGroupConversationService, User
     // then builds the shared capability check over attachmentStore itself.
     @Inject
     AttachmentShareService attachmentShareService;
+
+    // Same reason: ephemeral cleanup flags a deleted agent's descriptor through it.
+    @Inject
+    IDocumentDescriptorStore documentDescriptorStore;
 
     // Same reason. Ephemeral cleanup deletes the Agent directly, not via
     // RestAgentStore, so it has to retire the deployment record itself.
@@ -2408,6 +2413,7 @@ public class GroupConversationService implements IGroupConversationService, User
         ops.setSigningGuard(signingGuard);
         ops.setPendingDeletes(pendingSubAgentDeletes);
         ops.setLeaseManager(leaseManager);
+        ops.setDescriptorStore(documentDescriptorStore);
         return ops;
     }
 

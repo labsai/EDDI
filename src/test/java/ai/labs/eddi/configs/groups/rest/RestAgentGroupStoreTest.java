@@ -314,7 +314,7 @@ class RestAgentGroupStoreTest {
             // Capture the descriptor that was created
             var descriptorCaptor = org.mockito.ArgumentCaptor.forClass(
                     DocumentDescriptor.class);
-            verify(documentDescriptorStore).createDescriptor(eq(newId), eq(newVersion), descriptorCaptor.capture());
+            verify(documentDescriptorStore).createDescriptor(eq(newId), eq(newVersion), descriptorCaptor.capture(), any());
 
             var descriptor = descriptorCaptor.getValue();
             assertNotNull(descriptor.getResource(), "Descriptor resource URI must not be null");
