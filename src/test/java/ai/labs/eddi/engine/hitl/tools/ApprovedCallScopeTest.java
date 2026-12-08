@@ -76,6 +76,22 @@ class ApprovedCallScopeTest {
         assertTrue(call(ApprovedCallScope.asTurnOf("conv-a", ApprovedCallScope::inToolCall)), "a turn counts as work inside a turn");
     }
 
+    /**
+     * The CONVERSATION_START turn of a conversation an approved call starts runs
+     * inline, before its id exists: bound as "no conversation", it never states the
+     * outer approval, and the outer call states it again once it is closed.
+     */
+    @Test
+    void anInlineStartTurnDoesNotStateTheOuterApproval() {
+        var protection = SelfUngatingGuard.Protection.ofAgent(AGENT);
+        assertTrue(ApprovedCallScope.run(protection, "conv-a", () -> ApprovedCallScope.inConversation("conv-a", () -> {
+            try (ApprovedCallScope.TurnBinding start = ApprovedCallScope.enterTurn(null)) {
+                assertFalse(ApprovedCallScope.approvesHere(), "the start turn's non-tool request");
+            }
+            return ApprovedCallScope.approvesHere();
+        })), "restored once the start turn is closed");
+    }
+
     private static <T> T call(Callable<T> work) {
         try {
             return work.call();

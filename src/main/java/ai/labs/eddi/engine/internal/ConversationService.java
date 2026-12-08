@@ -808,7 +808,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             CallerIdentity previousCaller = callerIdentityContext == null ? null : callerIdentityContext.current();
             bindResolutionPrincipal(resolutionPrincipal);
             bindCallerIdentity(startCaller);
-            try {
+            // The CONVERSATION_START turn runs on this thread, which can be an approved
+            // tool call of another conversation starting this one: bound as a turn of
+            // its own, so its requests never state that call's approval
+            // (ApprovedCallScope#approvesHere).
+            try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
                 conversation = latestAgent.startConversation(userId, context,
                         createPropertiesHandler(userId, latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled()), null);
             } finally {

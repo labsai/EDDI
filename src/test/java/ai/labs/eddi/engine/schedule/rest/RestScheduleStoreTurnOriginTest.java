@@ -208,7 +208,7 @@ class RestScheduleStoreTurnOriginTest {
     }
 
     @Test
-    @DisplayName("a manual fire for a tainted request taints the stored schedule before claiming it, so a recovered retry of the occurrence runs tainted too")
+    @DisplayName("a manual fire for a tainted request taints the stored schedule once claimed and before firing, so a recovered retry of the occurrence runs tainted too")
     void fireNowFromTaintedRequestTaintsTheScheduleFirst() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
 
@@ -216,10 +216,25 @@ class RestScheduleStoreTurnOriginTest {
             rest.fireNow("s1");
         }
 
-        InOrder order = inOrder(scheduleStore, pollerService);
-        order.verify(scheduleStore).setTurnOrigin("s1", TurnOrigin.EMAIL);
+        InOrder order = inOrder(scheduleStore, pollerService, fireExecutor);
         order.verify(pollerService).claimForManualFire(any());
+        order.verify(scheduleStore).setTurnOrigin("s1", TurnOrigin.EMAIL);
+        order.verify(fireExecutor).fire(any(), any(), anyInt());
         verify(scheduleStore, never()).updateSchedule(any(), any());
+    }
+
+    @Test
+    @DisplayName("a tainted manual fire whose claim is refused leaves the taint untouched")
+    void refusedTaintedFireDoesNotTaint() throws Exception {
+        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+        when(pollerService.claimForManualFire(any())).thenReturn(false);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(409, rest.fireNow("s1").getStatus());
+        }
+
+        verify(scheduleStore, never()).setTurnOrigin(any(), any());
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
     }
 
     @Test

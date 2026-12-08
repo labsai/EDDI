@@ -637,14 +637,6 @@ public class RestScheduleStore implements IRestScheduleStore {
             // conversation. A refused claim is a conflict, not a server error — but
             // WHY it was refused matters to the operator, so say which state blocked
             // it (see manualFireRefusalReason).
-            //
-            // A manual fire from a tainted turn taints the schedule itself first (email
-            // plan v3 §5.3), as its retry or enable would: the fire binds the request's
-            // taint on this attempt, but a retry of the same occurrence after a failure
-            // or an expired lease runs on the poller, which knows only what is stored.
-            // After every check that can refuse, so only a lost claim race can leave the
-            // stamp without the fire — and a stamp only ever restricts.
-            stampTurnOrigin(scheduleId);
             if (!pollerService.claimForManualFire(schedule)) {
                 LOGGER.warnf("Refused manual fire of schedule %s — could not claim it (fireStatus=%s)",
                         sanitize(scheduleId), schedule.getFireStatus());
@@ -659,6 +651,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             ScheduleFireLog fireLog = null;
             boolean abandoned = false;
             try {
+                // A manual fire from a tainted turn taints the schedule itself (email plan
+                // v3 §5.3), as its retry or enable would: the fire below binds the
+                // request's taint on this attempt, but a retry of the same occurrence after
+                // a failure or an expired lease runs on the poller, which knows only what
+                // is stored. Once claimed, so a refused fire changes nothing; before the
+                // fire, so a stamp that fails stops it (the claim is released below). The
+                // stamp writes metadata.turnOrigin alone and leaves the claim as it is.
+                stampTurnOrigin(scheduleId);
                 // Bounded like a polled fire: unbounded, a long run outlived its claim's
                 // lease and the poller started the same schedule a second time.
                 String instanceId = pollerService.getInstanceId();

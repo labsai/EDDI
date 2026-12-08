@@ -293,32 +293,37 @@ landed on `main` as #1498 (squash).
 
 - **A nested turn no longer states the outer call's approval (minor, security).** `ApprovedCallScope.approvesHere`
   compared the approval with the conversation bound by `ToolExecutionService`, which binds only around a tool call. A
-  conversation an approved call ran inline kept the outer conversation as the executing one for its non-tool requests
-  (a pipeline httpcall, say), so `OutboundHttp` sent `X-Eddi-Approved-Call: true` for them. The new
-  `ApprovedCallScope.asTurnOf` binds the conversation for the whole turn; `ConversationService` and the HITL resume in
-  `ConversationHitlService` wrap every turn they run with it (before, and independent of, the principal binding). A
-  tool call still binds its own conversation, and the outer call states its approval again once the nested turn
-  returns. `inToolCall()` is now also true for a whole turn, which `LoopbackCallerAuthFilter` already treated as "in a
-  turn" through the principal.
+  tool that starts a conversation runs its `CONVERSATION_START` turn inline, on the tool's thread, so that turn's
+  requests that are not tool calls (a pipeline httpcall, say) saw the outer conversation as the executing one and
+  `OutboundHttp` sent `X-Eddi-Approved-Call: true` for them. `ConversationService.startConversation` now binds that
+  turn as one of its own (`ApprovedCallScope.enterTurn(null)`: its id does not exist yet, and "no conversation" is
+  never covered by an approval made for one). Later turns run on a runtime pool thread, where the approval binding is
+  not carried at all; `ConversationService` and the HITL resume in `ConversationHitlService` bind them the same way
+  (`ApprovedCallScope.asTurnOf`, before and independent of the principal binding), so the rule does not rest on the
+  thread a turn runs on. A tool call still binds its own conversation, and the outer call states its approval again
+  once the nested turn returns. `inToolCall()` is now also true for a whole turn, which `LoopbackCallerAuthFilter`
+  already treated as "in a turn" through the principal.
 - **A fire takes the taint of the row it claimed (minor).** `SchedulePollerService.adoptClaimedState` adds the claimed
   row's `metadata.turnOrigin` to the caller's copy, so a schedule that was stamped after the poll or the manual fire
   read it fires tainted. It only adds, never removes.
 - **A tainted manual fire taints the schedule (minor).** `RestScheduleStore.fireNow` stamps `metadata.turnOrigin`
-  before the claim, after every check that can refuse, so a retry of the same occurrence after a failure or an expired
-  lease, which the poller runs from the stored row, runs tainted too.
+  once the claim succeeded and before the fire (a failed stamp stops the fire, and the claim is released as for any
+  failed fire), so a retry of the same occurrence after a failure or an expired lease, which the poller runs from the
+  stored row, runs tainted too. A refused fire stamps nothing.
 - **A refused retry or enable stamps nothing (minor).** A tainted dead-letter retry now checks `DEAD_LETTERED` before
   the stamp (the requeue stays conditional on it), and an enable stamps after the schedule-cap check, still before
   the switch so a failed stamp leaves the schedule disabled.
 
 ### Tests
 
-- `ApprovedCallScopeTest.aNestedTurnDoesNotStateTheOuterApproval`: a nested turn's non-tool request and tool call
-  give `false`, the outer call gives `true` again afterwards, and the approved call inside its own resumed turn
-  gives `true`.
+- `ApprovedCallScopeTest.aNestedTurnDoesNotStateTheOuterApproval` and `anInlineStartTurnDoesNotStateTheOuterApproval`:
+  a nested turn's (and an inline start turn's) non-tool request and tool call give `false`, the outer call gives
+  `true` again afterwards, and the approved call inside its own resumed turn gives `true`.
 - `SchedulePollerServiceTurnOriginTest`: the claimed row's taint is adopted and the caller's metadata kept; a
   claimed row without a taint never removes one.
-- `RestScheduleStoreTurnOriginTest`: a tainted manual fire stamps before the claim; a tainted retry of a schedule that
-  is not dead-lettered is refused with nothing written; a tainted enable refused by the cap stamps nothing.
+- `RestScheduleStoreTurnOriginTest`: a tainted manual fire stamps between the claim and the fire, and a refused one
+  stamps nothing; a tainted retry of a schedule that is not dead-lettered is refused with nothing written; a tainted
+  enable refused by the cap stamps nothing.
 
 ### Not covered
 
@@ -326,7 +331,5 @@ landed on `main` as #1498 (squash).
   reschedule can read an older origin, delete a concurrent tainted replacement by name, and create a clean one.
   Closing it needs an atomic replace in the schedule store; the job is a group's lesson consolidation, which runs no
   tool-enabled conversation. Left as a known limit.
-- A stamp that the manual fire wrote stays when the claim then loses a race (the only refusal after it); a stamp only
-  restricts.
 - `ConversationService` and `ConversationHitlService` are not exercised end to end with a real nested turn; the
   binding is tested on `ApprovedCallScope`.
