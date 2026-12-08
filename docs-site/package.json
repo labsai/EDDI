@@ -21,7 +21,7 @@
     "@astrojs/starlight": "0.43.2",
     "@fontsource-variable/outfit": "5.3.0",
     "@fontsource/jetbrains-mono": "5.3.0",
-    "astro": "7.4.13",
+    "astro": "7.4.14",
     "astro-mermaid": "2.2.1",
     "github-slugger": "2.0.0",
     "mermaid": "12.2.0",
