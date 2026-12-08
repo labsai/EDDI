@@ -355,7 +355,9 @@ retention removes it with its day. To rebuild those days:
 2. Drop the old rows: `db.healthdaily.drop()`.
 3. Move the self-heal watermark back to before the first old build started,
    so the next passes re-mark every day with turn rows written since:
-   `db.healthrollupstate.updateOne({_id: "self-heal"}, {$set: {at: ISODate("<time>")}})`.
+   `db.healthrollupstate.updateOne({_id: "self-heal"}, {$set: {at: ISODate("<time>")}}, {upsert: true})`.
+   The upsert creates the watermark when a failed write left none behind;
+   without it the next pass falls back to a one-day window.
    An earlier time only makes the first scan longer.
 
 Days whose turn rows are already past `eddi.health.facts-retention` cannot be

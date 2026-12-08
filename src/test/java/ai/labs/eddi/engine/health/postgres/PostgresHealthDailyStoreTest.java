@@ -129,6 +129,9 @@ class PostgresHealthDailyStoreTest {
         }
         assertNotEquals(seeds.getAllValues().get(0), seeds.getAllValues().get(1), "a fresh random seed per claim");
         assertTrue(PostgresHealthDailyStore.CLAIM.contains("VALUES (?, ?, ?)"));
+        // the store closes what it opens, on every call
+        verify(claimed, times(2)).close();
+        verify(claim, times(2)).close();
     }
 
     @Test
@@ -148,6 +151,8 @@ class PostgresHealthDailyStoreTest {
         order.verify(rows).executeUpdate();
         order.verify(connection).commit();
         order.verify(connection).setAutoCommit(true);
+        verify(fences).close();
+        verify(rows).close();
     }
 
     @Test
@@ -163,6 +168,8 @@ class PostgresHealthDailyStoreTest {
 
         verify(connection).rollback();
         verify(connection, never()).commit();
+        verify(fences).close();
+        verify(rows).close();
     }
 
     @Test

@@ -92,3 +92,6 @@ Documented in [`docs/agent-health.md`](../agent-health.md) (the drain step, the 
   defaults, 730 and 90 days), a day past the daily retention but inside the turn-row retention is still rolled
   up, so a new claim made after the daily sweep writes that day's rows again until the next sweep deletes them.
   That is a configuration that contradicts itself, not a fencing gap: no stale rollup is involved.
+- **Review follow-up.** The MongoDB upgrade step that moves the self-heal watermark back now upserts it, so a
+  deployment whose old build never stored one still rebuilds its days. `PostgresHealthDailyStoreTest` now verifies
+  that the store closes the statements and result sets it opens in `claimDay` and `deleteOlderThan`.
