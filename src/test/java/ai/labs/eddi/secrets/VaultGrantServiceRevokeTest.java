@@ -55,6 +55,7 @@ class VaultGrantServiceRevokeTest {
     private ISecretProvider provider;
     private AuditLedgerService ledger;
     private VaultGrantService service;
+    private SecretResolver resolver;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -73,7 +74,8 @@ class VaultGrantServiceRevokeTest {
                 .thenAnswer(invocation -> write(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(3)));
         ledger = mock(AuditLedgerService.class);
         when(ledger.isEnabled()).thenReturn(true);
-        service = new VaultGrantService(provider, ledger);
+        resolver = mock(SecretResolver.class);
+        service = new VaultGrantService(provider, ledger, resolver);
     }
 
     private List<SecretMetadata> listing(String tenant) {
@@ -115,6 +117,12 @@ class VaultGrantServiceRevokeTest {
         assertEquals(List.of("${vault:llm-key}", "${vault:" + SPACE_TENANT + "/space-key}"), revoked);
         assertEquals(List.of(OTHER), grants.get("default/llm-key"));
         assertEquals(List.of(OTHER), grants.get(SPACE_TENANT + "/space-key"));
+        // Every node drops the narrowed grants it caches, so the deleted agent's id is
+        // refused at once; the grants left untouched keep theirs.
+        verify(resolver).invalidateGrant(new SecretReference("default", "llm-key"));
+        verify(resolver).invalidateGrant(new SecretReference(SPACE_TENANT, "space-key"));
+        verify(resolver, times(2)).invalidateGrant(any());
+        verify(resolver, never()).invalidateCache(any());
     }
 
     @Test

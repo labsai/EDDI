@@ -5658,7 +5658,28 @@
       "title": "การรันทดสอบ",
       "turn": "รอบที่ {{index}}",
       "repetition": "การทำซ้ำครั้งที่ {{index}}",
-      "repetitionsPassed": "ผ่าน {{passed}}/{{total}} (ต้องผ่าน {{needed}})"
+      "repetitionsPassed": "ผ่าน {{passed}}/{{total}} (ต้องผ่าน {{needed}})",
+      "callArguments": "อาร์กิวเมนต์",
+      "approvals": "การอนุมัติ",
+      "captured": "ค่าที่จับได้",
+      "argumentsOmitted": "(ไม่ได้บันทึกอาร์กิวเมนต์)",
+      "argumentsTruncated": "(ตัดทอน)",
+      "approvalUndecided": "ยังไม่ได้ตัดสิน",
+      "value": {
+        "APPROVED": "อนุมัติแล้ว",
+        "REJECTED": "ปฏิเสธแล้ว",
+        "TIMEOUT": "หมดเวลา",
+        "MOCKED": "จำลอง",
+        "LIVE": "จริง",
+        "NOT_EXECUTED": "ไม่ได้ดำเนินการ",
+        "BLOCKED": "ถูกบล็อก",
+        "TOOL_CALL": "การเรียกใช้เครื่องมือ",
+        "RULE": "กฎ",
+        "WAIT_INDEFINITELY": "รอไม่มีกำหนด",
+        "AUTO_APPROVE": "อนุมัติอัตโนมัติ",
+        "AUTO_REJECT": "ปฏิเสธอัตโนมัติ",
+        "ABORT": "ยกเลิก"
+      }
     },
     "suiteVersion": "ชุดทดสอบ v{{version}}",
     "status": {

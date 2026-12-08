@@ -285,6 +285,9 @@ landed on `main` as #1498 (squash).
 - The `emailSenders.hint` text is `main`'s. Operator revision 95 (`main` is at 94); the prompt keeps `main`'s shorter
   email paragraph plus the `?confirmOpen=true` rule and the `EMAIL_ORIGIN` boundary. The lineage list is the union of
   both sides' hashes.
+- A second merge of `main` (at `58d7fcd`): `AgentTestService` binds the run's taint around the new
+  `runner.run(started, suite, authority)`, `ApiCallExecutor.buildRequest` takes `main`'s `SecretAccess` next to this
+  branch's `preview` flag, and the operator revision is 96 (`main` reached 95).
 - Two tests followed `main`: `McpConversationToolsExtendedTest` passes the new attachments argument of
   `chatWithAgent`, and `RestChannelIntegrationStoreEmailTest.updateEmail` no longer expects a `null` stored version
   (it stubs one, which the save now hands to `validateAgainstDeployment`).
