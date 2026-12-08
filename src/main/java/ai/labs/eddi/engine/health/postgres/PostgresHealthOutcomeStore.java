@@ -195,6 +195,12 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
      * given one (LEAST skips a NULL).
      */
     static final String DUE_AFTER_LOSS = "UPDATE health_outcomes SET due_at_ms = LEAST(due_at_ms, ?) WHERE conversation_id = ? AND session_no = ?";
+    /**
+     * Deletes an observed session: only while the row still holds the observed
+     * revision and rating mark. Binds the key, the observed revision and mark.
+     */
+    static final String DELETE_OBSERVED = "DELETE FROM health_outcomes WHERE conversation_id = ? AND session_no = ? AND revision = ? "
+            + "AND rating_mark_ms IS NOT DISTINCT FROM CAST(? AS BIGINT)";
     static final String REVISIONS = "SELECT session_no, revision, rating_mark_ms FROM health_outcomes WHERE conversation_id = ?";
 
     private static final String SELECT = "SELECT " + String.join(", ", COLUMNS) + " FROM health_outcomes ";
@@ -471,6 +477,34 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             s.setString(1, conversationId);
             s.setArray(2, c.createArrayOf("integer", new LinkedHashSet<>(sessionNos).toArray(new Integer[0])));
         });
+    }
+
+    @Override
+    public long deleteObservedSessions(String conversationId, Collection<Integer> sessionNos, Map<Integer, HealthOutcomeRevision> observed) {
+        if (conversationId == null || sessionNos == null || sessionNos.isEmpty() || observed == null || observed.isEmpty()) {
+            return 0L;
+        }
+        try (Connection connection = connection(); PreparedStatement s = connection.prepareStatement(DELETE_OBSERVED)) {
+            long deleted = 0;
+            for (Integer sessionNo : new LinkedHashSet<>(sessionNos)) {
+                HealthOutcomeRevision seen = sessionNo == null ? null : observed.get(sessionNo);
+                if (seen == null) {
+                    continue;
+                }
+                s.setString(1, conversationId);
+                s.setInt(2, sessionNo);
+                s.setLong(3, seen.number());
+                if (seen.ratingMarkAt() == null) {
+                    s.setNull(4, Types.BIGINT);
+                } else {
+                    s.setLong(4, seen.ratingMarkAt().toEpochMilli());
+                }
+                deleted += s.executeUpdate();
+            }
+            return deleted;
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not delete health outcomes", e);
+        }
     }
 
     @Override

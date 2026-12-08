@@ -322,6 +322,25 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     @Override
+    public long deleteObservedSessions(String conversationId, Collection<Integer> sessionNos, Map<Integer, HealthOutcomeRevision> observed) {
+        if (conversationId == null || sessionNos == null || sessionNos.isEmpty() || observed == null || observed.isEmpty()) {
+            return 0L;
+        }
+        long deleted = 0;
+        try {
+            for (Integer sessionNo : new LinkedHashSet<>(sessionNos)) {
+                HealthOutcomeRevision seen = sessionNo == null ? null : observed.get(sessionNo);
+                if (seen != null) {
+                    deleted += outcomes.deleteOne(and(eq("_id", id(conversationId, sessionNo)), unchangedSince(seen))).getDeletedCount();
+                }
+            }
+            return deleted;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not delete health outcomes", e);
+        }
+    }
+
+    @Override
     public List<HealthOutcome> findDue(Instant now, int limit) {
         return find(outcomes, lte(FIELD_DUE, Date.from(now)), Sorts.ascending(FIELD_DUE), 0, limit, "Could not read the due health outcomes");
     }

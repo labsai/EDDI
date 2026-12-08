@@ -94,6 +94,23 @@ public interface HealthOutcomeStoreContract {
     }
 
     @Test
+    @DisplayName("deleteObservedSessions removes a session only while it is as observed: one marked or rewritten since, or never observed, "
+            + "stays")
+    default void observedDeleteIsFenced() {
+        store().upsert(List.of(closed("c1", 0, T0, "SUCCEEDED", "structural"), closed("c1", 1, T0, "SUCCEEDED", "structural"),
+                closed("c1", 2, T0, "SUCCEEDED", "structural")), Map.of());
+        Map<Integer, HealthOutcomeRevision> observed = store().revisions("c1");
+        // After the observation: session 1 is marked by a rating, session 2 rewritten
+        // by another evaluation.
+        store().markDue("c1", List.of(1), T0.plusSeconds(5));
+        store().upsert(List.of(closed("c1", 2, T0, "FAILED", "structural")), Map.of(2, observed.get(2)));
+
+        assertEquals(1, store().deleteObservedSessions("c1", List.of(0, 1, 2, 3), observed));
+        assertEquals(List.of(1, 2), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
+        assertEquals(0, store().deleteObservedSessions("c1", List.of(1, 2), Map.of()), "nothing observed: nothing deleted");
+    }
+
+    @Test
     @DisplayName("a conversation's sessions come oldest first; deleteSessions removes only the named ones")
     default void conversationSessions() {
         upsert(List.of(closed("c1", 7, T0.plusSeconds(100_000), "FAILED", "structural"), closed("c1", 0, T0, "ABANDONED", "inferred"),

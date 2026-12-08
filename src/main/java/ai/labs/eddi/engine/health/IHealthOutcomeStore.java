@@ -82,6 +82,18 @@ public interface IHealthOutcomeStore {
     long deleteSessions(String conversationId, Collection<Integer> sessionNos);
 
     /**
+     * Deletes the given sessions of a conversation an evaluation no longer finds —
+     * each only while it still holds the revision and rating mark the evaluation
+     * observed before it read anything ({@link #revisions}), as {@link #upsert}
+     * writes. A session that was not observed, or changed since (a rating mark,
+     * another node's write), stays: the evaluation that would delete it read an
+     * outdated view, and the session is due or freshly judged.
+     *
+     * @return how many were deleted
+     */
+    long deleteObservedSessions(String conversationId, Collection<Integer> sessionNos, Map<Integer, HealthOutcomeRevision> observed);
+
+    /**
      * Sessions due for another look ({@code dueAt} at or before {@code now}),
      * earliest due first, at most {@code limit}.
      */

@@ -1033,8 +1033,9 @@ public class HealthOutcomeEvaluator {
         List<HealthTurn> live = HealthSessionEvaluator.turnsOf(rows);
         if (live.isEmpty()) {
             // Nothing left of the conversation from here (an undo, an erasure, the
-            // retention): neither are its sessions.
-            outcomeStore.deleteSessions(conversationId, inRange);
+            // retention): neither are its sessions — those still as observed; one written
+            // or marked since stays for the evaluation that changed it.
+            outcomeStore.deleteObservedSessions(conversationId, inRange, observed);
             return 0;
         }
         HealthTurn newest = live.get(live.size() - 1);
@@ -1117,7 +1118,9 @@ public class HealthOutcomeEvaluator {
             return written.size();
         }
         recheckRatings(conversationId, stored.keySet(), sessions, ratings);
-        outcomeStore.deleteSessions(conversationId, stale);
+        // Fenced like the write: a stale row another node rewrote or a rating marked
+        // since it was observed stays (it was made due above).
+        outcomeStore.deleteObservedSessions(conversationId, stale, observed);
         return sessions.size();
     }
 

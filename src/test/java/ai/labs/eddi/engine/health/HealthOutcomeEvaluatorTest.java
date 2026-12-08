@@ -146,7 +146,7 @@ class HealthOutcomeEvaluatorTest {
     @SuppressWarnings("unchecked")
     private Set<Integer> deleted() {
         ArgumentCaptor<Collection<Integer>> keys = ArgumentCaptor.forClass(Collection.class);
-        verify(outcomes, atLeastOnce()).deleteSessions(eq("c1"), keys.capture());
+        verify(outcomes, atLeastOnce()).deleteObservedSessions(eq("c1"), keys.capture(), any());
         Set<Integer> all = new HashSet<>();
         keys.getAllValues().forEach(all::addAll);
         return all;
@@ -769,24 +769,24 @@ class HealthOutcomeEvaluatorTest {
             serve(List.of(discarded("c1", 10, at.minusSeconds(60)), turn("c1", 11, at, true, true, "user")));
             HealthOutcome old = stored("c1", 10, at.minusSeconds(60));
             when(outcomes.findByConversation("c1")).thenReturn(List.of(old));
-            when(outcomes.deleteSessions(eq("c1"), eq(Set.of(10)))).thenThrow(new HealthStoreException("down", null));
+            when(outcomes.deleteObservedSessions(eq("c1"), eq(Set.of(10)), any())).thenThrow(new HealthStoreException("down", null));
 
             assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
 
             InOrder order = inOrder(outcomes);
             order.verify(outcomes).scheduleDue("c1", Set.of(10), NOW);
             order.verify(outcomes).upsert(any(), any());
-            order.verify(outcomes).deleteSessions("c1", Set.of(10));
+            order.verify(outcomes).deleteObservedSessions(eq("c1"), eq(Set.of(10)), any());
             HealthOutcome rekeyed = upserted().get(0);
             assertEquals(11, rekeyed.sessionNo());
 
             // The due pass judges session 10's own range, up to 11: only the undone turn.
             when(outcomes.findByConversation("c1")).thenReturn(List.of(old, rekeyed));
-            doReturn(1L).when(outcomes).deleteSessions(eq("c1"), any());
+            doReturn(1L).when(outcomes).deleteObservedSessions(eq("c1"), any(), any());
             evaluator.evaluate("c1", 10);
 
             verify(turns).findByConversationSteps("c1", 10, 11, LIMIT);
-            verify(outcomes, times(2)).deleteSessions("c1", Set.of(10));
+            verify(outcomes, times(2)).deleteObservedSessions(eq("c1"), eq(Set.of(10)), any());
             assertEquals(Set.of(10), deleted(), "session 11 stays");
             verify(outcomes, times(1)).upsert(any(), any());
         }
@@ -812,6 +812,22 @@ class HealthOutcomeEvaluatorTest {
             order.verify(turns).findByConversationSteps(eq("c1"), anyInt(), any(), anyInt());
             order.verify(outcomes).scheduleDue("c1", Set.of(10), NOW);
             order.verify(outcomes).upsert(any(), eq(observed));
+            verify(outcomes, never()).deleteSessions(any(), any());
+            verify(outcomes, never()).deleteObservedSessions(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("the deletes are fenced like the write: the stale delete and the delete of an emptied range carry the revisions "
+                + "observed before anything was read")
+        void deletesCarryTheObservedRevisions() {
+            Map<Integer, HealthOutcomeRevision> observed = Map.of(3, new HealthOutcomeRevision(7, null));
+            when(outcomes.revisions("c1")).thenReturn(observed);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored("c1", 3, NOW)));
+            when(turns.findByConversationSteps("c1", 3, null, LIMIT)).thenReturn(List.of());
+
+            assertEquals(0, evaluator.evaluate("c1", null));
+
+            verify(outcomes).deleteObservedSessions("c1", Set.of(3), observed);
             verify(outcomes, never()).deleteSessions(any(), any());
         }
 
@@ -859,7 +875,7 @@ class HealthOutcomeEvaluatorTest {
 
             assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", 5));
 
-            verify(outcomes, never()).deleteSessions(anyString(), any());
+            verify(outcomes, never()).deleteObservedSessions(anyString(), any(), any());
             verify(outcomes, never()).upsert(any(), any());
         }
 
@@ -870,7 +886,7 @@ class HealthOutcomeEvaluatorTest {
             when(outcomes.findByConversation("c1")).thenReturn(List.of(latest));
             when(turns.findByConversationSteps("c1", 3, null, LIMIT)).thenReturn(List.of());
             assertEquals(0, evaluator.evaluate("c1", null));
-            verify(outcomes).deleteSessions("c1", Set.of(3));
+            verify(outcomes).deleteObservedSessions(eq("c1"), eq(Set.of(3)), any());
             verify(outcomes, never()).upsert(any(), any());
         }
 

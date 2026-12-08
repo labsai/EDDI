@@ -474,7 +474,9 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    overwritten: it keeps what is stored and becomes due at once, so the next
    pass judges it with what changed. Sessions the evaluation would have deleted
    (see below) are then left to the due pass too, and a session deleted
-   meanwhile is not written back. During a rolling upgrade a node that predates
+   meanwhile is not written back. The evaluation's deletes are fenced the same
+   way: a stale session, or one whose turns are gone, is deleted only while it
+   is still as observed. During a rolling upgrade a node that predates
    revisions writes without this check, as before, and its marks do not move a
    revision; the stored mark is compared as well, so such a mark is still
    caught unless the session already held a later one. A session the evaluation creates did not exist to take a mark, so when
