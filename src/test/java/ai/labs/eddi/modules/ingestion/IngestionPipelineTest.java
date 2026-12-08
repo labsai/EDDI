@@ -2103,12 +2103,12 @@ class IngestionPipelineTest {
         }
 
         @Test
-        @DisplayName("Qdrant and Chroma collections keep their case: Facts and facts are two destinations (#1179)")
+        @DisplayName("Qdrant and Atlas collections keep their case: Facts and facts are two destinations (#1179)")
         void caseSensitiveCollectionsAreTwoDestinations() {
             when(storeFactory.credentialBinding(any(RagConfiguration.class)))
                     .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
             var pipeline = uploadPipeline();
-            for (String type : List.of("qdrant", "chroma", "mongodb-atlas")) {
+            for (String type : List.of("qdrant", "mongodb-atlas")) {
                 var upper = knowledgeBase();
                 upper.setStoreType(type);
                 upper.setStoreParameters(Map.of("collectionName", "Facts"));

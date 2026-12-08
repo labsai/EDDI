@@ -1210,7 +1210,9 @@ public class ConnectionResolver {
      * no binding either) is not compared: a token that carries a binding when the
      * pinned credential has none now (its secret was deleted, or its reference is
      * reserved) was minted with some other credential, and is refused like any
-     * other mismatch (#1179).
+     * other mismatch (#1179). So is one whose pinned credential cannot be bound
+     * because the vault is unavailable: a pinned discovery then fails closed until
+     * the vault is back, rather than sending a token it cannot tie to the pin.
      */
     private void requireMintedWithPinnedCredential(ConnectionConfiguration connection, AccessTokenSupplier.BoundAccessToken token) {
         if (!mintsTokens(connection)) {

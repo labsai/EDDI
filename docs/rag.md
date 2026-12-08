@@ -1028,10 +1028,14 @@ update or ingestion run, and at startup, until it succeeds.
   behind the same reference is not detected by this pin. A pgvector table named with a schema in one
   place and without one in the other (`public.docs` and `docs`), or named without a schema under two
   logins (`user`), may or may not be the same table, so the removal stays held until both name it the
-  same way, with its schema, or its chunks are removed by hand. Collection names of MongoDB Atlas,
-  Qdrant and Chroma are compared with their case (`Facts` and `facts` are two collections). A MongoDB
-  Atlas connection string is compared by its hosts only: its user name, password and options do not
-  make another destination, and the digest holds none of them.
+  same way, with its schema, or its chunks are removed by hand. A bare table name records the login
+  it was written for, so changing a pgvector store's `user` also makes every source embed again on its
+  next run; the default table name (`eddi_kbid_<id>`) carries no schema, so this applies to it too.
+  Collection names of MongoDB Atlas and Qdrant are compared with their case (`Facts` and `facts` are
+  two collections). A MongoDB Atlas connection string is compared by its hosts only: its user name,
+  password and options do not make another destination, and the digest holds none of them. Hosts
+  written differently (another order, an SRV name instead of a seed list) still compare as two
+  destinations.
 - **Retries run under the source's run claim** and re-read the stored configuration. A source added
   back under the same id and type at the same store takes its documents over, and the record is
   dropped. Added back at another store, only the old store's vectors are removed. Added back with

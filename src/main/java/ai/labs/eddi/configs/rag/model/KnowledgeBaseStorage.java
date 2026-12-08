@@ -351,13 +351,14 @@ public final class KnowledgeBaseStorage {
 
     /**
      * Store types whose collections the store opens exactly as written, so that
-     * {@code Facts} and {@code facts} are two collections: MongoDB Atlas, Qdrant
-     * and Chroma. Folding their case made two destinations one, and a removal owed
-     * at one was taken as handed over to the other (#1179). A pgvector table (an
+     * {@code Facts} and {@code facts} are two collections: MongoDB Atlas and
+     * Qdrant. Folding their case made two destinations one, and a removal owed at
+     * one was taken as handed over to the other (#1179). A pgvector table (an
      * unquoted identifier, which PostgreSQL folds) and an Elasticsearch index
-     * (always lower case) are folded.
+     * (always lower case) are folded, and so is a Chroma collection, whose case
+     * handling this comparison does not rely on.
      */
-    private static final Set<String> CASE_SENSITIVE_NAMES = Set.of("mongodb-atlas", "qdrant", "chroma");
+    private static final Set<String> CASE_SENSITIVE_NAMES = Set.of("mongodb-atlas", "qdrant");
 
     /**
      * {@link #serverOf} for {@link #vectorSpaceAddress}, except that a MongoDB
