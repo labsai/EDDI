@@ -191,6 +191,17 @@ class HealthRollupServiceTest {
     }
 
     @Test
+    @DisplayName("a pass that drains twice (before and after the self-heal) records one duration sample")
+    void recordsOneDurationSamplePerPass() {
+        when(dirty.selfHealWatermark()).thenReturn(Optional.of(NOW.minusSeconds(3600)));
+        when(dirty.oldest(anyInt())).thenReturn(List.of());
+
+        service.run();
+
+        assertEquals(1, registry.get("eddi.health.rollup.duration").timer().count());
+    }
+
+    @Test
     @DisplayName("an overfull self-heal window is halved until it fits, and the watermark moves only past what was marked")
     void selfHealHalvesAnOverfullWindow() {
         Instant watermark = NOW.minusSeconds(3600);

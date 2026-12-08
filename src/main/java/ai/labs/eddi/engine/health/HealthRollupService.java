@@ -305,15 +305,21 @@ public class HealthRollupService {
         Result drained = drain(started, firstDeadline, deferred);
         if (!clock.instant().isBefore(bound)) {
             LOGGER.debugf("The Agent Health rollup pass reached its bound %s in the drain; the self-heal runs in the next pass", bound);
-            return withSessions(drained, sessions);
+            return recorded(started, withSessions(drained, sessions));
         }
         selfHeal(clock.instant());
         if (!clock.instant().isBefore(deadline)) {
-            return withSessions(drained, sessions);
+            return recorded(started, withSessions(drained, sessions));
         }
         Result healed = drain(started, deadline, deferred);
-        return new Result(drained.days() + healed.days(), drained.rows() + healed.rows(), drained.skipped() + healed.skipped(),
-                drained.failed() + healed.failed(), healed.pending(), sessions);
+        return recorded(started, new Result(drained.days() + healed.days(), drained.rows() + healed.rows(),
+                drained.skipped() + healed.skipped(), drained.failed() + healed.failed(), healed.pending(), sessions));
+    }
+
+    /** One duration sample per pass, covering both drains and the self-heal. */
+    private Result recorded(Instant started, Result result) {
+        metrics.rolledUp(result.days(), result.rows(), result.failed(), Duration.between(started, clock.instant()));
+        return result;
     }
 
     /**
@@ -382,7 +388,6 @@ public class HealthRollupService {
                 more = false;
             }
         }
-        metrics.rolledUp(days, rows, failed, Duration.between(started, clock.instant()));
         long pending = 0;
         try {
             pending = dirtyStore.count();
