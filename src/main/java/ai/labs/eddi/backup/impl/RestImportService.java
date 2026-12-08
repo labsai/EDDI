@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IRestImportService;
@@ -25,6 +26,7 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.output.IOutputStore;
@@ -35,6 +37,7 @@ import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
@@ -52,6 +55,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
@@ -72,6 +76,7 @@ import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
@@ -82,10 +87,14 @@ import ai.labs.eddi.configs.propertysetter.model.PropertySetterConfiguration;
 import ai.labs.eddi.configs.dictionary.IRestDictionaryStore;
 import ai.labs.eddi.configs.dictionary.model.DictionaryConfiguration;
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
+import ai.labs.eddi.configs.workflows.WorkflowConfigSaveValidator;
+import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
+import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.FileUtilities;
 import ai.labs.eddi.utils.RestUtilities;
@@ -117,6 +126,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -130,6 +140,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * @author ginccc
  */
 @ApplicationScoped
+@BackupConcurrencyLimited
 public class RestImportService extends AbstractBackupService implements IRestImportService {
     private final RagSourceIngestionService ragSourceIngestionService;
 
@@ -148,6 +159,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * Absent when it left out none, which is every import that does not filter.
      */
     static final String HEADER_SCHEDULES_SKIPPED = "X-Schedules-Skipped";
+
+    /**
+     * Count of warnings a create import answers with; the 201 body lists them (what
+     * was dropped, what was written although it cannot work as it stands).
+     */
+    static final String HEADER_IMPORT_WARNINGS = "X-Import-Warnings";
     /**
      * How many of the archive's connections were not imported — because a
      * connection of that name already exists here, or because this deployment
@@ -216,6 +233,30 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Refuses a {@code ${vault:…}} outside a model's credential parameters. Null
+     * when built outside the container, where the check is skipped (the runtime
+     * check still applies). Updates go through the REST stores, which apply it; the
+     * direct creates below apply it here.
+     */
+    private VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    @Inject
+    void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
+        this.vaultReferencePlacementGuard = guard;
+    }
+
+    /**
+     * Refuses an agent-originated merge that would change an existing agent's
+     * {@code hitlConfig.oversight}. Null when built outside the container.
+     */
+    private AgentCallOversightGuard oversightGuard;
+
+    @Inject
+    void useOversightGuard(AgentCallOversightGuard guard) {
+        this.oversightGuard = guard;
     }
 
     /**
@@ -733,7 +774,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     @Override
     public Response importAgent(InputStream zippedAgentConfigFiles, String strategy, String selectedOriginIds,
-                                String targetAgentId, String workflowOrder, Boolean compatible) {
+                                String targetAgentId, String workflowOrder, Boolean compatible, Boolean allowIncomplete) {
         boolean declaredCompatible = Boolean.TRUE.equals(compatible);
         metrics.importAttempted();
         try {
@@ -759,7 +800,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             Set<String> selectedSet = parseSelectedResources(selectedOriginIds);
             boolean isMerge = STRATEGY_MERGE.equals(requestedStrategy);
 
-            return importAgentZipFile(zippedAgentConfigFiles, targetDir, isMerge, selectedSet, declaredCompatible);
+            return importAgentZipFile(zippedAgentConfigFiles, targetDir, isMerge, selectedSet, declaredCompatible,
+                    Boolean.TRUE.equals(allowIncomplete));
         } catch (WebApplicationException e) {
             // 400/404 raised deliberately above (or by the upgrade path) must not be
             // repackaged as a 500 by the catch-all below.
@@ -845,14 +887,22 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * extensions permanently in the database.
      */
     private Response importAgentZipFile(InputStream zippedAgentConfigFiles, File targetDir, boolean isMerge,
-                                        Set<String> selectedSet, boolean compatible)
+                                        Set<String> selectedSet, boolean compatible, boolean allowIncomplete)
             throws IOException {
 
         var transaction = new ImportTransaction();
+        transaction.allowIncomplete = allowIncomplete;
+        // Everything an archive carries exists already (another instance, an older
+        // release): the stores' save-time checks only warn — on the import and on its
+        // rollback, which restores documents an earlier release may have stored.
         try {
-            return unpackAndImportAgent(zippedAgentConfigFiles, targetDir, isMerge, selectedSet, compatible, transaction);
+            return LenientConfigWrite.call(() -> unpackAndImportAgent(zippedAgentConfigFiles, targetDir, isMerge, selectedSet, compatible,
+                    transaction));
         } catch (Throwable failure) {
-            rollbackCreatedResources(transaction);
+            LenientConfigWrite.call(() -> {
+                rollbackCreatedResources(transaction);
+                return null;
+            });
             throw failure;
         } finally {
             deleteTempDirectoryQuietly(targetDir.toPath());
@@ -865,6 +915,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
         unzipArchive(zippedAgentConfigFiles, targetDir);
         var targetDirPath = targetDir.getPath();
+
+        // A create that would be refused for missing configurations is refused here,
+        // before the first write, rather than after everything was written and then
+        // rolled back.
+        if (!isMerge && !transaction.allowIncomplete) {
+            preScanForMissingReferences(Paths.get(targetDirPath), transaction);
+        }
 
         // Import snippets (global resources, not workflow-embedded). They are
         // recorded on the transaction like everything else — a snippet this import
@@ -900,6 +957,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // import), and surfaced as a 500 instead of a 400.
                 HitlConfigValidation.validate(agentConfig.getHitlConfig());
                 AgentStore.validateContinuation(agentConfig);
+                // Before the workflows land, like the checks above.
+                if (isMerge && isSelected(selectedSet, agentOriginId)) {
+                    requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
+                }
 
                 // Each distinct workflow once. The first pass repoints every occurrence of
                 // a URI, so a repeated one used to be imported again for nothing — a full
@@ -909,6 +970,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 agentConfig.setWorkflows(sameSpellingPerResource(agentConfig.getWorkflows()));
                 new LinkedHashSet<>(agentConfig.getWorkflows())
                         .forEach(workflowUri -> parseWorkflow(targetDirPath, workflowUri, agentConfig, isMerge, selectedSet, transaction));
+                // Every workflow has been read: refuse an archive that names configs it
+                // does not contain, unless the caller asked for an incomplete agent.
+                requireCompleteArchive(transaction);
 
                 URI newAgentUri;
                 if (isMerge && isSelected(selectedSet, agentOriginId)) {
@@ -968,6 +1032,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (transaction.signingTurnedOff != null) {
                 // And so is a security setting the import could not carry over.
                 created.header(HEADER_SIGNING_TURNED_OFF, transaction.signingTurnedOff.replaceAll("[\\r\\n]+", " "));
+            }
+            List<String> warnings = transaction.warnings();
+            if (!warnings.isEmpty()) {
+                // What was dropped, and what was written although it cannot work as it
+                // stands: the 201 would otherwise say a hollow agent is fine.
+                created.header(HEADER_IMPORT_WARNINGS, warnings.size());
+                created.type(MediaType.APPLICATION_JSON).entity(Map.of("resourceUri", lastAgentUri.toString(), "warnings", warnings,
+                        "dropped", List.copyOf(transaction.dropped)));
             }
             return created.build();
         }
@@ -1073,7 +1145,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         // reference to do it, so this only ever runs on a create — where
                         // there is nothing to answer them with.
                         if (!isMerge) {
-                            workflowFileString = withoutUnresolvableReferences(workflowFileString, workflowPath);
+                            workflowFileString = withoutUnresolvableReferences(workflowFileString, workflowPath, transaction);
                         }
 
                         // loading old resources, creating/updating them,
@@ -1086,12 +1158,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         List<URI> parserUris = carriedParserUris(workflowFileString, workflowPath);
                         List<ParserConfiguration> parserConfigs = readResources(parserUris, workflowPath, PARSER_EXT, ParserConfiguration.class,
                                 isMerge);
+                        // A create has no local copy to answer a dictionary a carried parser
+                        // document names and the archive left out; the parser task merges the
+                        // document's extensions at deploy time, so it is recorded like a
+                        // workflow step's own missing reference (refused without allowIncomplete).
+                        if (!isMerge) {
+                            dropUnresolvableParserEntries(parserConfigs, parserUris, workflowPath, transaction);
+                        }
 
                         // ... for dictionaries, named by the workflow's own steps or by
                         // one of those parser documents. One only a parser document names
-                        // is imported when the archive carries it: a selective export may
-                        // have left it out, and the parser then keeps naming it as the
-                        // archive wrote it rather than failing the whole import.
+                        // is imported when the archive carries it. A selective export may
+                        // have left it out: a merge keeps the parser naming it (answered by
+                        // this deployment's own copy); a create has already dropped and
+                        // recorded the entry above.
                         List<URI> dictionaryUris = withCarried(extractResourcesUris(workflowFileString, DICTIONARY_URI_PATTERN),
                                 extractResourcesUris(serializeForScan(parserConfigs), DICTIONARY_URI_PATTERN),
                                 DICTIONARY_EXT, workflowPath);
@@ -1432,6 +1512,27 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         return targetSpace == null || space == null || space.isBlank() || targetSpace.equals(space);
     }
 
+    /**
+     * Refuses (403) a merge import carrying {@code X-EDDI-Agent-Call} whose agent
+     * would replace an existing agent's {@code hitlConfig.oversight} with a
+     * different one. The merge's agent write goes through
+     * {@code RestAgentStore.updateAgent}, which refuses it too, but only after the
+     * workflows and extensions were written; checked here, nothing is. An archive
+     * agent with no local match is created as a new agent and is not checked.
+     */
+    void requireNoAgentOriginatedOversightChange(AgentConfiguration incoming, String agentOriginId) {
+        if (oversightGuard == null || !oversightGuard.isAgentOriginated()) {
+            return;
+        }
+        URI existingUri = findLocalUriByOriginId(agentOriginId);
+        IResourceId localResId = existingUri != null ? RestUtilities.extractResourceId(existingUri) : null;
+        if (localResId == null) {
+            return;
+        }
+        IResourceStore<AgentConfiguration> store = resolveStore(IAgentStore.class);
+        oversightGuard.requireNoOversightChange(localResId.getId(), incoming, () -> store.read(localResId.getId(), localResId.getVersion()));
+    }
+
     private URI createOrUpdateAgent(AgentConfiguration agentConfiguration, String agentOriginId, boolean compatible,
                                     ImportTransaction transaction) {
         URI existingUri = findLocalUriByOriginId(agentOriginId);
@@ -1483,6 +1584,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (localResId != null) {
                 WorkflowConfiguration workflowConfig = jsonSerialization.deserialize(workflowFileString, WorkflowConfiguration.class);
                 IRestWorkflowStore restWorkflowStore = getRestResourceStore(IRestWorkflowStore.class);
+                transaction.addFindings(WorkflowConfigSaveValidator.problems(workflowConfig));
                 return updateTracked(IWorkflowStore.class, IRestWorkflowStore.resourceURI, localResId.getId(),
                         localResId.getVersion(), workflowConfig, restWorkflowStore::updateWorkflow, transaction);
             }
@@ -1563,6 +1665,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // which refuses ${caller:token} from a non-author: refuse now instead
                 // of leaving a rollback that cannot run.
                 callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+            }
+            if (vaultReferencePlacementGuard != null) {
+                // Likewise a stored document that breaks the vault-reference placement
+                // rule: the store would refuse it on the way back.
+                vaultReferencePlacementGuard.requireNone(previous);
             }
             previousDescriptor = readCurrentDescriptorForRollback(localId);
             if (previousDescriptor == null) {
@@ -1673,7 +1780,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             current.setDescription(previousDescriptor.getDescription());
             current.setOriginId(previousDescriptor.getOriginId());
             current.setSyncedVersion(previousDescriptor.getSyncedVersion());
-            documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current);
+            // The restore wrote a new version through the REST bean directly, past
+            // DocumentDescriptorFilter, so this write is its only record.
+            documentDescriptorStore.setDescriptor(currentDescriptorId.getId(), currentDescriptorId.getVersion(), current,
+                    ChangeKind.ROLLBACK);
         } catch (Exception e) {
             LOGGER.warnf("Restored %s '%s' but could not restore its descriptor: %s", storeClass.getSimpleName(),
                     LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
@@ -1699,8 +1809,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             || !Objects.equals(written, descriptor.getSyncedVersion()))) {
                         descriptor.setOriginId(originId);
                         descriptor.setSyncedVersion(written);
+                        // NONE: the import's own bookkeeping on a version recorded already.
                         documentDescriptorStore.setDescriptor(
-                                currentDescId.getId(), currentDescId.getVersion(), descriptor);
+                                currentDescId.getId(), currentDescId.getVersion(), descriptor, ChangeKind.NONE);
                     }
                 }
             }
@@ -1737,6 +1848,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // Outside the try, like the caller-token check: a refusal must fail (and roll
         // back) the import.
         RedactionMarkerGuard.requireNoneIfRedactedType(document);
+        if (vaultReferencePlacementGuard != null) {
+            // Outside the try too, like the checks around it.
+            vaultReferencePlacementGuard.requireNone(document);
+        }
         if (callerTokenAuthorPolicy != null) {
             // Outside the try: a 403 must fail the import (and roll it back), not be
             // reported as a store failure.
@@ -1754,7 +1869,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // ownership stamp, or every imported resource would be unowned.
             documentDescriptorStore.createDescriptor(
                     resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)));
+                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)), ChangeKind.IMPORT);
 
             return createdUri;
         } catch (IResourceStore.ResourceStoreException e) {
@@ -1836,6 +1951,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // not match, a parser document the archive left out) must not name a
         // configuration the caller could not have named through the API.
         WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, workflowConfig);
+        transaction.addFindings(WorkflowConfigSaveValidator.problems(workflowConfig));
         return createResourceDirect(IWorkflowStore.class, workflowConfig, IRestWorkflowStore.resourceURI, transaction);
     }
 
@@ -1989,9 +2105,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     /**
      * {@code RestParserStore.createParser}'s reference check, on the repointed
-     * parser about to be stored: a dictionary the archive left out keeps the
-     * archive's reference, which may name a dictionary of this deployment the
-     * caller cannot read.
+     * parser about to be stored: on a merge, a dictionary the archive left out
+     * keeps the archive's reference, which may name a dictionary of this deployment
+     * the caller cannot read (a create has dropped such an entry).
      */
     private URI createNewParser(ParserConfiguration config, ImportTransaction transaction) {
         WorkflowReferenceAccess.requireAccessToParserReferences(resourceAccessGuard, config);
@@ -2012,7 +2128,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewBehaviors(List<RuleSetConfiguration> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction)).toList();
+        // An imported ruleset exists already (it was exported from a working agent):
+        // a retired condition config is accepted with a WARN, as on deploy, and the
+        // graph checks of a save only warn.
+        return configs.stream()
+                .map(c -> ExistingRuleSetWrite.call(() -> LenientConfigWrite
+                        .call(() -> createResourceDirect(IRuleSetStore.class, c, IRestRuleSetStore.resourceURI, transaction))))
+                .toList();
     }
 
     private List<URI> createNewApiCalls(List<ApiCallsConfiguration> configs, ImportTransaction transaction) {
@@ -2020,7 +2142,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewLlm(List<LlmConfiguration> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(ILlmStore.class, c, IRestLlmStore.resourceURI, transaction)).toList();
+        // An imported config exists already: the save-time checks of an LLM config only
+        // warn here.
+        return configs.stream().map(c -> {
+            transaction.addFindings(LlmConfigSaveValidator.problems(c));
+            transaction.addFindings(missingVaultReferences(c));
+            return LenientConfigWrite.call(() -> createResourceDirect(ILlmStore.class, c, IRestLlmStore.resourceURI, transaction));
+        }).toList();
     }
 
     private List<URI> createNewProperties(List<PropertySetterConfiguration> configs, ImportTransaction transaction) {
@@ -2029,7 +2157,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     private List<URI> createNewOutputs(List<OutputConfigurationSet> configs, ImportTransaction transaction) {
-        return configs.stream().map(c -> createResourceDirect(IOutputStore.class, c, IRestOutputStore.resourceURI, transaction)).toList();
+        return configs.stream()
+                .map(c -> LenientConfigWrite.call(() -> createResourceDirect(IOutputStore.class, c, IRestOutputStore.resourceURI, transaction)))
+                .toList();
     }
 
     // ==================== Resource Update (merge logic) ====================
@@ -2042,7 +2172,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateBehavior(RuleSetConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestRuleSetStore store = getRestResourceStore(IRestRuleSetStore.class);
-        return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config, store::updateRuleSet,
+        // The scope is entered inside the callback: updateTracked also calls it for
+        // the compensation, which runs after this method has returned.
+        return updateTracked(IRuleSetStore.class, IRestRuleSetStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> ExistingRuleSetWrite
+                        .call(() -> LenientConfigWrite.call(() -> store.updateRuleSet(id, version, document))),
                 transaction);
     }
 
@@ -2065,7 +2199,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestLlmStore store = getRestResourceStore(IRestLlmStore.class);
-        return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config, store::updateLlm, transaction);
+        transaction.addFindings(LlmConfigSaveValidator.problems(config));
+        // Entered inside the callback: updateTracked also calls it for the
+        // compensation.
+        return updateTracked(ILlmStore.class, IRestLlmStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateLlm(id, version, document)), transaction);
     }
 
     private URI updateProperty(PropertySetterConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
@@ -2076,8 +2214,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
     private URI updateOutput(OutputConfigurationSet config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestOutputStore store = getRestResourceStore(IRestOutputStore.class);
-        return updateTracked(IOutputStore.class, IRestOutputStore.resourceURI, localId, localVersion, config, store::updateOutputSet,
-                transaction);
+        return updateTracked(IOutputStore.class, IRestOutputStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> LenientConfigWrite.call(() -> store.updateOutputSet(id, version, document)), transaction);
     }
 
     private List<URI> createNewMcpCalls(List<McpCallsConfiguration> configs, ImportTransaction transaction) {
@@ -2104,7 +2242,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // local one's store.
             applyStorageRulesToNewRag(config);
             URI created = createResourceDirect(IRagStore.class, config, IRestRagStore.resourceURI, transaction);
-            syncImportedRagSchedules(created, config);
+            syncImportedRagSchedules(created, config, transaction);
             return created;
         }).toList();
     }
@@ -2116,18 +2254,23 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             return;
         }
         clampImportedChunking(config);
-        if (config.getSources() == null) {
-            return;
-        }
-        for (var source : config.getSources()) {
-            if (source != null && (source.getId() == null || source.getId().isBlank())) {
-                source.setId(UUID.randomUUID().toString());
+        clampImportedPageCaps(config);
+        // Retrieval settings out of range are brought into it, and what an interactive
+        // save would now refuse (an unknown store type, a host with a port, a blank
+        // name …) is kept and said at WARN: the archive cannot be edited first. Done
+        // whether or not there are sources — the check used to be skipped without them.
+        RestRagStore.tolerateLegacySettings(config);
+        if (config.getSources() != null) {
+            for (var source : config.getSources()) {
+                if (source != null && (source.getId() == null || source.getId().isBlank())) {
+                    source.setId(UUID.randomUUID().toString());
+                }
             }
         }
         // Throws on a source the engine cannot honour. Importing it instead would
         // produce a knowledge base whose runs fail for ever, and the failure would
         // only be visible in a run history nobody is watching yet.
-        config.validate();
+        config.validateLenient();
         // The same check RestRagStore.prepareForWrite runs, and for the same
         // reason: validate() does not look at the cron, so an archive could store
         // an expression POST /ragstore/rags refuses — and the schedule built from
@@ -2146,18 +2289,55 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         Integer size = config.getChunkSize();
         Integer overlap = config.getChunkOverlap();
         if (config.clampChunkSettings()) {
-            LOGGER.warnf("Imported knowledge base '%s': chunkSize %s / chunkOverlap %s are outside the accepted range "
+            LOGGER.warnf("Knowledge base '%s': chunkSize %s / chunkOverlap %s are outside the accepted range "
                     + "and were adjusted to %d / %d", LogSanitizer.sanitize(config.getName()), size, overlap,
                     config.chunkSizeOrDefault(), config.chunkOverlapOrDefault());
         }
     }
 
-    private void syncImportedRagSchedules(URI created, RagConfiguration config) {
+    /**
+     * A source's {@code maxBytesPerPage} above the ceiling
+     * {@link RagConfiguration#validate()} now enforces is lowered to it, the value
+     * the source already crawls with, rather than failing the import: an archive
+     * from an earlier release cannot be edited first. Also applied to a knowledge
+     * base an upgrade creates ({@code UpgradeExecutor.createExtension}).
+     */
+    static void clampImportedPageCaps(RagConfiguration config) {
+        if (config.getSources() == null) {
+            return;
+        }
+        for (var source : config.getSources()) {
+            var settings = source == null ? null : source.getSettings();
+            Long before = settings == null ? null : settings.getMaxBytesPerPage();
+            if (settings != null && settings.clampMaxBytesPerPage()) {
+                LOGGER.warnf("Knowledge base '%s', source '%s': maxBytesPerPage %d is above the ceiling and was set to %d",
+                        LogSanitizer.sanitize(config.getName()), LogSanitizer.sanitize(source.getName()), before,
+                        settings.getMaxBytesPerPage());
+            }
+        }
+    }
+
+    private void syncImportedRagSchedules(URI created, RagConfiguration config, ImportTransaction transaction) {
+        syncImportedRagSchedules(created, config, transaction::recordCompensation);
+    }
+
+    /**
+     * @param compensations
+     *            where the undo goes ({@code ImportTransaction.recordCompensation})
+     */
+    void syncImportedRagSchedules(URI created, RagConfiguration config, Consumer<Runnable> compensations) {
         if (config.getSources() == null || config.getSources().isEmpty()) {
             return;
         }
         try {
             IResourceId resourceId = RestUtilities.extractResourceId(created);
+            // A later failure deletes the knowledge base; its schedules would otherwise
+            // stay behind, firing against a resource that no longer exists. Recorded
+            // BEFORE the sync: it creates the schedules one source at a time, so one
+            // that fails part-way has armed the earlier ones, and its exception skipped
+            // a compensation recorded after it. removeSchedules goes by the
+            // deterministic names and ignores those that have no schedule.
+            compensations.accept(() -> ragSourceIngestionService.removeSchedules(resourceId.getId(), config));
             ragSourceIngestionService.syncSchedules(resourceId.getId(), resourceId.getVersion(), config, Set.of());
         } catch (RuntimeException e) {
             // Surfaced, never swallowed: a source with a cron that has no schedule
@@ -2175,10 +2355,34 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         // refused switch back to "name"). Absent, the update keeps the stored value.
         if (config != null) {
             config.setStoreNamespace(null);
-            // Before the REST update, whose validate() would refuse them.
-            clampImportedChunking(config);
         }
-        return updateTracked(IRagStore.class, IRestRagStore.resourceURI, localId, localVersion, config, store::updateRag, transaction);
+        // The clamps run inside the write, so they cover the rollback compensation as
+        // well as the update: see updateRagClamped.
+        return updateTracked(IRagStore.class, IRestRagStore.resourceURI, localId, localVersion, config,
+                (id, version, document) -> updateRagClamped(store, id, version, document), transaction);
+    }
+
+    /**
+     * {@link RestRagStore#updateOlderConfig} with an earlier release's out-of-range
+     * chunk settings and {@code maxBytesPerPage} brought into range first, because
+     * the REST update validates the document as new input and would refuse them.
+     * Every knowledge-base write of an import or an upgrade goes through here: the
+     * merge update and the upgrade carry an archive's values, and a failed merge's
+     * compensation writes back the stored document, which may have been saved above
+     * the ceiling before it existed. Refused, that restore failed and the archive's
+     * version stayed in place. The clamped values are the ones the source already
+     * runs with ({@code maxBytesPerPageOrDefault}, {@code chunkSizeOrDefault}), so
+     * nothing changes in what it does; new input through the REST store is still
+     * refused above the ceiling.
+     */
+    static Response updateRagClamped(IRestRagStore store, String id, Integer version, RagConfiguration config) {
+        if (config != null) {
+            clampImportedChunking(config);
+            clampImportedPageCaps(config);
+        }
+        // The lenient update where the store offers it: the interactive one refuses
+        // what older versions accepted, and the archive cannot be edited first.
+        return RestRagStore.updateOlderConfig(store, id, version, config);
     }
 
     /**
@@ -2343,7 +2547,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         try {
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(resourceUri)));
+                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(resourceUri)), ChangeKind.IMPORT);
         } catch (Exception e) {
             throw new ConnectionImportFailure("Connection '" + connection.getName() + "' (id " + resourceId.getId() + ") was created, but its "
                     + "descriptor could not be written, so ${connection:" + connection.getName() + "} would never resolve to it. The import "
@@ -2457,8 +2661,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                 // A refused update throws and costs this snippet alone (the
                                 // catch below). It never falls through to a create: that would
                                 // be the duplicate name the check above exists to prevent.
-                                updateTracked(IPromptSnippetStore.class, IRestPromptSnippetStore.resourceURI, localResId.getId(),
-                                        localResId.getVersion(), snippet, restSnippetStore::updateSnippet, transaction);
+                                URI updated = updateTracked(IPromptSnippetStore.class, IRestPromptSnippetStore.resourceURI,
+                                        localResId.getId(), localResId.getVersion(), snippet, restSnippetStore::updateSnippet, transaction);
+                                // The update ran in-process, past DocumentDescriptorFilter: move the
+                                // descriptor and record the version here. A failed import restores
+                                // it with the content (updateTracked's compensation rewrites the
+                                // current descriptor).
+                                advanceMergedDescriptor(localResId.getId(), updated);
+                                // A later archive file of the same name must update the version
+                                // just written: the one read before the loop is stale now, and the
+                                // store refuses an update of a version that is not current.
+                                existingSnippetsByName.put(snippetName, RestUtilities.extractResourceId(updated));
                                 LOGGER.debugf("Updated existing snippet '%s' (id=%s, v=%d)", LogSanitizer.sanitize(snippetName),
                                         localResId.getId(), localResId.getVersion());
                                 importedCount++;
@@ -2475,6 +2688,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
+                        // Two archive files may carry one name: the second must meet the
+                        // snippet just created, not create a duplicate of it.
+                        rememberCreatedSnippet(existingSnippetsByName, snippetName, createResp);
                         importedCount++;
                         LOGGER.debugf("Created new snippet '%s'", LogSanitizer.sanitize(snippetName));
                     } catch (Exception e) {
@@ -2487,6 +2703,21 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             }
         } catch (Exception e) {
             LOGGER.warnf("Failed to import snippets: %s", e.getMessage());
+        }
+    }
+
+    private static void rememberCreatedSnippet(Map<String, IResourceId> byName, String snippetName, Response createResponse) {
+        String header = createResponse.getHeaderString("X-Resource-URI");
+        if (header == null || header.isBlank()) {
+            return;
+        }
+        try {
+            IResourceId created = RestUtilities.extractResourceId(URI.create(header));
+            if (created != null && created.getId() != null) {
+                byName.put(snippetName, created);
+            }
+        } catch (IllegalArgumentException e) {
+            LOGGER.debugf("Could not read the id of snippet '%s' just created: %s", LogSanitizer.sanitize(snippetName), e.getMessage());
         }
     }
 
@@ -2557,7 +2788,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             descriptor.setName(snippetName);
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
         } catch (Exception e) {
             LOGGER.warnf("Imported snippet %s has no descriptor, so it will not resolve in templates: %s",
                     LogSanitizer.sanitize(resourceId.getId()), LogSanitizer.sanitize(e.getMessage()));
@@ -3030,6 +3261,36 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
         private final List<CreatedResource> created = new ArrayList<>();
 
+        /** The caller accepts an agent whose unresolvable steps were dropped. */
+        private boolean allowIncomplete;
+
+        /**
+         * What the stores' save-time checks find in the documents this import writes
+         * (they only log inside {@link LenientConfigWrite}), and the vault references
+         * this instance lacks — collected here, before each write, for the 201 body.
+         */
+        private final List<String> findings = new ArrayList<>();
+
+        void addFindings(List<String> found) {
+            found.stream().filter(finding -> !findings.contains(finding)).forEach(findings::add);
+        }
+
+        /**
+         * Every reference the archive names but does not contain, as one line each —
+         * the steps a create dropped.
+         */
+        private final List<String> dropped = new ArrayList<>();
+
+        /**
+         * What the caller should read: dropped steps first, then validation findings.
+         */
+        List<String> warnings() {
+            List<String> all = new ArrayList<>();
+            dropped.forEach(line -> all.add("dropped (not in the archive): " + line));
+            all.addAll(findings);
+            return all;
+        }
+
         /**
          * A resource this import updated in place: the version its latest update
          * produced, which is where the one compensation for it restores over.
@@ -3135,7 +3396,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), LogSanitizer.sanitize(e.getMessage()));
             }
             try {
-                documentDescriptorStore.deleteAllDescriptor(resource.id());
+                documentDescriptorStore.deleteAllDescriptor(resource.id(), ChangeKind.ROLLBACK);
             } catch (Exception e) {
                 LOGGER.warnf("Rollback could not delete descriptor of '%s': %s", LogSanitizer.sanitize(resource.id()),
                         LogSanitizer.sanitize(e.getMessage()));
@@ -3203,7 +3464,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 URI oldUri = oldUris.get(idx);
                 IResourceId oldResourceId = RestUtilities.extractResourceId(oldUri);
                 if (oldResourceId != null) {
-                    var zipDescriptor = readDocumentDescriptorFromFile(directoryPath, oldResourceId);
+                    // Optional: the version is written either way, and an archive without
+                    // its descriptor file must still move the descriptor and record the
+                    // version, or the merged version has neither.
+                    DocumentDescriptor zipDescriptor = readDocumentDescriptorFromFileOrNull(directoryPath, oldResourceId);
 
                     URI newUri = newUris.get(idx);
                     IResourceId newResourceId = RestUtilities.extractResourceId(newUri);
@@ -3220,10 +3484,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                         currentDescriptorId.getId(), currentDescriptorId.getVersion());
 
                                 // Apply name/description from the ZIP's descriptor
-                                if (zipDescriptor.getName() != null) {
+                                if (zipDescriptor != null && zipDescriptor.getName() != null) {
                                     existingDescriptor.setName(zipDescriptor.getName());
                                 }
-                                if (zipDescriptor.getDescription() != null) {
+                                if (zipDescriptor != null && zipDescriptor.getDescription() != null) {
                                     existingDescriptor.setDescription(zipDescriptor.getDescription());
                                 }
                                 // Update the resource URI to point to the new version
@@ -3241,14 +3505,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                     // DocumentDescriptorFilter from creating a duplicate when it
                                     // sees the 201 response with the new resource version.
                                     documentDescriptorStore.updateDescriptor(
-                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor);
+                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor,
+                                            ChangeKind.IMPORT);
                                 } else {
                                     // CREATE path: descriptor version already matches the resource
                                     // version (both v1). Use setDescriptor for an in-place update
                                     // without archiving to history. This avoids conflicts with
                                     // subsequent setOriginIdOnDescriptor calls.
+                                    // NONE: the create was recorded when the descriptor was born.
                                     documentDescriptorStore.setDescriptor(
-                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor);
+                                            currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor,
+                                            ChangeKind.NONE);
                                 }
                             }
                         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -3261,16 +3528,47 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             // or filing it under someone else's name, with none of the checks the
                             // sharing API applies. Strip that, then stamp the importing user, so
                             // an import is owned by whoever performed it.
-                            zipDescriptor.setResource(newUri);
+                            DocumentDescriptor born = zipDescriptor != null
+                                    ? DescriptorAccess.stripOwnership(zipDescriptor)
+                                    : createDocumentDescriptor(newUri);
+                            born.setResource(newUri);
                             documentDescriptorStore.createDescriptor(newResourceId.getId(), newResourceId.getVersion(),
-                                    resourceAccessGuard.stampNewDescriptor(DescriptorAccess.stripOwnership(zipDescriptor)));
+                                    resourceAccessGuard.stampNewDescriptor(born), ChangeKind.IMPORT);
                         }
                     }
                 }
-            } catch (IOException | IResourceStore.ResourceStoreException | IResourceStore.ResourceModifiedException e) {
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceModifiedException e) {
                 LOGGER.error(e.getLocalizedMessage(), e);
             }
         });
+    }
+
+    /**
+     * Moves the descriptor of a resource a merge updated in-process to the new
+     * version, recording it as an {@code IMPORT}. A failure is logged: the content
+     * is written, and only the listing lags.
+     */
+    private void advanceMergedDescriptor(String id, URI written) {
+        try {
+            documentDescriptorStore.advanceDescriptor(id, written, ChangeKind.IMPORT);
+        } catch (Exception e) {
+            LOGGER.warnf("Merged '%s' but could not move its descriptor to %s: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(String.valueOf(written)), LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * The archive's descriptor of a resource, or {@code null} when the archive has
+     * none or it cannot be read: it only carries the name and description.
+     */
+    private DocumentDescriptor readDocumentDescriptorFromFileOrNull(Path directoryPath, IResourceId resourceId) {
+        try {
+            return readDocumentDescriptorFromFile(directoryPath, resourceId);
+        } catch (IOException e) {
+            LOGGER.debugf("No readable descriptor for %s in the archive: %s", LogSanitizer.sanitize(resourceId.getId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return null;
+        }
     }
 
     private DocumentDescriptor readDocumentDescriptorFromFile(Path workflowPath, IResourceId resourceId) throws IOException {
@@ -3315,6 +3613,191 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     private static final int MAX_PRUNE_DEPTH = 10;
 
     /**
+     * Notes every reference of a step that names a file the archive lacks, so the
+     * caller learns exactly what the import could not resolve.
+     */
+    private void recordDropped(ImportTransaction transaction, Path workflowPath, WorkflowConfiguration.WorkflowStep step,
+                               boolean wholeStep) {
+        List<String> missing = new ArrayList<>();
+        collectMissing(step.getConfig(), workflowPath, 0, missing);
+        collectMissing(step.getExtensions(), workflowPath, 0, missing);
+        String where = (workflowPath.getParent() != null ? "workflow " + workflowPath.getParent().getFileName() + " v" : "workflow v")
+                + workflowPath.getFileName();
+        for (String reference : missing) {
+            transaction.dropped.add(where + ", step " + step.getType() + (wholeStep ? " (step dropped)" : " (entry dropped)") + ": "
+                    + reference);
+        }
+    }
+
+    /**
+     * Removes from each carried parser document every entry naming a configuration
+     * the archive does not contain — a dictionary a selective export left out — and
+     * records each one, as {@link #withoutUnresolvableReferences} does for a
+     * workflow step. Create only: the parser task merges the document's extensions
+     * at deploy time, so the reference would name a dictionary this deployment does
+     * not have. A document answering several references is handled once.
+     */
+    private void dropUnresolvableParserEntries(List<ParserConfiguration> parsers, List<URI> parserUris, Path workflowPath,
+                                               ImportTransaction transaction) {
+        Set<ParserConfiguration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        String where = (workflowPath.getParent() != null ? "workflow " + workflowPath.getParent().getFileName() + " v" : "workflow v")
+                + workflowPath.getFileName();
+        for (int i = 0; i < parsers.size(); i++) {
+            ParserConfiguration parser = parsers.get(i);
+            if (parser == null || parser.getExtensions() == null || !seen.add(parser)) {
+                continue;
+            }
+            List<String> missing = new ArrayList<>();
+            collectMissing(parser.getExtensions(), workflowPath, 0, missing);
+            if (missing.isEmpty()) {
+                continue;
+            }
+            LOGGER.warnf("Import drops %d entr(y/ies) of parser document %s: the archive does not contain them", missing.size(),
+                    LogSanitizer.sanitize(String.valueOf(parserUris.get(i))));
+            for (String reference : missing) {
+                transaction.dropped.add(where + ", parser document " + LogSanitizer.sanitize(String.valueOf(parserUris.get(i)))
+                        + " (entry dropped): " + reference);
+            }
+            pruneMissingEntries(parser.getExtensions(), workflowPath, 0);
+        }
+    }
+
+    private void collectMissing(Object node, Path workflowPath, int depth, List<String> sink) {
+        if (node == null || depth > MAX_PRUNE_DEPTH) {
+            return;
+        }
+        if (node instanceof Map<?, ?> map) {
+            if (map.get(WorkflowExtensions.KEY_URI) instanceof String uriString && isMissingFromArchive(uriString, workflowPath)) {
+                sink.add(describeMissing(uriString));
+            }
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (WorkflowExtensions.KEY_URI.equals(entry.getKey()) && entry.getValue() instanceof String) {
+                    continue;
+                }
+                // A reference the importer reads is any quoted eddi:// string of a
+                // config type, not only one under a "uri" key: checked here at the
+                // map's own depth, like the uri above.
+                if (entry.getValue() instanceof String value) {
+                    if (isMissingFromArchive(value, workflowPath)) {
+                        sink.add(describeMissing(value));
+                    }
+                } else {
+                    collectMissing(entry.getValue(), workflowPath, depth + 1, sink);
+                }
+            }
+        } else if (node instanceof List<?> list) {
+            // Elements one level down, as referencesMissingFile and pruning count them.
+            list.forEach(element -> collectMissing(element, workflowPath, depth + 1, sink));
+        } else if (node instanceof String value && isMissingFromArchive(value, workflowPath)) {
+            sink.add(describeMissing(value));
+        }
+    }
+
+    private static String describeMissing(String uriString) {
+        String reference = uriString.trim();
+        WorkflowExtensions.ExtensionType type = WorkflowExtensions.typeOf(URI.create(reference));
+        return LogSanitizer.sanitize(reference) + (type == null ? "" : " (no ." + type.fileExtension() + ".json file in the archive)");
+    }
+
+    /**
+     * Refuses a create whose archive names configurations it does not contain,
+     * listing every one. An agent imported without them deploys and then cannot
+     * answer (its LLM step is gone), which is worse than a refusal the operator can
+     * act on; {@code allowIncomplete=true} is the explicit way to take it anyway.
+     */
+    private static void requireCompleteArchive(ImportTransaction transaction) {
+        if (transaction.dropped.isEmpty() || transaction.allowIncomplete) {
+            return;
+        }
+        String message = "The archive references " + transaction.dropped.size() + " configuration(s) it does not contain, so the "
+                + "imported agent would be incomplete. Export the agent again with everything it uses, or pass "
+                + "allowIncomplete=true to import it without those steps.";
+        throw new WebApplicationException(message, Response.status(422)
+                .entity(Map.of("error", message, "missing", List.copyOf(transaction.dropped), "hint", "allowIncomplete=true"))
+                .type(MediaType.APPLICATION_JSON).build());
+    }
+
+    /**
+     * Reads every workflow the archive's agent names, exactly as the import will
+     * (legacy URIs and vault references normalized), and refuses with 422 when one
+     * names a configuration the archive does not contain — before anything is
+     * written. A workflow the scan cannot read is left to the import itself, which
+     * reports it on its own terms.
+     */
+    private void preScanForMissingReferences(Path archiveRoot, ImportTransaction transaction) throws IOException {
+        ImportTransaction scan = new ImportTransaction();
+        for (var agentFilePath : singleAgentFileIn(archiveRoot)) {
+            try {
+                String agentFileString = normalizeVaultReferences(normalizeLegacyUris(readFile(agentFilePath)));
+                AgentConfiguration agentConfig = jsonSerialization.deserialize(agentFileString, AgentConfiguration.class);
+                if (agentConfig == null || agentConfig.getWorkflows() == null) {
+                    continue;
+                }
+                for (URI workflowUri : new LinkedHashSet<>(sameSpellingPerResource(agentConfig.getWorkflows()))) {
+                    IResourceId workflowId = RestUtilities.extractResourceId(workflowUri);
+                    if (workflowId == null) {
+                        continue;
+                    }
+                    var dir = Paths.get(FileUtilities.buildPath(archiveRoot.toString(), workflowId.getId(),
+                            String.valueOf(workflowId.getVersion())));
+                    if (!Files.isDirectory(dir)) {
+                        continue;
+                    }
+                    try (var workflowFiles = Files.newDirectoryStream(dir,
+                            file -> file.toString().endsWith(".workflow.json") || file.toString().endsWith(".package.json"))) {
+                        for (Path workflowFilePath : workflowFiles) {
+                            String workflowFileString = normalizeVaultReferences(normalizeLegacyUris(readFile(workflowFilePath)));
+                            withoutUnresolvableReferences(workflowFileString, workflowFilePath.getParent(), scan);
+                            List<URI> parserUris = carriedParserUris(workflowFileString, workflowFilePath.getParent());
+                            dropUnresolvableParserEntries(
+                                    readResources(parserUris, workflowFilePath.getParent(), PARSER_EXT, ParserConfiguration.class, false),
+                                    parserUris, workflowFilePath.getParent(), scan);
+                        }
+                    }
+                }
+            } catch (IOException | CallbackMatcher.CallbackMatcherException | RuntimeException unreadable) {
+                LOGGER.debugf("Pre-scan of the archive skipped a document: %s", LogSanitizer.sanitize(unreadable.getMessage()));
+            }
+        }
+        if (!scan.dropped.isEmpty()) {
+            transaction.dropped.addAll(scan.dropped);
+            requireCompleteArchive(transaction);
+        }
+    }
+
+    /**
+     * The vault references of an imported LLM config this instance cannot resolve —
+     * told only to a caller who may read secret metadata (an administrator, as for
+     * {@code GET /secretstore}). Anyone else importing would otherwise learn,
+     * reference by reference, whether a secret exists, in any tenant the archive
+     * names.
+     */
+    private List<String> missingVaultReferences(LlmConfiguration config) {
+        if (resourceAccessGuard == null || !resourceAccessGuard.isAdmin()) {
+            return List.of();
+        }
+        try {
+            var provider = CDI.current().select(ISecretProvider.class);
+            if (provider.isUnsatisfied() || !provider.get().isAvailable()) {
+                return List.of();
+            }
+            return ImportVaultReferences.missing(jsonSerialization.serialize(config), ImportVaultReferences.existsIn(provider.get()))
+                    .stream().map(problem -> "imported LLM configuration: " + problem).toList();
+        } catch (Exception e) {
+            LOGGER.debugf("Could not check vault references of an imported LLM config: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /** The warnings a create import answered with; empty when it had none. */
+    private static List<String> importWarningsOf(Response imported) {
+        if (imported.getEntity() instanceof Map<?, ?> body && body.get("warnings") instanceof List<?> list) {
+            return list.stream().map(String::valueOf).toList();
+        }
+        return List.of();
+    }
+
+    /**
      * The archived workflow with every reference this archive cannot satisfy
      * removed — for the <em>create</em> strategy only.
      * <p>
@@ -3340,7 +3823,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * @return the serialized workflow, and the string unchanged when nothing had to
      *         be dropped
      */
-    private String withoutUnresolvableReferences(String workflowFileString, Path workflowPath) throws IOException {
+    private String withoutUnresolvableReferences(String workflowFileString, Path workflowPath, ImportTransaction transaction)
+            throws IOException {
         WorkflowConfiguration workflow = jsonSerialization.deserialize(workflowFileString, WorkflowConfiguration.class);
         if (workflow == null || workflow.getWorkflowSteps() == null) {
             return workflowFileString;
@@ -3355,8 +3839,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (referencesMissingFile(step.getConfig(), workflowPath, 0)) {
                 LOGGER.warnf("Import drops the '%s' step: the archive references a configuration it does not contain",
                         LogSanitizer.sanitize(String.valueOf(step.getType())));
+                recordDropped(transaction, workflowPath, step, true);
                 dropped = true;
                 continue;
+            }
+            if (referencesMissingFile(step.getExtensions(), workflowPath, 0)) {
+                recordDropped(transaction, workflowPath, step, false);
             }
             dropped |= pruneMissingEntries(step.getExtensions(), workflowPath, 0);
             kept.add(step);
@@ -3379,14 +3867,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (node == null || depth > MAX_PRUNE_DEPTH) {
             return false;
         }
+        if (node instanceof String value) {
+            // A bare string reference, e.g. a list element: the importer reads every
+            // quoted eddi:// string of a config type, not only one under "uri".
+            return isMissingFromArchive(value, workflowPath);
+        }
         if (node instanceof Map<?, ?> map) {
-            if (map.get(WorkflowExtensions.KEY_URI) instanceof String uriString
-                    && isMissingFromArchive(uriString, workflowPath)) {
-                return true;
-            }
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (!WorkflowExtensions.KEY_URI.equals(entry.getKey())
-                        && referencesMissingFile(entry.getValue(), workflowPath, depth + 1)) {
+            for (Object value : map.values()) {
+                // A string value is this node's own reference (the "uri" key's or any
+                // other key's), checked at this depth; a container is walked.
+                if (value instanceof String reference
+                        ? isMissingFromArchive(reference, workflowPath)
+                        : referencesMissingFile(value, workflowPath, depth + 1)) {
                     return true;
                 }
             }
@@ -3403,8 +3895,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     /**
-     * Removes nested list entries naming a file the archive lacks; true if any
-     * went.
+     * Removes what names a file the archive lacks, so nothing reported as dropped
+     * stays behind for the importer to read: a list entry that references one
+     * anywhere inside it, and a map entry whose value is such a reference itself (a
+     * string, or a map with its own missing {@code uri}). A map entry that only
+     * contains one deeper is walked instead, so a list of dictionaries loses the
+     * missing entry, not the whole list. True if anything went.
      */
     private boolean pruneMissingEntries(Object node, Path workflowPath, int depth) {
         if (node == null || depth > MAX_PRUNE_DEPTH) {
@@ -3412,11 +3908,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         boolean pruned = false;
         if (node instanceof Map<?, ?> map) {
+            // A nested map's own uri sits one level down: only within the depth
+            // detection reaches, or a reference it cannot see would go unreported.
+            pruned = map.values().removeIf(value -> value instanceof String reference
+                    ? isMissingFromArchive(reference, workflowPath)
+                    : depth < MAX_PRUNE_DEPTH && value instanceof Map<?, ?> nested
+                            && nested.get(WorkflowExtensions.KEY_URI) instanceof String uri && isMissingFromArchive(uri, workflowPath));
             for (Object value : map.values()) {
                 pruned |= pruneMissingEntries(value, workflowPath, depth + 1);
             }
         } else if (node instanceof List<?> list) {
-            pruned = list.removeIf(element -> referencesMissingFile(element, workflowPath, 0));
+            pruned = list.removeIf(element -> referencesMissingFile(element, workflowPath, depth + 1));
             for (Object element : list) {
                 pruned |= pruneMissingEntries(element, workflowPath, depth + 1);
             }
@@ -3431,10 +3933,17 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * account.
      */
     private boolean isMissingFromArchive(String uriString, Path workflowPath) {
+        if (!uriString.trim().startsWith("eddi://")) {
+            // Every string value is asked; only an eddi:// one is a reference the
+            // importer reads.
+            return false;
+        }
         URI uri;
         IResourceId resourceId;
         try {
-            uri = URI.create(uriString);
+            // Trimmed: the workflow store trims a padded reference before it stores
+            // it, so a padded name of a missing config would land as a dangling one.
+            uri = URI.create(uriString.trim());
             resourceId = RestUtilities.extractResourceId(uri);
         } catch (IllegalArgumentException e) {
             return false;
@@ -3866,10 +4375,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
 
         List<ImportPreview> previews = new ArrayList<>();
+        // One response budget for the whole batch: every preview keeps its source
+        // documents until the batch answers, so a budget per mapping bounded each
+        // mapping but not the heap the batch holds.
+        var budget = RemoteApiResourceSource.ResponseBudget.configured();
         for (SyncMapping mapping : mappings) {
+            if (budget.exhausted()) {
+                previews.add(new ImportPreview(mapping.sourceAgentId(), null, mapping.targetAgentId(), null, List.of(),
+                        "Not previewed: this batch already read " + budget.maxBytes() + " bytes from the source ("
+                                + RemoteApiResourceSource.MAX_TOTAL_RESPONSE_BYTES_PROPERTY + "); preview it in a smaller batch"));
+                continue;
+            }
             try (var source = new RemoteApiResourceSource(
                     sourceUrl, mapping.sourceAgentId(), mapping.sourceAgentVersion(),
-                    sourceAuth, jsonSerialization, remoteSecretScrubber, outbound(), peerSsrf(sourceUrl))) {
+                    sourceAuth, jsonSerialization, remoteSecretScrubber, outbound(), peerSsrf(sourceUrl)).sharing(budget)) {
                 previews.add(redactForCaller(previewOnto(source, mapping.sourceAgentId(), mapping.targetAgentId(), mapping.createNew())));
             } catch (Exception e) {
                 LOGGER.warnf(e, "Batch preview failed for agent %s", LogSanitizer.sanitize(mapping.sourceAgentId()));
@@ -3887,7 +4406,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Override
     public Response executeSync(String sourceUrl, String sourceAgentId, Integer sourceVersion,
                                 String targetAgentId, String selectedResources, String workflowOrder,
-                                String sourceAuth, Boolean createNew, Boolean compatible) {
+                                String sourceAuth, Boolean createNew, Boolean compatible, Boolean allowIncomplete) {
         validateSourceUrl(sourceUrl);
         requireSourceAgentId(sourceAgentId);
         Set<String> selectedSet = parseSelectedResources(selectedResources);
@@ -3899,7 +4418,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             throw withErrorBody(e);
         }
         if (resolvedTarget == null) {
-            return upgradeResponse(syncNewAgent(sourceUrl, sourceAgentId, sourceVersion, sourceAuth, selectedSet));
+            return upgradeResponse(syncNewAgent(sourceUrl, sourceAgentId, sourceVersion, sourceAuth, selectedSet,
+                    Boolean.TRUE.equals(allowIncomplete)));
         }
         targetAgentId = resolvedTarget;
 
@@ -3948,7 +4468,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * @return what landed, in the same shape a sync onto an existing agent answers
      */
     private UpgradeResult syncNewAgent(String sourceUrl, String sourceAgentId, Integer sourceVersion,
-                                       String sourceAuth, Set<String> selectedSet) {
+                                       String sourceAuth, Set<String> selectedSet, boolean allowIncomplete) {
         metrics.upgradeAttempted();
         byte[] archive;
         try {
@@ -3963,7 +4483,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
         File targetDir = new File(FileUtilities.buildPath(tmpPath.toString(), UUID.randomUUID().toString()));
         try {
-            Response imported = importAgentZipFile(new ByteArrayInputStream(archive), targetDir, false, selectedSet, false);
+            Response imported = importAgentZipFile(new ByteArrayInputStream(archive), targetDir, false, selectedSet, false,
+                    allowIncomplete);
             URI createdAgentUri = locationOf(imported);
             LOGGER.infof("Sync created agent %s from %s", LogSanitizer.sanitize(String.valueOf(createdAgentUri)),
                     LogSanitizer.sanitize(sourceUrl));
@@ -3972,8 +4493,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // importer rolls the whole archive back rather than leaving part of it.
             // What the import wrote differently from the source is still worth saying.
             String signingTurnedOff = imported.getHeaderString(HEADER_SIGNING_TURNED_OFF);
+            List<String> warnings = new ArrayList<>();
+            if (signingTurnedOff != null) {
+                warnings.add(signingTurnedOff);
+            }
+            warnings.addAll(importWarningsOf(imported));
             UpgradeResult result = new UpgradeResult(createdAgentUri, true, 0, countImportedDocuments(archive), 0, List.of(), null, null,
-                    signingTurnedOff == null ? List.of() : List.of(signingTurnedOff));
+                    warnings);
             metrics.upgradeCompleted(result.updated(), result.created(), result.skipped(), 0);
             return result;
         } catch (WebApplicationException e) {
@@ -4128,7 +4654,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         String targetAgentId = resolveTarget(request.targetAgentId(), request.sourceAgentId(), request.createNew());
         if (targetAgentId == null) {
             return syncNewAgent(sourceUrl, request.sourceAgentId(), request.sourceAgentVersion(), sourceAuth,
-                    request.selectedResources());
+                    request.selectedResources(), Boolean.TRUE.equals(request.allowIncomplete()));
         }
         try (var source = new RemoteApiResourceSource(
                 sourceUrl, request.sourceAgentId(), request.sourceAgentVersion(),

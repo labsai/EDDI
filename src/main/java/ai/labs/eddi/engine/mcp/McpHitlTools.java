@@ -15,9 +15,12 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.hitl.HitlAccessGuard;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRefusedException;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
+import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
+import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import ai.labs.eddi.engine.internal.GroupApprovalRequest;
 import ai.labs.eddi.engine.internal.groups.HumanTieBreakEngine;
 import ai.labs.eddi.engine.internal.groups.PendingHumanInputView;
@@ -49,6 +52,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.errorJson;
 import static ai.labs.eddi.engine.mcp.McpToolUtils.escapeJsonString;
 import static ai.labs.eddi.engine.mcp.McpToolUtils.parseIntOrDefault;
 import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
+import static ai.labs.eddi.engine.mcp.McpToolUtils.safeMessage;
 
 /**
  * MCP tools for resolving Human-in-the-Loop (HITL) approval gates over the MCP
@@ -70,6 +74,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
  */
 @ApplicationScoped
 @McpErrorResults
+@McpAuditBinding
 public class McpHitlTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpHitlTools.class);
@@ -144,6 +149,28 @@ public class McpHitlTools {
         return null;
     }
 
+    /**
+     * Reads the agent-call marker off the inbound {@code /mcp} request.
+     * Field-injected and null-tolerant, so directly constructed instances (unit
+     * tests) keep working; in the container it is always present.
+     */
+    @Inject
+    AgentOriginatedRequests agentOriginatedRequests;
+
+    /**
+     * An AGENT_ORIGINATED error JSON when the MCP request carrying this tool call
+     * was sent by an agent's own tool (an MCP server configured with
+     * {@code ${caller:token}} pointing at this deployment), else null. The REST
+     * filter refuses the same decisions; it never sees an MCP call, because these
+     * tools call the services in-process.
+     */
+    private String refusedIfAgentOriginated() {
+        if (AgentOriginatedRequests.currentRequestIsMarked(agentOriginatedRequests)) {
+            return errorJson(AgentOriginatedRequests.DECISION_REFUSAL, OversightErrors.AGENT_ORIGINATED, null);
+        }
+        return null;
+    }
+
     // ==================================================================
     // Regular (1:1) surface
     // ==================================================================
@@ -155,7 +182,7 @@ public class McpHitlTools {
     public String listPendingApprovals(
                                        @ToolArg(description = "Max entries to return (default: 200, capped at 1000)", required = false,
                                                 defaultValue = "200") String limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_pending_approvals"));
         try {
             int effectiveLimit = parseIntOrDefault(limit, 200);
             var result = hitlAccessGuard.listScopedPendingApprovals(effectiveLimit);
@@ -182,7 +209,7 @@ public class McpHitlTools {
                                     @ToolArg(description = "Conversation ID") String conversationId,
                                     @ToolArg(description = "'summary' or 'full' (default: summary)", required = false,
                                              defaultValue = "summary") String detail) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_approval_status"));
         if (conversationId == null || conversationId.isBlank()) {
             return errorJson("conversationId is required", "BAD_REQUEST", null);
         }
@@ -288,6 +315,7 @@ public class McpHitlTools {
                   + "or an edit; toolDecisionsJson decides TOOL_CALL pauses per call "
                   + "({\"<callId>\":{\"verdict\":\"APPROVED\",\"amendedArguments\":{...},\"reasonCode\":\"TONE\"}}). "
                   + "Tool arguments are logged by MCP clients — use the REST resume endpoint for long or sensitive edits.")
+    @McpAudited(target = 0)
     public String resumeConversation(
                                      @ToolArg(description = "Conversation ID awaiting approval") String conversationId,
                                      @ToolArg(description = "APPROVED or REJECTED (case-insensitive)") String verdict,
@@ -304,8 +332,11 @@ public class McpHitlTools {
                                               required = false) String toolDecisionsJson,
                                      @ToolArg(description = "planHash from get_approval_status — the exact plan this decision is for",
                                               required = false) String planHash) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("resume_conversation"));
         String disabled = disabledIfMutationsOff();
+        if (disabled == null) {
+            disabled = refusedIfAgentOriginated();
+        }
         if (disabled != null) {
             return disabled;
         }
@@ -321,9 +352,10 @@ public class McpHitlTools {
                     "BAD_REQUEST", null);
         }
         try {
-            // As REST: an owner must still be allowed to USE the agent to resume.
-            hitlAccessGuard.requireConversationResumeAccess(conversationId);
             HitlDecision decision = new HitlDecision();
+            // As REST: an owner must still be allowed to USE the agent to resume, and
+            // the admission is bound to the pause it was checked against.
+            hitlAccessGuard.requireConversationResumeAccess(conversationId, decision);
             decision.setVerdict(parsed);
             decision.setNote(note);
             decision.setDecidedBy(principalWithMcpPrefix());
@@ -337,6 +369,10 @@ public class McpHitlTools {
                     + "\",\"verdict\":\"" + parsed.name() + "\"}";
         } catch (ForbiddenException e) {
             return errorJson("Access denied", "FORBIDDEN", null);
+        } catch (MandatoryApprovalRefusedException e) {
+            // A call needs a mandatory approval this caller cannot give; the pause is
+            // untouched. Fixed text.
+            return errorJson(safeMessage(e, "A mandatory approval this caller cannot give is required"), "FORBIDDEN", null);
         } catch (ResourceNotFoundException e) {
             return errorJson("Conversation not found", "NOT_FOUND", null);
         } catch (IConversationService.PlanMismatchException e) {
@@ -349,11 +385,13 @@ public class McpHitlTools {
             return errorJson("This approval requires planHash (from get_approval_status); the pause was not consumed",
                     "PLAN_HASH_REQUIRED", null);
         } catch (McpReviewArguments.BadArgument e) {
-            return errorJson(e.getMessage(), "BAD_REQUEST", null);
+            return errorJson(safeMessage(e, "Invalid arguments"), "BAD_REQUEST", null);
         } catch (IllegalArgumentException e) {
             // The service's pre-CAS validation (tool decisions, edit, reason code):
-            // nothing was consumed. Its messages name fields and codes, never values.
-            return errorJson("Invalid decision: " + e.getMessage(), "BAD_REQUEST", null);
+            // nothing was consumed. Its own messages name fields and codes, never values;
+            // one a library raised is not repeated.
+            return errorJson("Invalid decision: " + safeMessage(e, "check verdict, toolDecisionsJson, editedAnswer and reasonCode"),
+                    "BAD_REQUEST", null);
         } catch (IllegalStateException e) {
             String state;
             try {
@@ -371,9 +409,10 @@ public class McpHitlTools {
 
     @Tool(name = "cancel_conversation",
           description = "Cancel a paused or running regular conversation. Attributed to the authenticated caller.")
+    @McpAudited(target = 0)
     public String cancelConversation(
                                      @ToolArg(description = "Conversation ID") String conversationId) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("cancel_conversation"));
         String disabled = disabledIfMutationsOff();
         if (disabled != null) {
             return disabled;
@@ -424,7 +463,7 @@ public class McpHitlTools {
                                             @ToolArg(description = "Group ID") String groupId,
                                             @ToolArg(description = "Max entries to return (default: 100)", required = false,
                                                      defaultValue = "100") String limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_group_pending_approvals"));
         if (groupId == null || groupId.isBlank()) {
             return errorJson("groupId is required", "BAD_REQUEST", null);
         }
@@ -444,7 +483,7 @@ public class McpHitlTools {
     public String listAllGroupPendingApprovals(
                                                @ToolArg(description = "Max entries to return (default: 100)", required = false,
                                                         defaultValue = "100") String limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_all_group_pending_approvals"));
         try {
             var result = hitlAccessGuard.listScopedGroupPendingApprovals(null, parseIntOrDefault(limit, 100));
             meterRegistry.counter("eddi.mcp.hitl.pending.listed", "surface", "group-all").increment();
@@ -464,7 +503,7 @@ public class McpHitlTools {
                                          @ToolArg(description = "Group conversation ID") String conversationId,
                                          @ToolArg(description = "'summary' or 'full' (default: summary)", required = false,
                                                   defaultValue = "summary") String detail) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_group_approval_status"));
         if (groupId == null || groupId.isBlank() || conversationId == null || conversationId.isBlank()) {
             return errorJson("groupId and conversationId are required", "BAD_REQUEST", null);
         }
@@ -586,6 +625,7 @@ public class McpHitlTools {
                   + "instead of taskApprovals); editedAnswer replaces a SYNTHESIS phase's output; reasonCode explains a "
                   + "rejection or an edit.")
     @SuppressWarnings("unchecked")
+    @McpAudited(target = {0, 1})
     public String approveGroupPhase(
                                     @ToolArg(description = "Group ID") String groupId,
                                     @ToolArg(description = "Group conversation ID") String conversationId,
@@ -603,8 +643,11 @@ public class McpHitlTools {
                                              required = false) String taskDecisionsJson,
                                     @ToolArg(description = "planHash from get_group_approval_status — the exact plan this decision is for",
                                              required = false) String planHash) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("approve_group_phase"));
         String disabled = disabledIfMutationsOff();
+        if (disabled == null) {
+            disabled = refusedIfAgentOriginated();
+        }
         if (disabled != null) {
             return disabled;
         }
@@ -688,10 +731,10 @@ public class McpHitlTools {
             return errorJson("Group conversation is not awaiting approval — it may have been resolved, cancelled, "
                     + "or already approved", "WRONG_STATE", null);
         } catch (McpReviewArguments.BadArgument e) {
-            return errorJson(e.getMessage(), "BAD_REQUEST", null);
+            return errorJson(safeMessage(e, "Invalid arguments"), "BAD_REQUEST", null);
         } catch (ReviewRefusalException e) {
             // the review validation's own message, written for the caller
-            return errorJson("Invalid approval request: " + e.getMessage(), "BAD_REQUEST", null);
+            return errorJson("Invalid approval request: " + safeMessage(e, "check the review arguments"), "BAD_REQUEST", null);
         } catch (IllegalArgumentException e) {
             // other validation in the coordinator names internal state (member ids, task
             // statuses): fixed text
@@ -711,6 +754,7 @@ public class McpHitlTools {
                   + "— this is the member SPEAKING, not an approval. When the pending kind is TIE_BREAK "
                   + "(get_group_approval_status pendingKind/pendingOptions), pass choice = exactly one of the options; "
                   + "content is then an optional rationale.")
+    @McpAudited(target = {0, 1}, subject = 2)
     public String submitGroupHumanInput(
                                         @ToolArg(description = "Group ID") String groupId,
                                         @ToolArg(description = "Group conversation ID") String conversationId,
@@ -719,8 +763,11 @@ public class McpHitlTools {
                                                  required = false) String content,
                                         @ToolArg(description = "For a TIE_BREAK pause: exactly one of the pendingOptions",
                                                  required = false) String choice) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("submit_group_human_input"));
         String disabled = disabledIfMutationsOff();
+        if (disabled == null) {
+            disabled = refusedIfAgentOriginated();
+        }
         if (disabled != null) {
             return disabled;
         }
@@ -751,7 +798,7 @@ public class McpHitlTools {
                     + "timed out, or cancelled", "WRONG_STATE", null);
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().startsWith(HumanTieBreakEngine.INVALID_CHOICE_PREFIX)) {
-                return errorJson(e.getMessage(), "BAD_REQUEST", null);
+                return errorJson(safeMessage(e, "Invalid choice"), "BAD_REQUEST", null);
             }
             return errorJson("Invalid submission: the memberId does not match the pending turn, or the content is "
                     + "blank or too long", "BAD_REQUEST", null);
@@ -765,10 +812,11 @@ public class McpHitlTools {
           description = "Cancel an in-progress or paused group discussion. Attributed to the authenticated caller. "
                   + "A caller who is only an approver (neither the owner nor an admin) may cancel only a discussion "
                   + "that is awaiting a decision.")
+    @McpAudited(target = {0, 1})
     public String cancelGroupDiscussion(
                                         @ToolArg(description = "Group ID") String groupId,
                                         @ToolArg(description = "Group conversation ID") String conversationId) {
-        requireAnyRole(identity, authEnabled, McpRoles.HITL);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("cancel_group_discussion"));
         String disabled = disabledIfMutationsOff();
         if (disabled != null) {
             return disabled;
@@ -793,7 +841,7 @@ public class McpHitlTools {
             }
             meterRegistry.counter("eddi.mcp.hitl.cancelled", "surface", "group").increment();
             return cancelled
-                    ? "{\"status\":\"CANCELLED\"}"
+                    ? "{\"status\":\"" + cancelStatus(conversationId) + "\"}"
                     : errorJson("Group conversation is already in a terminal state — nothing to cancel",
                             "WRONG_STATE", null);
         } catch (ForbiddenException e) {
@@ -806,6 +854,27 @@ public class McpHitlTools {
         } catch (Exception e) {
             LOGGER.warn("MCP cancel_group_discussion failed", e);
             return errorJson("Failed to cancel group discussion", "INTERNAL", null);
+        }
+    }
+
+    /**
+     * The truth about a cancel just accepted: {@code CANCELLING} while the
+     * discussion still runs (it stops before its next turn), otherwise the state it
+     * ended in — {@code CANCELLED}, or {@code COMPLETED}/{@code FAILED} when it
+     * finished before the cancel landed. Unreadable reads as {@code CANCELLING}:
+     * the accepted signal does not establish that execution has stopped, so a
+     * terminal status needs a successful read.
+     */
+    private String cancelStatus(String conversationId) {
+        try {
+            var state = groupConversationService.readGroupConversation(conversationId).getState();
+            if (state == GroupConversation.GroupConversationState.IN_PROGRESS || state == GroupConversation.GroupConversationState.SYNTHESIZING
+                    || state == GroupConversation.GroupConversationState.CREATED) {
+                return "CANCELLING";
+            }
+            return state != null ? state.name() : "CANCELLING";
+        } catch (Exception e) {
+            return "CANCELLING";
         }
     }
 

@@ -352,8 +352,17 @@ public interface IConversationMemoryStore {
      * @param revision
      *            as {@link #getRevision}: {@code null} means "unknown", never
      *            "changed"
+     * @param fence
+     *            the stored {@code _fence}, or {@code null} when there is none or
+     *            the store does not report it — so a queued single-node turn writes
+     *            with a fence raised over an abandoned write even when this node no
+     *            longer remembers the raise
      */
-    record StateAndRevision(ConversationState state, Long revision) {
+    record StateAndRevision(ConversationState state, Long revision, Long fence) {
+        /** Without a fence, as a store that does not report one answers. */
+        public StateAndRevision(ConversationState state, Long revision) {
+            this(state, revision, null);
+        }
     }
 
     /**
@@ -433,6 +442,40 @@ public interface IConversationMemoryStore {
             throws IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #compareAndSetState} to {@code ENDED}, and only while the conversation
+     * carries no HITL pause bookmark ({@code hitlPausedAt}), as one atomic write.
+     * The bookmark outlives the {@code AWAITING_HUMAN} state while a resume runs
+     * ({@code IN_PROGRESS}, before it commits or puts the pause back) and after a
+     * resume crashed: the approval is still pending then, and an end must not
+     * resolve it as a side effect.
+     *
+     * @return true if the conversation was ended
+     */
+    boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * A conversation's state and whether it carries a HITL pause bookmark
+     * ({@code hitlPausedAt}).
+     *
+     * @param paused
+     *            the bookmark is set: an approval is pending even when the state no
+     *            longer says {@code AWAITING_HUMAN} (a resume running or crashed)
+     */
+    record StateAndPause(ConversationState state, boolean paused) {
+    }
+
+    /**
+     * The state and the pause bookmark, read together from the authoritative copy:
+     * on MongoDB the replica-set primary, whatever the client's read preference
+     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
+     * that has to tell a pending approval from a state that moved reads the same
+     * document it writes, never a lagging secondary.
+     *
+     * @return null when the conversation does not exist
+     */
+    StateAndPause getStateAndPauseFromPrimary(String conversationId);
+
+    /**
      * Cluster mode: record that the lease holder carrying {@code fence} has started
      * its turn, by raising the document's {@code _fence} to at least that value
      * (never lowering it, never touching the revision).
@@ -445,16 +488,55 @@ public interface IConversationMemoryStore {
      * when the successor starts closes that gap: from then on the predecessor's
      * write is refused. No-op for stores without fencing and for a missing
      * document.
+     * <p>
+     * The answer tells the caller whether the raise moved the fence. Below
+     * {@code fence}: it did, and no other holder carries this token. Otherwise it
+     * is the fence the document carries, at least {@code fence}, and the raise did
+     * not move it. Above {@code fence} means either a newer holder started (this
+     * lease is gone) or the lease's revision is below a fence handed out from a
+     * revision range the KV bucket no longer has — a JetStream stream-leader change
+     * can acknowledge writes at sequences its successor never had, and reissue
+     * them. Equal to {@code fence} is this very lease raising again (a turn it was
+     * handed), or another holder carrying the same number: a reissued revision, or
+     * a {@link #liftFence lifted} fence the sequence later reached. The caller
+     * tells those apart; it must not run a turn on a fence it cannot claim as its
+     * own.
      *
      * @param conversationId
      *            the conversation
      * @param fence
      *            the lease's fencing token
+     * @return a value below {@code fence} when the raise moved the stored fence
+     *         (and for stores without fencing, and a missing document); otherwise
+     *         the stored fence, at least {@code fence}
      * @throws IResourceStore.ResourceStoreException
      *             on persistence failures
      */
-    default void raiseFence(String conversationId, long fence) throws IResourceStore.ResourceStoreException {
+    default long raiseFence(String conversationId, long fence) throws IResourceStore.ResourceStoreException {
         // single-node stores have nothing to fence
+        return 0;
+    }
+
+    /**
+     * Cluster mode: moves the document's {@code _fence} from exactly
+     * {@code expected} to {@code lifted} — a compare-and-set, so of two holders
+     * lifting from the same value only one wins, and a raise that landed in between
+     * makes it miss.
+     * <p>
+     * Only for a holder that has just confirmed with the lease bucket's stream
+     * leader that it still holds its lease, after {@link #raiseFence} answered a
+     * fence above its own: no holder after it can exist, so the stored fence came
+     * from a revision range the bucket lost, and its holder — if it still runs —
+     * must be fenced out by a value above it.
+     *
+     * @return {@code true} when the fence was {@code expected} and is now
+     *         {@code lifted}
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    default boolean liftFence(String conversationId, long expected, long lifted) throws IResourceStore.ResourceStoreException {
+        // single-node stores have nothing to fence
+        return true;
     }
 
     /**
@@ -485,6 +567,25 @@ public interface IConversationMemoryStore {
      *             on persistence failures
      */
     List<String> findConversationIdsByState(ConversationState state)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * The ids of at most {@code limit} conversations currently in {@code state}, in
+     * no particular order — a bounded {@link #findConversationIdsByState}.
+     * <p>
+     * The conversation listing asks for one more id than it can use, so a result of
+     * exactly {@code limit} ids tells it the set is larger than it will push into a
+     * query. Implementations answer from the state index alone where the backend
+     * can (MongoDB's {@code {conversationState: 1, _id: 1}} makes it a covered
+     * query), never by loading conversation documents.
+     *
+     * @param state
+     *            the state to filter by; required
+     * @param limit
+     *            the most ids to return; at least 1
+     * @return matching ids (never null)
+     */
+    List<String> findConversationIdsByState(ConversationState state, int limit)
             throws IResourceStore.ResourceStoreException;
 
     /**

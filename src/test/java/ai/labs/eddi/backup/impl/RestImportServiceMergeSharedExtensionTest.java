@@ -76,6 +76,7 @@ import static org.mockito.Mockito.when;
  * a failed merge must still bring back the content from <em>before</em> the
  * import — not the intermediate version the first workflow's update wrote.
  */
+@SharedWorkingDirTmp
 class RestImportServiceMergeSharedExtensionTest {
 
     private static final String AGENT_ORIGIN_ID = "aaaa11112222333344445555";
@@ -169,7 +170,7 @@ class RestImportServiceMergeSharedExtensionTest {
         assertSame(original, written.get(2), "restored to the content from before the import, not the intermediate");
         verify(documentDescriptorStore).setDescriptor(eq(LOCAL_DICT_ID), eq(1), argThat((DocumentDescriptor d) -> d != originalDescriptor
                 && "Original name".equals(d.getName())
-                && d.getResource().toString().endsWith(LOCAL_DICT_ID + "?version=4")));
+                && d.getResource().toString().endsWith(LOCAL_DICT_ID + "?version=4")), any());
     }
 
     @Test

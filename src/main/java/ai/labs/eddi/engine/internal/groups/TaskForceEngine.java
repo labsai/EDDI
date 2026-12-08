@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.UnparseableVerdictPolicy;
 import ai.labs.eddi.configs.groups.model.DiscussionStylePresets;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
@@ -883,14 +884,14 @@ public class TaskForceEngine {
 
         GroupMember verifier = speakers.getFirst();
         List<TaskItem> verified = completedTasks;
-        runVerificationPass(gc, config, verifier, verified, phase, question, phaseIdx, protocol, listener, turnCounter);
+        boolean verifierSkipped = runVerificationPass(gc, config, verifier, verified, phase, question, phaseIdx, protocol, listener, turnCounter);
 
         // E2 maxReworks: a task that failed this pass goes back to its member with the
         // verifier's feedback and is checked again, up to maxReworks times per task.
         // Bounded twice: by round (each round reworks at least one task) and per task.
         int maxReworks = config.getMaxReworks();
         var humanTasksNoted = new HashSet<String>();
-        for (int round = 1; round <= maxReworks; round++) {
+        for (int round = 1; round <= maxReworks && !verifierSkipped; round++) {
             List<TaskItem> toRework = GroupHumanTasks.withoutHumanAssignees(gc, config, phase, phaseIdx,
                     failedThisPass(gc, verified, maxReworks), humanTasksNoted);
             if (toRework.isEmpty()) {
@@ -945,7 +946,7 @@ public class TaskForceEngine {
                     || (maxTurns > 0 && turnCounter.get() >= maxTurns)) {
                 return;
             }
-            runVerificationPass(gc, config, verifier, verified, phase, question, phaseIdx, protocol, listener, turnCounter);
+            verifierSkipped = runVerificationPass(gc, config, verifier, verified, phase, question, phaseIdx, protocol, listener, turnCounter);
         }
     }
 
@@ -957,6 +958,44 @@ public class TaskForceEngine {
      * on which every task was auto-verified (fail-open, as before E2).
      */
     static final String METER_VERIFY_UNPARSEABLE = "eddi.group.verify.unparseable";
+
+    /**
+     * Micrometer name of the counter of VERIFY passes whose verifier did not answer
+     * — its tasks were failed, not verified (K4).
+     */
+    static final String METER_VERIFY_UNANSWERED = "eddi.group.verify.unanswered";
+
+    /** The verification note of a task whose verifier did not answer. */
+    static final String NOTE_VERIFIER_DID_NOT_ANSWER = "Not verified: the verifier did not answer";
+
+    /**
+     * K4: a verifier that did not answer — not deployed, skipped, failed, timed out
+     * — verified nothing. Every task of the pass still {@code COMPLETED} fails (and
+     * is reworked within {@code maxReworks}); the verifier's own entry is recorded
+     * so the transcript shows why. These tasks used to be "Auto-verified": a
+     * TASK_FORCE whose moderator was not deployed passed all of its work.
+     */
+    private void failUnverifiedTasks(GroupConversation gc, List<TaskItem> pass, TranscriptEntry verifyEntry, int phaseIdx,
+                                     DiscussionPhase phase, GroupDiscussionEventListener listener) {
+        Metrics.counter(METER_VERIFY_UNANSWERED).increment();
+        LOGGER.warnf("VERIFY for group %s: the verifier did not answer (%s) — %d task(s) not verified", LogSanitizer.sanitize(gc.getGroupId()),
+                verifyEntry.outcome(), pass.size());
+        gc.getTranscript().add(verifyEntry);
+        if (listener != null) {
+            listener.onSpeakerComplete(GroupConversationEventSink.SpeakerCompleteEvent.of(verifyEntry, phaseIdx, phase.name(), null, null));
+        }
+        for (TaskItem task : pass) {
+            TaskItem live = gc.getTaskList().findById(task.id());
+            if (live == null || live.status() != TaskStatus.COMPLETED) {
+                continue;
+            }
+            gc.getTaskList().verifyTask(live.id(), false, NOTE_VERIFIER_DID_NOT_ANSWER);
+            if (listener != null) {
+                listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(live.id(), live.subject(), false,
+                        NOTE_VERIFIER_DID_NOT_ANSWER));
+            }
+        }
+    }
 
     /**
      * The tasks of a verification pass that failed it and may still be reworked.
@@ -1026,11 +1065,14 @@ public class TaskForceEngine {
      * read (the fail-open path for a verdict that does not parse) or failing it
      * (which sends it to a rework that is withheld again) would both be wrong. With
      * none left, it gets no turn.
+     *
+     * @return whether the verifier's turn was SKIPPED (deterministically, so a
+     *         rework would be skipped again)
      */
-    private void runVerificationPass(GroupConversation gc, AgentGroupConfiguration config, GroupMember verifier, List<TaskItem> completedTasks,
-                                     DiscussionPhase phase,
-                                     String question, int phaseIdx, ProtocolConfig protocol, GroupDiscussionEventListener listener,
-                                     AtomicInteger turnCounter)
+    private boolean runVerificationPass(GroupConversation gc, AgentGroupConfiguration config, GroupMember verifier, List<TaskItem> completedTasks,
+                                        DiscussionPhase phase,
+                                        String question, int phaseIdx, ProtocolConfig protocol, GroupDiscussionEventListener listener,
+                                        AtomicInteger turnCounter)
             throws GroupDiscussionException {
         var records = taskRecords(verifier.agentId(), gc, config);
         List<TaskItem> readable = completedTasks.stream().filter(records::showsWork).toList();
@@ -1040,7 +1082,7 @@ public class TaskForceEngine {
             addVerificationNote(gc, phase, phaseIdx, UNREADABLE_BY_VERIFIER.formatted(completedTasks.size() - readable.size()));
         }
         if (readable.isEmpty()) {
-            return;
+            return false;
         }
         turnCounter.incrementAndGet();
 
@@ -1056,10 +1098,12 @@ public class TaskForceEngine {
         data.put("displayName", verifier.displayName());
         List<Map<String, Object>> taskData = readable.stream().map(records::seen).map(t -> {
             Map<String, Object> td = new LinkedHashMap<>();
-            td.put("subject", t.subject());
-            td.put("description", t.description());
-            td.put("assignedDisplayName", t.assignedDisplayName());
-            td.put("result", t.result() != null ? t.result() : "(no result)");
+            // Planner-written subject and description are quoted like the result; the
+            // subject on one line, the form verdictTarget matches a verdict against.
+            td.put("subject", PeerContentGuard.fenced(TaskBidEngine.subjectLine(t.subject())));
+            td.put("description", PeerContentGuard.fenced(t.description()));
+            td.put("assignedDisplayName", PeerContentGuard.speaker(t.assignedDisplayName()));
+            td.put("result", t.result() != null ? PeerContentGuard.fenced(t.result()) : "(no result)");
             return td;
         }).collect(Collectors.toList());
         data.put("completedTasks", taskData);
@@ -1071,19 +1115,36 @@ public class TaskForceEngine {
             verifyInput = "Review the task results and provide pass/fail for each task.";
         }
 
-        TranscriptEntry verifyEntry = memberTurnExecutor.executeAgentTurn(verifier, gc, verifyInput, protocol, phaseIdx, phase, null, listener);
+        TranscriptEntry verifyEntry = memberTurnExecutor.executeAgentTurn(verifier, gc, PeerContentGuard.withQuotedNotice(verifyInput), protocol,
+                phaseIdx, phase, null, listener);
+
+        // K4: a verifier that did not answer (not deployed, skipped, failed, timed
+        // out) verified nothing. Its tasks used to be "Auto-verified".
+        if (!verifyEntry.answered()) {
+            failUnverifiedTasks(gc, readable, verifyEntry, phaseIdx, phase, listener);
+            // S6: a SKIPPED verifier (not deployed, a pause the group cannot honour) is
+            // skipped again on every rework — reworking would only spend member turns.
+            return verifyEntry.outcome() == GroupConversation.TurnOutcome.SKIPPED;
+        }
 
         // Parse verification results — same three-tier fallback, over the tasks the
         // verifier was shown only
-        parseAndApplyVerification(gc, readable, verifyEntry.content(), listener);
+        UnparseableVerdictPolicy onUnparseable = unparseablePolicy(config);
+        parseAndApplyVerification(gc, readable, verifyEntry.content(), listener, onUnparseable);
 
         // Replace raw JSON with a human-readable summary for the transcript.
         // The JSON was needed for parseAndApplyVerification above; users should
         // see formatted pass/fail results, not raw JSON.
+        // Rendered with the policy that was applied, so it never says "Passed" for a
+        // task the list just failed.
+        boolean failClosed = onUnparseable == UnparseableVerdictPolicy.FAIL;
+        String formattedContent = formatVerificationForDisplay(verifyEntry.content(), failClosed, readable);
+        if (failClosed) {
+            formattedContent = withPolicyOutcomes(formattedContent, gc, readable);
+        }
         // Signed for the verifier, as a DISSENT or BID is: the summary is its own
         // verdict in readable form, and unsigned it would be withheld from every peer
         // that verifies, though the verifier signs.
-        String formattedContent = formatVerificationForDisplay(verifyEntry.content());
         TranscriptEntry displayEntry = memberTurnExecutor.sign(gc, new TranscriptEntry(
                 verifyEntry.speakerAgentId(), verifyEntry.speakerDisplayName(),
                 formattedContent, verifyEntry.phaseIndex(), verifyEntry.phaseName(),
@@ -1095,6 +1156,7 @@ public class TaskForceEngine {
             listener.onSpeakerComplete(new GroupConversationEventSink.SpeakerCompleteEvent(
                     verifier.agentId(), verifier.displayName(), formattedContent, phaseIdx, phase.name()));
         }
+        return false;
     }
 
     /**
@@ -1126,7 +1188,7 @@ public class TaskForceEngine {
                     .map(dep -> {
                         Map<String, Object> dr = new LinkedHashMap<>();
                         dr.put("subject", dep.subject());
-                        dr.put("result", dep.result());
+                        dr.put("result", PeerContentGuard.fenced(dep.result()));
                         return dr;
                     }).collect(Collectors.toList());
             if (!depResults.isEmpty()) {
@@ -1146,7 +1208,7 @@ public class TaskForceEngine {
         if (task.verificationNote() != null && !task.verificationNote().isBlank()) {
             input += "\n\nReviewer feedback on the previous attempt (address this): " + task.verificationNote();
         }
-        return input;
+        return data.containsKey("dependencyResults") ? PeerContentGuard.withQuotedNotice(input) : input;
     }
 
     /**
@@ -1155,15 +1217,39 @@ public class TaskForceEngine {
      */
     public void parseAndApplyVerification(GroupConversation gc, List<TaskItem> completedTasks,
                                           String verifyContent, GroupDiscussionEventListener listener) {
+        parseAndApplyVerification(gc, completedTasks, verifyContent, listener, UnparseableVerdictPolicy.PASS);
+    }
+
+    /**
+     * As
+     * {@link #parseAndApplyVerification(GroupConversation, List, String, GroupDiscussionEventListener)},
+     * with what an unreadable verdict does configurable
+     * ({@code taskListConfig.onUnparseableVerdict}): {@code PASS} auto-verifies,
+     * {@code FAIL} fails every task the verdict did not settle.
+     */
+    public void parseAndApplyVerification(GroupConversation gc, List<TaskItem> completedTasks,
+                                          String verifyContent, GroupDiscussionEventListener listener,
+                                          UnparseableVerdictPolicy onUnparseable) {
+        boolean failClosed = onUnparseable == UnparseableVerdictPolicy.FAIL;
         // H4 fix: dedicated verification parser that reads 'passed' boolean from JSON
         try {
             if (verifyContent != null && verifyContent.contains("[")) {
-                if (tryParseVerificationJson(gc, completedTasks, verifyContent, listener)) {
+                if (tryParseVerificationJson(gc, completedTasks, verifyContent, listener, failClosed)) {
+                    // A verdict that names only some tasks leaves the rest COMPLETED,
+                    // never checked. Under FAIL they fail too, so they are reworked
+                    // (maxReworks) instead of passing through unchecked.
+                    if (failClosed) {
+                        failUnsettled(gc, completedTasks, listener, NOTE_NOT_NAMED);
+                    }
                     return;
                 }
             }
         } catch (Exception e) {
-            LOGGER.debugf("Failed to parse verification output, marking all as passed: %s", e.getMessage());
+            LOGGER.debugf("Failed to parse verification output: %s", e.getMessage());
+        }
+        if (failClosed) {
+            failUnsettled(gc, completedTasks, listener, NOTE_UNPARSEABLE);
+            return;
         }
 
         // Fallback: mark all still-completed tasks as verified (safe default).
@@ -1203,9 +1289,89 @@ public class TaskForceEngine {
      *
      * @return true if parsing succeeded and at least one task was verified
      */
-    @SuppressWarnings("unchecked")
     public boolean tryParseVerificationJson(GroupConversation gc, List<TaskItem> completedTasks,
                                             String content, GroupDiscussionEventListener listener) {
+        return tryParseVerificationJson(gc, completedTasks, content, listener, false);
+    }
+
+    /**
+     * The verification note of a task failed because the verdict was unreadable.
+     */
+    static final String NOTE_UNPARSEABLE = "Not verified: the verifier's verdict could not be parsed";
+    /**
+     * The verification note of a task failed because the verdict did not name it.
+     */
+    static final String NOTE_NOT_NAMED = "Not verified: the verifier's verdict did not name this task";
+
+    /**
+     * Fails every task of the pass that is still {@code COMPLETED} under
+     * {@code onUnparseableVerdict=FAIL}: the verdict was unreadable
+     * ({@link #NOTE_UNPARSEABLE}) or did not name the task
+     * ({@link #NOTE_NOT_NAMED}). Live status, for the reasons the auto-verify loop
+     * documents.
+     */
+    private void failUnsettled(GroupConversation gc, List<TaskItem> completedTasks, GroupDiscussionEventListener listener,
+                               String note) {
+        boolean unparseable = NOTE_UNPARSEABLE.equals(note);
+        if (unparseable) {
+            Metrics.counter(METER_VERIFY_UNPARSEABLE).increment();
+        }
+        int failed = 0;
+        for (TaskItem task : completedTasks) {
+            TaskItem live = gc.getTaskList().findById(task.id());
+            if (live == null || live.status() != TaskStatus.COMPLETED) {
+                continue;
+            }
+            gc.getTaskList().verifyTask(live.id(), false, note);
+            failed++;
+            if (listener != null) {
+                listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(
+                        live.id(), live.subject(), false, unparseable ? "Verdict unparseable" : "Not in the verdict"));
+            }
+        }
+        if (unparseable || failed > 0) {
+            LOGGER.warnf("VERIFY verdict for group %s %s — failed %d task(s) (onUnparseableVerdict=FAIL)",
+                    LogSanitizer.sanitize(gc.getGroupId()), unparseable ? "could not be parsed" : "left tasks unnamed", failed);
+        }
+    }
+
+    /**
+     * {@code formatted} plus a line for every task of the pass that
+     * {@code onUnparseableVerdict=FAIL} failed, so the transcript says what the
+     * task list says — the verifier's own text may claim the opposite.
+     */
+    static String withPolicyOutcomes(String formatted, GroupConversation gc, List<TaskItem> completedTasks) {
+        var sb = new StringBuilder();
+        for (TaskItem task : completedTasks) {
+            TaskItem live = gc.getTaskList() != null ? gc.getTaskList().findById(task.id()) : null;
+            if (live != null && live.status() == TaskStatus.FAILED
+                    && (NOTE_UNPARSEABLE.equals(live.verificationNote()) || NOTE_NOT_NAMED.equals(live.verificationNote()))) {
+                sb.append("❌ **").append(live.subject()).append("**: Failed\n").append(live.verificationNote()).append("\n\n");
+            }
+        }
+        if (sb.isEmpty()) {
+            return formatted;
+        }
+        return (formatted != null && !formatted.isBlank() ? formatted.stripTrailing() + "\n\n" : "")
+                + "## Applied by onUnparseableVerdict=FAIL\n\n" + sb.toString().stripTrailing();
+    }
+
+    /** The configured VERIFY outcome for an unreadable verdict; PASS when unset. */
+    static UnparseableVerdictPolicy unparseablePolicy(AgentGroupConfiguration config) {
+        return config != null && config.getTaskListConfig() != null
+                ? config.getTaskListConfig().onUnparseableVerdict()
+                : UnparseableVerdictPolicy.PASS;
+    }
+
+    /**
+     * As
+     * {@link #tryParseVerificationJson(GroupConversation, List, String, GroupDiscussionEventListener)};
+     * with {@code missingPassedFails} a verdict entry without a {@code passed}
+     * field counts as not passed.
+     */
+    @SuppressWarnings("unchecked")
+    public boolean tryParseVerificationJson(GroupConversation gc, List<TaskItem> completedTasks,
+                                            String content, GroupDiscussionEventListener listener, boolean missingPassedFails) {
         try {
             // The first balanced JSON array the reply contains (it may be wrapped in
             // a markdown fence or prose). Not first '[' to last ']': a bracketed
@@ -1217,6 +1383,10 @@ public class TaskForceEngine {
             }
 
             boolean anyVerified = false;
+            // A verdict entry whose label two tasks share settles nothing by itself,
+            // but it is still a verdict: it must not send the pass down the PASS
+            // auto-verify fallback, which would approve a task the verifier rejected.
+            boolean anyAmbiguous = false;
             for (Object item : items) {
                 if (item instanceof Map<?, ?> map) {
                     // Test the value, not the key: a JSON "subject": null satisfies
@@ -1225,7 +1395,7 @@ public class TaskForceEngine {
                     // match that can never succeed, silently dropping the verification.
                     String subject = stringOrNull(map.get("subject"));
                     // Read 'passed' boolean directly from JSON
-                    boolean passed = true; // default to passed
+                    boolean passed = !missingPassedFails; // absent: passed unless onUnparseableVerdict=FAIL
                     if (map.containsKey("passed")) {
                         Object passedVal = map.get("passed");
                         passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
@@ -1233,8 +1403,25 @@ public class TaskForceEngine {
                     String feedback = stringOrNull(map.get("feedback"));
 
                     if (subject != null) {
+                        TaskItem target = verdictTarget(completedTasks, subject);
+                        if (target == null) {
+                            List<TaskItem> sharing = tasksShownAs(completedTasks, subject);
+                            if (sharing.size() > 1) {
+                                anyAmbiguous = true;
+                                if (!passed) {
+                                    // The verifier rejected what this label shows; it
+                                    // cannot have meant only one of the tasks shown so,
+                                    // so every one of them goes back for rework rather
+                                    // than one of them passing unchecked.
+                                    anyVerified |= failAmbiguous(gc, sharing, feedback, listener);
+                                }
+                                // A pass on a shared label approves none of them: they
+                                // stay unverified, as tasks the verdict did not name do.
+                            }
+                            continue;
+                        }
                         for (TaskItem task : completedTasks) {
-                            if (!task.subject().equalsIgnoreCase(subject)) {
+                            if (task != target) {
                                 continue;
                             }
                             // Live status, not the snapshot's: `completedTasks` was
@@ -1258,7 +1445,7 @@ public class TaskForceEngine {
                     }
                 }
             }
-            return anyVerified;
+            return anyVerified || anyAmbiguous;
         } catch (Exception e) {
             LOGGER.debugf("Verification JSON parse failed: %s", e.getMessage());
             return false;
@@ -1316,6 +1503,94 @@ public class TaskForceEngine {
      *            a value read from a deserialized JSON map
      * @return its string form, or null
      */
+    /**
+     * The task a verdict entry's {@code subject} names: the task with that exact
+     * subject (any case) or, failing that, the one task whose subject shows as that
+     * line in the VERIFY prompt ({@link TaskBidEngine#subjectLine}).
+     * <p>
+     * When two tasks show as the same line ({@code Review\nlogs} and
+     * {@code Review logs} both show as "Review logs") the verdict names neither,
+     * exact match included: the verifier saw two identical labels and cannot have
+     * meant one of them by that text, so picking the exact match would land a
+     * verdict on whichever task happened to be written that way. A rejection of
+     * that label fails all of them and a pass approves none
+     * ({@link #tasksShownAs}); either way the reply counts as a readable verdict,
+     * so the {@code PASS} auto-verify fallback never approves them.
+     */
+    static TaskItem verdictTarget(List<TaskItem> tasks, String subject) {
+        String shown = TaskBidEngine.subjectLine(subject);
+        TaskItem exact = null;
+        TaskItem match = null;
+        int sameLine = 0;
+        for (TaskItem task : tasks) {
+            if (exact == null && task.subject() != null && task.subject().equalsIgnoreCase(subject)) {
+                exact = task;
+            }
+            if (TaskBidEngine.subjectLine(task.subject()).equalsIgnoreCase(shown)) {
+                sameLine++;
+                match = task;
+            }
+        }
+        if (sameLine > 1) {
+            return null;
+        }
+        return exact != null ? exact : match;
+    }
+
+    /**
+     * Every task whose subject shows as the same VERIFY-prompt line as
+     * {@code subject} ({@link TaskBidEngine#subjectLine}, any case).
+     */
+    static List<TaskItem> tasksShownAs(List<TaskItem> tasks, String subject) {
+        String shown = TaskBidEngine.subjectLine(subject);
+        List<TaskItem> sharing = new ArrayList<>();
+        for (TaskItem task : tasks) {
+            if (TaskBidEngine.subjectLine(task.subject()).equalsIgnoreCase(shown)) {
+                sharing.add(task);
+            }
+        }
+        return sharing;
+    }
+
+    /** The verification note of a task failed by a rejection of a shared label. */
+    static final String NOTE_AMBIGUOUS_REJECTION = "Not verified: the verifier rejected a label this task shares with another";
+
+    /**
+     * Fails every still-completed task of {@code sharing}: an explicit rejection of
+     * a label several tasks show as.
+     *
+     * @return whether any task was failed
+     */
+    private boolean failAmbiguous(GroupConversation gc, List<TaskItem> sharing, String feedback,
+                                  GroupDiscussionEventListener listener) {
+        String note = feedback == null || feedback.isBlank() ? NOTE_AMBIGUOUS_REJECTION : NOTE_AMBIGUOUS_REJECTION + ": " + feedback;
+        boolean failed = false;
+        for (TaskItem task : sharing) {
+            TaskItem live = gc.getTaskList().findById(task.id());
+            if (live == null || live.status() != TaskStatus.COMPLETED) {
+                continue;
+            }
+            gc.getTaskList().verifyTask(live.id(), false, note);
+            if (listener != null) {
+                listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(live.id(), live.subject(), false, note));
+            }
+            failed = true;
+        }
+        return failed;
+    }
+
+    /**
+     * How many of {@code tasks} a verdict naming {@code subject} cannot tell apart:
+     * 0 when the label settles one task (or the tasks or subject are unknown).
+     */
+    private static int sharedLabelCount(List<TaskItem> tasks, String subject) {
+        if (tasks == null || subject == null || verdictTarget(tasks, subject) != null) {
+            return 0;
+        }
+        int sharing = tasksShownAs(tasks, subject).size();
+        return sharing > 1 ? sharing : 0;
+    }
+
     private static String stringOrNull(Object value) {
         return value != null ? String.valueOf(value) : null;
     }
@@ -1325,8 +1600,27 @@ public class TaskForceEngine {
      * summary suitable for display in the UI. Falls back to the raw content if
      * formatting fails.
      */
-    @SuppressWarnings("unchecked")
     public String formatVerificationForDisplay(String rawContent) {
+        return formatVerificationForDisplay(rawContent, false);
+    }
+
+    /**
+     * As {@link #formatVerificationForDisplay(String)}; with
+     * {@code missingPassedFails} an entry without {@code passed} renders as failed,
+     * the reading {@code onUnparseableVerdict=FAIL} applied to the task.
+     */
+    public String formatVerificationForDisplay(String rawContent, boolean missingPassedFails) {
+        return formatVerificationForDisplay(rawContent, missingPassedFails, null);
+    }
+
+    /**
+     * As {@link #formatVerificationForDisplay(String, boolean)}, rendering each
+     * verdict as it was applied to {@code tasks} (the tasks the verifier was
+     * shown): a pass on a label several of them share approves none of them, so it
+     * is not shown as passed. {@code null} renders the verdicts as written.
+     */
+    @SuppressWarnings("unchecked")
+    public String formatVerificationForDisplay(String rawContent, boolean missingPassedFails, List<TaskItem> tasks) {
         if (rawContent == null || !rawContent.contains("[")) {
             return rawContent;
         }
@@ -1351,13 +1645,25 @@ public class TaskForceEngine {
                     // renders to the user as the literal word "null" instead of
                     // falling back to "Unknown Task".
                     String subject = Objects.requireNonNullElse(stringOrNull(map.get("subject")), "Unknown Task");
-                    boolean passed = true;
+                    boolean passed = !missingPassedFails;
                     if (map.containsKey("passed")) {
                         Object passedVal = map.get("passed");
                         passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
                     }
                     String feedback = Objects.requireNonNullElse(stringOrNull(map.get("feedback")), "");
 
+                    int sharing = passed ? sharedLabelCount(tasks, stringOrNull(map.get("subject"))) : 0;
+                    if (sharing > 1) {
+                        // tryParseVerificationJson approved none of these tasks: say so,
+                        // rather than "Passed" over tasks that stay unverified.
+                        sb.append("⚠️ **").append(subject).append("**: Not applied — ").append(sharing)
+                                .append(" tasks are shown with this label, so this pass approved none of them\n");
+                        if (!feedback.isBlank()) {
+                            sb.append(feedback).append("\n");
+                        }
+                        sb.append("\n");
+                        continue;
+                    }
                     sb.append(passed ? "✅" : "❌").append(" **").append(subject).append("**: ");
                     sb.append(passed ? "Passed" : "Failed").append("\n");
                     if (!feedback.isBlank()) {

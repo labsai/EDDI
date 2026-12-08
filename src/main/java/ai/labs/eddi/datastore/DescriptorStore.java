@@ -273,13 +273,11 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
         return descriptorResourceStore.readIncludingDeleted(resourceId, version);
     }
 
-    @Override
     public Integer updateDescriptor(String resourceId, Integer version, T documentDescriptor)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         return descriptorResourceStore.update(resourceId, version, documentDescriptor);
     }
 
-    @Override
     public void setDescriptor(String resourceId, Integer version, T documentDescriptor)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         descriptorResourceStore.set(resourceId, version, documentDescriptor);
@@ -313,18 +311,15 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
         return resourceStorage.setFieldsIf(resourceId, fields, guardField, allowedGuardValues);
     }
 
-    @Override
     public void createDescriptor(String resourceId, Integer version, T documentDescriptor) throws IResourceStore.ResourceStoreException {
         descriptorResourceStore.createNew(resourceId, version, documentDescriptor);
     }
 
-    @Override
     public void deleteDescriptor(String resourceId, Integer version)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException {
         descriptorResourceStore.delete(resourceId, version);
     }
 
-    @Override
     public void deleteAllDescriptor(String resourceId) {
         descriptorResourceStore.deleteAllPermanently(resourceId);
     }
