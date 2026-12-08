@@ -24,6 +24,9 @@ import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.Reliance;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.llm.ILlmStore;
@@ -2411,6 +2414,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * active vault) and the durable name claim all apply. A refused connection is a
      * skipped one with its reason in the log, not a failed import — the agent is
      * still worth having, and the refusal names what to fix.</li>
+     * <li><b>A skip is a reliance.</b> The configs this import writes will
+     * reference the connection it skipped, so it marks the connection's name claim
+     * as relied on ({@link #relyOnExisting}). Another import that created that
+     * connection and is now rolling back must withdraw the claim before deleting
+     * it, and a relied-on claim cannot be withdrawn: the connection stays. A
+     * connection already being withdrawn cannot be relied on; this import then
+     * fails with 409 rather than land configs referencing a name about to
+     * dangle.</li>
      * </ul>
      * Grants are never in an archive, so nothing here touches them. The descriptor
      * is normally written by {@code RestConnectionStore} itself, as part of the
@@ -2431,6 +2442,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         try (var files = Files.newDirectoryStream(connectionsDir, p -> p.toString().endsWith("." + CONNECTION_EXT + ".json"))) {
             IRestConnectionStore restConnectionStore = getRestResourceStore(IRestConnectionStore.class);
             IConnectionStore connectionStore = getRestResourceStore(IConnectionStore.class);
+            IConnectionNameClaimStore nameClaims = getRestResourceStore(IConnectionNameClaimStore.class);
             for (Path file : files) {
                 String name = null;
                 try {
@@ -2453,19 +2465,37 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                 + "can create it, or import this archive", LogSanitizer.sanitize(name));
                         continue;
                     }
-                    if (connectionStore.idOfName(ConnectionConfiguration.effectiveTenant(connection), name) != null) {
+                    String tenant = ConnectionConfiguration.effectiveTenant(connection);
+                    if (relyOnExisting(tenant, name, connectionStore, nameClaims)) {
                         skipped++;
                         LOGGER.infof("Connection '%s' already exists and was not imported: an archive never overwrites a live connection's "
                                 + "credential configuration", LogSanitizer.sanitize(name));
                         continue;
                     }
-                    Response response = restConnectionStore.createConnection(connection);
+                    Response response;
+                    try {
+                        response = restConnectionStore.createConnection(connection);
+                    } catch (WebApplicationException refused) {
+                        // A 409 is the name race seen from the other side: another request
+                        // created the name between the lookup above and this create. This
+                        // import references it all the same, so it relies on it like any skip
+                        // — or fails, but never skips unmarked.
+                        if (refused.getResponse() != null && refused.getResponse().getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                            relyOnConcurrentCreate(tenant, name, connectionStore, nameClaims);
+                            skipped++;
+                            LOGGER.infof("Connection '%s' was created by another request meanwhile and was not imported: an archive never "
+                                    + "overwrites a live connection's credential configuration", LogSanitizer.sanitize(name));
+                            continue;
+                        }
+                        throw refused;
+                    }
                     checkIfCreatedResponse(response);
                     recordCreatedConnection(response, connection, connectionStore, transaction);
                     imported++;
-                } catch (ConnectionImportFailure e) {
+                } catch (ConnectionImportFailure | ConnectionWithdrawnConflict e) {
                     // Not a skip: a connection WAS created and could not be accounted for,
-                    // so the whole import fails and the outer rollback removes it.
+                    // or the one this import would reference is being rolled back, so the
+                    // whole import fails and the outer rollback removes what it created.
                     throw e;
                 } catch (WebApplicationException e) {
                     // A 400 from validation or the deployment checks, or a 409 from the
@@ -2488,6 +2518,109 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         }
         return skipped;
     }
+
+    /**
+     * Whether a connection of this name already exists and this import may
+     * reference it — after marking its name claim as relied on, so the import that
+     * created it cannot roll it back from under this one. {@code false}: the name
+     * is free, and this import creates the connection.
+     * <p>
+     * The claim is the arbiter ({@link IConnectionNameClaimStore#markReliedOn}).
+     * Only an atomic mark, or a connection the claim store does not arbitrate,
+     * permits the skip:
+     * <ul>
+     * <li><b>Marked</b>: the connection stays whatever its creator does next.</li>
+     * <li><b>Withdrawing</b>: its creator is rolling it back, and the document is
+     * about to go. This import fails with 409 rather than reference a name that is
+     * about to dangle; a create of its own would be refused while the document
+     * still exists, so there is nothing better to do than to have the caller
+     * retry.</li>
+     * <li><b>No claim, or a claim on another connection</b>: the name is looked up
+     * again. Gone: a withdrawal just finished (it removes the descriptor before it
+     * releases the claim), so the name is free. Still the same connection: one that
+     * predates name claims, which no rollback removes — a rollback only removes
+     * connections it created, and those always have a claim. Another connection:
+     * decided again, a bounded number of times.</li>
+     * </ul>
+     * A claim store that cannot be written fails the import: skipping without the
+     * mark would leave this import's configs referencing a connection another
+     * import may still remove.
+     */
+    private static boolean relyOnExisting(String tenant, String name, IConnectionStore connectionStore, IConnectionNameClaimStore nameClaims)
+            throws IResourceStore.ResourceStoreException {
+        for (int attempt = 0; attempt < RELIANCE_ATTEMPTS; attempt++) {
+            String holder = connectionStore.idOfName(tenant, name);
+            if (holder == null) {
+                return false;
+            }
+            Reliance reliance;
+            try {
+                reliance = nameClaims.markReliedOn(tenant, name, holder);
+            } catch (RuntimeException e) {
+                throw new ConnectionImportFailure("Connection '" + name + "' already exists, but this import could not record that it relies "
+                        + "on it (" + e.getClass().getSimpleName() + "), so the import that created it could still remove it. The import is "
+                        + "rolled back; retry once the configuration store is reachable.", e);
+            }
+            switch (reliance) {
+                case MARKED :
+                    return true;
+                case WITHDRAWING :
+                    throw new ConnectionWithdrawnConflict("Connection '" + name + "' (id " + holder + ") is being removed again by the "
+                            + "rollback of the import that created it, so this import cannot reference it. Nothing was imported; retry, and "
+                            + "this import creates the connection from the archive.");
+                default :
+                    if (holder.equals(connectionStore.idOfName(tenant, name))) {
+                        return true;
+                    }
+            }
+        }
+        throw new ConnectionWithdrawnConflict("Connection '" + name + "' kept changing while this import checked it (created and removed "
+                + "by other requests), so this import cannot tell what it would reference. Nothing was imported; retry.");
+    }
+
+    /**
+     * Relies on the connection whose concurrent create refused this import's create
+     * with 409, or fails the import — it never returns without a mark.
+     * <p>
+     * The name lookup reads descriptors, which the winning create writes last, so
+     * on another replica it can still answer "free" while the claim already holds
+     * the name. The claim is read then: a recorded connection is marked as for any
+     * skip ({@code MARKED} relies, {@code WITHDRAWING} is the conflict); a claim
+     * without a connection yet, or none at all, is a create still in flight, and
+     * the import answers 409 so the caller retries once it has landed.
+     */
+    private static void relyOnConcurrentCreate(String tenant, String name, IConnectionStore connectionStore,
+                                               IConnectionNameClaimStore nameClaims)
+            throws IResourceStore.ResourceStoreException {
+        if (relyOnExisting(tenant, name, connectionStore, nameClaims)) {
+            return;
+        }
+        Optional<NameClaim> claim;
+        Reliance reliance;
+        try {
+            claim = nameClaims.find(tenant, name);
+            reliance = claim.isPresent() && claim.get().connectionId() != null
+                    ? nameClaims.markReliedOn(tenant, name, claim.get().connectionId())
+                    : null;
+        } catch (RuntimeException e) {
+            throw new ConnectionImportFailure("Connection '" + name + "' was created by another request meanwhile, but this import could not "
+                    + "record that it relies on it (" + e.getClass().getSimpleName() + "). The import is rolled back; retry once the "
+                    + "configuration store is reachable.", e);
+        }
+        if (reliance == Reliance.MARKED) {
+            return;
+        }
+        if (reliance == Reliance.WITHDRAWING) {
+            throw new ConnectionWithdrawnConflict("Connection '" + name + "' (id " + claim.get().connectionId() + ") is being removed again by "
+                    + "the rollback of the import that created it, so this import cannot reference it. Nothing was imported; retry, and this "
+                    + "import creates the connection from the archive.");
+        }
+        throw new ConnectionWithdrawnConflict("Another create of connection '" + name + "' is still in progress, so this import cannot tell "
+                + "what it would reference. Nothing was imported; retry once that create has landed.");
+    }
+
+    /** How often {@link #relyOnExisting} decides again on a name that changed. */
+    private static final int RELIANCE_ATTEMPTS = 3;
 
     /**
      * Records a connection this import created — so a later failure rolls it back —
@@ -2527,7 +2660,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             throw new ConnectionImportFailure("Connection '" + connection.getName() + "' was created, but the create answer carried no "
                     + "usable resource URI, so this import cannot account for it. The import is rolled back.");
         }
-        transaction.recordCreated(IConnectionStore.class, resourceId);
+        transaction.recordCreatedConnection(resourceId, ConnectionConfiguration.effectiveTenant(connection), connection.getName());
         try {
             if (documentDescriptorStore.readDescriptor(resourceId.getId(), resourceId.getVersion()) != null) {
                 return;
@@ -2551,8 +2684,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     /**
      * Records a created connection the create answer did not identify, by the name
      * it was created under, so the rollback can still remove it. The name was free
-     * immediately before the create, so its holder now is the document this request
-     * wrote.
+     * immediately before the create, so its holder now is normally the document
+     * this request wrote — but nothing proves it: a delete and a create by others
+     * in between would hand this import someone else's connection. The rollback
+     * withdraws it through the claim like any other, so a connection another import
+     * relies on still stays; one nobody has marked is removed.
      */
     private static void recordCreatedByName(ConnectionConfiguration connection, IConnectionStore connectionStore,
                                             ImportTransaction transaction) {
@@ -2561,7 +2697,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (id == null) {
                 return;
             }
-            transaction.recordCreated(IConnectionStore.class, new IResourceId() {
+            transaction.recordCreatedConnection(new IResourceId() {
                 @Override
                 public String getId() {
                     return id;
@@ -2571,7 +2707,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 public Integer getVersion() {
                     return null;
                 }
-            });
+            }, ConnectionConfiguration.effectiveTenant(connection), connection.getName());
         } catch (Exception e) {
             LOGGER.errorf("Created connection '%s' could not be found by name to roll it back (%s); it may need removing by hand",
                     LogSanitizer.sanitize(connection.getName()), e.getClass().getSimpleName());
@@ -2591,6 +2727,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
         ConnectionImportFailure(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * The connection this import would reference is being rolled back by the import
+     * that created it, is still being created by another request, or kept changing
+     * while this one checked it. A 409 that, unlike a refused create, escapes the
+     * per-connection skip: the import's own rollback removes what it created, and
+     * the body is {@code {"error": "…"}}.
+     */
+    private static final class ConnectionWithdrawnConflict extends WebApplicationException {
+
+        ConnectionWithdrawnConflict(String message) {
+            super(message, Response.status(Response.Status.CONFLICT).entity(Map.of("error", message)).type(MediaType.APPLICATION_JSON).build());
         }
     }
 
@@ -3243,8 +3393,20 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      */
     private static final class ImportTransaction {
 
-        /** A resource this import created, and the store that owns it. */
-        private record CreatedResource(Class<?> storeClass, String id, Integer version) {
+        /**
+         * A resource this import created, and the store that owns it. A connection also
+         * carries the tenant and name its claim is filed under, taken at create time so
+         * the rollback never has to read the document back.
+         */
+        private record CreatedResource(Class<?> storeClass, String id, Integer version, String connectionTenant, String connectionName) {
+
+            CreatedResource(Class<?> storeClass, String id, Integer version) {
+                this(storeClass, id, version, null, null);
+            }
+
+            boolean isConnection() {
+                return connectionName != null;
+            }
         }
 
         private final List<CreatedResource> created = new ArrayList<>();
@@ -3327,6 +3489,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             created.add(new CreatedResource(storeClass, resourceId.getId(), resourceId.getVersion()));
         }
 
+        /** A connection this import created, with the key of its name claim. */
+        void recordCreatedConnection(IResourceId resourceId, String tenant, String name) {
+            if (resourceId == null || resourceId.getId() == null || name == null) {
+                return;
+            }
+            created.add(new CreatedResource(IConnectionStore.class, resourceId.getId(), resourceId.getVersion(), tenant, name));
+        }
+
         void recordCompensation(Runnable undo) {
             if (undo != null) {
                 compensations.add(undo);
@@ -3375,22 +3545,119 @@ public class RestImportService extends AbstractBackupService implements IRestImp
 
         LOGGER.warnf("Import failed — rolling back %d resource(s) created so far", created.size());
         for (ImportTransaction.CreatedResource resource : created) {
-            try {
-                resolveStore(resource.storeClass()).deleteAllPermanently(resource.id());
-                LOGGER.debugf("Rollback deleted %s '%s' (v%s)",
-                        resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), resource.version());
-            } catch (Exception e) {
-                LOGGER.warnf("Rollback could not delete %s '%s': %s",
-                        resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), LogSanitizer.sanitize(e.getMessage()));
+            if (resource.isConnection()) {
+                rollbackCreatedConnection(resource);
+                continue;
             }
-            try {
-                documentDescriptorStore.deleteAllDescriptor(resource.id());
-            } catch (Exception e) {
-                LOGGER.warnf("Rollback could not delete descriptor of '%s': %s", LogSanitizer.sanitize(resource.id()),
-                        LogSanitizer.sanitize(e.getMessage()));
-            }
+            deleteCreatedResource(resource);
             unregisterCapabilities(resource);
         }
+    }
+
+    /**
+     * Deletes a created resource and its descriptor.
+     *
+     * @return whether the document itself was deleted; a descriptor that could not
+     *         be is only logged
+     */
+    private boolean deleteCreatedResource(ImportTransaction.CreatedResource resource) {
+        boolean deleted = false;
+        try {
+            resolveStore(resource.storeClass()).deleteAllPermanently(resource.id());
+            deleted = true;
+            LOGGER.debugf("Rollback deleted %s '%s' (v%s)",
+                    resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), resource.version());
+        } catch (Exception e) {
+            LOGGER.warnf("Rollback could not delete %s '%s': %s",
+                    resource.storeClass().getSimpleName(), LogSanitizer.sanitize(resource.id()), LogSanitizer.sanitize(e.getMessage()));
+        }
+        try {
+            documentDescriptorStore.deleteAllDescriptor(resource.id());
+        } catch (Exception e) {
+            LOGGER.warnf("Rollback could not delete descriptor of '%s': %s", LogSanitizer.sanitize(resource.id()),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+        return deleted;
+    }
+
+    /**
+     * Rolls back a connection this import created — unless another import relies on
+     * it.
+     * <p>
+     * Another import that found the name taken skipped its own create and wrote
+     * configs referencing this one; deleting it would leave that agent with a
+     * credential reference that resolves to nothing. A scan for references cannot
+     * see that import's configs before they are written, so the name claim decides
+     * instead: the connection is withdrawn first
+     * ({@link IConnectionNameClaimStore#withdraw}), which fails when the claim is
+     * marked as relied on and makes every later reliance fail
+     * ({@link #relyOnExisting}). Only after a successful withdrawal are the
+     * document and its descriptor deleted, and then the claim is released.
+     * <p>
+     * Anything short of a withdrawal keeps the connection and says so at WARN: a
+     * relied-on claim, a claim on another connection, no claim at all (every
+     * connection this import created has one, so a missing claim means the creator
+     * cannot know who else references it), or a claim store that cannot be written.
+     * A delete that fails after the withdrawal takes the withdrawal back, so the
+     * connection is held normally again rather than stuck as being removed.
+     */
+    private void rollbackCreatedConnection(ImportTransaction.CreatedResource resource) {
+        String id = resource.id();
+        String tenant = resource.connectionTenant();
+        String name = resource.connectionName();
+        IConnectionNameClaimStore nameClaims;
+        boolean withdrawn;
+        try {
+            nameClaims = getRestResourceStore(IConnectionNameClaimStore.class);
+            withdrawn = nameClaims.withdraw(tenant, name, id);
+        } catch (Exception e) {
+            LOGGER.warnf("Rollback kept connection '%s' (id %s): its name claim could not be withdrawn (%s), so whether another import relies "
+                    + "on it is unknown. Delete it by hand if nothing references ${connection:%s}.", LogSanitizer.sanitize(name),
+                    LogSanitizer.sanitize(id), e.getClass().getSimpleName(), LogSanitizer.sanitize(name));
+            return;
+        }
+        if (!withdrawn) {
+            LOGGER.warnf("Rollback kept connection '%s' (id %s): %s", LogSanitizer.sanitize(name), LogSanitizer.sanitize(id),
+                    whyNotWithdrawn(nameClaims, tenant, name, id));
+            return;
+        }
+        if (!deleteCreatedResource(resource)) {
+            try {
+                nameClaims.cancelWithdrawal(tenant, name, id);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Connection '%s' (id %s) could not be deleted by the rollback and stays marked as being removed (%s); imports that "
+                        + "reference it are refused with 409 until it is deleted by hand.", LogSanitizer.sanitize(name), LogSanitizer.sanitize(id),
+                        e.getClass().getSimpleName());
+            }
+            return;
+        }
+        try {
+            nameClaims.releaseConnection(tenant, name, id);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Rollback deleted connection '%s' (id %s) but could not release its name claim (%s); the next create of the name takes "
+                    + "it over.", LogSanitizer.sanitize(name), LogSanitizer.sanitize(id), e.getClass().getSimpleName());
+        }
+    }
+
+    /** The reason, for the log, that a connection could not be withdrawn. */
+    private static String whyNotWithdrawn(IConnectionNameClaimStore nameClaims, String tenant, String name, String id) {
+        Optional<NameClaim> claim;
+        try {
+            claim = nameClaims.find(tenant, name);
+        } catch (RuntimeException e) {
+            return "its name claim refused the withdrawal, and could not be read to say why (" + e.getClass().getSimpleName() + ")";
+        }
+        if (claim.isEmpty()) {
+            return "it has no name claim, so whether another import relies on it cannot be known. Delete it by hand if nothing references "
+                    + "${connection:" + name + "}";
+        }
+        if (!id.equals(claim.get().connectionId())) {
+            return "its name claim holds another connection (" + claim.get().connectionId() + ")";
+        }
+        if (claim.get().reliedOn()) {
+            return "another import references it, so removing it would leave that agent with a credential reference that resolves to nothing";
+        }
+        return "it is already being removed";
     }
 
     /**
@@ -4165,7 +4432,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // re-read of the store right before the first write), it refuses with
                 // 409 instead of writing on a decision this check never saw, and the
                 // connections are rolled back below. A change after that re-read is
-                // caught only at the agent write: a 207 that keeps the connections.
+                // caught only at the agent write, and only when the agent's settings are
+                // adopted: a 207 that keeps the connections. With the agent row SKIP the
+                // newer agent keeps its own settings and gets the written workflows: no
+                // agent failure, so a 201 unless another resource failed.
                 var adoptionCheck = upgradeExecutor.checkAdoptedSettings(source, targetAgentId, selectedSet);
 
                 var transaction = new ImportTransaction();

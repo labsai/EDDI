@@ -1102,6 +1102,47 @@ again. So is a create the import cannot account for — a create answer carrying
 resource URI, or a descriptor that cannot be written (without one the name never
 resolves) — which fails the import rather than leaving a connection behind it.
 
+**A rollback never removes a connection another import relies on.** Two imports of
+archives carrying the same connection can overlap: the first creates `jira`, the
+second finds the name taken, skips its own create and writes configs referencing
+`${connection:jira}` — and then the first fails and rolls back. Deleting `jira` there
+would leave the second agent with a credential reference that resolves to nothing, and
+a scan for references at rollback time cannot see configs the second import has not
+written yet. The [name claim](#security-rules) arbitrates instead, with two marks that
+exclude each other, each a single conditional write on the claim's row:
+
+* An import that **skips** a connection marks its claim as **relied on** before it goes
+  on. The mark is permanent; it never affects an explicit delete.
+* A rollback **withdraws** a connection it created before deleting it, which succeeds
+  only while nobody relies on it. Then the document and its descriptor are deleted and
+  the claim released. A relied-on connection is **kept**, and the rollback says so at
+  `WARN`; so is one whose claim is missing or names another connection, or whose claim
+  store cannot be written. A delete that fails after the withdrawal takes it back.
+* An import that finds the connection it would rely on **being withdrawn** fails with
+  **409**, writes nothing of its own and rolls back what it created — retrying creates
+  the connection from the archive. An import whose create is refused with 409 because
+  another request created the name a moment earlier relies on that connection like any
+  skip — or, while that create is still in flight on another replica, fails with 409 for
+  the caller to retry; it never skips without the mark. If the claim store cannot record a reliance, the import fails rather than skip
+  unprotected.
+* A connection that predates name claims has no claim to mark and is skipped as
+  before. No rollback removes it: a rollback only removes connections it created, and
+  those always have a claim.
+
+What this does not cover: a hand-written config, or one saved through the API, that
+references a connection an import created while that import is still running —
+nothing marks those, so a rollback can still remove the connection under them. And
+during a rolling upgrade, a node of an earlier release neither marks the connections
+its imports skip nor withdraws before it deletes, so imports on those nodes behave as
+before. A takeover of a claim, by any release, leaves no mark behind to the next
+holder: each mark names the connection it applies to, and counts only while the claim
+holds that connection. The reliance mark is never cleared, so when the relying import
+fails too, the creator's rollback still keeps the connection although nothing may
+reference it any more; delete it by hand if so. On PostgreSQL the marks are two
+columns (`relied_on_connection_id`, `withdrawing_connection_id`) the store adds to
+`connection_name_claims` on its first start; a database role without DDL rights needs
+them added by hand.
+
 ## Security rules
 
 ### Who may do what

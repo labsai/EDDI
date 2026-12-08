@@ -689,6 +689,29 @@ class UpgradeExecutorSyncTest {
     }
 
     @Test
+    @DisplayName("an upgrade refuses with 409 when the store lookup fails before the first write, even if the descriptor still names the checked version")
+    void checkedUpgradeDoesNotFallBackToTheDescriptorBeforeTheFirstWrite() throws Exception {
+        givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
+        var source = sourceWithSnippet();
+        var checked = inCdi(() -> check(source));
+        assertEquals(new UpgradeExecutor.AdoptionCheck(5, true), checked);
+        // The store cannot be read; the descriptor still names v5, the version both
+        // previews saw. A save may have created v6 meanwhile: the descriptor's answer
+        // must not let the check pass.
+        when(agentStore.getCurrentResourceId(AGENT)).thenThrow(new RuntimeException("agent store unavailable"));
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(IRestAgentStore.resourceURI + AGENT + "?version=5"));
+        when(descriptorStore.readCurrentDescriptor(AGENT)).thenReturn(descriptor);
+
+        var thrown = assertThrows(WebApplicationException.class,
+                () -> inCdi(() -> executor.executeUpgrade(source, AGENT, null, null, false, checked)));
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        assertTrue(thrown.getMessage().contains("could not be established"), thrown.getMessage());
+        verifyNothingWritten();
+    }
+
+    @Test
     @DisplayName("an upgrade without a precondition does not compare, as before")
     void uncheckedUpgradeIsNotCompared() throws Exception {
         givenEverySourceResourceWouldBeWritten(DiffAction.UPDATE, VALID_HEALTH);
