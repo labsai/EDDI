@@ -470,7 +470,6 @@ public class RestAgentEngine implements IRestAgentEngine {
         // conversation's agent (L4): a revoked share stops the next turn, not only the
         // next conversation.
         conversationAccessGuard.requireConversationTurnAccess(conversationId);
-        requireStorableInput(inputData);
         requireTypedContext(inputData.getContext());
         clientContextGuard.requireWithinLimits(inputData.getContext());
 
@@ -814,24 +813,6 @@ public class RestAgentEngine implements IRestAgentEngine {
                         + "{\"mimeType\": \"image/png\", \"url\": \"https://...\"}}}, or upload it and send its storageRef "
                         + "(see the attachments guide).");
             }
-            if (ClientContextGuard.containsNul(entry.getKey()) || ClientContextGuard.containsNul(entry.getValue().getValue())) {
-                throw invalidContext("Context entry '" + sanitize(entry.getKey()) + "' contains a NUL character (U+0000), "
-                        + "which a conversation cannot store.");
-            }
-        }
-    }
-
-    /**
-     * Refuses turn input holding a NUL character (U+0000):
-     * {@code 400 INVALID_INPUT}. PostgreSQL cannot store one in text, so such a
-     * turn was answered {@code 200 READY}, never stored, and its audit entries were
-     * dropped.
-     */
-    static void requireStorableInput(InputData inputData) {
-        if (inputData != null && inputData.getInput() != null && inputData.getInput().indexOf('\0') >= 0) {
-            String message = "The input contains a NUL character (U+0000), which a conversation cannot store.";
-            throw new BadRequestException(message, Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON)
-                    .entity(errorBody(new TurnError("INVALID_INPUT", false, null, message))).build());
         }
     }
 

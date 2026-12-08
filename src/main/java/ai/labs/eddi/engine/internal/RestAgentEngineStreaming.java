@@ -407,7 +407,6 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
         // stream. ConversationService re-checks, and the catch below still maps it.
         conversationService.requireInputWithinLimit(inputData);
         // Untyped context entries, likewise a plain 400 before the stream opens.
-        RestAgentEngine.requireStorableInput(inputData);
         RestAgentEngine.requireTypedContext(inputData.getContext());
         // Oversized context: the same 413, also before the stream opens.
         clientContextGuard.requireWithinLimits(inputData.getContext());

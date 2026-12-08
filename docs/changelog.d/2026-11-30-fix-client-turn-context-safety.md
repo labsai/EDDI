@@ -151,13 +151,15 @@ defects fixed on turn, start, stream and the managed endpoint, and found:
   now writes the notice itself (`EmailReplySender.ensureFor`, idempotent with the event), and
   leaves the row `TURN_SUBMITTED` for the stranded sweep when that fails.
   `EmailMessageLedgerContract` gains a placeholder round trip for both ledgers.
-- **PostgreSQL: a NUL character is refused at admission.** PostgreSQL cannot store U+0000 in
+- **PostgreSQL and a NUL character: withdrawn (2026-12-08).** PostgreSQL cannot store U+0000 in
   text, so a turn whose input or context held one was answered `200 READY` and never stored,
-  and its audit entries were dropped (found in the PostgreSQL replay). The REST turn, start,
-  stream and managed endpoints now answer `400 INVALID_INPUT` / `INVALID_CONTEXT`. A conversation
-  growing past what PostgreSQL rows and the heap can hold over many turns (`OutOfMemoryError` at
-  about 200 MB) is not addressed here: that is the conversation-level size limit of PR #1478, and
-  the entry cap above stops the one-request variant.
+  and its audit entries were dropped (found in the PostgreSQL replay). This branch refused such
+  a turn with `400 INVALID_INPUT` / `INVALID_CONTEXT` on the REST turn, start, stream and
+  managed endpoints. PR #1477 has since made every PostgreSQL store keep the turn, with U+FFFD
+  in place of the character, for every source, so the refusal was taken out again (see below).
+  A conversation growing past what PostgreSQL rows and the heap can hold over many turns
+  (`OutOfMemoryError` at about 200 MB) is not addressed here: that is the conversation-level
+  size limit of PR #1478, and the entry cap above stops the one-request variant.
 
 - **o24~2-4: quote stripping keeps a sender's own From / To / Date lines.** The plain-text Outlook
   detector took any unquoted `From:` line as the start of history when a Sent/Date label and a To
@@ -195,8 +197,7 @@ the fixes above partly open in four places and four smaller gaps:
   this branch and tested together on both databases.
 - **B-d3 (NUL):** not changed here. PR #1477 replaces U+0000 at the PostgreSQL store for every
   source (conversation, audit, logs); the 400 on the REST turn, start, stream and managed
-  endpoints is only the early refusal. Until #1477 lands, a NUL from an inline attachment's
-  text extract, /v1, MCP, a webhook, or model or tool output still makes PostgreSQL drop the turn.
+  endpoints was only an early refusal, and was removed once #1477 had landed (see below).
 - **B-d5 (Atlas):** `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` lets an administrator
   allow `MONGODB-AWS`, `MONGODB-X509` and the others again. **Upgrade note:** an existing
   `mongodb-atlas` knowledge base whose connection string uses any mechanism but SCRAM or PLAIN
@@ -212,6 +213,38 @@ the fixes above partly open in four places and four smaller gaps:
 
 Not size-capped by this change: the
 OpenAI-compatible `/v1` system-message context (it has its own cap) and HITL resume context.
+
+**Brought up to date with `main` (2026-12-08).** `main` at `415bc2abd0` was merged in; part
+of the work above had landed there in other pull requests, and some of it met new code.
+
+- **The NUL refusal is gone.** PR #1477 wraps every PostgreSQL store with
+  `PostgresSanitizingDataSource`, which stores U+0000 as U+FFFD, and PR #1478 no longer reports a
+  turn done that was not stored. A `400` for the same input would contradict that choice (and
+  only ever covered the REST entry points), so `RestAgentEngine.requireStorableInput`, the NUL
+  branch of `requireTypedContext` and `ClientContextGuard.containsNul` were reverted. MongoDB
+  never refused the character.
+- **The image-URL check arrived twice.** PR #1393 added `validateUrl` to the attachment
+  image-URL fast path as well. The merged line is this branch's, `validateUrl(url, hostResolver)`,
+  so the tests still need no DNS.
+- **Excel: the one-read-per-part rule and the time budget, with #1489's hidden content.** A
+  hidden sheet is skipped before its part counts as listed, so the first *visible* name that
+  points at a part lists it. #1489 reads a sheet past its row cap to the end (the autoFilter that
+  decides which hidden rows stay follows the data), so the loop bound this branch relied on is
+  gone on purpose; the deadline check now sits ahead of that skip, and is what stops such a
+  sheet (`ExcelRepeatedSheetTest`: rows past the cap, and a hidden name on a shared part). The
+  table and relationship parts #1489 reads have no deadline of their own: each is read once and
+  they share the decompression budget.
+- **Upload probe:** the request-wide budget and #1489's `visibleTextOnly` setting apply to the
+  same limits.
+- **Slack webhook:** `RestSlackWebhook` takes the workspace verifier and #1394's
+  `eddi.slack.max-body-bytes`; there is no constructor without a verifier.
+- **Channel integrations:** the borrowed-Slack-identity check runs before #1492/#1619's
+  stored-configuration read on update. **Email:** the password-login and same-mailbox helpers
+  sit next to #1514's S/MIME and self-test ones.
+- **Reserved keys:** `permitted-reserved-keys` recognises `main`'s new keys and `output`.
+- Not taken up: guarding `OutputGenerationTask` with `Context.isServerGenerated()` as well.
+  The decision below still holds: a reply an operator lets clients send is not server-generated,
+  and the flag is lost on a HITL tool-call resume.
 
 ```decision-log
 | 2026-11-30 | Client `output*` object context is dropped at the client boundary (`ClientContextGuard`), not ignored in `OutputGenerationTask` by `Context.isServerGenerated()` | A client could store text as the agent's reply | Gating on the transient server-generated flag: it is lost on a HITL tool-call resume, so a postResponse reply built before the pause would vanish |
