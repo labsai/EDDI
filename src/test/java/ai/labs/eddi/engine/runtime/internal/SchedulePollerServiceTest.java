@@ -77,7 +77,7 @@ class SchedulePollerServiceTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         scheduleStore = mock(IScheduleStore.class);
         fireExecutor = mock(ScheduleFireExecutor.class);
         meterRegistry = new SimpleMeterRegistry();
@@ -92,6 +92,42 @@ class SchedulePollerServiceTest {
                 Duration.ofDays(90) // fireLogRetention
         );
         poller.init();
+        storedRowsHoldTheirClaims();
+    }
+
+    /**
+     * The resolution of a fire reads its row back; by default the row still holds
+     * the claim the fire made (a test that needs another answer stubs its own).
+     */
+    private void storedRowsHoldTheirClaims() throws Exception {
+        when(scheduleStore.readSchedule(anyString())).thenAnswer(inv -> {
+            ScheduleConfiguration row = dueRows.get((String) inv.getArgument(0));
+            return row == null ? null : claimedCopy(row);
+        });
+    }
+
+    /** A manually fired schedule, registered as the row its read-back returns. */
+    private ScheduleConfiguration dispatched(ScheduleConfiguration schedule) {
+        dueRows.put(schedule.getId(), schedule);
+        return schedule;
+    }
+
+    /** The row as the store holds it while the dispatched fire holds its claim. */
+    private static ScheduleConfiguration claimedCopy(ScheduleConfiguration dispatched) {
+        var stored = new ScheduleConfiguration();
+        stored.setId(dispatched.getId());
+        stored.setName(dispatched.getName());
+        stored.setTriggerType(dispatched.getTriggerType());
+        stored.setCronExpression(dispatched.getCronExpression());
+        stored.setHeartbeatIntervalSeconds(dispatched.getHeartbeatIntervalSeconds());
+        stored.setOneTimeAt(dispatched.getOneTimeAt());
+        stored.setTimeZone(dispatched.getTimeZone());
+        stored.setMetadata(dispatched.getMetadata());
+        stored.setFailCount(dispatched.getFailCount());
+        stored.setNextFire(dispatched.getNextFire());
+        stored.setFireId(dispatched.getFireId());
+        stored.setFireStatus(FireStatus.CLAIMED);
+        return stored;
     }
 
     // --- Constructor / Init ---
@@ -900,9 +936,13 @@ class SchedulePollerServiceTest {
      */
     @Test
     void completion_whenAnEditLandsBetweenTheReadAndTheWrite_recomputesFromTheEdit() throws Exception {
-        var schedule = makeCronSchedule("edit-3", "0 9 * * *", "m");
-        var first = makeCronSchedule("edit-3", "0 9 * * *", "m");
-        var edited = makeCronSchedule("edit-3", "*/5 * * * *", "m");
+        // Heartbeats anchored on the same due time give each attempt an exact deadline
+        // of its own, so a retry that reused the first one would be caught.
+        var schedule = makeHeartbeatSchedule("edit-3", 3600, "m");
+        Instant due = Instant.now().minusSeconds(10).truncatedTo(ChronoUnit.SECONDS);
+        schedule.setNextFire(due);
+        var first = makeHeartbeatSchedule("edit-3", 3600, "m");
+        var edited = makeHeartbeatSchedule("edit-3", 120, "m");
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
         when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
         Answer<ScheduleConfiguration> firstRead = storedWhileClaimed(schedule, first);
@@ -914,9 +954,11 @@ class SchedulePollerServiceTest {
 
         poller.pollAndAwait();
 
-        ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).completeIfTimingUnchanged(eq("edit-3"), any(), next.capture(), isNull(), eq(ScheduleTiming.of(edited)));
-        assertTrue(next.getValue().isBefore(Instant.now().plusSeconds(301)), "recomputed from the edited */5 cron: " + next.getValue());
+        var inOrder = inOrder(scheduleStore);
+        inOrder.verify(scheduleStore).completeIfTimingUnchanged(eq("edit-3"), any(), eq(due.plusSeconds(3600)), isNull(),
+                eq(ScheduleTiming.of(first)));
+        inOrder.verify(scheduleStore).completeIfTimingUnchanged(eq("edit-3"), any(), eq(due.plusSeconds(120)), isNull(),
+                eq(ScheduleTiming.of(edited)));
         verify(scheduleStore, never()).markCompleted(any(), any(), any());
     }
 
@@ -941,15 +983,16 @@ class SchedulePollerServiceTest {
     }
 
     /**
-     * A stored row that no longer shows this fire's claim (taken over, or a lagging
-     * read) is not a timing to trust: the dispatched copy is used, and the fenced
-     * write lands nowhere if the claim is really gone.
+     * A stored row that shows another fire's claim (the lease was taken over) is no
+     * longer this fire's to resolve: nothing is written. The dispatched copy used
+     * to be written instead, which on a lagging read wrote its timing over an edit.
      */
     @Test
-    void completion_whenTheStoredRowShowsAnotherClaim_usesTheDispatchedCopy() throws Exception {
+    void completion_whenTheStoredRowShowsAnotherClaim_writesNothing() throws Exception {
         var schedule = makeCronSchedule("edit-5", "0 9 * * *", "m");
         var other = makeCronSchedule("edit-5", "*/5 * * * *", "m");
         other.setFireId("edit-5_someone-else");
+        other.setFireStatus(FireStatus.CLAIMED);
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
         when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
         when(scheduleStore.readSchedule("edit-5")).thenReturn(other);
@@ -958,11 +1001,102 @@ class SchedulePollerServiceTest {
         poller.pollAndAwait();
 
         verify(scheduleStore, never()).completeIfTimingUnchanged(any(), any(), any(), any(), any());
-        ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).markCompleted(eq("edit-5"), eq(schedule.getFireId()), next.capture());
-        var at = next.getValue().atZone(ZoneOffset.UTC);
-        assertEquals(9, at.getHour(), "computed from the dispatched daily 09:00 cron: " + at);
-        assertEquals(0, at.getMinute(), "computed from the dispatched daily 09:00 cron: " + at);
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any(), any());
+    }
+
+    /**
+     * {@code /enable} released the claim while the fire ran: the row is PENDING
+     * again with the fire's fireId still on it. The fire's outcome must not undo
+     * the release - a completed one-shot would disable the schedule /enable had
+     * just re-armed.
+     */
+    @Test
+    void completion_afterEnableReleasedTheClaim_writesNothing() throws Exception {
+        var schedule = makeCronSchedule("released-1", null, "m");
+        schedule.setOneTimeAt(Instant.now().minusSeconds(60).toString());
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("released-1")).thenAnswer(inv -> {
+            var released = claimedCopy(schedule);
+            released.setFireStatus(FireStatus.PENDING);
+            released.setNextFire(Instant.now().plusSeconds(3600));
+            return released;
+        });
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("released-1", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, never()).completeIfTimingUnchanged(any(), any(), any(), any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any(), any());
+    }
+
+    /**
+     * A read that fails is retried, never answered with the dispatched copy: here
+     * the dispatched one-shot would have disabled a schedule edited into a cron
+     * during the run.
+     */
+    @Test
+    void completion_whenTheReadFails_retriesItInsteadOfUsingTheDispatchedCopy() throws Exception {
+        var schedule = makeCronSchedule("read-fails", null, "m");
+        schedule.setOneTimeAt(Instant.now().minusSeconds(60).toString());
+        var edited = makeCronSchedule("read-fails", "*/5 * * * *", "m");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("read-fails")).thenThrow(new IResourceStore.ResourceStoreException("secondary gone"))
+                .thenAnswer(storedWhileClaimed(schedule, edited));
+        when(scheduleStore.completeIfTimingUnchanged(eq("read-fails"), any(), any(), any(), any())).thenReturn(true);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("read-fails", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).completeIfTimingUnchanged(eq("read-fails"), eq(schedule.getFireId()), notNull(), isNull(),
+                eq(ScheduleTiming.of(edited)));
+        verify(scheduleStore, never()).markCompleted(any(), any(), isNull());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any(), any());
+    }
+
+    /**
+     * A store that stays unreadable leaves the claim to its lease: nothing is
+     * written.
+     */
+    @Test
+    void completion_whenTheReadKeepsFailing_writesNothing() throws Exception {
+        var schedule = makeCronSchedule("read-down", null, "m");
+        schedule.setOneTimeAt(Instant.now().minusSeconds(60).toString());
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("read-down")).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("read-down", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, times(3)).readSchedule("read-down");
+        verify(scheduleStore, never()).completeIfTimingUnchanged(any(), any(), any(), any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any(), any());
+    }
+
+    /** A skip of a fire whose claim was released writes nothing either. */
+    @Test
+    void skip_afterTheClaimWasReleased_writesNothing() throws Exception {
+        var schedule = makeHeartbeatSchedule("skip-released", 3600, "hb");
+        schedule.setNextFire(Instant.now().minusSeconds(10));
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("skip-released")).thenAnswer(inv -> {
+            var released = claimedCopy(schedule);
+            released.setFireStatus(FireStatus.PENDING);
+            return released;
+        });
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("skip-released", FireStatus.SKIPPED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, never()).skipIfTimingUnchanged(any(), any(), any(), any());
+        verify(scheduleStore, never()).markSkipped(any(), any(), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
     }
 
     /** A skipped fire re-arms from the stored timing too, conditionally. */
@@ -1106,6 +1240,7 @@ class SchedulePollerServiceTest {
         // (b) overran by less than one interval: the anchored time is still in the
         // future, so the clamp must NOT engage and the cadence is kept exactly.
         reset(scheduleStore, fireExecutor);
+        storedRowsHoldTheirClaims();
         var late = makeHeartbeatSchedule("hb-late", 60, "tick");
         Instant due = Instant.now().minusSeconds(10);
         late.setNextFire(due);
@@ -1404,7 +1539,7 @@ class SchedulePollerServiceTest {
     void recordManualFireOutcome_completedReArmsThroughTheSameStateMachine() throws Exception {
         var schedule = makeCronSchedule("manual-3", "0 9 * * *", "hi");
 
-        poller.recordManualFireOutcome(schedule, makeFireLog("manual-3", FireStatus.COMPLETED.name()));
+        poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-3", FireStatus.COMPLETED.name()));
 
         verify(scheduleStore).markCompleted(eq("manual-3"), any(), any());
         verify(scheduleStore, never()).markFailed(anyString(), any(), any());
@@ -1414,7 +1549,7 @@ class SchedulePollerServiceTest {
     void recordManualFireOutcome_failedRecordsAFailureSoRetryAndBackoffStillApply() throws Exception {
         var schedule = makeCronSchedule("manual-4", "0 9 * * *", "hi");
 
-        poller.recordManualFireOutcome(schedule, makeFireLog("manual-4", FireStatus.FAILED.name()));
+        poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-4", FireStatus.FAILED.name()));
 
         verify(scheduleStore).markFailed(eq("manual-4"), any(), any());
         verify(scheduleStore, never()).markCompleted(anyString(), any(), any());
@@ -1429,7 +1564,7 @@ class SchedulePollerServiceTest {
     void recordManualFireOutcome_nullFireLogIsTreatedAsAFailure() throws Exception {
         var schedule = makeCronSchedule("manual-5", "0 9 * * *", "hi");
 
-        assertDoesNotThrow(() -> poller.recordManualFireOutcome(schedule, null));
+        assertDoesNotThrow(() -> poller.recordManualFireOutcome(dispatched(schedule), null));
 
         verify(scheduleStore).markFailed(eq("manual-5"), any(), any());
     }
@@ -1449,7 +1584,7 @@ class SchedulePollerServiceTest {
         var schedule = makeHeartbeatSchedule("manual-6", 3600, "hi");
         schedule.setNextFire(Instant.parse("2099-01-01T00:00:00Z"));
 
-        poller.recordManualFireOutcome(schedule, makeFireLog("manual-6", FireStatus.COMPLETED.name()));
+        poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-6", FireStatus.COMPLETED.name()));
 
         verify(scheduleStore).markCompleted(eq("manual-6"), any(), eq(Instant.parse("2099-01-01T01:00:00Z")));
     }
@@ -1477,7 +1612,7 @@ class SchedulePollerServiceTest {
         oneShot.setNextFire(Instant.parse("2099-01-01T00:00:00Z"));
         oneShot.setFireStatus(FireStatus.PENDING);
 
-        poller.recordManualFireOutcome(oneShot, makeFireLog("manual-7", FireStatus.COMPLETED.name()));
+        poller.recordManualFireOutcome(dispatched(oneShot), makeFireLog("manual-7", FireStatus.COMPLETED.name()));
 
         // null nextFire is what markCompleted reads as "one-shot finished — disable
         // it".
@@ -1622,7 +1757,7 @@ class SchedulePollerServiceTest {
         var schedule = makeHeartbeatSchedule("manual-skip", 3600, "hi");
         schedule.setNextFire(Instant.parse("2099-01-01T00:00:00Z"));
 
-        poller.recordManualFireOutcome(schedule, makeFireLog("manual-skip", FireStatus.SKIPPED.name()));
+        poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-skip", FireStatus.SKIPPED.name()));
 
         verify(scheduleStore).markSkipped(eq("manual-skip"), any(), eq(Instant.parse("2099-01-01T00:00:00Z")));
         verify(scheduleStore, never()).markFailed(any(), any(), any());
@@ -1640,7 +1775,7 @@ class SchedulePollerServiceTest {
         Instant due = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.SECONDS);
         schedule.setNextFire(due);
 
-        poller.recordManualFireOutcome(schedule, makeFireLog("manual-skip-overdue", FireStatus.SKIPPED.name()));
+        poller.recordManualFireOutcome(dispatched(schedule), makeFireLog("manual-skip-overdue", FireStatus.SKIPPED.name()));
 
         verify(scheduleStore).markSkipped(eq("manual-skip-overdue"), any(), eq(due.plusSeconds(3600)));
         verify(scheduleStore, never()).markFailed(any(), any(), any());
@@ -1667,23 +1802,23 @@ class SchedulePollerServiceTest {
     void recordFireOutcome_everyTransitionIsFencedByTheClaimsFireId() throws Exception {
         var completed = makeCronSchedule("fence-c", "0 9 * * *", "hi");
         completed.setFireId("fence-c_claim");
-        poller.recordManualFireOutcome(completed, makeFireLog("fence-c", FireStatus.COMPLETED.name()));
+        poller.recordManualFireOutcome(dispatched(completed), makeFireLog("fence-c", FireStatus.COMPLETED.name()));
         verify(scheduleStore).markCompleted(eq("fence-c"), eq("fence-c_claim"), any());
 
         var failed = makeCronSchedule("fence-f", "0 9 * * *", "hi");
         failed.setFireId("fence-f_claim");
-        poller.recordManualFireOutcome(failed, makeFireLog("fence-f", FireStatus.FAILED.name()));
+        poller.recordManualFireOutcome(dispatched(failed), makeFireLog("fence-f", FireStatus.FAILED.name()));
         verify(scheduleStore).markFailed(eq("fence-f"), eq("fence-f_claim"), any());
 
         var skipped = makeCronSchedule("fence-s", "0 9 * * *", "hi");
         skipped.setFireId("fence-s_claim");
-        poller.recordManualFireOutcome(skipped, makeFireLog("fence-s", FireStatus.SKIPPED.name()));
+        poller.recordManualFireOutcome(dispatched(skipped), makeFireLog("fence-s", FireStatus.SKIPPED.name()));
         verify(scheduleStore).markSkipped(eq("fence-s"), eq("fence-s_claim"), any());
 
         var deadLettered = makeCronSchedule("fence-d", "0 9 * * *", "hi");
         deadLettered.setFireId("fence-d_claim");
         deadLettered.setFailCount(4); // one short of the maxRetries=5 this poller was built with
-        poller.recordManualFireOutcome(deadLettered, makeFireLog("fence-d", FireStatus.FAILED.name()));
+        poller.recordManualFireOutcome(dispatched(deadLettered), makeFireLog("fence-d", FireStatus.FAILED.name()));
         verify(scheduleStore).markDeadLettered("fence-d", "fence-d_claim");
     }
 

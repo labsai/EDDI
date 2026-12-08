@@ -1094,6 +1094,42 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             assertFalse(store.completeIfTimingUnchanged(id, fireId, next, null, current), "the claim is gone: fenced");
         }
 
+        /**
+         * {@code /enable} releases a claim without clearing its fireId: a fire still
+         * running then (a manual "fire now" of a one-shot) must not undo the release
+         * with its late outcome, or a finished one-shot disables the schedule /enable
+         * just re-armed. A held claim's completion still lands.
+         */
+        @Test
+        @DisplayName("outcome writes — only while the claim is still held, not after /enable released it")
+        void outcomeAfterEnableReleasedTheClaimWritesNothing() throws Exception {
+            String id = dueSchedule("released-by-enable");
+            String fireId = claimed(id, Instant.now());
+            ScheduleTiming timing = ScheduleTiming.of(store.readSchedule(id));
+            Instant rearmed = Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MILLIS);
+
+            store.setScheduleEnabled(id, true, rearmed);
+            assertEquals(fireId, store.readSchedule(id).getFireId(), "the release leaves the fireId behind");
+
+            assertFalse(store.completeIfTimingUnchanged(id, fireId, null, null, timing));
+            store.markCompleted(id, fireId, null);
+            store.markFailed(id, fireId, Instant.now().plusSeconds(60));
+            store.markSkipped(id, fireId, Instant.now().plusSeconds(60));
+            store.markDeadLettered(id, fireId);
+            var found = store.readSchedule(id);
+            assertTrue(found.isEnabled(), "the late outcome must not disable the re-armed schedule");
+            assertEquals(FireStatus.PENDING, found.getFireStatus());
+            assertEquals(rearmed, found.getNextFire());
+            assertEquals(0, found.getFailCount());
+
+            // A held claim (here a manual fire's, the row not being due) is still resolved.
+            Instant at = Instant.now();
+            assertTrue(store.tryClaimAnyTime(id, "node-1", at, Duration.ofMinutes(5)).isPresent());
+            String next = IScheduleStore.fireIdOf(id, at);
+            store.markFailed(id, next, Instant.now().minusSeconds(1));
+            assertEquals(FireStatus.FAILED, store.readSchedule(id).getFireStatus());
+        }
+
         @Test
         @DisplayName("skip, dismiss and enable — conditional on the timing too")
         void otherResolutionsAreConditionalOnTheTiming() throws Exception {

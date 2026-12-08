@@ -230,6 +230,33 @@ class MongoScheduleStoreTest {
     }
 
     @Test
+    @DisplayName("readSchedule — reads the PRIMARY, not a lagging replica")
+    void readSchedule_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+
+        // A secondary that has not seen the row yet answers with nothing; the primary
+        // holds the claimed row. A fire resolves its run from this read.
+        FindIterable<Document> stale = mock(FindIterable.class);
+        when(stale.first()).thenReturn(null);
+        FindIterable<Document> current = mock(FindIterable.class);
+        when(current.first()).thenReturn(new Document("_id", "sched-1").append("fireStatus", "CLAIMED"));
+        when(nearestView.find(any(Bson.class))).thenReturn(stale);
+        when(primaryView.find(any(Bson.class))).thenReturn(current);
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(new ScheduleConfiguration());
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertNotNull(replicaSetStore.readSchedule("sched-1"));
+        verify(primaryView).find(any(Bson.class));
+        verify(nearestView, never()).find(any(Bson.class));
+    }
+
+    @Test
     @DisplayName("readSchedule — throws ResourceNotFoundException when not found")
     void readScheduleNotFound() {
         FindIterable<Document> iterable = mock(FindIterable.class);
@@ -1359,6 +1386,8 @@ class MongoScheduleStoreTest {
             String rendered = captured.toString();
             assertTrue(rendered.contains("fireId") && rendered.contains("sched-1_fire-a"),
                     "a late fire must not be able to overwrite a newer claim by schedule id alone: " + rendered);
+            assertTrue(rendered.contains("fireStatus") && rendered.contains("CLAIMED"),
+                    "a claim /enable or /retry released keeps its fireId; only a held claim may be written: " + rendered);
         }
     }
 

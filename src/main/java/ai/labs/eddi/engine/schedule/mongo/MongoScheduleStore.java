@@ -203,7 +203,10 @@ public class MongoScheduleStore implements IScheduleStore {
     public ScheduleConfiguration readSchedule(String scheduleId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         try {
-            Document doc = scheduleCollection.find(eq(ID, scheduleId)).first();
+            // The primary: a fire resolves its run from this read and /enable and
+            // /dismiss re-arm from it, and a lagging secondary's row as it stood before
+            // a claim or an edit is a timing that is no longer stored.
+            Document doc = schedulePrimaryReadCollection.find(eq(ID, scheduleId)).first();
             if (doc == null) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
             }
@@ -876,11 +879,20 @@ public class MongoScheduleStore implements IScheduleStore {
      * its way out — putting the row back to PENDING while a fire is still running,
      * so the next poll starts a third copy. Matching {@code fireId} as well makes
      * the late write match nothing, which is exactly right: the row no longer
-     * belongs to that fire. See
+     * belongs to that fire.
+     * <p>
+     * The row must also still be {@code CLAIMED}. A claim can be released without
+     * its {@code fireId} being cleared — {@code /enable} and {@code /retry} put the
+     * row back to PENDING for a fresh occurrence while a (manual) fire may still be
+     * running — and a fireId match alone let that fire's late outcome undo the
+     * release: a completed one-shot disabled the schedule that {@code /enable} had
+     * just re-armed. See
      * {@link IScheduleStore#markCompleted(String, String, Instant)}.
      */
     private static Bson claimedBy(String scheduleId, String expectedFireId) {
-        return expectedFireId == null ? eq(ID, scheduleId) : and(eq(ID, scheduleId), eq(FIRE_ID, expectedFireId));
+        return expectedFireId == null
+                ? eq(ID, scheduleId)
+                : and(eq(ID, scheduleId), eq(FIRE_ID, expectedFireId), eq(FIRE_STATUS, FireStatus.CLAIMED.name()));
     }
 
     /**

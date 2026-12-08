@@ -1208,10 +1208,16 @@ public class PostgresScheduleStore implements IScheduleStore {
      * — putting the row back to PENDING while a fire is still running, so the next
      * poll starts a third copy. Adding {@code fire_id} makes the late UPDATE match
      * zero rows, which is exactly right: the row no longer belongs to that fire.
-     * See {@link IScheduleStore#markCompleted(String, String, Instant)}.
+     * <p>
+     * The row must also still be {@code CLAIMED}: {@code /enable} and
+     * {@code /retry} release a claim without clearing its {@code fire_id}, and a
+     * fire still running at that moment must not undo the release with its late
+     * outcome (a completed one-shot disabled the schedule {@code /enable} had just
+     * re-armed). The status is a literal, so the bind index is unchanged. See
+     * {@link IScheduleStore#markCompleted(String, String, Instant)}.
      */
     private static String fenceOn(String expectedFireId) {
-        return expectedFireId == null ? "" : " AND fire_id=?";
+        return expectedFireId == null ? "" : " AND fire_id=? AND fire_status='CLAIMED'";
     }
 
     /** Binds {@link #fenceOn}'s parameter, which is always the last one. */

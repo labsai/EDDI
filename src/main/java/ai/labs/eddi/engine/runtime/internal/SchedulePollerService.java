@@ -729,34 +729,61 @@ public class SchedulePollerService {
     private void onFireSkipped(ScheduleConfiguration schedule) {
         try {
             Instant due = schedule.getNextFire();
-            Instant nextFire;
             if (due != null && due.isAfter(Instant.now())) {
-                nextFire = due;
-                scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), nextFire);
-            } else {
-                nextFire = null;
-                for (int attempt = 1; attempt <= TIMING_ATTEMPTS; attempt++) {
-                    ScheduleConfiguration stored = storedTimingOf(schedule);
-                    nextFire = computeNextFire(stored != null ? stored : schedule, due);
-                    if (nextFire == null) {
-                        onFireFailed(schedule);
-                        return;
-                    }
-                    if (stored == null || attempt == TIMING_ATTEMPTS) {
-                        scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), nextFire);
-                        break;
-                    }
-                    if (scheduleStore.skipIfTimingUnchanged(schedule.getId(), schedule.getFireId(), nextFire, ScheduleTiming.of(stored))) {
-                        break;
-                    }
-                }
+                scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), due);
+                recordSkip(schedule, due);
+                return;
             }
-            fireSkippedCounter.increment();
-            LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s) was skipped (conversation busy or awaiting a human); "
-                    + "re-armed for %s without counting a failure", schedule.getName(), schedule.getId(), nextFire);
+            for (int attempt = 1; attempt < TIMING_ATTEMPTS; attempt++) {
+                if (skipFromStoredTiming(schedule, due, true)) {
+                    return;
+                }
+                LOGGER.debugf("[SCHEDULE] The timing of schedule %s changed while its skip was resolved — re-reading it", schedule.getId());
+            }
+            skipFromStoredTiming(schedule, due, false);
         } catch (Exception e) {
+            // A store that cannot be read or written leaves the claim to its lease,
+            // as on completion when the store stays down.
             LOGGER.errorf(e, "[SCHEDULE] Failed to re-arm skipped schedule %s", schedule.getId());
         }
+    }
+
+    /**
+     * One skip resolution from the stored row.
+     *
+     * @param conditional
+     *            whether the write is conditional on the timing it was computed
+     *            from; the last attempt is not, so a skipped fire is never left
+     *            claimed by a run of edits
+     * @return whether the fire is resolved: re-armed, handed to
+     *         {@link #onFireFailed}, or no longer this fire's to resolve
+     */
+    private boolean skipFromStoredTiming(ScheduleConfiguration schedule, Instant due, boolean conditional)
+            throws IResourceStore.ResourceStoreException {
+        ScheduleConfiguration stored = storedTimingOf(schedule);
+        if (stored == null) {
+            return true;
+        }
+        Instant nextFire = computeNextFire(stored, due);
+        if (nextFire == null) {
+            onFireFailed(schedule);
+            return true;
+        }
+        if (conditional) {
+            if (!scheduleStore.skipIfTimingUnchanged(schedule.getId(), schedule.getFireId(), nextFire, ScheduleTiming.of(stored))) {
+                return false;
+            }
+        } else {
+            scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), nextFire);
+        }
+        recordSkip(schedule, nextFire);
+        return true;
+    }
+
+    private void recordSkip(ScheduleConfiguration schedule, Instant nextFire) {
+        fireSkippedCounter.increment();
+        LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s) was skipped (conversation busy or awaiting a human); "
+                + "re-armed for %s without counting a failure", schedule.getName(), schedule.getId(), nextFire);
     }
 
     /**
@@ -768,9 +795,9 @@ public class SchedulePollerService {
      * released: the row stayed CLAIMED, its lease ran out, and the schedule was
      * fired again — a real LLM turn each time — until it dead-lettered. Now the
      * fire is recorded as completed and the schedule ends DISABLED with
-     * {@link ScheduleConfiguration#DISABLED_NO_NEXT_FIRE}. A store write that fails
-     * is retried a few times for the same reason; only a store that stays down
-     * leaves the claim to its lease.
+     * {@link ScheduleConfiguration#DISABLED_NO_NEXT_FIRE}. A store read or write
+     * that fails is retried a few times for the same reason; only a store that
+     * stays down leaves the claim to its lease.
      * <p>
      * The next fire is computed from the timing <em>stored</em> when the write
      * lands, not from the configuration this fire was dispatched with. A
@@ -804,75 +831,100 @@ public class SchedulePollerService {
     private static final int COMPLETE_ATTEMPTS = 3;
     private static final long COMPLETE_RETRY_PAUSE_MILLIS = 200;
     /**
-     * How often a resolution reads the row again because an edit changed its timing
-     * between the read and the conditional write; the last attempt writes
-     * unconditionally (still fenced on the claim), so a completed fire is never
-     * left claimed by a run of edits.
+     * How often a resolution reads the row: every attempt but the last writes
+     * conditionally on the timing it read, and reads again when an edit changed it
+     * in between; the last attempt writes unconditionally (still fenced on the
+     * claim), so a resolved fire is never left claimed by a run of edits.
      */
     private static final int TIMING_ATTEMPTS = 3;
 
     /**
-     * One completion write: markCompleted with a null nextFire disables the
-     * schedule (fix #5 in the stores). An exhausted cron records its reason in that
-     * same write, fenced on this fire's claim: a separate disable by id afterwards
-     * overwrote an operator who re-enabled the schedule or changed its cron in
-     * between. Every attempt is fenced the same way.
+     * Completion from the stored row, read again while edits keep changing its
+     * timing. markCompleted with a null nextFire disables the schedule (fix #5 in
+     * the stores). An exhausted cron records its reason in that same write, fenced
+     * on this fire's claim: a separate disable by id afterwards overwrote an
+     * operator who re-enabled the schedule or changed its cron in between. Every
+     * attempt is fenced the same way.
      */
     private void completeFromStoredTiming(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
-        for (int attempt = 1; attempt <= TIMING_ATTEMPTS; attempt++) {
-            ScheduleConfiguration stored = storedTimingOf(schedule);
-            ScheduleConfiguration timing = stored != null ? stored : schedule;
-            Instant nextFire = null;
-            RuntimeException exhausted = null;
-            try {
-                nextFire = computeNextFire(timing, schedule.getNextFire());
-            } catch (RuntimeException e) {
-                exhausted = e;
-            }
-            String disabledReason = exhausted != null ? ScheduleConfiguration.DISABLED_NO_NEXT_FIRE : null;
-            boolean written;
-            if (stored == null || attempt == TIMING_ATTEMPTS) {
-                if (disabledReason != null) {
-                    scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire, disabledReason);
-                } else {
-                    scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire);
-                }
-                written = true;
-            } else {
-                written = scheduleStore.completeIfTimingUnchanged(schedule.getId(), schedule.getFireId(), nextFire, disabledReason,
-                        ScheduleTiming.of(stored));
-            }
-            if (written) {
-                if (exhausted != null) {
-                    meterRegistry.counter("eddi.schedule.nextfire.exhausted").increment();
-                    LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) fired, but no next fire time exists (%s) — it is disabled with reason '%s'",
-                            schedule.getName(), schedule.getId(), exhausted.getMessage(), ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
-                }
+        for (int attempt = 1; attempt < TIMING_ATTEMPTS; attempt++) {
+            if (completeOnce(schedule, true)) {
                 return;
             }
             LOGGER.debugf("[SCHEDULE] The timing of schedule %s changed while its fire was resolved — re-reading it", schedule.getId());
         }
+        completeOnce(schedule, false);
     }
 
     /**
-     * The stored row of a fire's schedule, to compute its next due time from, or
-     * {@code null} to use the copy the fire was dispatched with: when it cannot be
-     * read, or when it no longer shows this fire's claim (another fire took it
-     * over, or the read lagged). The write after it is fenced on the claim either
-     * way, so a claim that is really gone is not written over.
+     * One completion write.
+     *
+     * @param conditional
+     *            whether the write is conditional on the timing it was computed
+     *            from
+     * @return whether the fire is resolved: written, or no longer this fire's to
+     *         resolve
      */
-    private ScheduleConfiguration storedTimingOf(ScheduleConfiguration fired) {
+    private boolean completeOnce(ScheduleConfiguration schedule, boolean conditional) throws IResourceStore.ResourceStoreException {
+        ScheduleConfiguration stored = storedTimingOf(schedule);
+        if (stored == null) {
+            return true;
+        }
+        Instant nextFire = null;
+        RuntimeException exhausted = null;
         try {
-            ScheduleConfiguration stored = scheduleStore.readSchedule(fired.getId());
-            if (stored == null || (fired.getFireId() != null && !fired.getFireId().equals(stored.getFireId()))) {
-                return null;
+            nextFire = computeNextFire(stored, schedule.getNextFire());
+        } catch (RuntimeException e) {
+            exhausted = e;
+        }
+        String disabledReason = exhausted != null ? ScheduleConfiguration.DISABLED_NO_NEXT_FIRE : null;
+        if (conditional) {
+            if (!scheduleStore.completeIfTimingUnchanged(schedule.getId(), schedule.getFireId(), nextFire, disabledReason,
+                    ScheduleTiming.of(stored))) {
+                return false;
             }
-            return stored;
-        } catch (Exception e) {
-            LOGGER.debugf("[SCHEDULE] Could not re-read schedule %s to resolve its fire (%s) — using the dispatched copy", fired.getId(),
-                    e.getMessage());
+        } else if (disabledReason != null) {
+            scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire, disabledReason);
+        } else {
+            scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire);
+        }
+        if (exhausted != null) {
+            meterRegistry.counter("eddi.schedule.nextfire.exhausted").increment();
+            LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) fired, but no next fire time exists (%s) — it is disabled with reason '%s'",
+                    schedule.getName(), schedule.getId(), exhausted.getMessage(), ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
+        }
+        return true;
+    }
+
+    /**
+     * The stored row of a fire's schedule, read from the primary
+     * ({@link IScheduleStore#readSchedule}), to compute its next due time from; or
+     * {@code null} when the fire no longer holds its claim — the row is gone, shows
+     * another fire's claim, or is not CLAIMED any more (an {@code /enable},
+     * {@code /retry} or lease takeover released it). Then there is nothing for this
+     * fire to resolve and nothing is written: the outcome writes are fenced on a
+     * held claim as well ({@link IScheduleStore#markCompleted}).
+     * <p>
+     * A read that fails throws. Resolving from the copy the fire was dispatched
+     * with instead wrote that copy's timing over an edit made during the run (a
+     * one-shot disabled a schedule edited into a cron); the caller retries, and a
+     * store that stays down leaves the claim to its lease.
+     */
+    private ScheduleConfiguration storedTimingOf(ScheduleConfiguration fired) throws IResourceStore.ResourceStoreException {
+        ScheduleConfiguration stored;
+        try {
+            stored = scheduleStore.readSchedule(fired.getId());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            stored = null;
+        }
+        boolean held = stored != null && stored.getFireStatus() == FireStatus.CLAIMED
+                && (fired.getFireId() == null || fired.getFireId().equals(stored.getFireId()));
+        if (!held) {
+            LOGGER.infof("[SCHEDULE] Fire %s of schedule %s no longer holds its claim — its outcome is not written", fired.getFireId(),
+                    fired.getId());
             return null;
         }
+        return stored;
     }
 
     /**

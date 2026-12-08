@@ -277,7 +277,12 @@ Two consequences worth knowing:
   so the edited timing applies from the occurrence after it; and an edited
   `oneTimeAt` is armed only by `/enable`. A schedule that is a one-shot by the time
   its run completes or is dismissed is disabled, like any used-up one-shot: save the
-  new `oneTimeAt`, then `POST /{id}/enable`.
+  new `oneTimeAt`, then `POST /{id}/enable`. `/enable` and `/dismiss` write only
+  while the timing they read is still stored; if an edit changes it between each of
+  their few reads and writes, they answer `409` and write nothing — repeat the
+  request. And `/enable` releases a claim: a fire still running when it lands (a
+  manual "fire now", say) records its fire log, but its outcome no longer changes
+  the schedule — a finished one-shot does not disable the schedule `/enable` re-armed.
 - An agent import with `strategy=merge` that updates an existing schedule keeps
   that schedule's `enabled` state on the target, as it keeps its owner.
 

@@ -838,8 +838,11 @@ public class RestScheduleStore implements IRestScheduleStore {
             // edit made while the run was dead-lettered kept the run's due time and
             // stored its new timing, which is what the dismissal must re-arm from. The
             // write is conditional on the timing that was read; when an edit lands in
-            // between, it matches nothing and the row is read again.
-            for (int attempt = 1; attempt < RESOLVE_ATTEMPTS; attempt++) {
+            // between, it matches nothing and the row is read again. Every attempt is
+            // conditional: a deadline computed from a timing that is no longer stored
+            // is never written, and a timing still changing when the attempts run out
+            // is a 409 the caller can repeat.
+            for (int attempt = 1; attempt <= RESOLVE_ATTEMPTS; attempt++) {
                 ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
                 if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
                     return notDeadLettered(attempt == 1 ? schedule.getFireStatus() : null);
@@ -849,22 +852,7 @@ public class RestScheduleStore implements IRestScheduleStore {
                     return Response.ok().build();
                 }
             }
-            // Edited on every read: the last attempt takes the timing it reads,
-            // unconditionally.
-            ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
-            if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
-                return notDeadLettered(null);
-            }
-            Instant nextFire = computeNextFireForSchedule(schedule);
-            try {
-                scheduleStore.dismissDeadLetter(scheduleId, nextFire);
-            } catch (IResourceStore.ResourceNotFoundException raced) {
-                // It was DEAD_LETTERED when read and is not any more (requeued, deleted
-                // or re-claimed in between): the write matched nothing, which is the
-                // point of the condition.
-                return notDeadLettered(null);
-            }
-            return Response.ok().build();
+            return timingKeptChanging("dismissed");
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (Exception e) {
@@ -877,10 +865,21 @@ public class RestScheduleStore implements IRestScheduleStore {
 
     /**
      * How often {@code /enable} and {@code /dismiss} read the row again when an
-     * edit changed its timing between their read and their write; the last attempt
-     * writes unconditionally.
+     * edit changed its timing between their read and their write. Every attempt is
+     * conditional; when the timing changed on each of them, the request is a 409
+     * ({@link #timingKeptChanging}).
      */
     private static final int RESOLVE_ATTEMPTS = 3;
+
+    /**
+     * The timing was edited between every read and write of a resolution: nothing
+     * was written, and repeating the request re-arms from the timing stored then.
+     */
+    private static Response timingKeptChanging(String action) {
+        return Response.status(Response.Status.CONFLICT)
+                .entity("The schedule's timing was changed while it was being " + action + "; nothing was written. Repeat the request.")
+                .build();
+    }
 
     private static Response notDeadLettered(FireStatus current) {
         return Response.status(Response.Status.CONFLICT)
@@ -1766,9 +1765,8 @@ public class RestScheduleStore implements IRestScheduleStore {
             }
             // Enabling resolves a failed or dead-lettered run and re-arms from the
             // timing stored when the write lands - an edit made while the run was
-            // unresolved kept its due time and stored the new timing. Conditional on the
-            // timing that was read, as in dismissDeadLetter; the last attempt takes the
-            // timing it reads, unconditionally.
+            // unresolved kept its due time and stored the new timing. Every attempt is
+            // conditional on the timing that was read, as in dismissDeadLetter.
             for (int attempt = 1; attempt <= RESOLVE_ATTEMPTS; attempt++) {
                 ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
                 if (!schedule.isEnabled() && schedule.getCreatedBy() != null) {
@@ -1778,15 +1776,11 @@ public class RestScheduleStore implements IRestScheduleStore {
                     }
                 }
                 Instant nextFire = computeRearmNextFire(schedule);
-                if (attempt == RESOLVE_ATTEMPTS) {
-                    scheduleStore.setScheduleEnabled(scheduleId, true, nextFire);
-                    return Response.ok().build();
-                }
                 if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule))) {
                     return Response.ok().build();
                 }
             }
-            return Response.ok().build();
+            return timingKeptChanging("enabled");
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (Exception e) {

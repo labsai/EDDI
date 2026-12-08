@@ -1839,6 +1839,9 @@ class PostgresScheduleStoreUnitTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
         assertTrue(sql.getValue().contains("AND fire_id=?"), "the outcome write must be fenced: " + sql.getValue());
+        // A claim /enable or /retry released keeps its fire_id; only a held claim may
+        // be written, and the literal leaves the bind indexes as they were.
+        assertTrue(sql.getValue().contains("AND fire_id=? AND fire_status='CLAIMED'"), "only a held claim: " + sql.getValue());
         verify(preparedStatement).setString(5, "sched-1_fire-a");
     }
 
@@ -1896,9 +1899,11 @@ class PostgresScheduleStoreUnitTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection, times(2)).prepareStatement(sql.capture());
         String statement = sql.getAllValues().get(0);
-        assertTrue(statement.contains("AND fire_id=? AND (trigger_type IS NOT DISTINCT FROM ? OR (? = 'CRON' AND trigger_type IS NULL))"
-                + " AND cron_expression IS NOT DISTINCT FROM ? AND heartbeat_interval_seconds IS NOT DISTINCT FROM ?"
-                + " AND time_zone IS NOT DISTINCT FROM ? AND one_time_at IS NOT DISTINCT FROM ?"), statement);
+        assertTrue(statement
+                .contains("AND fire_id=? AND fire_status='CLAIMED' AND (trigger_type IS NOT DISTINCT FROM ? OR (? = 'CRON' AND trigger_type IS NULL))"
+                        + " AND cron_expression IS NOT DISTINCT FROM ? AND heartbeat_interval_seconds IS NOT DISTINCT FROM ?"
+                        + " AND time_zone IS NOT DISTINCT FROM ? AND one_time_at IS NOT DISTINCT FROM ?"),
+                statement);
         verify(preparedStatement, times(2)).setString(5, "sched-1_fire-a");
         verify(preparedStatement, times(2)).setString(6, "HEARTBEAT");
         verify(preparedStatement, times(2)).setString(7, "HEARTBEAT");
@@ -1954,8 +1959,9 @@ class PostgresScheduleStoreUnitTest {
         String q = sql.getValue();
         assertTrue(q.startsWith("UPDATE eddi_schedules SET occurrence_run_id=?, occurrence_conversation_id=?, updated_at=?"), q);
         assertTrue(q.contains("occurrence_run_id IS DISTINCT FROM ?") && q.contains("occurrence_conversation_id IS NOT DISTINCT FROM ?"), q);
-        assertTrue(q.endsWith(" AND fire_id=?"), "fenced to the attempt's claim: " + q);
-        assertFalse(q.contains("fire_status") || q.contains("enabled"), "nothing but the record: " + q);
+        assertTrue(q.endsWith(" AND fire_id=? AND fire_status='CLAIMED'"), "fenced to the attempt's held claim: " + q);
+        String set = q.substring(0, q.indexOf("WHERE"));
+        assertFalse(set.contains("fire_status") || set.contains("enabled"), "nothing but the record: " + set);
         verify(preparedStatement).setString(6, "conv-old");
         verify(preparedStatement).setString(7, "sched-1_fire-a");
     }

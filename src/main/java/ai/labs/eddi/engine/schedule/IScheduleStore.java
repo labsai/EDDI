@@ -31,6 +31,12 @@ public interface IScheduleStore {
 
     String createSchedule(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Reads a schedule as it is stored now — from the primary where the backend has
+     * replicas. A fire resolves its run from this row, and {@code /enable} and
+     * {@code /dismiss} re-arm from it, so a read that lags a claim or an edit must
+     * not answer.
+     */
     ScheduleConfiguration readSchedule(String scheduleId) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
@@ -573,6 +579,11 @@ public interface IScheduleStore {
      *            next poll fires a third copy into the same conversation. Fencing
      *            makes the stale write land nowhere, which is the correct outcome —
      *            B owns the row and will report its own result.
+     *            <p>
+     *            "Still holds" means the row is {@code CLAIMED} as well as carrying
+     *            that {@code fireId}: {@code /enable} and {@code /retry} release a
+     *            claim without clearing its {@code fireId}, and the late outcome of
+     *            a fire still running then must not undo that release.
      */
     default void markCompleted(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException {
         markCompleted(scheduleId, expectedFireId, nextFire, null);
