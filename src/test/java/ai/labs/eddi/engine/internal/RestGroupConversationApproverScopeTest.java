@@ -104,7 +104,7 @@ class RestGroupConversationApproverScopeTest {
         when(builder.build()).thenReturn(mock(OutboundSseEvent.class));
     }
 
-    private void as(String userId, String... roles) {
+    private void as(String userId, String... roles) throws Exception {
         var principal = mock(Principal.class);
         when(principal.getName()).thenReturn(userId);
         when(identity.getPrincipal()).thenReturn(principal);

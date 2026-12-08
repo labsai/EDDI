@@ -48,6 +48,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IAgent;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRefusedException;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
@@ -1610,8 +1611,13 @@ class ConversationHitlService {
      * facade was built outside CDI (as the direct-construction unit tests do);
      * nothing is bound and every PER_USER resolution fails closed, which is the
      * safe direction.
+     * <p>
+     * The resumed turn is also bound as this conversation's work
+     * ({@link ApprovedCallScope#asTurnOf}), as {@code ConversationService} binds a
+     * turn it runs.
      */
-    private Callable<Void> withConversationPrincipal(IConversationMemory memory, Callable<Void> work) {
+    private Callable<Void> withConversationPrincipal(IConversationMemory memory, Callable<Void> turn) {
+        Callable<Void> work = ApprovedCallScope.asTurnOf(memory.getConversationId(), turn);
         ResolutionPrincipalContext principalContext = conversationService.resolutionPrincipalContext;
         if (principalContext == null) {
             return work;
