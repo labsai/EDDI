@@ -104,7 +104,7 @@ describe("ApprovalsPage — group pauses", () => {
 
     render();
     await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
-    await userEvent.click(await screen.findByRole("button", { name: /cancel discussion|^cancel$/i }));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
 
     await waitFor(() => expect(cancelled).toBe("gc-paused"));
   });
@@ -121,7 +121,7 @@ describe("ApprovalsPage — group pauses", () => {
 
     render();
     await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
-    await userEvent.click(await screen.findByRole("button", { name: /cancel discussion|^cancel$/i }));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
 
     await waitFor(() => expect(info).toHaveBeenCalledWith("The discussion had already finished"));
     expect(success).not.toHaveBeenCalledWith("Cancelled");
@@ -141,10 +141,10 @@ describe("ApprovalsPage — group pauses", () => {
 
     render();
     await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
-    await userEvent.click(await screen.findByRole("button", { name: /cancel discussion|^cancel$/i }));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
 
     await waitFor(() =>
-      expect(info).toHaveBeenCalledWith("Stopping the discussion — it ends before its next turn"),
+      expect(info).toHaveBeenCalledWith("Stopping the discussion — it ends once the current turn is done"),
     );
     expect(success).not.toHaveBeenCalledWith("Cancelled");
     info.mockRestore();

@@ -568,7 +568,7 @@ export function cancelGroupDiscussion(
 
 /**
  * What a cancel answer means for the person who pressed Stop:
- * - `stopping` — 202: the running discussion stops before its next turn. Also a
+ * - `stopping` — 202: the running discussion stops once its current turn is done. Also a
  *   200 naming a state that is not terminal: the cancel was signalled to a run
  *   that was committing a pause (AWAITING_APPROVAL, AWAITING_HUMAN_INPUT), and
  *   it is not over yet either;

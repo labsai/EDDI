@@ -754,6 +754,13 @@ export class GroupDiscussion<A = unknown> {
   private async cancelAndClose(gcId: string): Promise<CancelOutcome> {
     let outcome: CancelOutcome = "cancelled";
     let ended: GroupCancelAnswer["data"] = null;
+    // The stream this Stop was asked under. A continuation of the same discussion
+    // (`continueRound`, `approve`) keeps the conversation id but installs a new
+    // controller, and an answer that arrives after it must not be applied to it:
+    // that round's server leg never received this Stop. A stream that has since
+    // ended on its own (no controller left) supersedes nothing.
+    const owner = this.abortController;
+    const superseded = () => this.abortController !== null && this.abortController !== owner;
     try {
       const answer = readCancelAnswer(await this.transport.cancel(this.groupId, gcId));
       const state = answer?.data?.state;
@@ -761,12 +768,12 @@ export class GroupDiscussion<A = unknown> {
       // while it was committing a pause: not over either, so it is read like a
       // 202 and its transient state is never written into the stream.
       if (answer?.status === 202 || (state && !isTerminalGroupState(state))) {
-        // Signalled, not stopped: the run ends before its next turn and the live
+        // Signalled, not stopped: the run ends once its current turn is done and the live
         // stream (if this is it) carries the released turns and the terminal
         // event. Closing it now would lose both, and claiming CANCELLED would be
         // premature — it may still finish first.
         // A discussion followed without a stream has no entry, and gets none.
-        if (this.store.get()) {
+        if (this.store.get() && !superseded()) {
           this.update((s) =>
             s.conversationId === gcId ? { ...s, cancelRequested: false, stopping: s.isStreaming } : s,
           );
@@ -779,14 +786,17 @@ export class GroupDiscussion<A = unknown> {
       }
     } catch (e) {
       if (!this.transport.isAlreadyEnded(e)) {
-        this.update((s) => (s.conversationId === gcId ? { ...s, cancelRequested: false } : s));
+        if (!superseded()) {
+          this.update((s) => (s.conversationId === gcId ? { ...s, cancelRequested: false } : s));
+        }
         throw e;
       }
       outcome = "alreadyEnded";
     }
-    // Only close the stream this cancel was about: a newer one may own the slot.
+    // Only close the stream this cancel was about: a newer one may own the slot,
+    // and a continuation of this same discussion is one (see `owner`).
     // A discussion followed without a stream has no entry, and gets none.
-    if (!this.store.get()) return outcome;
+    if (!this.store.get() || superseded()) return outcome;
     const controller = this.abortController;
     let closed = false;
     this.update((s) => {

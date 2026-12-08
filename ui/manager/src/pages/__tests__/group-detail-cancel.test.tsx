@@ -36,18 +36,16 @@ const doc = (state: string) => ({
 });
 
 async function cancelFromSidebar() {
-  const item = await screen.findByTestId("discussion-item-gc-1");
-  const row = item.parentElement ?? item;
-  await userEvent.click(within(row).getByRole("button", { name: "Cancel discussion" }));
+  await userEvent.click(await screen.findByTestId("cancel-discussion-gc-1"));
   const dialog = await screen.findByRole("dialog");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel discussion" }));
+  await userEvent.click(within(dialog).getByTestId("alert-dialog-confirm"));
 }
 
 describe("GroupDetailPage — cancel answers", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([
-    { status: 202, state: "IN_PROGRESS", kind: "info", text: "Stopping the discussion — it ends before its next turn" },
+    { status: 202, state: "IN_PROGRESS", kind: "info", text: "Stopping the discussion — it ends once the current turn is done" },
     { status: 200, state: "CANCELLED", kind: "success", text: "Discussion cancelled" },
     { status: 200, state: "COMPLETED", kind: "info", text: "The discussion had already finished" },
   ] as const)("answered $status with $state says: $text", async ({ status, state, kind, text }) => {

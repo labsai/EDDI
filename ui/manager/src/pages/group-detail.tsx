@@ -557,7 +557,7 @@ export function GroupDetailPage() {
             // in, which is not CANCELLED when it finished first.
             const result = groupCancelResult(answer);
             if (result === "stopping") {
-              toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends before its next turn"));
+              toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends once the current turn is done"));
             } else if (result === "ended") {
               toast.info(t("hitl.discussionAlreadyEnded", "The discussion had already finished"));
             } else {
@@ -677,7 +677,7 @@ export function GroupDetailPage() {
       if (streamingThis) abortStream();
       try {
         // Not waited for beyond the answer: a 202 means the run is only stopping
-        // (it ends before its next turn), and the delete goes ahead regardless —
+        // (it ends once its current turn is done), and the delete goes ahead regardless —
         // the run's next write finds the document gone and stops there.
         await cancelDiscussionMutation.mutateAsync({ groupId, gcId: convId });
       } catch {
@@ -926,6 +926,7 @@ export function GroupDetailPage() {
                     title={t("hitl.cancelDiscussion", "Cancel discussion")}
                     aria-label={t("hitl.cancelDiscussion", "Cancel discussion")}
                     disabled={cancelDiscussionMutation.isPending}
+                    data-testid={`cancel-discussion-${conv.id}`}
                   >
                     <X />
                   </Button>

@@ -8,6 +8,7 @@ import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 import { DecisionRecordCard, DiscussionInsights, PersistedTaskBoard } from "@eddi/conversation/team";
 import { DiscussionPanel } from "@eddi/app-kit/components/groups/overview/discussion-panel";
 import { hasDisplayableDecision } from "@eddi/app-kit/lib/group-config";
+import { isUnansweredOutcome } from "@eddi/core/groups";
 import type { DiscussionStyle, TaskDefinition, GroupConversationState } from "@eddi/app-kit/lib/api/groups";
 import { BoardTranscript } from "@/components/workforce/board-transcript";
 import { downloadFile, generateMarkdown } from "@/lib/group-transcript-export";
@@ -156,6 +157,17 @@ function ConversationViewer({
   }
 
   const stateConfig = STATE_VARIANT[conversation.state] ?? STATE_VARIANT.CREATED;
+  // A COMPLETED discussion whose latest round did not answer is not a success:
+  // it does not get the green "Completed" badge (the same reading as the
+  // sessions list). An answered one, and one stored without an outcome, keep it.
+  const unanswered = conversation.state === "COMPLETED" && isUnansweredOutcome(conversation.outcome);
+  const roundFailed = unanswered && conversation.outcome === "FAILED";
+  const badgeVariant = unanswered ? (roundFailed ? "destructive" : "secondary") : stateConfig.variant;
+  const stateText = unanswered
+    ? roundFailed
+      ? t("groups.stateRoundFailed", "Round failed")
+      : t("groups.stateNoAnswer", "No answer")
+    : t(stateI18nKey(conversation.state), stateConfig.label);
   const timestamp = conversation.lastModified
     ? new Date(conversation.lastModified).getTime()
     : conversation.created
@@ -183,8 +195,8 @@ function ConversationViewer({
               t("Workforce.history.untitled", "Untitled Conversation")}
           </h2>
           <div className="flex items-center gap-2 mt-1.5 flex-wrap">
-            <Badge variant={stateConfig.variant} className="text-[10px]">
-              {t(stateI18nKey(conversation.state), stateConfig.label)}
+            <Badge variant={badgeVariant} className="text-[10px]" data-testid="conversation-viewer-state">
+              {stateText}
             </Badge>
             {timestamp > 0 && (
               <span className="text-xs text-muted-foreground">

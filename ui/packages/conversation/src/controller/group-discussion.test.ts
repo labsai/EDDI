@@ -434,6 +434,37 @@ describe("GroupDiscussion", () => {
       await run;
     });
 
+    it("a 202 that lands after a continuation of the same discussion leaves the new round alone", async () => {
+      const first = feed();
+      const second = feed();
+      let answer: (value: unknown) => void = () => {};
+      const cancel = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const discussion = new GroupDiscussion({
+        groupId: "g1",
+        transport: transport({ discuss: () => first.events, continueRound: () => second.events, cancel }),
+      });
+      const run = discussion.start("q");
+      first.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      // Stop is sent, the round finishes before its answer arrives, and the
+      // discussion is continued — same conversation id, a new stream.
+      const stopping = discussion.cancel();
+      first.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "Done.", outcome: "ANSWERED" });
+      await run;
+      const next = discussion.continueRound("gc-1", "more");
+      second.send("round_start", { groupConversationId: "gc-1", question: "more" });
+      await tick();
+
+      answer({ status: 202, data: { state: "IN_PROGRESS" } });
+      await expect(stopping).resolves.toBe("stopping");
+      // That round's server leg never received the Stop: it is not "stopping".
+      expect(discussion.getSnapshot()).toMatchObject({ conversationId: "gc-1", isStreaming: true, stopping: false });
+
+      second.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "More.", outcome: "ANSWERED" });
+      await next;
+    });
+
     it("on 200 with a finished state reads how it ended instead of claiming CANCELLED", async () => {
       const stream = feed();
       const cancel = vi.fn().mockResolvedValue({

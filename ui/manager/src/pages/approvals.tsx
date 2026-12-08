@@ -843,7 +843,7 @@ export function ApprovalsPage() {
         () => {
           const result = groupCancelResult(answer);
           if (result === "stopping") {
-            toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends before its next turn"));
+            toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends once the current turn is done"));
           } else if (result === "ended") {
             toast.info(t("hitl.discussionAlreadyEnded", "The discussion had already finished"));
           } else {

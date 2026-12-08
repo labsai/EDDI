@@ -68,6 +68,17 @@ without an answer showed a green "Completed", and a failed turn could be shown a
   member and phase, nor shown as "responding…". A failed synthesis turn no longer takes the
   decision card's place on the Workforce board, and the approvals inbox's group cancel reads the
   answer like the Stop buttons do.
+- Review round three. The TASK_FORCE planner and task turns now announce their completion
+  through `SpeakerCompleteEvent.of` (`TaskForceEngine`), as every other path does, so a task turn
+  that failed under `onAgentFailure=SKIP` carries `outcome: ERROR` instead of arriving
+  contentless and being read as an abstention. A cancel answer that lands after the discussion
+  was continued on a new stream (same conversation id, new controller) is no longer applied to
+  that round (`GroupDiscussion.cancelAndClose`). "Stop and start new" on the Workforce board no
+  longer clears the board when the stream drops before its terminal event, nor when the stopped
+  discussion had no stream here: it waits for the polled document to reach a terminal state. The
+  Stop toast says the discussion ends once the current turn is done, not before its next turn — a
+  turn already past its checkpoint can still start. The conversation viewer's header badge reads
+  the outcome like the sessions list ("No answer", "Round failed").
 
 ### Design decisions
 
@@ -91,6 +102,9 @@ New: `ui/packages/core/src/groups-outcome.test.ts`,
 `ui/manager/src/components/groups/__tests__/discussion-outcomes.test.tsx`,
 `ui/workforce/src/components/workforce/__tests__/discussion-outcomes.test.tsx`, a 202 case in
 `workforce-board-lifecycle.test.tsx` and `groupCancelResult` in the Manager's `hitl.test.ts`.
+Round three added a late-202-after-continuation case to `group-discussion.test.ts` and a
+dropped-stream case to `workforce-board-lifecycle.test.tsx`; the cancel tests locate their
+buttons by `data-testid`.
 Only the affected test files were run locally, plus typecheck, lint and `i18n:check` for both
 apps and the packages; CI runs the full suites.
 
