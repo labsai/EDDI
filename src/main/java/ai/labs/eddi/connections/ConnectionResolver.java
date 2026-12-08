@@ -762,11 +762,33 @@ public class ConnectionResolver {
      *             as {@link #resolveForDiscovery}
      */
     public DiscoveryCredential resolveBoundForDiscovery(String reference, URI targetUrl, SecretAccess access) {
+        return resolveBoundForDiscovery(reference, targetUrl, access, null);
+    }
+
+    /**
+     * {@link #resolveBoundForDiscovery(String, URI, SecretAccess)} for a request
+     * whose grant was checked on the connection document fingerprinted
+     * {@code expectedBinding} ({@link #requireGrantedBinding}): a document rebound
+     * since that check is refused before its credential is resolved, so the
+     * credential of a binding the asking agent's grant never covered is not sent at
+     * all, rather than sent and its answer discarded (#1179).
+     *
+     * @param expectedBinding
+     *            the fingerprint the grant was checked on, or {@code null} to skip
+     *            the comparison
+     * @throws ConnectionException
+     *             {@code SECRET_CHANGING} when the connection was rebound since the
+     *             check, otherwise as {@link #resolveForDiscovery}
+     */
+    public DiscoveryCredential resolveBoundForDiscovery(String reference, URI targetUrl, SecretAccess access, String expectedBinding) {
         ConnectionConfiguration connection = load(reference);
         // One expansion of the document's ${vars:…} for the fingerprint and for the
         // credential: what is sent is what the fingerprint names, whatever a variable
         // does meanwhile (#1179).
         Expansion expansion = new Expansion();
+        if (expectedBinding != null) {
+            requireUnchanged(expectedBinding, connection, expansion, reference);
+        }
         String fingerprint = fingerprintOf(connection, expansion);
         Optional<ResolvedCredential> credential;
         if (isWithheldFromDiscovery(connection.getBinding())) {
@@ -1183,8 +1205,12 @@ public class ConnectionResolver {
      * {@link #acquireToken} acquires again: the token service then finds the stored
      * grant bound to another credential than the one this connection names, and
      * renews it under this one. A credential that keeps losing to another fails
-     * closed. A credential that names no vault secret, or a vault that is not
-     * available, binds nothing on either side and is not compared.
+     * closed. Only a credential that binds nothing on <em>either</em> side (it
+     * names no vault secret, or the vault is not available, and the token carries
+     * no binding either) is not compared: a token that carries a binding when the
+     * pinned credential has none now (its secret was deleted, or its reference is
+     * reserved) was minted with some other credential, and is refused like any
+     * other mismatch (#1179).
      */
     private void requireMintedWithPinnedCredential(ConnectionConfiguration connection, AccessTokenSupplier.BoundAccessToken token) {
         if (!mintsTokens(connection)) {
@@ -1197,11 +1223,11 @@ public class ConnectionResolver {
         String template = connection.getOauth().clientCredentialReference(authType);
         String what = connection.getOauth().clientCredentialDescription(authType);
         String expected = credentialReferenceResolver.credentialBinding(template, connection.getName(), what, false);
-        if (expected == null) {
-            return;
-        }
         String minted = token == null ? null : token.credentialBinding();
-        if (expected.equals(minted)
+        if (expected == null && minted == null) {
+            return; // binds nothing on either side
+        }
+        if ((expected != null && expected.equals(minted))
                 || (minted != null && minted.equals(credentialReferenceResolver.credentialBinding(template, connection.getName(), what, true)))) {
             return;
         }

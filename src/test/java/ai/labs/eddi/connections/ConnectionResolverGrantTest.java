@@ -729,6 +729,52 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a pinned discovery whose credential binds nothing refuses a token that carries a binding (#1179)")
+    void pinnedCredentialWithoutBindingRefusesABoundToken() throws Exception {
+        when(provider.getMetadata(new SecretReference("default", "absent-secret")))
+                .thenThrow(new ISecretProvider.SecretNotFoundException("no such secret"));
+        var connection = oauthService();
+        connection.getOauth().setClientSecret("${vars:crm-token}");
+        register(connection);
+        // Pinned to a secret that does not exist (no binding); the joined flight hands
+        // over a token another caller minted with client-secret.
+        doReturn(new AccessTokenSupplier.BoundAccessToken("minted-with-another-credential",
+                secrets.credentialBinding("${vault:client-secret}", true))).when(tokens).boundAccessToken(any(), any());
+        var pinned = flipping("${vault:absent-secret}");
+
+        var refused = assertThrows(CredentialReferenceResolver.CredentialNotTheTokens.class, () -> pinned
+                .resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("A2A peer session")));
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        verify(tokens, times(2)).boundAccessToken(any(), any());
+
+        // Control: nothing bound on either side is not compared.
+        doReturn(new AccessTokenSupplier.BoundAccessToken("unbound-token", null)).when(tokens).boundAccessToken(any(), any());
+        assertEquals("Bearer unbound-token", flipping("${vault:absent-secret}")
+                .resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("A2A peer session")).credential()
+                .orElseThrow().headerValue());
+    }
+
+    @Test
+    @DisplayName("a discovery bound to the checked fingerprint refuses, unresolved, a connection rebound since the check (#1179)")
+    void boundDiscoveryRefusesAConnectionReboundSinceTheCheck() throws Exception {
+        register(staticHeader());
+        String checked = resolver.requireGrantedBinding("${connection:crm}", SecretAccess.agent(AGENT_A));
+        var rebound = staticHeader();
+        rebound.getStaticAuth().setValueTemplate("Bearer ${vault:client-secret}");
+        register(rebound);
+
+        var refused = assertThrows(ConnectionException.class, () -> resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH,
+                SecretAccess.outsideAgentGrants("A2A peer session"), checked));
+
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        verify(provider, never()).resolve(new SecretReference("default", "client-secret"));
+        // Bound as checked, it resolves.
+        register(staticHeader());
+        assertEquals("Bearer plain-token", resolver.resolveBoundForDiscovery("${connection:crm}", GRAPH,
+                SecretAccess.outsideAgentGrants("A2A peer session"), checked).credential().orElseThrow().headerValue());
+    }
+
+    @Test
     @DisplayName("a pinned discovery keeps getting another credential's token: it fails closed rather than sending it")
     void pinnedDiscoveryFailsClosedOnAnotherCredentialsToken() {
         var connection = oauthService();
