@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.connections.rest;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.Binding;
@@ -463,7 +464,7 @@ public class RestConnectionStore implements IRestConnectionStore {
     private void writeDescriptorOrRollBack(String tenant, String name, String token, URI createdUri, IResourceStore.IResourceId created) {
         try {
             documentDescriptorStore.createDescriptor(created.getId(), created.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)));
+                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)), ChangeKind.CREATE);
         } catch (Exception e) {
             removeCreatedConnection(created, name);
             releaseClaimQuietly(tenant, name, token);
@@ -550,7 +551,8 @@ public class RestConnectionStore implements IRestConnectionStore {
                     sanitize(name), sanitize(created.getId()));
         }
         try {
-            documentDescriptorStore.deleteAllDescriptor(created.getId());
+            // Undoes the create recorded a moment ago, so the history shows both.
+            documentDescriptorStore.deleteAllDescriptor(created.getId(), ChangeKind.ROLLBACK);
         } catch (Exception e) {
             LOGGER.warnf(e, "Connection '%s' (id %s) was removed after an incomplete create but its descriptor could not be; the dangling "
                     + "descriptor is skipped by name lookups and can be deleted by hand.", sanitize(name), sanitize(created.getId()));

@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -187,6 +188,68 @@ public class HistorizedResourceStore<T> implements IResourceStore<T> {
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Removes the version history of {@code id} only while it has no current
+     * version, under the same per-id lock as {@link #update} and {@link #delete},
+     * so a same-node write of the id cannot fall between the check and the removal.
+     * See {@link IResourceStorage#removeHistoryIfNoCurrentVersion} for the
+     * cross-node limit on MongoDB.
+     *
+     * @return {@code false} when the id has a current version and nothing was
+     *         removed
+     */
+    public boolean deleteHistoryIfNoCurrentVersion(String id) {
+        checkNotNull(id, "id");
+        var lock = lockFor(id);
+        lock.lock();
+        try {
+            return resourceStorage.removeHistoryIfNoCurrentVersion(id);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Whether {@code id} has a current version, read from the primary
+     * ({@link IResourceStorage#primaryReads()}): a caller that deletes on a "no"
+     * must not take it from a lagging secondary that has not seen a delete — or a
+     * write — yet.
+     */
+    public boolean hasCurrentVersionOnPrimary(String id) {
+        checkNotNull(id, "id");
+        return resourceStorage.primaryReads().getCurrentVersion(id) != -1;
+    }
+
+    /**
+     * The current version of {@code id} and its content, both read from the primary
+     * ({@link IResourceStorage#primaryReads()}), for a caller that deletes or
+     * undeploys on what the content says.
+     *
+     * @return {@code null} when {@code id} has no current version
+     * @throws ResourceStoreException
+     *             when the content cannot be read, or kept changing while it was
+     */
+    public Map.Entry<Integer, T> readCurrentOnPrimary(String id) throws ResourceStoreException {
+        checkNotNull(id, "id");
+        IResourceStorage<T> primary = resourceStorage.primaryReads();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Integer version = primary.getCurrentVersion(id);
+            if (version == null || version == -1) {
+                return null;
+            }
+            IResourceStorage.IResource<T> resource = primary.read(id, version);
+            if (resource != null) {
+                try {
+                    return Map.entry(version, resource.getData());
+                } catch (IOException e) {
+                    throw new ResourceStoreException("Unable to deserialize resource (id=%s, version=%s)".formatted(id, version), e);
+                }
+            }
+            // A newer version replaced it between the two reads: read again.
+        }
+        throw new ResourceStoreException("The current version of resource " + id + " kept changing while it was read");
     }
 
     @Override

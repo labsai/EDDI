@@ -114,7 +114,8 @@ public final class StoreParameterChecks {
             "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_chunks", "attachment_grants",
             "attachment_grants_backfill", "attachments", "audit_ledger", "audit_samples", "autonomy_state", "branding", "branding_assets",
             "connection_grants", "connection_name_claims",
-            "connection_oauth_states", "connection_settings", "conversation_checkpoints", "conversation_memories", "conversation_ratings",
+            "connection_oauth_states", "connection_settings", "config_changes", "conversation_checkpoints", "conversation_memories",
+            "conversation_ratings",
             "database_logs", "deployments", "eddi_schedule_fire_logs",
             "eddi_schedules", "email_mailbox_notices", "email_mailbox_state",
             "email_message_ledger", "email_suppressions", "erasure_meta", "erasure_pending_removals", "erasure_tombstones", "gdpr_erased_subjects",
@@ -122,9 +123,9 @@ public final class StoreParameterChecks {
             "group_lesson_history", "group_outcomes", "health_turns",
             "hitl_tool_execution_journal", "migration_log", "model_price_catalog", "rag_ingested_files", "rag_ingestion_documents",
             "rag_ingestion_runs", "rag_ingestion_sources", "resources", "resources_history", "secret_vault_deks", "secret_vault_meta",
-            "secret_vault_secrets", "slack_hitl_approval_records", "spend_control_changes", "system_settings", "team_budget_months",
-            "teams_conversation_references", "tenant_quotas", "tenant_usage", "tool_quota_counters", "user_conversations", "user_directory",
-            "usermemories",
+            "secret_vault_secrets", "slack_hitl_approval_records", "spend_control_changes", "subagent_pending_deletes", "system_settings",
+            "team_budget_months", "teams_conversation_references", "tenant_quotas", "tenant_usage", "tool_quota_counters", "user_conversations",
+            "user_directory", "usermemories",
             "workspace_notifications", "workspace_settings");
 
     /** The pgvector store's default database, which is EDDI's own. */

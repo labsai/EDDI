@@ -2222,6 +2222,29 @@ public class AuditLedgerService implements UserErasureParticipant {
     }
 
     /**
+     * The keyed digest of a configuration change note for an administrative-action
+     * record ({@link AuditHmac#noteDigest}), or {@code null} when there is no note
+     * or the ledger does not sign: an unkeyed hash of a short note could be guessed
+     * and would outlive the note's erasure.
+     */
+    public String noteDigest(String note, String changesetId) {
+        if (note == null || note.isEmpty()) {
+            return null;
+        }
+        AuditHmac.SigningKey signingKey = keyring != null ? keyring.signingKey() : null;
+        return signingKey != null ? AuditHmac.noteDigest(note, changesetId, signingKey) : null;
+    }
+
+    /**
+     * Whether a change note, as the change log holds it, is the one an
+     * administrative-action record's {@code noteDigest} was computed from, under
+     * the signing key or any retired key still accepted for verification.
+     */
+    public boolean noteDigestMatches(String note, String changesetId, String digest) {
+        return keyring != null && AuditHmac.noteDigestMatches(note, changesetId, digest, keyring.verificationKeys());
+    }
+
+    /**
      * The pseudonym an erased user's rows carry: keyed under the current signing
      * key whenever the ledger signs (what the v5 signature covers), the unkeyed
      * hash otherwise.
