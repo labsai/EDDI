@@ -13,6 +13,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -79,6 +80,10 @@ class HiddenContentFilterCssSyntaxTest {
             // !important precedence, and ';' inside [] or {}.
             "<span style=\"font-size:0;font-size:x\">INJECTED</span>",
             "<span style=\"color:transparent;color:x\">INJECTED</span>",
+            // A prefixed token or a broken function a browser does not know is dropped too.
+            "<div style=\"display:none;display:-x\">INJECTED</div>",
+            "<span style=\"color:transparent;color:-x\">INJECTED</span>",
+            "<div style=\"opacity:0;opacity:x(\">INJECTED</div>",
             "<span style=\"max-height:0;max-height:x;overflow:hidden\">INJECTED</span>",
             "<span style=\"max-height:0;overflow:hidden;overflow:sideways\">INJECTED</span>",
             "<div style=\"position:absolute;left:-9999px;left:nowhere\">INJECTED</div>",
@@ -126,6 +131,13 @@ class HiddenContentFilterCssSyntaxTest {
             "<span style=\"font-size:0;font-size:medium\">SHOWN</span>",
             "<span style=\"font-size:0;font-size:calc(1em + 2px)\">SHOWN</span>",
             "<span style=\"color:transparent;color:#333\">SHOWN</span>",
+            // A colour keyword this filter does not parse is still valid, and a var() it
+            // cannot
+            // compute is not taken for invalid.
+            "<span style=\"color:transparent;color:darkred\">SHOWN</span>",
+            "<span style=\"color:transparent;color:CanvasText\">SHOWN</span>",
+            "<span style=\"color:transparent;color:var(--text)\">SHOWN</span>",
+            "<div style=\"opacity:0;opacity:var(--o)\">SHOWN</div>",
             "<div style=\"display:none!important;display:block!important\">SHOWN</div>",
             "<style>.x{content:\"{\"} .a{color:red}</style><div class=\"a\">SHOWN</div>"})
     @DisplayName("mail: visible text stays")
@@ -145,5 +157,22 @@ class HiddenContentFilterCssSyntaxTest {
         assertEquals("a ", HiddenContentFilter.withoutComments("a/* never closed"));
         assertEquals("abc", HiddenContentFilter.unescaped("a\\62 c"));
         assertEquals("ab", HiddenContentFilter.unescaped("ab\\"));
+    }
+
+    @Test
+    @DisplayName("validValue: a value a browser drops is FALSE, one only the browser can compute is null")
+    void validValueIsTriState() {
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("color", "rebeccapurple"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("color", "x"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("background-color", "#12345"));
+        assertNull(HiddenContentFilter.validValue("color", "var(--c)"));
+        assertEquals(Boolean.TRUE, HiddenContentFilter.validValue("opacity", ".5"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("opacity", "solid"));
+        assertNull(HiddenContentFilter.validValue("opacity", "var(--o)"));
+        assertEquals(Boolean.FALSE, HiddenContentFilter.validValue("display", "block flow list-item inline"));
+        assertNull(HiddenContentFilter.validValue("content", "anything"));
+        // Invalid opacity neither replaces an earlier one nor claims priority.
+        assertEquals("0", HiddenContentFilter.declarations("opacity:0;opacity:bogus").get("opacity"));
+        assertEquals("0", HiddenContentFilter.declarations("opacity:bogus!important;opacity:0").get("opacity"));
     }
 }
