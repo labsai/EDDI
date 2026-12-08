@@ -24,8 +24,14 @@ interface GrantCheckedToolExecutor extends ToolExecutor {
      * Reads the calling agent's grant of the credential the call would carry,
      * sending nothing and resolving no secret.
      *
+     * @return the credential binding the grant was checked for (the bound apiKey,
+     *         plus for a {@code ${connection:…}} one the fingerprint of the
+     *         connection document the check read), or {@code null} when the call
+     *         carries no credential. Key material: the result cache partitions its
+     *         entries by a digest of it, so a result obtained with one credential
+     *         is never served once the tool is rebound to another (#1179).
      * @throws RuntimeException
      *             when the call would be refused
      */
-    void requireGrant();
+    String requireGrant();
 }

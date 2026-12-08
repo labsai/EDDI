@@ -1941,17 +1941,28 @@ public class McpToolProviderManager {
      *             when refused
      */
     void validateSecretGrant(McpServerConfig config, SecretAccess access) {
+        grantedBinding(config, access);
+    }
+
+    /**
+     * {@link #validateSecretGrant}, returning the credential binding the grant was
+     * checked for: the bound apiKey, and for a {@code ${connection:…}} one also the
+     * fingerprint of the connection document the check read
+     * ({@link ConnectionResolver#requireGrantedBinding}); {@code null} when there
+     * is no apiKey. Key material, never logged.
+     *
+     * @throws IllegalArgumentException
+     *             when refused
+     */
+    String grantedBinding(McpServerConfig config, SecretAccess access) {
         String apiKey = config.getApiKey();
         if (isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)) {
-            return;
+            return isNullOrEmpty(apiKey) ? null : apiKey;
         }
         String serverName = refusalLabel(config);
         try {
             if (ConnectionResolver.containsReference(apiKey)) {
-                if (connectionResolver != null) {
-                    connectionResolver.requireGranted(apiKey, access);
-                }
-                return;
+                return connectionResolver == null ? apiKey : apiKey + "|" + connectionResolver.requireGrantedBinding(apiKey, access);
             }
             // The bound apiKey (see bindCredential) is the final credential; one that still
             // holds a variable — deleted, cyclic, nested past the limit — is refused as it
@@ -1965,6 +1976,7 @@ public class McpToolProviderManager {
                         + "resolve to a value, so its vault grant cannot be checked. Restore the variable or use a ${vault:…} reference.");
             }
             secretResolver.requireGranted(VaultHostAllowlist.referencesIn(List.of(apiKey)), access, "MCP server '" + serverName + "'");
+            return apiKey;
         } catch (SecretResolver.SecretNotGrantedException | ConnectionException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
@@ -2013,8 +2025,8 @@ public class McpToolProviderManager {
         }
 
         @Override
-        public void requireGrant() {
-            validateSecretGrant(config, access);
+        public String requireGrant() {
+            return grantedBinding(config, access);
         }
 
         @Override

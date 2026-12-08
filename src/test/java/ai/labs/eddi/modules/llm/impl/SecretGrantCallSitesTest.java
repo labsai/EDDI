@@ -21,6 +21,7 @@ import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretCapture;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.SingleRecordReads;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -89,6 +90,7 @@ class SecretGrantCallSitesTest {
     @BeforeEach
     void setUp() throws Exception {
         provider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(provider);
         when(provider.isAvailable()).thenReturn(true);
         when(provider.resolve(KEY)).thenReturn("sk-plaintext");
         when(provider.getMetadata(KEY))

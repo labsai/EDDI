@@ -64,10 +64,14 @@ import org.jboss.logging.Logger;
 
 import io.micrometer.core.instrument.Metrics;
 import io.opentelemetry.context.Scope;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1908,16 +1912,32 @@ class ToolLoopRunner {
         String toolResult;
         boolean notExecuted = false;
         ToolQuotaGate quotaGate = null;
+        // A built-in is DISPATCHED under its @Tool method name ("calculate") but
+        // CONFIGURED under its whitelist slug ("calculator"). Resolve the slug once,
+        // here, and hand both names down: only the price and the cache TTL are looked
+        // up by slug, everything that identifies the individual call is not.
+        String canonicalName = ToolNameResolver.canonical(toolRequest.name(), toolCanonicalNames);
+        String toolSource = toolSources == null ? null : toolSources.get(toolRequest.name());
+        // HTTP / MCP / A2A tools — which can have side effects — are not cached at all
+        // unless the task names them in toolCacheScopes (ToolCacheService#mayCache). A
+        // tool object built for this conversation (attachments, artifacts, memory,
+        // dynamic agents) is never cached — derived from the executor's class, see
+        // ToolCacheService#isConversationBound. A mocked call is never cached (a mock
+        // must not answer a later live call) and costs nothing.
+        boolean mayCacheCall = executor != null && enableCaching && mockingExecutor == null
+                && !ToolCacheService.isConversationBound(executor)
+                && ToolCacheService.mayCache(toolSource, toolRequest.name(), canonicalName, task.getToolCacheScopes());
+        // The credential the cache may answer for, read before the deadline check
+        // below:
+        // the grant lookup can take time, and a call whose turn expired during it must
+        // neither be answered from the cache nor run (#1179). Null when the grant no
+        // longer admits the agent: the cache is bypassed and the executor refuses.
+        String credentialPartition = mayCacheCall ? credentialPartition(executor, toolRequest.name()) : null;
         if (executor != null && memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
             notExecuted = true;
         } else if (executor != null) {
-            // A built-in is DISPATCHED under its @Tool method name ("calculate") but
-            // CONFIGURED under its whitelist slug ("calculator"). Resolve the slug once,
-            // here, and hand both names down: only the price and the cache TTL are looked
-            // up by slug, everything that identifies the individual call is not.
-            String canonicalName = ToolNameResolver.canonical(toolRequest.name(), toolCanonicalNames);
             int rateLimit = resolveRateLimit(toolRateLimits, toolRequest.name(), canonicalName, defaultRateLimit);
             Double priceOverride = resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName);
             // Read off the task rather than threaded down as a parameter, like
@@ -1932,25 +1952,14 @@ class ToolLoopRunner {
             // names go in: toolCacheScopes shares its key vocabulary with toolRateLimits
             // and toolPricing, so a slug-keyed narrowing override has to bind here too.
             //
-            // Narrowed further to the tool's source and agent (M-T3), and HTTP / MCP /
-            // A2A tools — which can have side effects — are not cached at all unless the
-            // task names them in toolCacheScopes. See ToolCacheService#mayCache.
-            String toolSource = toolSources == null ? null : toolSources.get(toolRequest.name());
-            //
-            // A tool object built for this conversation (attachments, artifacts, memory,
-            // dynamic agents) is never cached — derived from the executor's class, see
-            // ToolCacheService#isConversationBound.
-            // A mocked call is never cached (a mock must not answer a later live call)
-            // and costs nothing.
-            boolean cacheThisCall = enableCaching && mockingExecutor == null
-                    && !ToolCacheService.isConversationBound(executor)
-                    && ToolCacheService.mayCache(toolSource, toolRequest.name(), canonicalName, task.getToolCacheScopes())
-                    && grantStillHolds(executor, toolRequest.name());
+            // Narrowed further to the tool's source and agent (M-T3), and for a tool whose
+            // call carries a credential, to that credential's binding (#1179).
+            boolean cacheThisCall = mayCacheCall && credentialPartition != null;
             String cacheScopeTag = cacheThisCall
-                    ? ToolCacheService.namespacedScopeTag(
+                    ? withCredential(ToolCacheService.namespacedScopeTag(
                             ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
                                     task.getDefaultToolCacheScope(), memory != null ? memory.getUserId() : null, conversationId),
-                            memory != null ? memory.getAgentId() : null, toolSource)
+                            memory != null ? memory.getAgentId() : null, toolSource), credentialPartition)
                     : null;
 
             // Inside a turn deadline a tool may not outlive what is left of the turn.
@@ -2265,16 +2274,50 @@ class ToolLoopRunner {
      * uncached (#1179).
      */
     static boolean grantStillHolds(ToolExecutor executor, String toolName) {
+        return credentialPartition(executor, toolName) != null;
+    }
+
+    /** {@link #credentialPartition} of a tool whose call carries no credential. */
+    static final String NO_CREDENTIAL = "";
+
+    /**
+     * The partition of the result cache a call to {@code executor} may be answered
+     * from, as far as its credential is concerned: {@link #NO_CREDENTIAL} for a
+     * tool that is not a {@link GrantCheckedToolExecutor} or carries no credential,
+     * a digest of the credential binding the agent's grant was just checked for
+     * otherwise, and {@code null} when that grant no longer admits the agent. The
+     * binding is part of the key, so a result obtained with one credential is not
+     * served once the tool is rebound to another, though the agent, user and
+     * arguments are the same (#1179).
+     */
+    static String credentialPartition(ToolExecutor executor, String toolName) {
         if (!(executor instanceof GrantCheckedToolExecutor gated)) {
-            return true;
+            return NO_CREDENTIAL;
         }
+        String binding;
         try {
-            gated.requireGrant();
-            return true;
+            binding = gated.requireGrant();
         } catch (RuntimeException e) {
             LOGGER.debugf("Tool '%s' is not answered from the cache: its credential's grant no longer admits the agent", sanitize(toolName));
-            return false;
+            return null;
         }
+        if (binding == null || binding.isEmpty()) {
+            return NO_CREDENTIAL;
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(binding.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * {@code scopeTag} narrowed to a credential partition; a null tag stays null.
+     */
+    static String withCredential(String scopeTag, String credentialPartition) {
+        return scopeTag == null || credentialPartition == null || credentialPartition.isEmpty()
+                ? scopeTag
+                : scopeTag + "|cred:" + credentialPartition;
     }
 
     /**

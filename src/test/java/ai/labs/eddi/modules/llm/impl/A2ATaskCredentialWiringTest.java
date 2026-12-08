@@ -207,7 +207,7 @@ class A2ATaskCredentialWiringTest {
             // Two DIFFERENT tokens on purpose. Identical ones would let a task call
             // that simply reused the cached discovery header pass, and would let a
             // task call that re-resolved through the wrong entry point pass too.
-            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
                     .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
             when(connectionResolver.resolve(eq("${connection:sf}"), any(URI.class), eq(null), eq(AGENT_A)))
                     .thenReturn(new ResolvedCredential("Authorization", "Bearer task-token"));
@@ -235,13 +235,14 @@ class A2ATaskCredentialWiringTest {
             // fetch below it resolves as the peer session.
             verify(connectionResolver, atLeastOnce()).requireGrantedBinding(eq("${connection:sf}"), eq(AGENT_A));
             verify(connectionResolver, never()).requireGrantedBinding(anyString(), eq(A2AToolProviderManager.A2A_SESSION));
-            verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), eq(A2AToolProviderManager.A2A_SESSION));
+            verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), eq(A2AToolProviderManager.A2A_SESSION),
+                    any());
         }
 
         @Test
         @DisplayName("an A2A tool tells the result cache when the calling agent's grant is revoked, without sending anything")
         void executorReportsARevokedGrantToTheCache() {
-            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
                     .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
             var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
             var gated = assertInstanceOf(GrantCheckedToolExecutor.class, executor);
@@ -258,7 +259,7 @@ class A2ATaskCredentialWiringTest {
         @Test
         @DisplayName("a connection refused for the calling agent fails the call without sending it, and is not a cacheable result")
         void connectionRefusalIsAToolFailure() {
-            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
                     .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
             when(connectionResolver.resolve(eq("${connection:sf}"), any(URI.class), eq(null), eq(AGENT_A)))
                     .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "vault secret 'sf-key' is not granted"));
@@ -289,7 +290,7 @@ class A2ATaskCredentialWiringTest {
         @Test
         @DisplayName("a connection may name its own header on the task call too")
         void taskCallHonoursTheConnectionsHeaderName() {
-            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
                     .thenReturn(bound(Optional.of(new ResolvedCredential("X-Api-Key", "discovery-key"))));
             when(connectionResolver.resolve(anyString(), any(URI.class), eq(null), any()))
                     .thenReturn(new ResolvedCredential("X-Api-Key", "task-key"));
@@ -315,14 +316,14 @@ class A2ATaskCredentialWiringTest {
             // The card is CACHED for five minutes and served to every conversation
             // after, so resolving it as an ordinary per-call credential would pin the
             // first caller's authority onto everybody behind them.
-            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
                     .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
 
             manager().discoverTools(List.of(config("${connection:sf}")), SecretAccess.outsideAgentGrants("test"));
 
             assertEquals(1, sent.size());
             assertEquals("Bearer discovery-token", header(sent.get(0), "Authorization"));
-            verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any());
+            verify(connectionResolver).resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any());
             verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any(), any());
         }
 
@@ -331,7 +332,7 @@ class A2ATaskCredentialWiringTest {
         void withheldCredentialStillFetchesTheCard() {
             // resolveBoundForDiscovery returning empty means "let the peer decide", not
             // "give up": a peer whose card is public must still be discoverable.
-            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any())).thenReturn(bound(Optional.empty()));
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any())).thenReturn(bound(Optional.empty()));
 
             var result = manager().discoverTools(List.of(config("${connection:sf}")), SecretAccess.outsideAgentGrants("test"));
 
@@ -349,7 +350,7 @@ class A2ATaskCredentialWiringTest {
         @Test
         @DisplayName("a peer's redirect is never followed, so its credential never reaches the Location")
         void redirectIsNotFollowed() {
-            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
                     .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
             OutboundEngine redirecting = hop -> {
                 sent.add(hop);
@@ -377,7 +378,7 @@ class A2ATaskCredentialWiringTest {
             // Opening it here suppresses discovery for EVERY user because one of them
             // has no grant, and tells the operator the peer is unreachable when it is
             // perfectly healthy. Nothing about a missing grant is healed by waiting.
-            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any()))
+            when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
                     .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_CONNECTED, "alice has not connected 'sf' yet"));
             var manager = manager();
             var config = config("${connection:sf}");
@@ -389,7 +390,7 @@ class A2ATaskCredentialWiringTest {
             // The circuit state is private; the observable consequence of an open
             // circuit is that the fourth turn is skipped before resolution is even
             // attempted. Four attempts means the circuit stayed closed.
-            verify(connectionResolver, times(4)).resolveBoundForDiscovery(anyString(), any(URI.class), any());
+            verify(connectionResolver, times(4)).resolveBoundForDiscovery(anyString(), any(URI.class), any(), any());
             assertTrue(sent.isEmpty(), "nothing may be sent when the credential cannot be resolved");
         }
 

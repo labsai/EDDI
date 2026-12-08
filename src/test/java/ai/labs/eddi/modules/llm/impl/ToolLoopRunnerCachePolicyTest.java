@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
@@ -21,12 +22,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -142,12 +149,17 @@ class ToolLoopRunnerCachePolicyTest {
     private static final class RevocableTool implements GrantCheckedToolExecutor {
         final AtomicBoolean granted = new AtomicBoolean(true);
         final AtomicInteger ran = new AtomicInteger();
+        final AtomicReference<String> binding = new AtomicReference<>("${vault:key-a}");
+        Runnable onGrantCheck = () -> {
+        };
 
         @Override
-        public void requireGrant() {
+        public String requireGrant() {
+            onGrantCheck.run();
             if (!granted.get()) {
                 throw new IllegalStateException("revoked");
             }
+            return binding.get();
         }
 
         @Override
@@ -155,7 +167,7 @@ class ToolLoopRunnerCachePolicyTest {
             if (!granted.get()) {
                 throw new ToolFailureException("Error: the credential cannot be used for this agent.");
             }
-            return "result " + ran.incrementAndGet();
+            return "result " + ran.incrementAndGet() + " with " + binding.get();
         }
     }
 
@@ -189,6 +201,64 @@ class ToolLoopRunnerCachePolicyTest {
             assertTrue(call("lookup_" + source, source, tool).contains("result 1"), "a refusal is never cached; the success still is");
             assertEquals(1, tool.ran.get());
         }
+    }
+
+    @Test
+    @DisplayName("an opted-in credential-backed tool rebound to another credential is not answered with the old credential's result (#1179)")
+    void cachedResultIsNotServedAfterARebind() {
+        for (String source : List.of("mcp", "a2a")) {
+            task.setToolCacheScopes(Map.of("lookup_" + source, "user"));
+            var tool = new RevocableTool();
+
+            assertTrue(call("lookup_" + source, source, tool).contains("with ${vault:key-a}"));
+            assertTrue(call("lookup_" + source, source, tool).contains("result 1 with ${vault:key-a}"), "same credential: cached");
+
+            // Rebound: the agent is granted the new credential too, the user and the
+            // arguments are the same.
+            tool.binding.set("${vault:key-b}");
+            String afterRebind = call("lookup_" + source, source, tool);
+
+            assertTrue(afterRebind.contains("result 2 with ${vault:key-b}"), source + ": served the old credential's result: " + afterRebind);
+            assertEquals(2, tool.ran.get());
+        }
+    }
+
+    @Test
+    @DisplayName("a turn that expires while a cache-enabled tool's grant is read: the tool is neither answered from the cache nor run (#1179)")
+    void deadlinePassedDuringTheGrantLookupRunsNothing() {
+        task.setToolCacheScopes(Map.of("lookup_mcp", "user"));
+        var tool = new RevocableTool();
+        assertTrue(call("lookup_mcp", "mcp", tool).contains("result 1"));
+
+        var now = new AtomicLong(1_000_000L);
+        Clock clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return Instant.ofEpochMilli(now.get());
+            }
+        };
+        IConversationMemory memory = memory("agent-a");
+        when(memory.getTurnDeadline()).thenReturn(TurnDeadline.of(clock, now.get(), 5_000L, null));
+        // The grant lookup outlives what was left of the turn.
+        tool.onGrantCheck = () -> now.addAndGet(10_000L);
+
+        ToolExecutionRequest request = ToolExecutionRequest.builder().id("c2").name("lookup_mcp").arguments("{\"q\":\"x\"}").build();
+        String result = runner.executeSingleToolCallResult(request, memory, new ArrayList<>(), Map.of("lookup_mcp", tool), Map.of(), Map.of(),
+                Map.of("lookup_mcp", "mcp"), 100, null, "conv-1", false, true, false, task, false, List.of(), new ArrayList<>());
+
+        assertTrue(result.contains("turn deadline has passed"), result);
+        assertFalse(result.contains("result 1"), "answered from the cache after the turn expired: " + result);
+        assertEquals(1, tool.ran.get(), "run after the turn expired");
     }
 
     @Test

@@ -391,10 +391,13 @@ public class A2AToolProviderManager {
                 Set<String> resolversBefore = new HashSet<>(requestResolvers.keySet());
                 try {
                     FetchedCard fetched = discoverAgentTools(config, checked, toolSpecs, executors, requestResolvers, access);
-                    if (fetched != null && (generation < 0 || cardGeneration() != generation
+                    if (fetched != null && (!fetched.fromCache() || generation < 0 || cardGeneration() != generation
                             || !Objects.equals(checked.binding(), fetched.binding())
                             || (governed && !Objects.equals(checked.revisions(), fetched.revisions())))) {
-                        // The card came with another binding than the one checked, under other
+                        // Fetched over the network now (whatever else matches: a grant-only
+                        // revocation after the check changes no binding, revision or
+                        // generation, and the card's tools would reach the revoked agent),
+                        // or the card came with another binding than the one checked, under other
                         // vault revisions than the check read, or a credential changed while it
                         // was looked up or fetched: the grant is read again, and the tools are
                         // handed out only if the binding and revisions it covers now are the
@@ -889,7 +892,10 @@ public class A2AToolProviderManager {
      * it was fetched; {@code null} revisions when they are not known, which matches
      * no grant check and is never cached.
      */
-    record FetchedCard(Map<String, Object> card, String binding, String revisions) {
+    record FetchedCard(Map<String, Object> card, String binding, String revisions, boolean fromCache) {
+        FetchedCard(Map<String, Object> card, String binding, String revisions) {
+            this(card, binding, revisions, false);
+        }
     }
 
     /**
@@ -919,12 +925,12 @@ public class A2AToolProviderManager {
         String revisions = checked.revisions();
         CachedAgentInfo cached = cachedCard(cardCacheKey(agentUrl, checked.binding()));
         if (cached != null && revisions != null && revisions.equals(cached.revisions())) {
-            return new FetchedCard(cached.agentCard(), checked.binding(), cached.revisions());
+            return new FetchedCard(cached.agentCard(), checked.binding(), cached.revisions(), true);
         }
 
         FetchedCard fetched = null;
         for (String cardUrl : cardUrlCandidates(agentUrl)) {
-            fetched = fetchAgentCardFrom(cardUrl, agentUrl, config);
+            fetched = fetchAgentCardFrom(cardUrl, agentUrl, config, checked.binding());
             if (fetched != null) {
                 break;
             }
@@ -1060,6 +1066,16 @@ public class A2AToolProviderManager {
     }
 
     /**
+     * The connection fingerprint inside card key material
+     * ({@link #connectionKeyMaterial}) of {@code apiKey}, or {@code null} when
+     * there is none to compare.
+     */
+    private static String checkedFingerprint(String apiKey, String checkedBinding) {
+        String prefix = apiKey + "|";
+        return checkedBinding != null && checkedBinding.startsWith(prefix) ? checkedBinding.substring(prefix.length()) : null;
+    }
+
+    /**
      * {@link #cardKeyMaterial} of a {@code ${connection:…}} apiKey whose connection
      * document has {@code fingerprint}.
      */
@@ -1135,13 +1151,16 @@ public class A2AToolProviderManager {
     }
 
     @SuppressWarnings("unchecked")
-    private FetchedCard fetchAgentCardFrom(String cardUrl, String agentUrl, A2AAgentConfig config) throws Exception {
+    private FetchedCard fetchAgentCardFrom(String cardUrl, String agentUrl, A2AAgentConfig config, String checkedBinding)
+            throws Exception {
         validatePeerUrl(cardUrl);
 
         OutboundRequest.Builder requestBuilder = a2aRequest(cardUrl, config).method("GET");
 
-        // The binding this request carries, from the document its credential came from.
-        String binding = applyCredentialBound(requestBuilder, config, agentUrl, true, A2A_SESSION);
+        // The binding this request carries, from the document its credential came from;
+        // a connection rebound since the grant check is refused before anything is
+        // sent.
+        String binding = applyCredentialBound(requestBuilder, config, agentUrl, true, A2A_SESSION, checkedBinding);
 
         // Bounded read: the body is capped as it arrives rather than buffered whole
         // and measured afterwards. A body cut short (over the cap or past its read
@@ -1295,10 +1314,14 @@ public class A2AToolProviderManager {
         }
 
         @Override
-        public void requireGrant() {
-            if (access != null && !isNullOrEmpty(config.getApiKey())) {
-                requireSecretGranted(config, access);
+        public String requireGrant() {
+            if (isNullOrEmpty(config.getApiKey())) {
+                return null;
             }
+            if (access == null) {
+                return cardKeyMaterial(config.getApiKey());
+            }
+            return requireSecretGranted(config, access);
         }
     }
 
@@ -1590,7 +1613,7 @@ public class A2AToolProviderManager {
      */
     void applyCredential(OutboundRequest.Builder requestBuilder, A2AAgentConfig config, String agentUrl, boolean discovery,
                          SecretAccess access) {
-        applyCredentialBound(requestBuilder, config, agentUrl, discovery, access);
+        applyCredentialBound(requestBuilder, config, agentUrl, discovery, access, null);
     }
 
     /**
@@ -1600,7 +1623,7 @@ public class A2AToolProviderManager {
      * was resolved from.
      */
     private String applyCredentialBound(OutboundRequest.Builder requestBuilder, A2AAgentConfig config, String agentUrl, boolean discovery,
-                                        SecretAccess access) {
+                                        SecretAccess access, String checkedBinding) {
         SecretAccess asking = discovery || access == null ? A2A_SESSION : access;
         String apiKey = config.getApiKey();
         if (isNullOrEmpty(apiKey)) {
@@ -1616,7 +1639,11 @@ public class A2AToolProviderManager {
             }
             ConnectionReference.requireSole(apiKey, "The apiKey of the A2A agent at " + agentUrl);
             if (discovery) {
-                var bound = connectionResolver.resolveBoundForDiscovery(apiKey, URI.create(agentUrl), A2A_SESSION);
+                // The connection document the grant was checked on: rebound since, it is
+                // refused before its credential is resolved, so a credential the agent's
+                // grant never covered never reaches the peer (#1179).
+                var bound = connectionResolver.resolveBoundForDiscovery(apiKey, URI.create(agentUrl), A2A_SESSION,
+                        checkedFingerprint(apiKey, checkedBinding));
                 String binding = connectionKeyMaterial(apiKey, bound.bindingFingerprint());
                 var credential = bound.credential();
                 if (credential.isEmpty()) {
