@@ -134,6 +134,7 @@ class ReservedPrincipalsTest {
             Map.entry("unauthenticated:", "inbound mail refusal reason"),
             Map.entry("failed:", "inbound mail refusal reason"),
             Map.entry("recovered:", "inbound ledger note of the stranded-turn sweep"),
+            Map.entry("delete:", "per-request de-duplication key of a resource delete (ConfigChangeRecorder), never a principal"),
             Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"));
 
     @Test
