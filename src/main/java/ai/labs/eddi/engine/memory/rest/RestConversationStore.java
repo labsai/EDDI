@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -42,6 +43,7 @@ import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.scheduler.Scheduled;
@@ -264,6 +266,14 @@ public class RestConversationStore implements IRestConversationStore {
     Instance<IUserConversationStore> userConversationStoreInstance;
 
     /**
+     * Lets a bulk end tear down the sub-agents of all the conversations it ended
+     * from one read of the deployed agents ({@link #endActive}); optional for the
+     * same reason. Absent, each end tears its own down.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgentsInstance;
+
+    /**
      * The operator's confirmation that 6.x's retention may delete ended
      * conversations of a database that came from EDDI 5; see
      * {@link #retentionHeldForV5Migration()}.
@@ -419,11 +429,12 @@ public class RestConversationStore implements IRestConversationStore {
 
             do {
                 conversationDescriptors = readConversationDescriptors(descriptorPage, scanSize, textFilter, restrictions);
-                if (conversationDescriptors.isEmpty() && descriptorPage == 0 && !isNullOrEmpty(textFilter)
-                        && searchMatchesNothing(textFilter, restrictions, seesAllConversations, onlyOwner)) {
+                if (seesAllConversations && descriptorPage == 0 && !isNullOrEmpty(textFilter) && conversationDescriptors.isEmpty()
+                        && searchMatchesNothing(textFilter, restrictions, onlyOwner)) {
                     // A search that matches no conversation at all lists everything
                     // instead — decided once, on the first descriptor page, so every
                     // result page of the listing agrees on which rows it is paging through.
+                    // Only for a caller who sees every conversation: see searchMatchesNothing.
                     textFilter = null;
                     conversationDescriptors = readConversationDescriptors(descriptorPage, scanSize, null, restrictions);
                 }
@@ -472,7 +483,7 @@ public class RestConversationStore implements IRestConversationStore {
                         rejectedDescriptors++;
                         continue;
                     }
-                    if (!conversationAdmits(conversationDescriptor, summary, seesAllConversations, agentId, agentVersion,
+                    if (!conversationAdmits(conversationDescriptor, summary, seesAllConversations, agentId, reviewable, agentVersion,
                             conversationState, viewState)) {
                         rejectedDescriptors++;
                         continue;
@@ -614,7 +625,7 @@ public class RestConversationStore implements IRestConversationStore {
                         continue;
                     }
                     var descriptor = candidates.get(i);
-                    if (!conversationAdmits(descriptor, summary, seesAllConversations, null, null, null, null)) {
+                    if (!conversationAdmits(descriptor, summary, seesAllConversations, null, null, null, null, null)) {
                         continue;
                     }
                     if (skipped < toSkip) {
@@ -726,7 +737,7 @@ public class RestConversationStore implements IRestConversationStore {
             if (onlyOwner != null && !onlyOwner.equals(recordedOwner)) {
                 return null;
             }
-            if (!seesAllConversations && !isNullOrEmpty(recordedOwner)
+            if (!seesAllConversations && !recordsNoOwner(recordedOwner)
                     && !conversationAccessGuard.canAccessConversation(recordedOwner)
                     && !mayReview(conversationDescriptor.getAgentResource(), agentId, reviewable)) {
                 return null;
@@ -774,10 +785,10 @@ public class RestConversationStore implements IRestConversationStore {
      * to; they stay the authority.
      */
     private boolean conversationAdmits(ConversationDescriptor conversationDescriptor, ConversationListingSummary summary,
-                                       boolean seesAllConversations, String agentId, Integer agentVersion,
+                                       boolean seesAllConversations, String agentId, Map<URI, Boolean> reviewable, Integer agentVersion,
                                        ConversationState conversationState, ConversationDescriptor.ViewState viewState) {
         try {
-            boolean ownerRecorded = !isNullOrEmpty(conversationDescriptor.getUserId());
+            boolean ownerRecorded = !recordsNoOwner(conversationDescriptor.getUserId());
             if (!ownerRecorded) {
                 // fallback for older conversations pre v5.1.6
                 conversationDescriptor.setUserId(summary.userId());
@@ -796,9 +807,13 @@ public class RestConversationStore implements IRestConversationStore {
             }
 
             // Legacy safety net: the descriptor recorded no owner; the conversation
-            // has now supplied it (pre-v5.1.6 fallback), so check it.
+            // has now supplied it (pre-v5.1.6 fallback), so check it — the same way
+            // as for a recorded owner: the caller's own, or one they may review
+            // through its agent (supplied above from the conversation when the
+            // descriptor named none).
             if (!seesAllConversations && !ownerRecorded
-                    && !conversationAccessGuard.canAccessConversation(conversationDescriptor.getUserId())) {
+                    && !conversationAccessGuard.canAccessConversation(conversationDescriptor.getUserId())
+                    && !mayReview(conversationDescriptor.getAgentResource(), agentId, reviewable)) {
                 return false;
             }
 
@@ -865,11 +880,11 @@ public class RestConversationStore implements IRestConversationStore {
      * conversation in {@link #conversationAdmits}. With a version, the version too,
      * when the descriptor's agentResource carries one.</li>
      * <li><b>Owner</b> (non-admins) — the caller, or no recorded owner (a
-     * pre-v5.1.6 conversation, whose owner comes from its memory). Not pushed when
-     * an agent is named: a reviewer of that agent may list conversations they do
-     * not own (see {@link #mayReview}), and the agent group narrows the query
-     * instead. With {@code onlyOwner} ({@code mine}) it is that owner exactly, for
-     * every caller and with or without an agent.</li>
+     * pre-v5.1.6 conversation, whose owner comes from its memory). When an agent is
+     * named, pushed only for a caller who does not maintain it: a maintainer may
+     * review conversations they do not own (see {@link #mayReview}), and the agent
+     * group narrows the query instead. With {@code onlyOwner} ({@code mine}) it is
+     * that owner exactly, for every caller and with or without an agent.</li>
      * <li><b>Group members</b> ({@code excludeGroupMembers}) — no recorded
      * {@code groupConversationId}.</li>
      * <li><b>View state</b> — equality; a descriptor without one never
@@ -895,6 +910,14 @@ public class RestConversationStore implements IRestConversationStore {
         }
         if (onlyOwner != null || isNullOrEmpty(agentId)) {
             restrictions.addAll(ownerScope(seesAllConversations, onlyOwner));
+        } else if (!seesAllConversations && !conversationAccessGuard.maintainsAgent(agentId)) {
+            // A caller who cannot review this agent lists only their own
+            // conversations, so the query says so. Without it, the first page held
+            // every owner's matches: a search matching only somebody else's
+            // conversation came back empty (rows rejected one by one), while one
+            // matching nobody's fell back to the unfiltered listing — an existence
+            // oracle over other users' ids and conversation ids.
+            restrictions.addAll(ownerScope(false, null));
         }
         if (withoutMembers) {
             restrictions.add(new QueryFilters(List.of(new QueryFilter(FIELD_GROUP_CONVERSATION_ID, new NotMatching(NOT_BLANK)))));
@@ -906,27 +929,42 @@ public class RestConversationStore implements IRestConversationStore {
     }
 
     /**
-     * Whether the search finds no conversation the caller may list — the only case
-     * in which the listing drops it and lists everything. The listing's own filters
-     * are pushed into its query, so its first page also comes back empty when the
-     * search does match, only outside them ("Billing" within another agent's
-     * conversations); that listing is empty, as it was before the filters moved
-     * into the query.
+     * Whether the search finds no conversation at all — the only case in which the
+     * listing drops it and lists everything. Asked only for a caller who sees every
+     * conversation (an administrator, or any caller with authorization off). The
+     * listing's own filters are pushed into its query, so its first page also comes
+     * back empty when the search does match, only outside them ("Billing" within
+     * another agent's conversations); that listing is empty, as it was before the
+     * filters moved into the query. With {@code mine} the check is confined to that
+     * owner's conversations.
      * <p>
-     * The existence check is confined to the caller's own conversations (for a
-     * caller who does not see all of them). It used to search the whole store, so
-     * whether the listing came back empty or unfiltered told the caller whether
-     * <em>anybody's</em> conversation matched — an existence oracle over other
-     * users' ids, names and agent names. A conversation the caller may not list
-     * must not change what the caller is shown.
+     * Every other caller never falls back: a search that finds nothing they may be
+     * listed returns an empty page. Deciding "matches nothing" for them meant
+     * looking at rows they may not see — first the whole store, then the legacy
+     * rows whose owner only their memory names, then a bounded scan of the rows the
+     * listing would reject — and each time whether the listing came back empty or
+     * unfiltered told them whether such a row matched: an existence oracle over
+     * other users' and other agents' conversations. Any capped scan leaves one
+     * (enough rejected matches ahead of an admitted one), so the fallback is gone
+     * for them instead.
      */
-    private boolean searchMatchesNothing(String textFilter, List<QueryFilters> restrictions, boolean seesAllConversations,
-                                         String onlyOwner)
+    private boolean searchMatchesNothing(String textFilter, List<QueryFilters> restrictions, String onlyOwner)
             throws ResourceStoreException, ResourceNotFoundException {
         if (restrictions.isEmpty()) {
             return true;
         }
-        return readConversationDescriptors(0, 1, textFilter, ownerScope(seesAllConversations, onlyOwner)).isEmpty();
+        return readConversationDescriptors(0, 1, textFilter, ownerScope(true, onlyOwner)).isEmpty();
+    }
+
+    /**
+     * Whether a descriptor's {@code userId} records no owner: null, empty or only
+     * whitespace. The one definition of a legacy row, shared by the owner query
+     * (which matches a userId without a non-whitespace character,
+     * {@link #NOT_BLANK}) and the per-row checks. Two definitions let a
+     * whitespace-only owner be legacy to the query and owned to the checks.
+     */
+    static boolean recordsNoOwner(String userId) {
+        return userId == null || userId.isBlank();
     }
 
     /**
@@ -1363,7 +1401,7 @@ public class RestConversationStore implements IRestConversationStore {
                     continue;
                 }
                 deleteChannelMappingsForConversation(endedConversationId);
-                documentDescriptorStore.deleteAllDescriptor(endedConversationId);
+                documentDescriptorStore.deleteAllDescriptor(endedConversationId, ChangeKind.NONE); // a conversation, not configuration
                 conversationDescriptorStore.deleteAllDescriptor(endedConversationId);
                 conversationMemoryStore.deleteConversationMemorySnapshot(endedConversationId);
                 amountOfEndedConversations++;
@@ -1540,7 +1578,8 @@ public class RestConversationStore implements IRestConversationStore {
      * reason is stored on the conversation and shown to its user by clients, so it
      * must be a code they know, never caller-supplied prose.
      */
-    static final Set<String> ACCEPTED_END_REASONS = Set.of(IConversationService.END_REASON_AGENT_VERSION_RETIRED);
+    static final Set<String> ACCEPTED_END_REASONS = Set.of(IConversationService.END_REASON_AGENT_VERSION_RETIRED,
+            IConversationService.END_REASON_AGENT_DELETED);
 
     /**
      * Ends the listed conversations. Only the conversation ids are read from the
@@ -1585,6 +1624,23 @@ public class RestConversationStore implements IRestConversationStore {
      */
     @Override
     public Response endActiveConversations(List<ConversationStatus> conversationStatuses, String endReason) {
+        return endActive(conversationStatuses, endReason, false);
+    }
+
+    /**
+     * {@link #endActiveConversations}, leaving every conversation that is paused
+     * for a human ({@code AWAITING_HUMAN}) as it is, including one that pauses
+     * while this runs: each end is
+     * {@link IConversationService#endConversationUnlessAwaitingHuman}, a
+     * compare-and-set on the state. Not an endpoint; the agent delete calls it
+     * ({@code ResourceInUseGuard.endOpenConversations}). A conversation left alone
+     * is reported under {@code skipped}.
+     */
+    public Response endActiveConversationsLeavingPaused(List<ConversationStatus> conversationStatuses, String endReason) {
+        return endActive(conversationStatuses, endReason, true);
+    }
+
+    private Response endActive(List<ConversationStatus> conversationStatuses, String endReason, boolean leavePaused) {
         if (conversationStatuses == null) {
             throw new BadRequestException("A list of conversations to end is required");
         }
@@ -1613,7 +1669,7 @@ public class RestConversationStore implements IRestConversationStore {
                 if (checkedAgents.add(String.valueOf(agentId))) {
                     resourceAccessGuard.requireAccess(agentId, AccessLevel.EDIT, "agent");
                 }
-                if (state == ConversationState.ENDED) {
+                if (state == ConversationState.ENDED || leavePaused && state == ConversationState.AWAITING_HUMAN) {
                     skipped.add(conversationId);
                 } else {
                     toEnd.add(conversationId);
@@ -1622,26 +1678,14 @@ public class RestConversationStore implements IRestConversationStore {
 
             List<String> ended = new LinkedList<>();
             List<String> failed = new LinkedList<>();
-            for (String conversationId : toEnd) {
-                try {
-                    if (reason == null) {
-                        conversationService.endConversation(conversationId, actor);
-                    } else {
-                        conversationService.endConversation(conversationId, actor, reason);
-                    }
-                } catch (RuntimeException e) {
-                    log.error(format("Could not end conversation %s in bulk end", sanitize(conversationId)), e);
-                    failed.add(conversationId);
-                    continue;
-                }
-                ended.add(conversationId);
-                try {
-                    markDescriptorEnded(conversationId);
-                } catch (RuntimeException e) {
-                    log.warn(format("Conversation %s was ended but its descriptor could not be marked ENDED: %s",
-                            sanitize(conversationId), sanitize(e.getMessage())));
-                }
-                log.info(format("conversation (%s) has been set to ENDED", sanitize(conversationId)));
+            // Each end tears down its conversation's standalone sub-agents, and finding
+            // those by origin reads every deployed agent. Batched, the reads happen once,
+            // after the last end, for all the conversations ended here.
+            Runnable endAll = () -> endEach(toEnd, leavePaused, actor, reason, ended, skipped, failed);
+            if (standaloneDynamicAgentsInstance != null && standaloneDynamicAgentsInstance.isResolvable()) {
+                standaloneDynamicAgentsInstance.get().batchCleanups(endAll);
+            } else {
+                endAll.run();
             }
 
             var result = new LinkedHashMap<String, List<String>>();
@@ -1652,6 +1696,37 @@ public class RestConversationStore implements IRestConversationStore {
             return Response.status(status).entity(result).type(MediaType.APPLICATION_JSON).build();
         } catch (ResourceStoreException e) {
             throw sneakyThrow(e);
+        }
+    }
+
+    private void endEach(List<String> toEnd, boolean leavePaused, String actor, String reason, List<String> ended, List<String> skipped,
+                         List<String> failed) {
+        for (String conversationId : toEnd) {
+            try {
+                if (leavePaused) {
+                    // The state read above is advisory; the compare-and-set inside decides.
+                    if (!conversationService.endConversationUnlessAwaitingHuman(conversationId, actor, reason)) {
+                        skipped.add(conversationId);
+                        continue;
+                    }
+                } else if (reason == null) {
+                    conversationService.endConversation(conversationId, actor);
+                } else {
+                    conversationService.endConversation(conversationId, actor, reason);
+                }
+            } catch (RuntimeException e) {
+                log.error(format("Could not end conversation %s in bulk end", sanitize(conversationId)), e);
+                failed.add(conversationId);
+                continue;
+            }
+            ended.add(conversationId);
+            try {
+                markDescriptorEnded(conversationId);
+            } catch (RuntimeException e) {
+                log.warn(format("Conversation %s was ended but its descriptor could not be marked ENDED: %s",
+                        sanitize(conversationId), sanitize(e.getMessage())));
+            }
+            log.info(format("conversation (%s) has been set to ENDED", sanitize(conversationId)));
         }
     }
 

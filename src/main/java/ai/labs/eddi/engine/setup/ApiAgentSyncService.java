@@ -4,37 +4,46 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.hitl.HitlConfigValidation;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.llm.rest.RestLlmStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalPatterns;
 import ai.labs.eddi.engine.mcp.McpApiToolBuilder;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.engine.runtime.client.factory.RestInterfaceFactory;
+import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.setup.AgentSetupService.AgentSetupException;
 import ai.labs.eddi.engine.setup.AgentSetupService.AgentSetupInternalException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.templating.TemplateEscaping;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.RestUtilities;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +51,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Re-sync of an agent created by {@code setup-api} from a newer OpenAPI spec:
@@ -59,9 +69,11 @@ import java.util.Set;
  * Two refusals, both before anything is written:
  * <ul>
  * <li>a removed tool that something still names — a {@code toolQuotas} rule, a
- * {@code toolApprovals} exemption (agent or task level), a tool-result
- * guardrail exemption — is reported by reference and the sync fails with
- * 400;</li>
+ * {@code toolApprovals} exemption or {@code requireApproval} rule (agent or
+ * task level), a tool-result guardrail exemption — is reported by reference and
+ * the sync fails with 400. The same holds for a tool whose name survives but
+ * now calls a different endpoint (a reused operationId): a reference by that
+ * name would silently move to the other endpoint, so it is refused too;</li>
  * <li>an agent without any marked configuration (hand-written, or created
  * before the marker existed) is refused with how to add the marker.</li>
  * </ul>
@@ -124,8 +136,9 @@ public class ApiAgentSyncService {
         private final List<String> references;
 
         public DanglingReferencesException(List<String> references) {
-            super("The new spec removes tools that the agent still references, so nothing was changed. Remove or update each reference, "
-                    + "then sync again: " + String.join("; ", references));
+            super("The new spec removes tools that the agent still references, or gives their names to other endpoints, so nothing was "
+                    + "changed. Remove or update each reference (an endpoint-qualified pattern such as http.get:/path follows the endpoint, "
+                    + "not the name), then sync again: " + String.join("; ", references));
             this.references = List.copyOf(references);
         }
 
@@ -379,7 +392,8 @@ public class ApiAgentSyncService {
                     }
                 }
                 if (llmChanged) {
-                    String location = locationOf(llmStore.updateLlm(idOf(entry.getKey()), versionOf(entry.getKey()), llm));
+                    String location = locationOf(rewriteStored(IRestLlmStore.class, llmStore,
+                            store -> store.updateLlm(idOf(entry.getKey()), versionOf(entry.getKey()), llm)));
                     written.add(location);
                     llmLocationByOld.put(entry.getKey(), location);
                 }
@@ -413,8 +427,10 @@ public class ApiAgentSyncService {
                 steps.add(insertAt++, step);
             }
             workflow.setWorkflowSteps(steps);
-            String workflowLocation = locationOf(
-                    workflowStore.updateWorkflow(idOf(workflowUri.toString()), versionOf(workflowUri.toString()), workflow));
+            String storedWorkflow = workflowUri.toString();
+            WorkflowConfiguration rewrittenWorkflow = workflow;
+            String workflowLocation = locationOf(rewriteStored(IRestWorkflowStore.class, workflowStore,
+                    store -> store.updateWorkflow(idOf(storedWorkflow), versionOf(storedWorkflow), rewrittenWorkflow)));
             written.add(workflowLocation);
 
             var workflows = new ArrayList<URI>();
@@ -485,53 +501,110 @@ public class ApiAgentSyncService {
     // ── Dangling references ─────────────────────────────────────────────────────
 
     /**
-     * Every reference naming a removed tool and no remaining one. A pattern with a
-     * wildcard is not a reference to a tool and is never reported.
+     * Every reference naming a removed tool and no remaining one, and every
+     * reference naming a tool by a name that now belongs to a different endpoint.
+     * The second case is a reused operationId: the generator can hand a surviving
+     * name to another endpoint and rename the one it used to call, so a rule
+     * written for the old endpoint — a {@code requireApproval} pause above all —
+     * would silently gate the new one and leave the old one ungated. A pattern with
+     * a wildcard is not a reference to a tool and is never reported; an
+     * endpoint-qualified pattern ({@code http.get:/path}) follows the endpoint and
+     * is unaffected by a rename.
      */
     static List<String> danglingReferences(List<String> removed, Map<String, ApiCall> oldCalls, Map<String, ApiCall> newCalls,
                                            AgentConfiguration agent, Map<String, LlmConfiguration> llms) {
         List<String> found = new ArrayList<>();
-        if (removed.isEmpty()) {
+        Map<String, String> rebound = reboundNames(oldCalls, newCalls);
+        if (removed.isEmpty() && rebound.isEmpty()) {
             return found;
         }
         Map<String, List<String>> removedAddresses = new LinkedHashMap<>();
         removed.forEach(name -> removedAddresses.put(name, addressesOf(name, oldCalls.get(name))));
         List<String> remainingAddresses = new ArrayList<>();
         newCalls.forEach((name, call) -> remainingAddresses.addAll(addressesOf(name, call)));
+        var refs = new References(removedAddresses, remainingAddresses, rebound, found);
 
         if (agent.getHitlConfig() != null && agent.getHitlConfig().getToolApprovals() != null) {
-            checkPatterns(agent.getHitlConfig().getToolApprovals().getExempt(), "agent hitlConfig.toolApprovals.exempt", removedAddresses,
-                    remainingAddresses, found);
+            checkPatterns(agent.getHitlConfig().getToolApprovals().getExempt(), "agent hitlConfig.toolApprovals.exempt", refs);
+            checkPatterns(agent.getHitlConfig().getToolApprovals().getRequireApproval(), "agent hitlConfig.toolApprovals.requireApproval", refs);
         }
         for (var llm : llms.values()) {
             for (LlmConfiguration.Task task : llm.tasks()) {
                 String where = "LLM task '" + task.getId() + "' ";
                 if (task.getToolQuotas() != null && task.getToolQuotas().getTools() != null) {
                     for (String key : task.getToolQuotas().getTools().keySet()) {
-                        if (removedAddresses.containsKey(key) && !newCalls.containsKey(key)) {
+                        if (rebound.containsKey(key)) {
+                            found.add(where + "toolQuotas.tools." + key + " (tool '" + key + "' " + rebound.get(key) + ")");
+                        } else if (removedAddresses.containsKey(key) && !newCalls.containsKey(key)) {
                             found.add(where + "toolQuotas.tools." + key + " (tool '" + key + "')");
                         }
                     }
                 }
                 if (task.getToolApprovals() != null) {
-                    checkPatterns(task.getToolApprovals().getExempt(), where + "toolApprovals.exempt", removedAddresses, remainingAddresses, found);
+                    checkPatterns(task.getToolApprovals().getExempt(), where + "toolApprovals.exempt", refs);
+                    checkPatterns(task.getToolApprovals().getRequireApproval(), where + "toolApprovals.requireApproval", refs);
                 }
                 if (task.getToolResultGuardrails() != null) {
-                    checkPatterns(task.getToolResultGuardrails().getExemptTools(), where + "toolResultGuardrails.exemptTools", removedAddresses,
-                            remainingAddresses, found);
+                    checkPatterns(task.getToolResultGuardrails().getExemptTools(), where + "toolResultGuardrails.exemptTools", refs);
                 }
             }
         }
         return found;
     }
 
-    private static void checkPatterns(List<String> patterns, String where, Map<String, List<String>> removedAddresses,
-                                      List<String> remainingAddresses, List<String> found) {
+    /** What {@link #checkPatterns} compares a reference against. */
+    private record References(Map<String, List<String>> removedAddresses, List<String> remainingAddresses, Map<String, String> rebound,
+            List<String> found) {
+    }
+
+    /**
+     * The tool names kept by the new spec that now call a different endpoint, each
+     * with a description of the move ({@code now calls GET /b instead of GET /a}).
+     */
+    static Map<String, String> reboundNames(Map<String, ApiCall> oldCalls, Map<String, ApiCall> newCalls) {
+        Map<String, String> rebound = new LinkedHashMap<>();
+        oldCalls.forEach((name, old) -> {
+            ApiCall now = newCalls.get(name);
+            if (now == null) {
+                return;
+            }
+            String before = endpointOf(old);
+            String after = endpointOf(now);
+            if (before != null && !before.equals(after)) {
+                rebound.put(name, "now calls " + (after == null ? "an unknown endpoint" : after) + " instead of " + before);
+            }
+        });
+        return rebound;
+    }
+
+    /** {@code GET /path} for a call, or {@code null} without a method and path. */
+    private static String endpointOf(ApiCall call) {
+        if (call == null || call.getRequest() == null || call.getRequest().getMethod() == null || call.getRequest().getPath() == null) {
+            return null;
+        }
+        return call.getRequest().getMethod().toUpperCase(Locale.ROOT) + " " + normalizeEndpointPath(call.getRequest().getPath());
+    }
+
+    private static void checkPatterns(List<String> patterns, String where, References refs) {
         if (patterns == null) {
             return;
         }
+        Map<String, List<String>> removedAddresses = refs.removedAddresses();
+        List<String> remainingAddresses = refs.remainingAddresses();
+        List<String> found = refs.found();
         for (String pattern : patterns) {
             if (pattern == null || pattern.contains("*")) {
+                continue;
+            }
+            String reboundName = null;
+            for (String name : refs.rebound().keySet()) {
+                if (ToolApprovalPatterns.matches(pattern, "http:" + name) || ToolApprovalPatterns.matches(pattern, name)) {
+                    reboundName = name;
+                    break;
+                }
+            }
+            if (reboundName != null) {
+                found.add(where + " '" + pattern + "' (tool '" + reboundName + "' " + refs.rebound().get(reboundName) + ")");
                 continue;
             }
             boolean stillMatches = remainingAddresses.stream().anyMatch(address -> ToolApprovalPatterns.matches(pattern, address));
@@ -699,6 +772,90 @@ public class ApiAgentSyncService {
 
     static int versionOf(String location) {
         return AgentSetupService.extractVersionFromLocation(location);
+    }
+
+    /**
+     * Rewrites a stored LLM config or workflow — one sync created earlier — as the
+     * write of an existing configuration: the stores' save-time checks only warn,
+     * so an agent generated before a check existed keeps syncing.
+     * <p>
+     * The write goes to the REST bean in this process, inside
+     * {@link LenientConfigWrite}: the marker is bound to this thread and cannot
+     * travel over the loopback HTTP client {@link #rest} returns, and no request
+     * parameter or header may switch a save to lenient (anyone could send it). The
+     * bean runs the same access checks as the HTTP endpoint, against the same
+     * caller. Without a container (unit tests) the loopback client is used.
+     * <p>
+     * An in-process write does not pass through {@code DocumentDescriptorFilter},
+     * which over HTTP moves the resource's descriptor to the new version on every
+     * {@code PUT}, so it is moved here. Without that the descriptor kept naming the
+     * old version: the synced agent then pointed at an LLM config and a workflow
+     * version whose descriptor a deployment cannot find, and the Manager listed the
+     * pre-sync version.
+     */
+    private <S> Response rewriteStored(Class<S> type, S loopback, Function<S, Response> write) {
+        S store;
+        boolean inProcess;
+        try {
+            store = inProcessBean(type);
+            inProcess = true;
+        } catch (RuntimeException noContainer) {
+            store = loopback;
+            inProcess = false;
+        }
+        S target = store;
+        Response response;
+        try {
+            response = LenientConfigWrite.call(() -> write.apply(target));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            // The in-process REST beans rethrow the stores' checked exceptions unchanged
+            // (RestVersionInfo.update: ResourceStoreException, ResourceModifiedException,
+            // ResourceNotFoundException). Unwrapped they would pass the sync's
+            // RuntimeException boundary, and what it created would never be rolled back.
+            throw new IllegalStateException("The in-process write of a " + type.getSimpleName() + " failed", e);
+        }
+        if (inProcess) {
+            advanceDescriptor(inProcessBean(IDocumentDescriptorStore.class), response);
+        }
+        return response;
+    }
+
+    /** The CDI bean of {@code type}; throws where no container runs. */
+    <S> S inProcessBean(Class<S> type) {
+        return CDI.current().select(type).get();
+    }
+
+    /**
+     * Moves the descriptor of the version a {@code PUT} replaced to the version it
+     * wrote ({@code Location}), as {@code DocumentDescriptorFilter} does for a
+     * {@code PUT} over HTTP.
+     *
+     * @throws IllegalStateException
+     *             when the descriptor cannot be moved: the new version is written
+     *             but unreachable, and the agent must not be pointed at it
+     */
+    static void advanceDescriptor(IDocumentDescriptorStore descriptors, Response response) {
+        String location = response == null ? null : response.getHeaderString("Location");
+        if (location == null || location.isBlank() || response.getStatus() >= 300) {
+            return; // locationOf reports a write without a location
+        }
+        IResourceStore.IResourceId written = RestUtilities.extractResourceId(URI.create(location));
+        if (written == null || written.getId() == null || written.getVersion() == null || written.getVersion() < 2) {
+            return;
+        }
+        int previous = written.getVersion() - 1;
+        try {
+            DocumentDescriptor descriptor = descriptors.readDescriptor(written.getId(), previous);
+            descriptor.setLastModifiedOn(new Date());
+            descriptor.setResource(URI.create(location));
+            DescriptorAccess.rebuildIndex(descriptor);
+            descriptors.updateDescriptor(written.getId(), previous, descriptor, ChangeKind.UPDATE);
+        } catch (Exception e) {
+            throw new IllegalStateException("Wrote " + LogSanitizer.sanitize(location) + ", but its descriptor could not be moved from version "
+                    + previous, e);
+        }
     }
 
     private <T> T rest(Class<T> type) {

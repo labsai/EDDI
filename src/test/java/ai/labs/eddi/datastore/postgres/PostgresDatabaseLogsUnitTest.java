@@ -186,6 +186,23 @@ class PostgresDatabaseLogsUnitTest {
         assertDoesNotThrow(() -> databaseLogs.addLogsBatch(List.of(entry)));
     }
 
+    @Test
+    void addLogsBatch_schemaFailureAndBackOff_stillWriteTheBatchToTheExistingTable() throws Exception {
+        PostgresSchemaTestSupport.reset();
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public", "42501"));
+        LogEntry entry = new LogEntry(System.currentTimeMillis(), "INFO", "logger", "msg",
+                "production", "agent-1", 1, "conv-1", "user-1", "inst-1");
+
+        // the first call runs (and fails) the DDL, the second falls inside its
+        // back-off;
+        // BoundedLogStore does not requeue a batch, so each must still be attempted
+        assertDoesNotThrow(() -> databaseLogs.addLogsBatch(List.of(entry)));
+        assertDoesNotThrow(() -> databaseLogs.addLogsBatch(List.of(entry)));
+
+        verify(preparedStatement, times(2)).executeBatch();
+        PostgresSchemaTestSupport.reset();
+    }
+
     // ─── GDPR: pseudonymizeByUserId ───
 
     @Test

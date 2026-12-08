@@ -182,4 +182,73 @@ class MongoDeploymentStorageTest extends MongoTestBase {
         }
         return fail("no index named " + indexName + ", only: " + names);
     }
+
+    @Test
+    @DisplayName("setUndeployedIfDeployed — stamps only a record that still says deployed")
+    void setUndeployedIfDeployedNeedsADeployedRecord() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus(),
+                "the token does not disturb the reader");
+        assertFalse(storage.setUndeployedIfDeployed("production", "agent1", 1, "t2"), "already undeployed: not stamped again");
+        assertFalse(storage.setUndeployedIfDeployed("production", "ghost", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t2"), "t1 still holds it");
+    }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — puts back a record that still carries the token, once")
+    void setDeployedIfUnchangedAppliesOnce() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+
+        assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.deployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"), "the token went with the write");
+    }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — a deploy and undeploy decided since stand")
+    void setDeployedIfUnchangedLosesToANewerDecision() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.undeployed);
+
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+    }
+
+    @Test
+    @DisplayName("setDeployedIfUnchanged — another token, no token, a missing record: nothing written")
+    void setDeployedIfUnchangedNeedsItsOwnToken() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t2"));
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, null));
+        assertFalse(storage.setDeployedIfUnchanged("production", "ghost", 1, "t1"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+        assertTrue(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+    }
+
+    @Test
+    @DisplayName("clearWriteTokensOfUndeployed — an earlier teardown's token no longer restores; status and other records untouched")
+    void clearWriteTokensOfUndeployedSupersedesEarlierRestores() throws IResourceStore.ResourceStoreException {
+        storage.setDeploymentInfo("production", "agent1", 1, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("test", "agent1", 1, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("production", "agent1", 2, DeploymentStatus.deployed);
+        storage.setDeploymentInfo("production", "other", 1, DeploymentStatus.deployed);
+        assertTrue(storage.setUndeployedIfDeployed("production", "agent1", 1, "t1"));
+        assertTrue(storage.setUndeployedIfDeployed("test", "agent1", 1, "t1"));
+        assertTrue(storage.setUndeployedIfDeployed("production", "other", 1, "t1"));
+
+        assertEquals(2, storage.clearWriteTokensOfUndeployed("agent1"));
+
+        assertFalse(storage.setDeployedIfUnchanged("production", "agent1", 1, "t1"));
+        assertFalse(storage.setDeployedIfUnchanged("test", "agent1", 1, "t1"));
+        assertEquals(DeploymentStatus.undeployed, storage.readDeploymentInfo("production", "agent1", 1).getDeploymentStatus());
+        assertEquals(DeploymentStatus.deployed, storage.readDeploymentInfo("production", "agent1", 2).getDeploymentStatus(),
+                "a deployed record is left as it is");
+        assertTrue(storage.setDeployedIfUnchanged("production", "other", 1, "t1"), "another agent's token stands");
+        assertEquals(0, storage.clearWriteTokensOfUndeployed("agent1"));
+    }
 }

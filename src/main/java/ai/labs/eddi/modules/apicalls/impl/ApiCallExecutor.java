@@ -12,6 +12,8 @@ import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EscalationGuard;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
@@ -1849,6 +1851,13 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // constant contains an 'i', so no locale changes the result today. It would
         // the moment one did — "options" uppercases to "OPTİONS" under tr-TR.
         var method = IHttpClient.Method.valueOf(requestConfig.getMethod().toUpperCase(Locale.ROOT));
+        // The escalation guard (email plan v3 §5.3): a turn a mail started never
+        // writes to EDDI's own channel or approval endpoints, whatever the tool or
+        // rule that sends the request is called.
+        Optional<String> escalation = EscalationGuard.refuseRequest(method.name(), targetUri);
+        if (escalation.isPresent()) {
+            throw new IllegalArgumentException(escalation.get());
+        }
         IRequest request = httpClient.newRequest(targetUri, method);
         // Bound the call in time and in size. Without these an httpcall can occupy the
         // conversation thread until the client's own fallback expires, and can pull an
@@ -1857,7 +1866,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // way into memory rather than failing the whole turn.
         request.setTimeout(resolveTimeout(call), TimeUnit.MILLISECONDS);
         request.setMaxResponseSize(resolveTransportResponseSize(call));
-        if (ssrfProtectionEnabled) {
+        if (ssrfProtectionEnabled || TurnOrigin.currentIsEmail() && EscalationGuard.isWrite(method.name())) {
+            // A tainted turn's writes are not followed through a redirect either: a 307
+            // keeps the method and the body, and the hop could name a guarded endpoint
+            // the check above never saw.
             request.setFollowRedirects(false);
         }
         if (!isNullOrEmpty(requestBody)) {
@@ -1892,6 +1904,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // disable redirect-following outright, so the request can only ever reach the
         // origin the caller vouched for.
         boolean headerCarriesCredential = false;
+        boolean callerTokenReleased = false;
         for (String headerName : headers.keySet()) {
             String headerValue = prePostUtils.templateValues(headers.get(headerName), templateDataObjects);
             // Resolve global variable references, then vault references in headers
@@ -1929,6 +1942,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
             if (callerTokenReferenced) {
                 // Echo redaction covers the caller's token too, not only vault plaintexts.
                 addCredential(resolvedSecrets, callerIdentityResolver.currentCallerToken());
+                // resolveValue returned, so the token was released into this request.
+                callerTokenReleased = true;
             }
             if (!Objects.equals(beforeCallerResolution, headerValue)) {
                 // A ${caller:token}/${caller:userId} was resolved into this header.
@@ -1993,9 +2008,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
             request.setHttpHeader(headerName, headerValue);
         }
         // Engine-owned, set after the configured headers so no config can drop it — and
-        // only
-        // on a call to this deployment, so no EDDI header reaches a third-party API.
-        AgentCallMarker.apply(agentCallMarker, request, targetUri);
+        // only on a call to this deployment, so no EDDI header reaches a third-party
+        // API. A request carrying the released caller token is one by construction
+        // (the token is only released to this deployment), so it is always marked.
+        AgentCallMarker.apply(agentCallMarker, request, targetUri, callerTokenReleased);
 
         // A resolved credential in any header must never be replayed to another
         // origin by a redirect. When ssrf-protection is on, redirects are already

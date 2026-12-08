@@ -10,11 +10,13 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -54,6 +56,13 @@ public class MongoDeploymentStorage implements IDeploymentStorage {
      * see there. Not part of {@code DeploymentInfo}; the reader ignores it.
      */
     private static final String FIELD_LAST_MODIFIED = "lastModified";
+    /**
+     * The token a sub-agent teardown stamps on the records it marks undeployed (see
+     * {@link IDeploymentStorage#setDeployedIfUnchanged}). Every other write
+     * replaces the whole row without it. Not part of {@code DeploymentInfo}; the
+     * reader ignores it.
+     */
+    private static final String FIELD_WRITE_TOKEN = "writeToken";
     /**
      * Aggregation-only field names used by
      * {@link #removeDuplicateDeploymentRows()}.
@@ -524,6 +533,46 @@ public class MongoDeploymentStorage implements IDeploymentStorage {
         deploymentsCollection.replaceOne(filter, newDeploymentInfo, new ReplaceOptions().upsert(true));
     }
 
+    /** One {@code updateOne} whose filter carries the expected status. */
+    @Override
+    public boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken) {
+        if (writeToken == null) {
+            return false;
+        }
+        Document filter = new Document(createFilter(environment, agentId, agentVersion)).append(FIELD_DEPLOYMENT_STATUS,
+                DeploymentInfo.DeploymentStatus.deployed.toString());
+        return deploymentsCollection.updateOne(filter,
+                Updates.combine(Updates.set(FIELD_DEPLOYMENT_STATUS, DeploymentInfo.DeploymentStatus.undeployed.toString()),
+                        Updates.set(FIELD_WRITE_TOKEN, writeToken), Updates.set(FIELD_LAST_MODIFIED, new Date())))
+                .getModifiedCount() > 0;
+    }
+
+    /**
+     * One {@code updateOne} whose filter carries the expected status and token: the
+     * server checks and writes under the document's lock.
+     */
+    @Override
+    public boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken) {
+        if (writeToken == null) {
+            return false;
+        }
+        Document filter = new Document(createFilter(environment, agentId, agentVersion))
+                .append(FIELD_DEPLOYMENT_STATUS, DeploymentInfo.DeploymentStatus.undeployed.toString()).append(FIELD_WRITE_TOKEN, writeToken);
+        return deploymentsCollection.updateOne(filter,
+                Updates.combine(Updates.set(FIELD_DEPLOYMENT_STATUS, DeploymentInfo.DeploymentStatus.deployed.toString()),
+                        Updates.unset(FIELD_WRITE_TOKEN), Updates.set(FIELD_LAST_MODIFIED, new Date())))
+                .getModifiedCount() > 0;
+    }
+
+    /** One {@code updateMany} whose filter carries the status and the token. */
+    @Override
+    public long clearWriteTokensOfUndeployed(String agentId) {
+        Document filter = new Document(FIELD_AGENT_ID, agentId)
+                .append(FIELD_DEPLOYMENT_STATUS, DeploymentInfo.DeploymentStatus.undeployed.toString())
+                .append(FIELD_WRITE_TOKEN, new Document("$exists", true));
+        return deploymentsCollection.updateMany(filter, Updates.unset(FIELD_WRITE_TOKEN)).getModifiedCount();
+    }
+
     @Override
     public DeploymentInfo readDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException {
         try {
@@ -544,11 +593,21 @@ public class MongoDeploymentStorage implements IDeploymentStorage {
 
     @Override
     public List<DeploymentInfo> readDeploymentInfos(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentsCollection, deploymentStatus);
+    }
+
+    @Override
+    public List<DeploymentInfo> readDeploymentInfosFromPrimary(String deploymentStatus) throws IResourceStore.ResourceStoreException {
+        return readDeploymentInfos(deploymentsCollection.withReadPreference(ReadPreference.primary()), deploymentStatus);
+    }
+
+    private List<DeploymentInfo> readDeploymentInfos(MongoCollection<Document> collection, String deploymentStatus)
+            throws IResourceStore.ResourceStoreException {
         List<DeploymentInfo> deploymentInfos = new ArrayList<>();
         try {
             var iterable = deploymentStatus != null
-                    ? deploymentsCollection.find(eq(FIELD_DEPLOYMENT_STATUS, deploymentStatus))
-                    : deploymentsCollection.find();
+                    ? collection.find(eq(FIELD_DEPLOYMENT_STATUS, deploymentStatus))
+                    : collection.find();
             for (var document : iterable) {
                 deploymentInfos.add(documentBuilder.build(document, DeploymentInfo.class));
             }

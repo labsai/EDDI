@@ -62,6 +62,15 @@ class OversightGuardsTest {
                     SelfUngatingGuard.refusal(method, "http://localhost:7070" + path, "{}", protection()));
         }
 
+        @ParameterizedTest
+        @CsvSource({"/agents/x%3F/../c1/resume", "/agents/x%23/../c1/resume", "/groups/g1/conversations/x%3f/../gc1/approve",
+                "/agents/c1%3F/resume"})
+        @DisplayName("an encoded ? or # in the path does not end it before the decision segment")
+        void encodedDelimiterInPathStillNamesTheDecision(String path) {
+            assertEquals(OversightWriteGuard.DECISION_API_REASON,
+                    SelfUngatingGuard.refusal("POST", "http://eddi:7070" + path, "{}", protection()));
+        }
+
         @Test
         @DisplayName("reading the oversight API is not refused")
         void readsAllowed() {

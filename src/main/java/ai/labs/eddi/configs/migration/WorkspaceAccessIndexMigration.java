@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.migration;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agenttests.IRestAgentTestSuiteStore;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
@@ -245,7 +246,8 @@ public class WorkspaceAccessIndexMigration {
             // setDescriptor writes in place. A backfill must not create a version: doing so
             // would make every pre-existing resource look as though it had just been
             // edited.
-            descriptorStore.setDescriptor(resourceId.getId(), resourceId.getVersion(), descriptor);
+            // NONE: an index backfill; nothing a person would call a change.
+            descriptorStore.setDescriptor(resourceId.getId(), resourceId.getVersion(), descriptor, ChangeKind.NONE);
             return StampOutcome.STAMPED;
         } catch (Exception e) {
             LOGGER.warnf("Could not stamp access index on descriptor %s v%s: %s", resourceId.getId(), resourceId.getVersion(), e.getMessage());
