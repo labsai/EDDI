@@ -126,8 +126,8 @@ public final class StoreParameterChecks {
             "hitl_tool_execution_journal", "migration_log", "model_price_catalog", "rag_ingested_files", "rag_ingestion_documents",
             "rag_ingestion_runs", "rag_ingestion_sources", "resources", "resources_history", "secret_vault_deks", "secret_vault_meta",
             "secret_vault_secrets", "slack_hitl_approval_records", "spend_control_changes", "subagent_pending_deletes", "system_settings",
-            "team_budget_months",
-            "tenant_quotas", "tenant_usage", "tool_quota_counters", "user_conversations", "user_directory", "usermemories",
+            "team_budget_months", "teams_conversation_references", "tenant_quotas", "tenant_usage", "tool_quota_counters", "user_conversations",
+            "user_directory", "usermemories",
             "workspace_notifications", "workspace_settings");
 
     /** The pgvector store's default database, which is EDDI's own. */

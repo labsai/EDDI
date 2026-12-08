@@ -2,9 +2,17 @@ import { useState, useEffect, useCallback, useRef, useId } from "react";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { parseChannelResourceUri, webhookEndpointUrl } from "@/lib/api/channels";
-import { getChannelCurrentVersion } from "@/lib/api/channels";
+import {
+  downloadTeamsAppPackage,
+  TEAMS_PACKAGE_VERSION,
+  TeamsAppPackageError,
+  getChannelCurrentVersion,
+  parseChannelResourceUri,
+  teamsMessagingEndpointUrl,
+  webhookEndpointUrl,
+} from "@/lib/api/channels";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
+import { TeamsPlatformFields } from "@/components/channels/teams-settings";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
 import { ErrorState } from "@/components/shared/error-state";
@@ -301,6 +309,8 @@ export function ChannelDetailPage() {
   const [confirmOpenSave, setConfirmOpenSave] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [packageVersion, setPackageVersion] = useState("1.0.0");
+  const packageVersionValid = TEAMS_PACKAGE_VERSION.test(packageVersion.trim());
   // The stored configuration the draft was seeded from (or last saved as), as
   // JSON. The draft differing from it is what "unsaved changes" means here.
   const [baseline, setBaselineState] = useState<string | null>(null);
@@ -385,8 +395,11 @@ export function ChannelDetailPage() {
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";
+  const isTeams = draft?.channelType === "teams";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
+    : isTeams
+    ? teamsMessagingEndpointUrl(window.location.origin)
     : `${window.location.origin}/integrations/slack/events`;
 
   // Which seeding of the form this render shows; a callback created now keeps it.
@@ -691,6 +704,8 @@ export function ChannelDetailPage() {
           />
         ) : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
+        ) : isTeams ? (
+          <TeamsPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : (
         <div className="space-y-3">
           <div className="space-y-1">
@@ -754,7 +769,7 @@ export function ChannelDetailPage() {
       {!isEmail && (
       <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
         <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("channelDetail.webhookUrl", "Webhook URL")}</h2>
-        <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>
+        <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : isTeams ? t("teamsChannel.endpointHint", "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>
         <div className="flex items-center gap-2">
           <code className="flex-1 rounded-lg bg-background border border-border px-3 py-2 text-xs font-mono truncate">{webhookUrl}</code>
           <Button size="sm" variant="outline" className="gap-1 shrink-0" onClick={copyWebhookUrl}>
@@ -764,6 +779,47 @@ export function ChannelDetailPage() {
         </div>
         {isWebhook ? (
           <WebhookSigningInstructions scheme={draft.platformConfig.signatureScheme || "eddi-v1"} platformConfig={draft.platformConfig} />
+        ) : isTeams ? (
+          <div className="text-xs text-muted-foreground space-y-2">
+            <p>{t("teamsChannel.appPackageHint", "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.")}</p>
+            <div className="space-y-1">
+              <label htmlFor="teams-package-version" className="text-xs font-medium text-foreground">
+                {t("teamsChannel.packageVersion", "Package version")}
+              </label>
+              <Input
+                id="teams-package-version"
+                data-testid="teams-package-version"
+                className="h-8 w-32 font-mono text-xs"
+                value={packageVersion}
+                aria-invalid={!packageVersionValid}
+                onChange={(e) => setPackageVersion(e.target.value)}
+              />
+              <p>{t("teamsChannel.packageVersionHint", "Raise it for every update of an installed app: Teams refuses an update whose version did not increase. Three numbers, e.g. 1.0.1.")}</p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="teams-app-package-download"
+              disabled={!id || config?.channelType !== "teams" || !packageVersionValid}
+              onClick={() => {
+                if (!id) return;
+                downloadTeamsAppPackage(id, version, packageVersion.trim()).catch((err) =>
+                  toast.error(
+                    err instanceof TeamsAppPackageError
+                      ? t("teamsChannel.downloadFailed", "Could not download the app package (HTTP {{status}}).", { status: err.status })
+                      : getErrorMessage(err),
+                  ),
+                );
+              }}
+            >
+              {t("teamsChannel.downloadAppPackage", "Download app package")}
+            </Button>
+            {config?.channelType !== "teams" && (
+              <p data-testid="teams-app-package-save-first">
+                {t("teamsChannel.saveBeforeDownload", "Save the channel as a Teams integration to download its app package.")}
+              </p>
+            )}
+          </div>
         ) : (
         <div className="text-xs text-muted-foreground space-y-1">
           <p className="font-medium">{t("channelDetail.requiredScopes", "Required Bot Token Scopes:")}</p>
