@@ -533,21 +533,43 @@ Metrics Reference, since every continuation is delivered as a one-shot schedule.
 eddi_continuation_scheduled_total           # Continuations armed after a committed turn
 eddi_continuation_run_total                 # Continuation turns that ran
 eddi_continuation_refused_total             # Continuations ignored or stopped; tag: reason
+eddi_continuation_recovered_total           # Decided continuations the recovery sweep armed after a crash
+eddi_continuation_deferred_total            # Fires deferred behind a newer decision not yet confirmed armed
 ```
 
 `reason` is one of `disabled` (the agent sets no `maxContinuations`), `limit`,
 `cost_ceiling`, `not_settled` (the asking turn failed, ended or paused),
 `group_member`, `schedule_failed`, and — decided when the schedule fires —
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
-18), `undeployed`, `interrupted`, `duplicate` and `owner_mismatch` (the schedule's
+18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
+the schedule was armed) and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
 any) and `access_revoked` (enforced workspaces: the owner may no longer use the
 agent). Every reason except
-`undeployed` ends the chain; an `undeployed` fire is retried with the schedule
-backoff and dead-lettered like any failed fire. A steady `disabled` rate means a
+`undeployed`, `schedule_failed` and `superseded` ends the chain; a `superseded` fire stops only the
+older decision's schedule, while the newer decision carries the job on; an `undeployed` fire is retried with the schedule
+backoff and dead-lettered like any failed fire. `schedule_failed` does not by itself
+mean the job stopped: while the recovery sweep is on and the decision was stored, the sweep may arm
+it later, and it is then counted in `recovered` — though nothing guarantees that it will. With the
+sweep off, or no stored decision for it, the chain ends there. A steady `disabled` rate means a
 rule emits the action on an agent that never opted in. `duplicate` counts
 re-delivered fires that found their turn already ran — the at-least-once
 delivery working as designed, not an error.
+
+`recovered` counts continuations a turn decided and committed but never armed —
+its node stopped between the commit and the schedule write, or the write kept
+failing (`schedule_failed`) — which the recovery sweep then armed (see
+[Long jobs → Crash recovery](long-jobs.md#crash-recovery)). It should be near
+zero; a steady rate means nodes are dying mid-turn or the schedule store is
+failing writes.
+
+`deferred` counts fires of an older decision that waited because a newer turn's decision
+was not yet confirmed armed: the recovery sweep had not marked its record handled. The newer
+schedule may already be enabled. Each fire is retried 30 seconds later (see
+[Long jobs → When a continuation does not run](long-jobs.md#when-a-continuation-does-not-run)).
+A few around crashes are expected. A steady rate with no `recovered` beside it does not prove
+decisions went unarmed: it can also mean newer decisions are waiting for the sweep to confirm
+them, so check the sweep (its WARN logs, `eddi.continuation.recovery.enabled`) first.
 
 ### Agent Test Metrics
 

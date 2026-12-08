@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.Stack;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -178,6 +180,23 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * The continuation the current step decided on, as the outbox record stored
+     * with the turn (see {@link PendingContinuation}). Set by
+     * {@code ConversationContinuations.decide} and loaded from the stored
+     * conversation; the snapshot conversion keeps it only while the current step
+     * still carries the matching {@code continuation:next}, so it never outlives
+     * the step that decided.
+     */
+    default PendingContinuation getPendingContinuation() {
+        return null;
+    }
+
+    /** Set (or clear, with {@code null}) the pending continuation. */
+    default void setPendingContinuation(PendingContinuation pendingContinuation) {
+        // no-op by default
+    }
+
+    /**
      * Get the audit entry collector for this conversation turn. Returns
      * {@code null} when auditing is disabled.
      */
@@ -303,6 +322,17 @@ public interface IConversationMemory extends Serializable {
      */
     default boolean isCancelled() {
         return false;
+    }
+
+    /**
+     * Held by a turn from its continuation decision until its write has landed (or
+     * failed). A cancel that raises the flag on a turn in flight takes and releases
+     * it before it withdraws the stored decision: the turn either decides after the
+     * flag went up and stores no decision, or its decision is stored by the time
+     * the cancel looks for it. {@code null} for a memory nobody cancels.
+     */
+    default ReentrantLock continuationCommitLock() {
+        return null;
     }
 
     /**

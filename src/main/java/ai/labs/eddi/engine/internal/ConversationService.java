@@ -120,6 +120,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -746,6 +747,8 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         ProcessingTurn startTurn = null;
+        String registeredInFlight = null;
+        IConversationMemory registeredMemory = null;
         try {
             // GDPR Art. 18 — processing restriction check
             userId = conversationSetup.computeAnonymousUserIdIfEmpty(userId, context.get(USER_ID));
@@ -840,10 +843,20 @@ public class ConversationService implements IConversationService, UserErasurePar
             // A CONVERSATION_START turn may ask to continue itself (a job that starts
             // with the conversation): decided before the store, armed once the
             // descriptor exists.
-            decideContinuation(conversationMemory);
+            decideContinuation(conversationMemory, environment);
             // Stored without its deferred long-term writes: those run once the
             // descriptor exists, since a failed descriptor discards the conversation.
             var conversationId = conversationStepRunner.storeOnly(conversationMemory, environment, true);
+            // In flight from the moment the conversation has an id until its continuation
+            // is armed, as every later turn is: a cancel (or an end, or an erasure) that
+            // reaches the conversation in between — its descriptor makes it listable —
+            // raises this turn's flag, and armIfDecided then arms nothing. Without it the
+            // cancel found no turn to signal, withdrew the stored decision and reported
+            // CANCELLED, and this arm inserted the schedule right after.
+            if (inFlightConversations.putIfAbsent(conversationId, conversationMemory) == null) {
+                registeredInFlight = conversationId;
+                registeredMemory = conversationMemory;
+            }
             cacheConversationState(conversationId, conversationMemory.getConversationState());
             if (conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 counterHitlPause.increment();
@@ -853,7 +866,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             try {
                 createDescriptorOrDiscard(agentId, latestAgent, userId, conversationId, conversationUri,
-                        groupConversationIdOf(context));
+                        groupConversationIdOf(context), conversationMemory);
             } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
                 // Discarded: the greeting's long-term memories go with it.
                 conversationStepRunner.discardDeferredWork(conversationMemory);
@@ -880,6 +893,9 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new ResourceStoreException(e.getLocalizedMessage(), e);
         } finally {
+            if (registeredInFlight != null) {
+                inFlightConversations.remove(registeredInFlight, registeredMemory);
+            }
             releaseTurn(startTurn);
             recordMetrics(timerConversationStart, counterConversationStart, startTime);
         }
@@ -898,9 +914,17 @@ public class ConversationService implements IConversationService, UserErasurePar
      * to a conversation without one.
      */
     private void createDescriptorOrDiscard(String agentId, IAgent latestAgent, String userId, String conversationId, URI conversationUri,
-                                           String groupConversationId)
+                                           String groupConversationId, IConversationMemory memory)
             throws ResourceStoreException, ResourceNotFoundException {
         try {
+            if (conversationContinuations != null && conversationContinuations.descriptorWindowClosed(memory)) {
+                // The recovery sweep drops a decision whose descriptor has not appeared
+                // within DESCRIPTOR_WAIT_LIMIT. A start that stalled for half of that
+                // publishes nothing any more: published after the drop, and stopped before
+                // its own arm, it would leave a job nothing can recover. Discarded instead.
+                throw new ResourceStoreException("The start of conversation " + conversationId
+                        + " stalled too long before its descriptor was written; its continuation decision has expired");
+            }
             conversationSetup.createConversationDescriptor(agentId, latestAgent, userId, conversationId, conversationUri,
                     groupConversationId);
         } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
@@ -1063,6 +1087,77 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * How long a cancel waits for a turn it signalled to finish storing its
+     * continuation decision ({@link #awaitContinuationCommit}). Below the cluster
+     * RPC timeout ({@code eddi.nats.request-timeout}, 2 s), since a cancel from
+     * another node waits on the turn's node.
+     */
+    static final long CONTINUATION_COMMIT_WAIT_MS = 1_000L;
+
+    /**
+     * What signalling a running turn for a cancel found: whether a turn was
+     * signalled, and whether it was then past the window between its continuation
+     * decision and its write ({@link #awaitContinuationCommit}).
+     */
+    record InFlightSignal(boolean signalled, boolean settled) {
+        /** Nothing runs there (or no node holds the conversation). */
+        static final InFlightSignal NONE = new InFlightSignal(false, true);
+        /**
+         * A node holds the conversation but did not answer: whether a turn runs there,
+         * and whether it is past its continuation write, is unknown.
+         */
+        static final InFlightSignal UNANSWERED = new InFlightSignal(false, false);
+    }
+
+    /**
+     * For a cancel that raised the flag of {@code memory}'s turn and is about to
+     * withdraw its continuation: waits until that turn is not between its
+     * continuation decision and the write that stores it — so the decision is
+     * either never taken (the turn sees the flag) or stored by the time the
+     * withdrawal looks for it. Without this, a cancel that landed in that window
+     * found nothing stored, answered {@code CANCELLED}, and the decision was stored
+     * right after: only the turn's own post-commit clear stood between it and the
+     * recovery sweep, and a clear that failed or a node that stopped first left it
+     * to be armed.
+     *
+     * @return whether the turn is past that window (or was never in it);
+     *         {@code false} when it did not get there within
+     *         {@link #CONTINUATION_COMMIT_WAIT_MS}, and the withdrawal may miss its
+     *         decision
+     */
+    static boolean awaitContinuationCommit(IConversationMemory memory) {
+        Lock lock = memory == null ? null : memory.continuationCommitLock();
+        if (lock == null) {
+            return true;
+        }
+        try {
+            if (!lock.tryLock(CONTINUATION_COMMIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        lock.unlock();
+        return true;
+    }
+
+    /**
+     * {@link #signalLocalInFlight(String)} for a cancel that withdraws the
+     * conversation's continuation afterwards: raises the flag, then waits for the
+     * turn's continuation write ({@link #awaitContinuationCommit}). The handler of
+     * another node's cancel.
+     */
+    InFlightSignal signalLocalInFlightForCancel(String conversationId) {
+        var inFlightMemory = conversationId == null ? null : inFlightConversations.get(conversationId);
+        if (inFlightMemory == null) {
+            return InFlightSignal.NONE;
+        }
+        inFlightMemory.setCancelled(true);
+        return new InFlightSignal(true, awaitContinuationCommit(inFlightMemory));
+    }
+
+    /**
      * {@link #signalLocalInFlight(String)} for one turn only: {@code turn} is the
      * memory the turn reported through {@code onTurnBound} (every turn loads its
      * own), so a later turn of the conversation is never signalled.
@@ -1089,19 +1184,39 @@ public class ConversationService implements IConversationService, UserErasurePar
      * @return true when the executing node confirmed it signalled a running turn
      */
     boolean signalRemoteInFlight(String conversationId) {
+        return signalRemoteInFlightForCancel(conversationId).signalled();
+    }
+
+    /**
+     * {@link #signalRemoteInFlight(String)}, telling whether the signalled turn was
+     * then past its continuation write ({@link #signalLocalInFlightForCancel} on
+     * that node). A node that does not say so (one from before the wait existed)
+     * counts as settled, as it did before.
+     */
+    InFlightSignal signalRemoteInFlightForCancel(String conversationId) {
         if (leaseManager == null || clusterRpc == null || !leaseManager.isClustered() || !clusterRpc.isClustered()) {
-            return false;
+            return InFlightSignal.NONE;
         }
         var holder = leaseManager.peek(conversationId);
         if (holder.isEmpty()) {
-            return false;
+            return InFlightSignal.NONE;
         }
         var reply = clusterRpc.call(holder.get().node(), IClusterRpc.CONVERSATION_CANCEL, Map.of("conversationId", conversationId));
-        boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
-        if (signalled) {
-            LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
+        if (reply.isEmpty()) {
+            // The node holding the conversation did not answer: a turn may be running
+            // there and about to store a continuation it decided. Neither signalled nor
+            // settled — the cancel does not confirm what it cannot see.
+            LOGGER.warnf("The node %s holding conversation %s did not answer the cancel signal", holder.get().node(),
+                    sanitize(conversationId));
+            return InFlightSignal.UNANSWERED;
         }
-        return signalled;
+        boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
+        if (!signalled) {
+            return InFlightSignal.NONE;
+        }
+        boolean settled = reply.map(r -> !Boolean.FALSE.equals(r.get("settled"))).orElse(true);
+        LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
+        return new InFlightSignal(true, settled);
     }
 
     /**
@@ -1565,12 +1680,12 @@ public class ConversationService implements IConversationService, UserErasurePar
      * {@link ConversationContinuations#decide}). The outcome is written to the
      * step, so it is stored with the turn. Never throws.
      */
-    void decideContinuation(IConversationMemory memory) {
+    void decideContinuation(IConversationMemory memory, Environment environment) {
         if (conversationContinuations == null) {
             return;
         }
         try {
-            conversationContinuations.decide(memory);
+            conversationContinuations.decide(memory, environment);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not decide the continuation of conversation %s: %s", sanitize(memory.getConversationId()),
                     e.getMessage());
@@ -1610,6 +1725,18 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     int disarmContinuations(String conversationId) {
         return conversationContinuations != null ? conversationContinuations.disarm(conversationId) : 0;
+    }
+
+    /**
+     * Withdraws the continuation decision {@code memory} holds — the one its turn
+     * stored, or the one it was loaded with — and nothing else of the conversation
+     * ({@code ConversationContinuations#disarmDecision}).
+     */
+    int disarmOwnDecision(String conversationId, IConversationMemory memory) {
+        return conversationContinuations != null && memory != null
+                ? conversationContinuations.disarmDecision(conversationId, memory.getAgentId(), memory.getUserId(),
+                        memory.getPendingContinuation())
+                : 0;
     }
 
     /**
@@ -2105,7 +2232,10 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // The same check for a continuation turn, on its own marker: it holds with
                 // the Idempotency-Key feature switched off and never expires, so two
                 // deliveries of one continuation that met in the coordinator run it once.
-                if (memory != conversationMemory && inputData != null && inputData.getContinuationNumber() != null
+                // On the first build too, as for a permanent key: the fire's own check reads
+                // the conversation before the turn is queued, so a delivery that loaded the
+                // conversation after another one's commit is caught only here.
+                if (inputData != null && inputData.getContinuationNumber() != null
                         && ConversationContinuations.ranIn(convertConversationMemory(memory), inputData.getContinuationNumber())) {
                     throw new TurnIdempotencyService.TurnAlreadyRecordedException(conversationId);
                 }
