@@ -1076,6 +1076,13 @@ class ConversationHitlService {
                         // Runs on every exit; a no-op when nothing was deferred.
                         ConversationState committed = committedResumeState.get();
                         resumeDelivery.deliver(committed != null ? committed : conversationService.committedStateOrError(conversationId));
+                        // The resumed turn ended the conversation (STOP_CONVERSATION) and that
+                        // end is stored: its standalone sub-agents go with it, as after a say
+                        // turn that ends it. Set only when the write landed, so a failed
+                        // write, a cancelled resume or a re-pause tears nothing down.
+                        if (committed == ConversationState.ENDED) {
+                            conversationService.tearDownSubAgentsOfCommittedEnd(conversationId, memory);
+                        }
                     }
                 }
 
@@ -1159,7 +1166,11 @@ class ConversationHitlService {
                         }
                         boolean persisted;
                         try {
-                            persisted = conversationService.storeConversationMemoryIfState(memory, environment, ConversationState.IN_PROGRESS);
+                            // Committed is recorded as soon as the write lands, before the
+                            // long-term writes it deferred: a watchdog that expires during
+                            // them must not mark the stored resume interrupted.
+                            persisted = conversationService.storeConversationMemoryIfState(memory, environment, ConversationState.IN_PROGRESS,
+                                    () -> committedResumeState.set(memory.getConversationState()));
                         } catch (ConversationFencedException e) {
                             // A6: another node holds the conversation now and has started on
                             // it. Not an ERROR (the document is the newer holder's): the resume
@@ -1199,7 +1210,11 @@ class ConversationHitlService {
                             // the continuation without polling. Fired async and
                             // best-effort: a failing observer must never affect the
                             // persisted resume above.
-                            fireHitlResumeCompleted(conversationId, environment, memory, decision);
+                            // The pause this resume settled, not the caller's pauseId: a
+                            // REST or MCP decision may omit it, and the event would then
+                            // name no pause, so the Slack card of the pause it decided
+                            // would show the neutral text instead of the outcome.
+                            fireHitlResumeCompleted(conversationId, environment, memory, decision, settledPauseId);
                             conversationService.armContinuation(conversationId, memory, environment);
                         }
                     } catch (ResourceStoreException e) {
@@ -1506,7 +1521,7 @@ class ConversationHitlService {
             return work;
         }
         return principalContext.withPrincipal(
-                new ResolutionPrincipal(memory.getUserId(), memory.getResolutionProvenance()), work);
+                new ResolutionPrincipal(memory.getUserId(), memory.getResolutionProvenance(), memory.getOrigin()), work);
     }
 
     /**
@@ -2083,10 +2098,16 @@ class ConversationHitlService {
      * are wrapped so any failure here (serialization, no observers, …) is logged
      * and swallowed — the resume itself has already succeeded and must not be
      * affected by delivery-side concerns.
+     *
+     * @param settledPauseId
+     *            the id of the pause the decision settled, as the resume read it
+     *            from the stored bookmark; the decision's own pauseId is used only
+     *            when this is null
      */
     void fireHitlResumeCompleted(String conversationId, Environment environment,
                                  IConversationMemory memory,
-                                 HitlDecision decision) {
+                                 HitlDecision decision,
+                                 String settledPauseId) {
         try {
             var snapshot = convertSimpleConversationMemorySnapshot(memory, false, true, List.of());
             snapshot.setEnvironment(environment);
@@ -2094,7 +2115,8 @@ class ConversationHitlService {
                     conversationId,
                     decision != null ? decision.getVerdict() : null,
                     decision != null ? decision.getDecidedBy() : null,
-                    snapshot));
+                    snapshot,
+                    settledPauseId != null ? settledPauseId : decision != null ? decision.getPauseId() : null));
         } catch (Exception e) {
             LOGGER.warnf("Failed to fire HITL resume-completed event for %s: %s", conversationId, e.getMessage());
         }

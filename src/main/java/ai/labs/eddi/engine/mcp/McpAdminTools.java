@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.configs.rest.ResourceInUseGuard;
 import ai.labs.eddi.configs.rest.StrictConfigurationParser;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
@@ -18,6 +19,7 @@ import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
@@ -48,6 +50,7 @@ import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -57,6 +60,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -378,24 +382,41 @@ public class McpAdminTools {
     }
 
     @McpAudited(refusalsOnly = true, target = 0)
-    @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources.")
+    @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources. "
+            + "A deployed agent with open conversations is NOT deleted (the error says how many): set endAllActiveConversations=true "
+            + "to end them and delete it.")
     public String deleteAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number (required)") Integer version,
                               @ToolArg(description = "Permanently delete? (default: false)", required = false,
                                        defaultValue = "false") Boolean permanent,
                               @ToolArg(description = "Cascade-delete workflows and resources? (default: false)", required = false,
-                                       defaultValue = "false") Boolean cascade) {
+                                       defaultValue = "false") Boolean cascade,
+                              @ToolArg(description = "End the agent's open conversations and delete it anyway? (default: false)", required = false,
+                                       defaultValue = "false") Boolean endAllActiveConversations) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_agent"));
         try {
             int ver = version != null ? version : 1;
             boolean isPermanent = permanent != null ? permanent : false;
             boolean isCascade = cascade != null ? cascade : false;
-            Response response = getRestStore(IRestAgentStore.class).deleteAgent(agentId, ver, isPermanent, isCascade);
+            Response response = Boolean.TRUE.equals(endAllActiveConversations)
+                    ? getRestStore(IRestAgentStore.class).deleteAgent(agentId, ver, isPermanent, isCascade, true)
+                    : getRestStore(IRestAgentStore.class).deleteAgent(agentId, ver, isPermanent, isCascade);
+            if (response != null && response.getStatus() >= 300) {
+                return refusalJson(response);
+            }
             return resultJson("deleted",
                     Map.of("agentId", agentId, "version", ver, "permanent", isPermanent, "cascade", isCascade, "status", response.getStatus()));
+        } catch (WebApplicationException e) {
+            String refusal = inUseRefusal(e.getResponse());
+            return refusal != null ? refusal : toolFailure(LOGGER, "delete_agent", "Failed to delete agent", e);
         } catch (Exception e) {
             return toolFailure(LOGGER, "delete_agent", "Failed to delete agent", e);
         }
+    }
+
+    /** {@link #deleteAgent} without ending open conversations. */
+    public String deleteAgent(String agentId, Integer version, Boolean permanent, Boolean cascade) {
+        return deleteAgent(agentId, version, permanent, cascade, null);
     }
 
     @Tool(name = "update_agent", description = "Update an agent's name and/or description, and optionally redeploy. "
@@ -637,6 +658,8 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 1)
     @Tool(name = "delete_resource", description = "Delete an EDDI resource configuration. "
             + "Soft-deletes by default; set permanent=true for permanent removal. "
+            + "A resource that a workflow (or, for workflows, an agent) still uses is NOT deleted: the error names the users; "
+            + "set force=true to delete it anyway. "
             + "Supported types: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', 'propertysetter', 'dictionaries'.")
     public String deleteResource(
                                  @ToolArg(description = "Resource type: 'behavior', 'langchain', 'httpcalls', 'mcpcalls', 'output', "
@@ -644,7 +667,9 @@ public class McpAdminTools {
                                  @ToolArg(description = "Resource ID (required)") String resourceId,
                                  @ToolArg(description = "Current version number (required)") Integer version,
                                  @ToolArg(description = "Permanently delete? (default: false)", required = false,
-                                          defaultValue = "false") Boolean permanent) {
+                                          defaultValue = "false") Boolean permanent,
+                                 @ToolArg(description = "Delete even though a workflow still uses it? (default: false)", required = false,
+                                          defaultValue = "false") Boolean force) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("delete_resource"));
         if (resourceType == null || resourceType.isBlank())
             return errorJson("resourceType is required");
@@ -654,13 +679,95 @@ public class McpAdminTools {
             int ver = version != null ? version : 1;
             boolean isPermanent = permanent != null ? permanent : false;
             String type = resourceType.trim().toLowerCase();
-            Response response = deleteResourceByType(type, resourceId, ver, isPermanent);
+            Response response = deleteResourceByType(type, resourceId, ver, isPermanent, Boolean.TRUE.equals(force));
+            if (response != null && response.getStatus() >= 300) {
+                return refusalJson(response);
+            }
 
             return resultJson("deleted",
                     Map.of("resourceType", type, "resourceId", resourceId, "version", ver, "permanent", isPermanent, "status", response.getStatus()));
+        } catch (WebApplicationException e) {
+            String refusal = inUseRefusal(e.getResponse());
+            return refusal != null ? refusal : toolFailure(LOGGER, "delete_resource", "Failed to delete resource", e);
         } catch (Exception e) {
             return toolFailure(LOGGER, "delete_resource", "Failed to delete resource", e);
         }
+    }
+
+    /**
+     * A delete the store answered with a refusal instead of throwing: the in-use
+     * guard's body when it is one, otherwise the status and the store's text —
+     * never the {@code "deleted"} result. A 5xx keeps only its status: the delete
+     * stores do not author server-error bodies for the caller, so whatever one
+     * carries is not passed on.
+     */
+    private String refusalJson(Response response) throws IOException {
+        String refusal = inUseRefusal(response);
+        if (refusal != null) {
+            return refusal;
+        }
+        return responseJson(jsonSerialization, response.getStatus() >= 500 ? Response.status(response.getStatus()).build() : response);
+    }
+
+    /**
+     * The in-use guard's refusal of a delete ({@code RESOURCE_IN_USE},
+     * {@code AGENT_HAS_OPEN_CONVERSATIONS}, {@code IN_USE_CHECK_FAILED}) as a tool
+     * error that keeps its body: {@code error} and {@code errorCode}, then who uses
+     * the resource or how many conversations are open, and the {@code override}
+     * argument that deletes anyway. A status-only error would leave the caller with
+     * nothing to act on. {@code null} when the response is not such a refusal.
+     */
+    String inUseRefusal(Response response) {
+        Map<?, ?> body = bodyOf(response);
+        if (body == null || !(body.get("code") instanceof String code) || !IN_USE_CODES.contains(code)) {
+            return null;
+        }
+        var result = new LinkedHashMap<String, Object>();
+        result.put("error", body.get("error"));
+        result.put("errorCode", code);
+        body.forEach((key, value) -> {
+            if (!"error".equals(key) && !"code".equals(key)) {
+                result.put(String.valueOf(key), value);
+            }
+        });
+        try {
+            return jsonSerialization.serialize(result);
+        } catch (IOException e) {
+            // the guard's own message is authored for the caller; anything else gets a
+            // stable one
+            String message = body.get("error") instanceof String guardMessage ? guardMessage : "The resource is in use";
+            return errorJson(message, code, null);
+        }
+    }
+
+    private static final Set<String> IN_USE_CODES = Set.of(ResourceInUseGuard.CODE_IN_USE, ResourceInUseGuard.CODE_OPEN_CONVERSATIONS,
+            ResourceInUseGuard.CODE_CHECK_FAILED);
+
+    /**
+     * The JSON body of a refusal: the entity of a response built in this process,
+     * or read from a loopback HTTP response.
+     */
+    private static Map<?, ?> bodyOf(Response response) {
+        if (response == null) {
+            return null;
+        }
+        try {
+            if (response.getEntity() instanceof Map<?, ?> map) {
+                return map;
+            }
+        } catch (RuntimeException notReadable) {
+            // an inbound response whose entity was not buffered: read it below
+        }
+        try {
+            return response.readEntity(Map.class);
+        } catch (RuntimeException notJson) {
+            return null;
+        }
+    }
+
+    /** {@link #deleteResource} without {@code force}. */
+    public String deleteResource(String resourceType, String resourceId, Integer version, Boolean permanent) {
+        return deleteResource(resourceType, resourceId, version, permanent, null);
     }
 
     @Tool(name = "apply_agent_changes", description = "Batch-cascade multiple resource URI changes through "
@@ -868,15 +975,29 @@ public class McpAdminTools {
     /**
      * Dispatch resource delete to the correct REST store based on type.
      */
-    private Response deleteResourceByType(String type, String id, int version, boolean permanent) {
+    private Response deleteResourceByType(String type, String id, int version, boolean permanent, boolean force) {
         return switch (type) {
-            case "behavior" -> getRestStore(IRestRuleSetStore.class).deleteRuleSet(id, version, permanent);
-            case "langchain" -> getRestStore(IRestLlmStore.class).deleteLlm(id, version, permanent);
-            case "httpcalls" -> getRestStore(IRestApiCallsStore.class).deleteApiCalls(id, version, permanent);
-            case "mcpcalls" -> getRestStore(IRestMcpCallsStore.class).deleteMcpCalls(id, version, permanent);
-            case "output" -> getRestStore(IRestOutputStore.class).deleteOutputSet(id, version, permanent);
-            case "propertysetter" -> getRestStore(IRestPropertySetterStore.class).deletePropertySetter(id, version, permanent);
-            case "dictionaries" -> getRestStore(IRestDictionaryStore.class).deleteRegularDictionary(id, version, permanent);
+            case "behavior" -> force
+                    ? getRestStore(IRestRuleSetStore.class).deleteRuleSet(id, version, permanent, true)
+                    : getRestStore(IRestRuleSetStore.class).deleteRuleSet(id, version, permanent);
+            case "langchain" -> force
+                    ? getRestStore(IRestLlmStore.class).deleteLlm(id, version, permanent, true)
+                    : getRestStore(IRestLlmStore.class).deleteLlm(id, version, permanent);
+            case "httpcalls" -> force
+                    ? getRestStore(IRestApiCallsStore.class).deleteApiCalls(id, version, permanent, true)
+                    : getRestStore(IRestApiCallsStore.class).deleteApiCalls(id, version, permanent);
+            case "mcpcalls" -> force
+                    ? getRestStore(IRestMcpCallsStore.class).deleteMcpCalls(id, version, permanent, true)
+                    : getRestStore(IRestMcpCallsStore.class).deleteMcpCalls(id, version, permanent);
+            case "output" -> force
+                    ? getRestStore(IRestOutputStore.class).deleteOutputSet(id, version, permanent, true)
+                    : getRestStore(IRestOutputStore.class).deleteOutputSet(id, version, permanent);
+            case "propertysetter" -> force
+                    ? getRestStore(IRestPropertySetterStore.class).deletePropertySetter(id, version, permanent, true)
+                    : getRestStore(IRestPropertySetterStore.class).deletePropertySetter(id, version, permanent);
+            case "dictionaries" -> force
+                    ? getRestStore(IRestDictionaryStore.class).deleteRegularDictionary(id, version, permanent, true)
+                    : getRestStore(IRestDictionaryStore.class).deleteRegularDictionary(id, version, permanent);
             default -> throw new IllegalArgumentException(
                     "Unknown resource type: " + type + ". Supported: behavior, langchain, httpcalls, mcpcalls, output, propertysetter, dictionaries");
         };
@@ -1357,11 +1478,19 @@ public class McpAdminTools {
             + "*@domain, *@*.domain), identityMode (perSender | integration), attachments (drop | metadata | store), "
             + "attachmentMimeTypes (required for store), maxMessageBytes, stripQuotedHistory (true), inputTemplate, "
             + "maxTurnsPerSenderPerDay (50), dailyCostBudgetUsd, ownerNotifyAddresses, smtpHost (required in conversation mode; in "
-            + "trigger mode optional, used only by run_email_self_test), smtpPort (587 STARTTLS | 465 TLS), fromName. Trigger mode only: "
-            + "correlateThreads (false). Conversation mode only: replyTemplate ('{output}'), "
+            + "trigger mode optional, used only by run_email_self_test), smtpPort (587 STARTTLS | 465 TLS), fromName, actWhen (always | "
+            + "addressed: run only mail that replies to EDDI's own mail, mentions a target's handle in the sender's own text, or newly "
+            + "puts the mailbox in To; anything else is refused not_addressed), aliases (up to 20 extra addresses delivering to the "
+            + "mailbox; mail from them is refused as EDDI's own). Trigger mode only: correlateThreads (false). "
+            + "Conversation mode only: replyTemplate ('{output}'), "
             + "aiDisclosure (a default sentence; empty switches it off and warns), threadParticipants (originalSenderOnly | "
-            + "anyAuthenticatedParticipant), maxRepliesPerThreadPerHour (5), honorReplyTo (false; warns). For email, "
-            + "targets[].triggers match the address plus-tag or a subject word. Email only, next to platformConfig: emailControl "
+            + "anyAuthenticatedParticipant), maxRepliesPerThreadPerHour (5, counted per mail thread), honorReplyTo (false; warns). "
+            + "For email, routing reads DKIM-signed headers only and goes: targets[].addresses (aliases or plus-addresses of address, "
+            + "To before Cc), the address plus-tag, targets[].mentions (handles written as @handle in the sender's own text, never in "
+            + "quotes or signatures; max 10 per target, unique), targets[].triggers as a subject word, then the default target. "
+            + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
+            + "are refused blocked:target_not_allowed, never rerouted. mentions, addresses and allowedSenders are email-only. "
+            + "Email only, next to platformConfig: emailControl "
             + "{smime: {sign: true (default) | \"required\" | false, connection: <name of an SMIME_SIGNING connection>}} — S/MIME-signs "
             + "the mail the integration sends; 'required' holds mail rather than send it unsigned. Returns the new resource ID and URI, "
             + "for a webhook "
@@ -1465,6 +1594,10 @@ public class McpAdminTools {
                         + "(EU AI Act Art. 50 transparency)";
                 case "email.honor-reply-to" -> trimmed + ": replies go to the Reply-To, which DMARC does not authenticate — anyone who can "
                         + "send authenticated mail from an allowed domain chooses where the reply goes";
+                case "email.allowlist-emptied" -> trimmed + ": the allowlist is now empty, so every sender can make the agent run "
+                        + "(subject only to requireAuthentication)";
+                case "email.allowlist-broad" -> trimmed + ": an allowlist entry admits a whole public suffix (such as *@*.co.uk) or the "
+                        + "integration's own domain; prefer exact addresses";
                 default -> trimmed;
             });
         }
@@ -1498,6 +1631,110 @@ public class McpAdminTools {
         } catch (Exception e) {
             return toolFailure(LOGGER, "delete_channel_integration", "Failed to delete channel integration", e);
         }
+    }
+
+    @Tool(name = "list_email_senders", description = "Read the sender allowlist and blocklist of an email integration: "
+            + "{version, allow, block} of its current version. An empty allowlist allows every sender (subject to "
+            + "requireAuthentication). Pass the version to update_email_senders as expectedVersion.")
+    public String listEmailSenders(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_email_senders"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        try {
+            var view = getRestStore(IRestChannelIntegrationStore.class).readEmailSenders(integrationId);
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("version", view.version());
+            result.put("allow", view.allow());
+            result.put("block", view.block());
+            return jsonSerialization.serialize(result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "list_email_senders", "Failed to read the sender lists", e);
+        }
+    }
+
+    @McpAudited(refusalsOnly = true, target = 0)
+    @Tool(name = "update_email_senders", description = "Add or remove entries of an email integration's sender allowlist and "
+            + "blocklist without rewriting the integration. Every change creates a new version of the integration (history and "
+            + "rollback as for any save) and, best effort, an audit entry with the reason. Prefer exact addresses (alice@partner.com) over "
+            + "domains (*@partner.com) and subdomain patterns (*@*.partner.com). Entries that change nothing are reported, not "
+            + "refused. A stale expectedVersion is refused with the current lists: read them again with list_email_senders. "
+            + "Removing the last allowlist entry opens the integration to every sender and needs confirmOpen true. Never callable "
+            + "from a conversation an email started.")
+    public String updateEmailSenders(
+                                     @ToolArg(description = "Email integration resource ID (required)") String integrationId,
+                                     @ToolArg(description = "The version list_email_senders returned (required)") Integer expectedVersion,
+                                     @ToolArg(description = "Comma-separated entries to add to the allowlist", required = false) String addAllow,
+                                     @ToolArg(description = "Comma-separated entries to add to the blocklist", required = false) String addBlock,
+                                     @ToolArg(description = "Comma-separated entries to remove from the allowlist",
+                                              required = false) String removeAllow,
+                                     @ToolArg(description = "Comma-separated entries to remove from the blocklist",
+                                              required = false) String removeBlock,
+                                     @ToolArg(description = "Why, for the audit trail", required = false) String reason,
+                                     @ToolArg(description = "true to allow removing the last allowlist entry (default: false)", required = false,
+                                              defaultValue = "false") Boolean confirmOpen) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_email_senders"));
+        if (integrationId == null || integrationId.isBlank())
+            return errorJson("integrationId is required");
+        if (expectedVersion == null)
+            return errorJson("expectedVersion is required: read it with list_email_senders");
+        try {
+            var request = new EmailSenderLists.UpdateRequest(expectedVersion,
+                    new EmailSenderLists.Entries(commaSeparated(addAllow), commaSeparated(addBlock)),
+                    new EmailSenderLists.Entries(commaSeparated(removeAllow), commaSeparated(removeBlock)), reason,
+                    Boolean.TRUE.equals(confirmOpen));
+            Response response;
+            try {
+                response = getRestStore(IRestChannelIntegrationStore.class).updateEmailSenders(integrationId, request);
+            } catch (WebApplicationException refused) {
+                // A client that throws on a 4xx instead of handing the response back.
+                if (refused.getResponse() == null || refused.getResponse().getStatus() != Response.Status.CONFLICT.getStatusCode()) {
+                    throw refused;
+                }
+                response = refused.getResponse();
+            }
+            Object body = entityOf(response);
+            if (response.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                return errorJson("expectedVersion " + expectedVersion + " is not the current version; nothing was changed. Read the "
+                        + "lists again with list_email_senders and retry. Current: " + jsonSerialization.serialize(body), "CONFLICT", null);
+            }
+            var result = new LinkedHashMap<String, Object>();
+            result.put("integrationId", integrationId);
+            result.put("status", response.getStatus());
+            result.put("result", body);
+            putWarnings(result, response);
+            return resultJson("updated", result);
+        } catch (Exception e) {
+            return toolFailure(LOGGER, "update_email_senders", "Failed to update the sender lists", e);
+        }
+    }
+
+    private static List<String> commaSeparated(String value) {
+        if (value == null || value.isBlank()) {
+            return List.of();
+        }
+        List<String> entries = new ArrayList<>();
+        for (String part : value.split(",")) {
+            if (!part.isBlank()) {
+                entries.add(part.trim());
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * The body of a response: read when it came over the loopback client, as built
+     * when it did not.
+     */
+    private static Object entityOf(Response response) {
+        try {
+            if (response.hasEntity()) {
+                return response.readEntity(Map.class);
+            }
+        } catch (RuntimeException e) {
+            // A server-built response (in-process, or a test): its entity is the object.
+        }
+        return response.getEntity();
     }
 
     @McpAudited(refusalsOnly = true, target = 0)

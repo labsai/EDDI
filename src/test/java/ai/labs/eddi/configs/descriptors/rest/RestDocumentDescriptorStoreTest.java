@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.descriptors.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.engine.security.spaces.AccessScope;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -134,7 +135,7 @@ class RestDocumentDescriptorStoreTest {
         var thrown = assertThrows(WebApplicationException.class, () -> restStore.patchDescriptor("id1", 1, rename("stale")));
 
         assertEquals(409, thrown.getResponse().getStatus());
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -149,7 +150,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("id1", 2, rename("renamed"));
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, current);
+        verify(documentDescriptorStore).setDescriptor("id1", 1, current, ChangeKind.RENAME);
         assertEquals("renamed", current.getName());
     }
 
@@ -163,7 +164,7 @@ class RestDocumentDescriptorStoreTest {
         doAnswer(i -> {
             written.set(true);
             return null;
-        }).when(documentDescriptorStore).setDescriptor(eq("id1"), eq(1), any());
+        }).when(documentDescriptorStore).setDescriptor(eq("id1"), eq(1), any(), any());
 
         var thrown = assertThrows(WebApplicationException.class, () -> restStore.patchDescriptor("id1", 1, rename("late")));
 
@@ -210,7 +211,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("id1", 1, instruction);
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, existing);
+        verify(documentDescriptorStore).setDescriptor("id1", 1, existing, ChangeKind.RENAME);
         assertEquals("new name", existing.getName());
         assertEquals("new desc", existing.getDescription());
     }
@@ -229,7 +230,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("id1", 1, instruction);
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, existing);
+        verify(documentDescriptorStore).setDescriptor("id1", 1, existing, ChangeKind.RENAME);
         assertEquals("", existing.getName());
         assertEquals("", existing.getDescription());
     }
@@ -356,7 +357,7 @@ class RestDocumentDescriptorStoreTest {
         assertTrue(refused.getMessage().contains("visibility"), refused.getMessage());
         assertTrue(refused.getMessage().contains("PUT /descriptorstore/descriptors/{id}/shares/visibility"), refused.getMessage());
         assertTrue(refused.getMessage().contains("nothing was changed"), refused.getMessage());
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -372,7 +373,7 @@ class RestDocumentDescriptorStoreTest {
         assertTrue(message.contains("/shares/space?spaceId="), message);
         assertTrue(message.contains("/shares/owner?ownerId="), message);
         assertTrue(message.contains("maintained by EDDI"), message);
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -385,7 +386,7 @@ class RestDocumentDescriptorStoreTest {
         assertTrue(message.contains("'resourceVisibility'"), message);
         assertTrue(message.contains("'evil_key'"), "a caller's key is echoed only sanitised: " + message);
         assertFalse(message.contains("\n"), message);
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -412,7 +413,7 @@ class RestDocumentDescriptorStoreTest {
         instruction.setDocument(REST_MAPPER.readValue("{\"grants\":[]}", DocumentDescriptor.class));
 
         assertThrows(BadRequestException.class, () -> restStore.patchDescriptor("id1", 1, instruction));
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -426,7 +427,7 @@ class RestDocumentDescriptorStoreTest {
         restStore.patchDescriptor("id1", 1,
                 setFromJson("{\"name\":\"n\",\"description\":\"d\",\"deleted\":false,\"callerLevel\":\"OWN\",\"ownerName\":\"Alice\"}"));
 
-        verify(documentDescriptorStore).setDescriptor("id1", 1, existing);
+        verify(documentDescriptorStore).setDescriptor("id1", 1, existing, ChangeKind.RENAME);
         assertEquals("n", existing.getName());
         assertEquals("d", existing.getDescription());
     }
@@ -502,7 +503,7 @@ class RestDocumentDescriptorStoreTest {
         conversationDescriptorStored();
 
         assertThrows(NotFoundException.class, () -> restStore.patchDescriptor(CONVERSATION_ID, 0, rename("x")));
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -527,7 +528,7 @@ class RestDocumentDescriptorStoreTest {
 
         restStore.patchDescriptor("0a0a0a0a0a0a0a0a0a0a0a0a", 1, rename("renamed"));
 
-        verify(documentDescriptorStore).setDescriptor("0a0a0a0a0a0a0a0a0a0a0a0a", 1, agent);
+        verify(documentDescriptorStore).setDescriptor("0a0a0a0a0a0a0a0a0a0a0a0a", 1, agent, ChangeKind.RENAME);
         assertEquals("renamed", agent.getName());
         assertEquals("keep me", agent.getDescription());
         assertEquals("alice", agent.getOwnerId());

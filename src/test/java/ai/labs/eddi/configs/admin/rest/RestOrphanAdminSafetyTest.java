@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.admin.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.admin.model.OrphanReport;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -411,7 +412,7 @@ class RestOrphanAdminSafetyTest {
 
             assertEquals(1, report.getDeletedCount());
             verify(resourceClientLibrary).deleteResource(orphan, true);
-            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId);
+            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.NONE);
         }
 
         @Test
@@ -429,7 +430,7 @@ class RestOrphanAdminSafetyTest {
 
             restOrphanAdmin.purgeOrphans(true);
 
-            verify(documentDescriptorStore).deleteAllDescriptor(workflowId);
+            verify(documentDescriptorStore).deleteAllDescriptor(workflowId, ChangeKind.NONE);
         }
 
         /**
@@ -1267,7 +1268,7 @@ class RestOrphanAdminSafetyTest {
             verify(workflowStore).getWorkflowDescriptorsContainingResource(atLiveVersion.toString(), true);
             verify(resourceClientLibrary).deleteResource(atLiveVersion, true);
             verify(resourceClientLibrary, never()).deleteResource(eq(unversioned), anyBoolean());
-            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId);
+            verify(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.NONE);
         }
 
         /**
@@ -1315,7 +1316,7 @@ class RestOrphanAdminSafetyTest {
             when(resourceClientLibrary.getCurrentResourceId(ruleSetUri)).thenReturn(resourceId(ruleSetId, 1));
             when(workflowStore.getWorkflowDescriptorsContainingResource(anyString(), anyBoolean())).thenReturn(List.of());
             doThrow(new IllegalStateException("descriptor store down"))
-                    .when(documentDescriptorStore).deleteAllDescriptor(ruleSetId);
+                    .when(documentDescriptorStore).deleteAllDescriptor(ruleSetId, ChangeKind.NONE);
 
             OrphanReport report = restOrphanAdmin.purgeOrphans(false);
 
@@ -1416,7 +1417,7 @@ class RestOrphanAdminSafetyTest {
             assertEquals(1, report.getTotalOrphans(), "it was an orphan when the scan classified it");
             assertEquals(0, report.getDeletedCount(), "a deployed Agent version references it now, so it must not be erased");
             verify(resourceClientLibrary, never()).deleteResource(any(), anyBoolean());
-            verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString());
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString(), any());
         }
 
         /**
