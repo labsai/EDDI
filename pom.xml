@@ -898,6 +898,33 @@
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
+            <!-- Enforcer: no Jackson 3 below 3.1.0. Quarkus 4 itself runs on Jackson 3
+                 (managed at 3.1.x by the platform BOM), so Jackson 3 is no longer banned
+                 outright. What must not come back is the 3.0.0 that elasticsearch-java
+                 declares (WS-2026-0003 / CVE-2026-29062): the BOM mediates it up today,
+                 and this fails the build if a BOM change or a new dependency ever lets
+                 it resolve. Checked against the resolved tree, transitives included. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.7.0</version>
+                <executions>
+                    <execution>
+                        <id>ban-vulnerable-jackson3</id>
+                        <goals><goal>enforce</goal></goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>tools.jackson.core:*:(,3.1.0)</exclude>
+                                    </excludes>
+                                    <message>Jackson 3 below 3.1.0 (tools.jackson 3.0.x, WS-2026-0003) must not resolve: manage it to the Quarkus BOM's 3.1.x.</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Checkstyle: code style enforcement.
                  failOnViolation was false, which made the whole ruleset decorative:
                  `mvn validate` reported violations and exited 0, so the import rules

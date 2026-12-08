@@ -1551,6 +1551,23 @@ jobs:
             exit 1
           fi
 
+      # Since Quarkus 4 quarkus-jacoco writes no file of its own: its probes are
+      # recorded into jacoco-it.exec, so the presence check above cannot see whether
+      # they arrived. This proves they did. RestAgentEngine is reached only over HTTP
+      # inside the running @QuarkusTest application; without those probes the IT-only
+      # report lists it with zero covered instructions (measured: the failsafe agent
+      # alone records no data for it).
+      - name: The integration data holds the @QuarkusTest coverage
+        run: |
+          set -euo pipefail
+          csv=target/site/jacoco-it/jacoco.csv
+          covered=$(awk -F, '$2=="ai.labs.eddi.engine.internal" && $3=="RestAgentEngine" {print $5}' "$csv")
+          if [ -z "$covered" ] || [ "$covered" -eq 0 ]; then
+            echo "::error::$csv records no coverage for ai.labs.eddi.engine.internal.RestAgentEngine: the @QuarkusTest (quarkus-jacoco) probes are missing from the integration data, so the gate graded about a third fewer classes"
+            exit 1
+          fi
+          echo "RestAgentEngine: $covered instructions covered by the integration tests"
+
       - name: Upload integration coverage report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

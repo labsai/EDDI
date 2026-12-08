@@ -667,6 +667,9 @@ class BuildQualityGatesTest {
                     gateJob + " must check that " + data + " is present before merging: JaCoCo skips a missing"
                             + " file with an info line, so the gate would grade less data, or none, and pass");
         }
+        assertTrue(gateBlock.contains("target/site/jacoco-it/jacoco.csv") && gateBlock.contains("\"RestAgentEngine\""),
+                gateJob + " must prove the @QuarkusTest (quarkus-jacoco) probes are in the integration data: since Quarkus 4"
+                        + " they are recorded into jacoco-it.exec, so no file of their own can be checked for");
         assertTrue(gateBlock.contains("[ ! -s \"$f\" ]") && gateBlock.contains("target/site/jacoco-merged/jacoco.csv"),
                 gateJob + " must fail on an empty or missing data file and on a missing merged report");
         assertTrue(ciJobNeeds(jobs.get("docker")).contains(gateJob),
