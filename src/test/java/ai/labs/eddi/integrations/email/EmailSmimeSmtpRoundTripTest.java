@@ -71,8 +71,10 @@ class EmailSmimeSmtpRoundTripTest {
         String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS)));
         ConnectionResolver resolver = mock(ConnectionResolver.class);
         when(resolver.authTypeOf("${connection:mailbox}")).thenReturn(Optional.of(AuthType.BASIC));
-        when(resolver.resolveBasicLogin(eq("${connection:mailbox}"), any())).thenReturn(new ConnectionResolver.BasicLogin(ADDRESS, "fixturefixture"));
-        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+        when(resolver.resolveBasicLogin(eq("${connection:mailbox}"), any(), any()))
+                .thenReturn(new ConnectionResolver.BasicLogin(ADDRESS, "fixturefixture"));
+        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any(), any()))
+                .thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
         Instance<ConnectionResolver> resolvers = mock(Instance.class);
         when(resolvers.isResolvable()).thenReturn(true);
         when(resolvers.get()).thenReturn(resolver);

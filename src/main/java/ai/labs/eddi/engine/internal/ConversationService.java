@@ -71,6 +71,7 @@ import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.DeploymentFailure;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits.ExpressionLimitExceededException;
 import ai.labs.eddi.engine.model.TurnError;
@@ -1251,6 +1252,89 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     @Override
     public void endConversation(String conversationId, String endedBy, String endReason) {
+        // Registered before the in-flight turn is signalled, closed once the end is
+        // over. A cancelled turn that settles in between, while the store does not say
+        // ENDED yet, hands its live memory to this end instead of tearing anything
+        // down itself (ConversationStepRunner.tearDownSubAgentsIfEnded): the end may
+        // still fail before ENDED is stored, and the conversation would then stay open
+        // without the sub-agents it created. Torn down here only once ENDED is stored.
+        EndUnderWay end = new EndUnderWay();
+        endingConversations.put(conversationId, end);
+        try {
+            endConversationMarked(conversationId, endedBy, endReason, end);
+        } finally {
+            endingConversations.remove(conversationId, end);
+            List<IConversationMemory> handedOver = end.close();
+            if (end.endedStored()) {
+                for (IConversationMemory memory : handedOver) {
+                    try {
+                        tearDownStandaloneSubAgents(conversationId, memory);
+                    } catch (RuntimeException e) {
+                        LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                                e.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * An end running on this node: the live memories of the turns it cancelled that
+     * settled before it stored {@code ENDED}, and whether it did.
+     */
+    static final class EndUnderWay {
+        private final List<IConversationMemory> handedOver = new ArrayList<>();
+        private boolean closed;
+        private volatile boolean endedStored;
+
+        /** @return {@code false} once the end is over: the caller decides itself */
+        synchronized boolean handOver(IConversationMemory memory) {
+            if (closed) {
+                return false;
+            }
+            handedOver.add(memory);
+            return true;
+        }
+
+        synchronized List<IConversationMemory> close() {
+            closed = true;
+            return List.copyOf(handedOver);
+        }
+
+        void markEndedStored() {
+            endedStored = true;
+        }
+
+        boolean endedStored() {
+            return endedStored;
+        }
+    }
+
+    /**
+     * The conversations this node is ending right now — see
+     * {@link #endConversation(String, String, String)}.
+     */
+    private final Map<String, EndUnderWay> endingConversations = new ConcurrentHashMap<>();
+
+    /** Whether this node is ending {@code conversationId} at this moment. */
+    boolean isEnding(String conversationId) {
+        return conversationId != null && endingConversations.containsKey(conversationId);
+    }
+
+    /**
+     * Hands a cancelled turn's live memory to the end this node is running for
+     * {@code conversationId}, which tears its sub-agents down once {@code ENDED} is
+     * stored — and not at all when the end fails before that.
+     *
+     * @return {@code false} when no end is under way here (or it is already over):
+     *         the turn reads the stored state itself
+     */
+    boolean handOverToEnd(String conversationId, IConversationMemory memory) {
+        EndUnderWay end = conversationId == null ? null : endingConversations.get(conversationId);
+        return end != null && end.handOver(memory);
+    }
+
+    private void endConversationMarked(String conversationId, String endedBy, String endReason, EndUnderWay end) {
         long startTime = System.nanoTime();
         // Signal any in-flight resume on this pod (mirrors cancelConversation): a
         // resume that already passed the AWAITING_HUMAN->IN_PROGRESS CAS would
@@ -1263,6 +1347,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", conversationId);
         } else {
             // Cluster mode: the turn may be running on the node that holds the lease.
+            // Its sub-agents are not torn down there before ENDED is stored; this end's
+            // own cleanup below finds them by their dynamicOrigin.
             signalRemoteInFlight(conversationId);
         }
         // Ending a PAUSED conversation terminally resolves its pending approval:
@@ -1270,6 +1356,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         // leave a dead schedule row forever) and clear the persisted bookmark.
         ConversationState previousState = conversationMemoryStore.getConversationState(conversationId);
         setConversationState(conversationId, ConversationState.ENDED);
+        end.markEndedStored();
         if (endReason != null) {
             try {
                 conversationMemoryStore.setConversationEndReason(conversationId, endReason);
@@ -1304,6 +1391,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.warnf("Conversation %s was ended by %s while awaiting human approval — the pending approval is terminated",
                     conversationId, endedBy);
         }
+        tearDownStandaloneSubAgents(conversationId);
         recordMetrics(timerConversationEnd, counterConversationEnd, startTime);
     }
 
@@ -1362,12 +1450,95 @@ public class ConversationService implements IConversationService, UserErasurePar
             // this end may have deferred its own timeout delete.
             conversationHitlService.deleteHitlTimeoutSchedule(conversationId);
             disarmContinuations(conversationId);
+            // As endConversation: once ENDED is stored, its standalone sub-agents go with
+            // it. A READY conversation has no turn whose completion would do it. Never on
+            // the paths above that leave the conversation open.
+            try {
+                tearDownStandaloneSubAgents(conversationId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
             recordMetrics(timerConversationEnd, counterConversationEnd, startTime);
             return true;
         }
         conversationStepRunner.refreshCachedState(conversationId);
         throw new IllegalStateException("Conversation " + conversationId + " changed state " + CONDITIONAL_END_ATTEMPTS
                 + " times while being ended; not ended");
+    }
+
+    /**
+     * Sub-agents {@code create_sub_agent} deployed in this conversation outside a
+     * group discussion, and did not retain, are torn down once it ends — see
+     * {@link StandaloneDynamicAgents}. Optional, so a hand-built service has none.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
+
+    void tearDownStandaloneSubAgents(String conversationId) {
+        if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
+            standaloneDynamicAgents.get().cleanup(conversationId);
+        }
+    }
+
+    /**
+     * As {@link #tearDownStandaloneSubAgents(String)}, from the live memory of the
+     * turn that ended it.
+     */
+    void tearDownStandaloneSubAgents(String conversationId, IConversationMemory memory) {
+        if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
+            standaloneDynamicAgents.get().cleanup(conversationId, memory);
+        }
+    }
+
+    /**
+     * After a turn or a resumed turn has committed {@code ENDED}: tears down the
+     * standalone sub-agents its live memory names, then those found by their
+     * {@code dynamicOrigin} — an earlier turn that was cancelled and never stored
+     * may have created one that only its discarded memory named. Run after the
+     * caller has its answer, never for a write that failed, a cancelled resume or a
+     * re-pause. Failures are logged, not thrown: the end is already stored.
+     * <p>
+     * The turn's deadline does not skip the remaining agents: this runs in the
+     * completion callback the turn watchdog governs, and once the deadline passes
+     * the watchdog interrupts the thread, after which every sub-agent lease wait
+     * gives up at once. So a pending interrupt is cleared for the teardown and set
+     * again afterwards, and one that arrives during it costs one more pass by
+     * {@code dynamicOrigin}, which finds what the interrupted pass skipped. One
+     * interrupt is covered, as the watchdog sends one; a teardown that still fails
+     * leaves its agent deployed for the purge's cleanup, as any skipped one is.
+     */
+    void tearDownSubAgentsOfCommittedEnd(String conversationId, IConversationMemory memory) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            try {
+                tearDownStandaloneSubAgents(conversationId, memory);
+                tearDownStandaloneSubAgents(conversationId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
+            if (Thread.interrupted()) {
+                interrupted = true;
+                try {
+                    tearDownStandaloneSubAgents(conversationId);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Whether a standalone conversation is confirmed over for its sub-agents:
+     * stored {@code ENDED}, or gone (no state and no snapshot). {@code false} when
+     * the store cannot answer, and when there is no standalone cleanup at all.
+     */
+    boolean standaloneConversationEndedOrGone(String conversationId) {
+        return standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()
+                && standaloneDynamicAgents.get().isEndedOrGone(conversationId);
     }
 
     /**
@@ -4109,11 +4280,27 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         @Override
         public Void call() {
+            boolean done;
             try {
-                ended.complete(endIfIdle());
+                done = endIfIdle();
             } catch (Exception | Error e) {
                 LOGGER.warnf("Could not end conversation %s: %s", sanitize(conversationId), e.getMessage());
                 ended.complete(false);
+                return null;
+            }
+            // Answered before the teardown: the end is decided, and a slow teardown must
+            // not make the caller (a schedule rolling over, which waits a few seconds)
+            // report it as not ended.
+            ended.complete(done);
+            if (done) {
+                // Ended: its standalone sub-agents go with it, as on an explicit end. Only
+                // after ENDED was written, never when the conversation was not endable.
+                try {
+                    tearDownStandaloneSubAgents(conversationId);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                            e.getMessage());
+                }
             }
             return null;
         }

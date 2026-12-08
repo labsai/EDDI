@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Copy, KeyRound, Loader2, Lock } from "lucide-react";
@@ -67,15 +67,35 @@ export function GrantRequiredDialog({ request, onDecision }: GrantRequiredDialog
         ? t("grantRequired.titleMany", "These agents are not granted their vault keys")
         : t("grantRequired.title", "This agent is not granted its vault keys");
   /**
-   * Set while the body is writing a grant. Escape and the backdrop must not
-   * cancel then: the flow would end "cancelled" while the writes still landed.
+   * The write in progress, owned by the dialog rather than by a body. Escape and
+   * the backdrop must not cancel while a grant is being written: the flow would
+   * end "cancelled" while the writes still landed. A body is remounted when the
+   * request is replaced (its key changes), and a write the superseded body
+   * started keeps running — so the busy state outlives the body, and only the
+   * write that claimed it may release it. The ref is for the close handler; the
+   * state re-renders whichever body is showing.
    */
-  const busyRef = useRef(false);
+  const busyOwnerRef = useRef<object | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyControl = useMemo<BusyControl>(
+    () => ({
+      claim: (owner) => {
+        busyOwnerRef.current = owner;
+        setBusy(true);
+      },
+      release: (owner) => {
+        if (busyOwnerRef.current !== owner) return;
+        busyOwnerRef.current = null;
+        setBusy(false);
+      },
+    }),
+    [],
+  );
   return (
     <AccessibleDialog
       open={request !== null}
       onClose={() => {
-        if (busyRef.current) return;
+        if (busyOwnerRef.current) return;
         onDecision("cancel");
       }}
       title={title}
@@ -84,30 +104,38 @@ export function GrantRequiredDialog({ request, onDecision }: GrantRequiredDialog
     >
       {request && (
         <GrantRequiredBody
-          key={`${request.agents?.map((a) => a.agentId).join(",") ?? request.agentId}/${request.version}/${request.source}`}
+          key={`${request.agents?.map((a) => a.agentId).join(",") ?? request.agentId}/${request.version}/${request.source}/${request.offerAllowAll !== false}`}
           request={request}
           onDecision={onDecision}
-          busyRef={busyRef}
+          busy={busy}
+          busyControl={busyControl}
         />
       )}
     </AccessibleDialog>
   );
 }
 
+/** Claim and release the dialog's busy state; see `GrantRequiredDialog`. */
+interface BusyControl {
+  claim: (owner: object) => void;
+  release: (owner: object) => void;
+}
+
 function GrantRequiredBody({
   request,
   onDecision,
-  busyRef,
+  busy,
+  busyControl,
 }: {
   request: GrantRequest;
   onDecision: (d: GrantDecision) => void;
-  busyRef: MutableRefObject<boolean>;
+  busy: boolean;
+  busyControl: BusyControl;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const isAdmin = useHasRole("eddi-admin");
   const [allowAll, setAllowAll] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Set when a dry run says agents would lose access; the next click applies anyway. */
   const [losingAccess, setLosingAccess] = useState<AffectedAgent[] | null>(null);
@@ -159,8 +187,8 @@ function GrantRequiredBody({
   };
 
   const handleAdd = async () => {
-    busyRef.current = true;
-    setBusy(true);
+    const owner = {};
+    busyControl.claim(owner);
     setError(null);
     try {
       if (allowAll) {
@@ -203,8 +231,7 @@ function GrantRequiredBody({
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      busyControl.release(owner);
     }
   };
 

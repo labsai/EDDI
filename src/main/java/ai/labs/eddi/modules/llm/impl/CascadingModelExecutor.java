@@ -57,6 +57,8 @@ import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.function.BooleanSupplier;
 
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
 /**
  * Executes a multi-model cascade: tries a cheap/fast model first, evaluates
  * confidence, and escalates to a more powerful model only if confidence is
@@ -477,7 +479,7 @@ class CascadingModelExecutor {
         // Build the judge model once if the effective strategy needs it.
         ChatModel judgeModel = null;
         if (EvaluationStrategy.fromConfig(effectiveStrategy) == EvaluationStrategy.JUDGE_MODEL && cascade.getJudgeModel() != null) {
-            judgeModel = buildJudgeModel(cascade.getJudgeModel(), templateDataObjects, memory);
+            judgeModel = buildJudgeModel(cascade.getJudgeModel(), heuristicConfig, templateDataObjects, memory);
         }
 
         ConversationEventSink eventSink = memory.getEventSink();
@@ -1218,7 +1220,7 @@ class CascadingModelExecutor {
         // #8: resolve step type through global variables (parity with the standard
         // path).
         String rawType = step.getType() != null ? step.getType() : task.getType();
-        String modelType = globalVariableResolver.resolveValue(rawType);
+        String modelType = ProviderTypes.resolve(globalVariableResolver, rawType);
         // #8: template step param values (parity with task params), then merge.
         // Credentials and endpoints are inherited only from a task of the same
         // provider.
@@ -1344,19 +1346,39 @@ class CascadingModelExecutor {
         return TokenPricing.cost(judge.getInputPricePer1M(), judge.getOutputPricePer1M(), judgeTokenUsage);
     }
 
-    /** Build the judge model from its config, resolving type + templated params. */
-    private ChatModel buildJudgeModel(JudgeModelConfig judgeConfig, Map<String, Object> templateDataObjects, IConversationMemory memory) {
+    /**
+     * Build the judge model from its config, resolving type + templated params.
+     *
+     * @throws LifecycleException
+     *             when the judge's {@code type} reaches a restricted provider only
+     *             through {@code ${vars:…}} ({@link ProviderTypes}) and the
+     *             heuristic is not set to stand in: a configured judge refused for
+     *             that reason would otherwise leave every answer unjudged while the
+     *             cascade went on — a judge stored before the refusal existed
+     *             included, so an upgrade must not turn it off quietly
+     */
+    private ChatModel buildJudgeModel(JudgeModelConfig judgeConfig, HeuristicConfig heuristicConfig, Map<String, Object> templateDataObjects,
+                                      IConversationMemory memory)
+            throws LifecycleException {
         if (isBlank(judgeConfig.getType())) {
             LOGGER.warn("judge_model configured without a type; falling back to heuristic");
             return null;
+        }
+        // Resolved once: the refusal decision and the build below use the same value,
+        // so a variable written in between cannot pass the check and then fail the
+        // build into a heuristic fallback the author did not opt into.
+        ProviderTypes.Resolution judgeType = ProviderTypes.resolveChecked(globalVariableResolver, judgeConfig.getType());
+        if (judgeType.refused() && !(heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable()))) {
+            throw new LifecycleException("The cascade judge's type '" + sanitize(judgeConfig.getType())
+                    + "' reaches a restricted provider only through a global variable and is refused, so no answer could be judged. "
+                    + "Write the judge's provider type literally, or set heuristic.fallbackWhenJudgeUnavailable=true.");
         }
         // Outside the try below on purpose: a credential reference conversation data
         // put into a judge parameter must fail the turn, not quietly fall back to the
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
-            String type = globalVariableResolver.resolveValue(judgeConfig.getType());
-            return registry.getOrCreate(type, params != null ? params : new HashMap<>());
+            return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>());
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; falling back to heuristic", e.getMessage());
             return null;

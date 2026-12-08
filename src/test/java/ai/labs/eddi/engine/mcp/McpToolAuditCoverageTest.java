@@ -59,7 +59,10 @@ class McpToolAuditCoverageTest {
             "list_team_budgets", "list_alert_events", "list_conversation_ratings", "summarize_conversation_ratings",
             "count_ratings_needing_attention", "summarize_approvals", "list_autonomy_recommendations", "get_autonomy_state",
             "count_pending_audit_samples", "list_pending_approvals", "get_approval_status", "list_group_pending_approvals",
-            "list_all_group_pending_approvals", "get_group_approval_status", "get_agent_test_run", "list_agent_test_runs");
+            "list_all_group_pending_approvals", "get_group_approval_status", "get_agent_test_run", "list_agent_test_runs",
+            // agent health: GET-only IRestAgentHealth / IRestHealthPortfolio reads of the
+            // rollup
+            "read_agent_health", "list_agent_health", "compare_agent_versions_health");
 
     /**
      * Reads with a deterministic, system-driven write the caller does not direct:

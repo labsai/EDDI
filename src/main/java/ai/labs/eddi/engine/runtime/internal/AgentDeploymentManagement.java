@@ -49,6 +49,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.utils.RestUtilities;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import io.quarkus.runtime.Startup;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
@@ -114,6 +115,13 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
      */
     @Inject
     Instance<PropertiesMigrationService> propertiesMigrationInstance;
+    /**
+     * Tears down the standalone sub-agents of a conversation the idle sweep ended,
+     * as an explicit end does. Field-injected for the same reason; absent means
+     * none.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
     private final int maximumLifeTimeOfIdleConversationsInDays;
     private Instant lastDeploymentCheck = null;
     private static final Logger LOGGER = Logger.getLogger(AgentDeploymentManagement.class);
@@ -1678,7 +1686,19 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                 // run all undeploy attempts of old agents after all current agents have been
                 // deployed and see
                 // if we can undeploy Agent version if we end old conversations
-                postUndeloymentAttempts.forEach(UndeploymentExecutor::attemptUndeploy);
+                // The conversations this pass ends have their sub-agents torn down once
+                // every end is written, through one origin index read after them all:
+                // reading every deployed agent once per ended conversation grows with
+                // conversations times agents, and an index read before an end could
+                // miss a sub-agent deployed between the two.
+                endedInPass = new ArrayList<>();
+                try {
+                    postUndeloymentAttempts.forEach(UndeploymentExecutor::attemptUndeploy);
+                } finally {
+                    List<String> ended = endedInPass;
+                    endedInPass = null;
+                    tearDownSubAgentsOfEnded(ended);
+                }
             }
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
@@ -1882,6 +1902,7 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
                     continue;
                 }
                 recordIdleEndReason(conversationId);
+                tearDownStandaloneSubAgents(conversationId);
                 var message = format(
                         "Ended conversation (id: %s) with Agent (name: %s, id: %s, version: %d) "
                                 + "because it has been idle for %d days, longer than the maximum idle time of %d days",
@@ -1892,6 +1913,60 @@ public class AgentDeploymentManagement implements IAgentDeploymentManagement {
             }
         }
         return sparedPausedConversations;
+    }
+
+    /**
+     * The conversations the running {@link #manageAgentDeployments} pass ended,
+     * whose sub-agents it tears down once it has ended them all; {@code null}
+     * outside a pass (a cleanup then runs at once). The pass never runs
+     * concurrently with itself.
+     */
+    private List<String> endedInPass;
+
+    private StandaloneDynamicAgents.OriginIndex newSweepOriginIndex() {
+        if (standaloneDynamicAgents == null || !standaloneDynamicAgents.isResolvable()) {
+            return null;
+        }
+        try {
+            return standaloneDynamicAgents.get().newOriginIndex();
+        } catch (RuntimeException e) {
+            LOGGER.warn(format("Could not prepare the sub-agent origin index for this sweep: %s", e.getMessage()));
+            return null;
+        }
+    }
+
+    /**
+     * The standalone sub-agents an ended conversation created and did not retain go
+     * with it — inside a pass, once the pass has ended every conversation it ends.
+     * Never fatal to the sweep.
+     */
+    private void tearDownStandaloneSubAgents(String conversationId) {
+        if (endedInPass != null) {
+            endedInPass.add(conversationId);
+            return;
+        }
+        tearDownSubAgentsOfEnded(List.of(conversationId));
+    }
+
+    /**
+     * Tears down the sub-agents of {@code ended} through one origin index, read now
+     * — after every one of them was ended. An agent deployed before its
+     * conversation's end is therefore in the index; one whose setup finishes after
+     * the end is torn down by its own post-setup check
+     * ({@code StandaloneDynamicAgents#afterSetup}).
+     */
+    private void tearDownSubAgentsOfEnded(List<String> ended) {
+        if (ended == null || ended.isEmpty() || standaloneDynamicAgents == null || !standaloneDynamicAgents.isResolvable()) {
+            return;
+        }
+        StandaloneDynamicAgents.OriginIndex index = newSweepOriginIndex();
+        for (String conversationId : ended) {
+            try {
+                standaloneDynamicAgents.get().cleanupInSweep(conversationId, index);
+            } catch (RuntimeException e) {
+                LOGGER.warn(format("Could not tear down the sub-agents of ended conversation (id: %s): %s", conversationId, e.getMessage()));
+            }
+        }
     }
 
     private boolean compareAndSetStateToEnded(String conversationId, ConversationState observedState) {
