@@ -1436,8 +1436,12 @@ public class IngestionPipeline {
             if (reembedAll) {
                 return Optional.empty();
             }
+            // A pending citation is never unchanged: no chunk carries the pending mark,
+            // so the update may have landed — whether or not the source still reports a
+            // citation, the document is fetched and embedded again, as knownVersion says.
             return stateStore.lookup(sourceKey, documentId)
-                    .filter(known -> !known.tombstoned() && !known.hasChanged(versionToken));
+                    .filter(known -> !known.tombstoned() && !known.hasChanged(versionToken)
+                            && !CITATION_PENDING.equals(known.citationHash()));
         }
 
         /**

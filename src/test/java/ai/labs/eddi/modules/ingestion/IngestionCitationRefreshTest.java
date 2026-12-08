@@ -360,6 +360,23 @@ class IngestionCitationRefreshTest {
     }
 
     @Test
+    @DisplayName("a pending citation is embedded again even when the next listing carries no citation")
+    void pendingCitationWithoutACitationIsNotUnchanged() {
+        run();
+        connector.name = "policy.txt";
+        embeddingStore.failAfterNextMetadataUpdate();
+        run();
+        assertEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash());
+        connector.withCitation = false;
+
+        IngestionReport next = run();
+
+        assertEquals(1, next.documentsIngested(), "the pending row vouches for nothing, citation or not");
+        assertEquals(0, next.documentsUnchanged());
+        assertEquals(2, connector.fetched.size(), "fetched on the first run and again now");
+    }
+
+    @Test
     @DisplayName("a page back at the validators of a row whose citation is pending is fetched, not revalidated")
     void pendingCitationIsNotRevalidated() {
         // A web page that answers 304 to the validators it was last stored with.

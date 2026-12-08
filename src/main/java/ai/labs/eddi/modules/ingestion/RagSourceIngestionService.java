@@ -368,14 +368,43 @@ public class RagSourceIngestionService {
         LOGGER.warnf("The scope of source '%s' of knowledge base %s changed while run %s was in flight; removing "
                 + "what that run wrote, and its documents will be embedded again", LogSanitizer.sanitize(source.getName()),
                 LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
+        // Content first, chunks second: chunks removed under rows that still carry
+        // their hashes would be called "unchanged" by every later run, and files the
+        // new scope still lists would stay missing from the store. The other way
+        // round, a failed delete leaves the chunks retrievable and the next run
+        // re-embeds over them.
+        if (!forgetContent(ragConfigId, source, runId)) {
+            return;
+        }
         if (!pipeline.forgetRun(ragConfigId, current, source, runId)) {
             LOGGER.errorf("Source '%s' of knowledge base %s: what run %s wrote under its previous scope could NOT be "
-                    + "removed and stays retrievable until later complete runs stop listing it, or the source's state "
-                    + "is purged (DELETE /ragstore/rags/{id}/sources/{sourceId}/documents)",
+                    + "removed and stays retrievable until later complete runs stop listing it; purging the source's "
+                    + "state (DELETE /ragstore/rags/{id}/sources/{sourceId}/documents) and later complete runs sweep it",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
                     LogSanitizer.sanitize(runId));
         }
-        stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
+    }
+
+    /**
+     * Forgets every document's content hash for a source, before the chunks a run
+     * wrote are removed.
+     *
+     * @return false when that failed, in which case the chunks must stay: removing
+     *         them under rows that still call their documents unchanged would leave
+     *         those documents out of the store for good
+     */
+    private boolean forgetContent(String ragConfigId, IngestionSource source, String runId) {
+        try {
+            stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Source '%s' of knowledge base %s: could not forget what its documents were embedded as, "
+                    + "so what run %s wrote is kept rather than removed (removing it would leave documents the "
+                    + "state still calls unchanged out of the store); it stays retrievable until later complete runs "
+                    + "stop listing it", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                    LogSanitizer.sanitize(runId));
+            return false;
+        }
     }
 
     /** How many runs of a source {@link #historySince} reads, newest first. */
@@ -418,6 +447,12 @@ public class RagSourceIngestionService {
                 purged = discardSourceContent(ragConfigId, ranWith, source);
                 return;
             }
+            // Another run owns the state: its rows are forgotten before this run's
+            // chunks go, for the reason withdrawWhatTheRunWrote gives. With no other run
+            // listed the state is purged after the delete instead, below.
+            if (history != History.NO_RUNS && !forgetContent(ragConfigId, source, runId)) {
+                return;
+            }
             boolean removed = pipeline.forgetRun(ragConfigId, ranWith, source, runId);
             if (history == History.NO_RUNS) {
                 if (removed) {
@@ -449,7 +484,6 @@ public class RagSourceIngestionService {
                         + "them", LogSanitizer.sanitize(source.getName()),
                         LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
             }
-            stateStore.invalidateContent(sourceKey);
         } finally {
             // Skipped once a purge took the claim's row with it: releasing a row that is
             // gone only logs a misleading "reaped" warning. Still done when the purge
@@ -808,6 +842,10 @@ public class RagSourceIngestionService {
         if (!source.isEnabled()) {
             return IngestionReport.skipped(source.effectiveId(), "Source is disabled");
         }
+        String stopped = stoppedSince(ragConfigId, version, sourceId);
+        if (stopped != null) {
+            return IngestionReport.skipped(source.effectiveId(), stopped);
+        }
         try {
             source.validateStored();
         } catch (IllegalArgumentException e) {
@@ -816,6 +854,52 @@ public class RagSourceIngestionService {
         return runAsync(ragConfigId, knowledgeBase, source, IngestionRun.Trigger.SCHEDULED, onFinished)
                 .map(runId -> IngestionReport.started(runId, source.effectiveId()))
                 .orElseGet(() -> IngestionReport.alreadyRunning(source.effectiveId()));
+    }
+
+    /**
+     * Why a schedule that names an older version must not fire, if a newer version
+     * stopped it.
+     *
+     * <p>
+     * A save commits the new version before it synchronises the schedules. If that
+     * synchronisation fails, the old schedule stays and keeps naming the version it
+     * was made for, in which the source may still be enabled with a cron — while
+     * the knowledge base as an operator sees it has the source disabled,
+     * unscheduled or gone. For a source that reads with a connection's account (a
+     * Drive service account), that is unattended reading nobody can see in the
+     * configuration. So the newest version gets a veto: it can stop the fire, never
+     * widen it, and an old schedule whose source is still enabled and scheduled
+     * runs as before.
+     *
+     * @return the reason to skip, or {@code null} to run; also {@code null} when
+     *         the newest version cannot be read, so a store hiccup does not drop a
+     *         run
+     */
+    private String stoppedSince(String ragConfigId, Integer version, String sourceId) {
+        Optional<RagConfiguration> current;
+        try {
+            current = currentKnowledgeBase(ragConfigId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the newest version of knowledge base %s before a scheduled run of source "
+                    + "'%s'; running the scheduled version", LogSanitizer.sanitize(ragConfigId),
+                    LogSanitizer.sanitize(sourceId));
+            return null;
+        }
+        if (current.isEmpty()) {
+            return "Knowledge base " + ragConfigId + " no longer exists";
+        }
+        IngestionSource now = current.get().findSource(sourceId);
+        String newest = "the newest version of knowledge base " + ragConfigId;
+        if (now == null) {
+            return "Source " + sourceId + " was removed in " + newest;
+        }
+        if (!now.isEnabled()) {
+            return "Source is disabled in " + newest;
+        }
+        if (now.getCron() == null || now.getCron().isBlank()) {
+            return "Source has no schedule in " + newest + " (scheduled version " + version + ")";
+        }
+        return null;
     }
 
     /**

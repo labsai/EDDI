@@ -226,8 +226,27 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   does not cancel the run: a run and a maintenance claim (re-embed, purge) hold the same slot and
   cannot be told apart, so cancelling would let a run start under a re-embed. The window until the
   run ends, and old-scope files from earlier runs (removed after `tombstoneAfterMissedRuns` complete
-  runs, or at once by a purge) are documented as a known limit in
+  runs; a purge does not speed this up) are documented as a known limit in
   [`rag.md`](../rag.md#google-shared-drive-type-googledrive). Test: `RagSourceScopeChangeCleanupTest`.
+- **Review of 2026-12-07 on d8f8cc5 (no operator change).**
+  - `RagSourceIngestionService`: a withdrawn run's cleanup forgets the documents' content hashes
+    **before** it deletes the run's chunks (both in the scope-change path and in the "another run owns
+    the source" branch of a removed source's cleanup). If forgetting fails, the chunks are kept:
+    deleting them under rows that still call their documents unchanged would leave files the new scope
+    lists out of the store for good. Test: `RagSourceScopeChangeCleanupTest.failedInvalidationKeepsTheRunsChunks`.
+  - `processScheduledFire` reads the knowledge base's newest version before it runs a schedule that
+    names an older one, and skips the fire when that version disabled the source, cleared its `cron`
+    or removed it. A save commits the version before it syncs the schedule, so a failed sync used to
+    leave a schedule reading with the connection's account behind a configuration that showed the
+    source stopped. The newest version can only stop a fire; an unreadable one lets it run as before.
+    Tests: three in `RagSourceIngestionServiceTest.ScheduledFire`.
+  - `IngestionPipeline.unchangedVersion` no longer accepts a row whose citation is pending, so a
+    listing that carries no citation cannot skip the re-embedding the pending mark asks for. Test:
+    `IngestionCitationRefreshTest.pendingCitationWithoutACitationIsNotUnchanged`.
+  - `rag.md`: the scope-change cleanup removes only the in-flight run's chunks and can fail;
+    `timeBudgetMinutes` is not a hard stop for a request already under way; a purge removes no vectors
+    (the sweep needs `tombstoneAfterMissedRuns` complete runs after it); in-place citation updates by a
+    withdrawn run are not undone; the stale-schedule guard is a known-limits entry.
 
 ### Not done
 

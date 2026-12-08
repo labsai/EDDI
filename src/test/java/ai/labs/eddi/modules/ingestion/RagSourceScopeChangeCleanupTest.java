@@ -35,7 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -57,7 +59,8 @@ class RagSourceScopeChangeCleanupTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        stateStore = new InMemoryIngestionStateStore();
+        // A spy, so a test can make forgetting the content fail.
+        stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
         var storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class))).thenReturn(chunks);
@@ -154,6 +157,22 @@ class RagSourceScopeChangeCleanupTest {
         assertEquals(1, chunks.segmentsOf("handbook-2025").size(), "what earlier runs wrote is left to reconciliation");
         assertTrue(stateStore.lookup(key(), "handbook-2026").orElseThrow().hasChanged("h1"),
                 "a file the new scope still lists is not called unchanged over the chunks just removed");
+    }
+
+    @Test
+    @DisplayName("when the documents' content cannot be forgotten, the run's chunks are kept rather than removed")
+    void failedInvalidationKeepsTheRunsChunks() throws Exception {
+        IngestionSource narrowed = driveSource(drive -> drive.setFolderIds(List.of("folderHandbooks")));
+        String run = oldScopeRunOutlivesTheSave(narrowed);
+        doThrow(new IllegalStateException("state store unavailable")).when(stateStore).invalidateContent(anyString());
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldScope()), oldScope(), run);
+
+        // Removing them under rows that still call handbook-2026 unchanged would leave
+        // a file the new scope lists out of the store for good.
+        assertEquals(1, chunks.segmentsOf("handbook-2026").size(), "the chunks stay while their rows vouch for them");
+        assertEquals(1, chunks.segmentsOf("policy-travel").size());
+        assertFalse(stateStore.lookup(key(), "handbook-2026").orElseThrow().hasChanged("h1"));
     }
 
     @Test

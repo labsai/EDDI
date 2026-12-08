@@ -989,10 +989,17 @@ wrote can be called "unchanged". The new run's chunks, state and run row are nev
 Drive source that keeps its id and type but changes its **scope** while a run is in flight
 (`connection`, `sharedDriveId`, `folderIds`, `includeSubfolders`, `mimeTypes` or
 `excludeNamePatterns`; not `maxFiles`, `maxFileBytes`, the name or the cron) is not stopped by the
-save: the run keeps listing the scope it started with until it ends. Once it has, the chunks tagged
-with its id are removed and every document's content hash is forgotten, so the files the new scope no
-longer lists do not stay retrievable, and the next run embeds what the new scope lists — the whole
-source, once.
+save: the run keeps listing the scope it started with until it ends. Once it has, every document's
+content hash is forgotten and then the chunks tagged with **that run's** id are removed, so what the
+run published under the old scope does not stay retrievable, and the next run embeds what the new
+scope lists — the whole source, once. Only that run's chunks go: chunks that **earlier** runs wrote
+for files the new scope no longer lists stay retrievable until reconciliation removes them (see
+*Known limits* under Google Drive). The cleanup can also fail. If the content hashes cannot be
+forgotten, the run's chunks are deliberately kept, since removing them under rows that still call
+their documents unchanged would leave files the new scope lists out of the store. If the delete
+itself fails, the run's chunks stay retrievable. Either failure is logged as an error naming the run.
+In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
+those chunks keep the old scope's citation until they are embedded again or reconciled away.
 
 **A rename that leaves the content alone updates the citation, not the vectors.** A Drive file renamed
 without a byte change keeps its checksum, and a Google Doc whose `version` moved only for a rename
@@ -1503,16 +1510,29 @@ in an id or a service account that is not a member fails at once with that expla
   error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
   the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
 - **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
-  it ends (at most its `timeBudgetMinutes`) it lists the old scope, and what it publishes is
-  retrievable. Its cleanup then removes everything it wrote and the next run embeds the source again
-  (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources)). Files
-  that **earlier** runs ingested from the part of the scope that was removed leave like any other file
-  that stopped being listed: after `tombstoneAfterMissedRuns` complete runs, and only once such runs
-  happen. To take them out at once, purge the source's documents
-  (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents`, refused with a 409 while the run still
-  holds the source) once that run has ended, and run the source again.
+  it ends it lists the old scope, and what it publishes is retrievable. `timeBudgetMinutes` is not a
+  hard stop here: the run checks its deadline between steps (documents, listing pages), so a Drive request or an embedding
+  call already under way when the budget runs out finishes first, and the old scope stays active a
+  little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
+  source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
+  if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
+  ingested from the part of the scope that was removed leave like any other file that stopped being
+  listed: after `tombstoneAfterMissedRuns` complete runs, and only once such runs happen. A purge
+  does not make this faster: purging the source's documents
+  (`DELETE /ragstore/rags/{id}/sources/{sourceId}/documents?version=N`, refused with a 409 while the
+  run still holds the source) forgets the state but removes no vectors. The first run after the purge
+  only leaves a sweep marker, and the chunks no run since the purge wrote are removed once complete
+  runs have missed that marker `tombstoneAfterMissedRuns` times — with the default of 2, at least two
+  complete runs after the purge, more with a higher threshold (*A purge forgets what a source
+  ingested*, under [Ingestion Sources](#ingestion-sources)).
   A save cannot cancel the run instead: a run and a maintenance claim (a re-embed, a purge) hold the
   same slot and nothing in it tells them apart.
+- **A schedule left behind by a failed save.** A save stores the new version before it replaces the
+  source's schedule, so a schedule that could not be replaced keeps naming the version it was made
+  for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
+  disabled the source, cleared its `cron` or removed it, the fire is skipped and the fire log says
+  why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
+  version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
   was, or a later rename brought back the title the older run had read, the chunks carry that
