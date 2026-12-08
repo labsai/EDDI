@@ -4818,7 +4818,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 int connectionsNotImported;
                 UpgradeResult result;
                 try {
-                    connectionsNotImported = importConnections(targetDir.toPath(), transaction);
+                    try {
+                        connectionsNotImported = importConnections(targetDir.toPath(), transaction);
+                    } catch (RuntimeException e) {
+                        // The upgrade has not started, so nothing it wrote can reference a
+                        // connection: the rollback may remove them (claim-aware).
+                        rollbackCreatedResources(transaction);
+                        throw e;
+                    }
                     result = upgradeExecutor.executeUpgrade(source, targetAgentId, selectedSet, workflowOrder, compatible,
                             adoptionCheck);
                 } catch (RuntimeException e) {

@@ -1154,10 +1154,14 @@ public class ScheduleFireExecutor {
             worthLogging = true;
             LOGGER.warnf(e, "[SCHEDULE] Health rollup failed (schedule %s)", schedule.getId());
         }
+        // An interrupted outcome wait leaves the flag set; park it so the FAILED fire
+        // log can check out a store connection, then restore it (see restoreInterrupt).
+        boolean interrupted = Thread.interrupted();
         if (!worthLogging) {
+            restoreInterrupt(interrupted);
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
-        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", false);
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", interrupted);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {

@@ -406,6 +406,38 @@ class RestImportServiceConnectionsTest {
     }
 
     @Test
+    @DisplayName("strategy=upgrade whose second connection fails (503) before the upgrade started removes the first connection again")
+    void upgradeConnectionPhaseFailureRollsBackTheFirstConnection() throws Exception {
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            assertTrue(dir.mkdirs() || dir.isDirectory());
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "{\"workflows\":[]}");
+            File connectionsDir = new File(dir, "connections");
+            assertTrue(connectionsDir.mkdirs());
+            Files.writeString(new File(connectionsDir, ARCHIVED_CONNECTION_ID + ".connection.json").toPath(), JIRA_JSON);
+            Files.writeString(new File(connectionsDir, "zzzzzzzzzzzzzzzzzzzzzzzz.connection.json").toPath(),
+                    JIRA_JSON.replace("\"jira\"", "\"slack\""));
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        when(connectionStore.idOfName(eq("default"), anyString())).thenReturn(null);
+        when(restConnectionStore.createConnection(any())).thenAnswer(inv -> {
+            ConnectionConfiguration c = inv.getArgument(0);
+            if ("slack".equals(c.getName())) {
+                throw new ServiceUnavailableException("Could not claim the connection name 'slack'", (Long) null, new IllegalStateException());
+            }
+            return Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build();
+        });
+
+        try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
+            assertThrows(RuntimeException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
+        }
+
+        verify(upgradeExecutor, never()).executeUpgrade(any(), any(), any(), any(), anyBoolean(), any());
+        verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
+    }
+
+    @Test
     @DisplayName("a connection strategy=upgrade created is kept when the upgrade fails after it may have written: a workflow it wrote may "
             + "reference it")
     void upgradeFailingAfterItsWritesKeepsTheConnection() throws Exception {
