@@ -288,6 +288,8 @@ landed on `main` as #1498 (squash).
 - A second merge of `main` (at `58d7fcd`): `AgentTestService` binds the run's taint around the new
   `runner.run(started, suite, authority)`, `ApiCallExecutor.buildRequest` takes `main`'s `SecretAccess` next to this
   branch's `preview` flag, and the operator revision is 96 (`main` reached 95).
+- A third merge brought in the Quarkus 4.0.1 and quarkus-mcp-server 3.0.0.Alpha1 upgrade (#1583) without conflicts;
+  the taint, guard, MCP interceptor and inbound-read tests pass on it (the operator fingerprint is unchanged).
 - Two tests followed `main`: `McpConversationToolsExtendedTest` passes the new attachments argument of
   `chatWithAgent`, and `RestChannelIntegrationStoreEmailTest.updateEmail` no longer expects a `null` stored version
   (it stubs one, which the save now hands to `validateAgainstDeployment`).
