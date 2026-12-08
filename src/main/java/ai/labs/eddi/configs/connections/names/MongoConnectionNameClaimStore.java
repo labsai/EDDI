@@ -22,6 +22,8 @@ import org.bson.Document;
 import org.bson.conversions.Bson;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -38,6 +40,8 @@ import java.util.Optional;
  * The reliance and withdrawal marks are fields a claim written before they
  * existed does not have. An absent field reads as unset — every filter on them
  * is {@code $ne}, never an equality on a default — so no migration is needed.
+ * The provisional reliances are an array of {@code {connectionId, token}}
+ * ({@value #FIELD_RELIANTS}), absent read as empty.
  */
 @ApplicationScoped
 @DefaultBean
@@ -52,6 +56,10 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
     private static final String FIELD_CLAIMED_AT = "claimedAt";
     static final String FIELD_RELIED_ON = "reliedOnConnectionId";
     static final String FIELD_WITHDRAWING = "withdrawingConnectionId";
+    static final String FIELD_RELIANTS = "reliants";
+    static final String FIELD_ABANDONED = "abandonedConnectionId";
+    private static final String RELIANT_CONNECTION = "connectionId";
+    private static final String RELIANT_TOKEN = "token";
 
     private final MongoCollection<Document> claims;
 
@@ -92,8 +100,18 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
     }
 
     private static NameClaim toClaim(Document found) {
+        List<Reliant> reliants = new ArrayList<>();
+        Object stored = found.get(FIELD_RELIANTS);
+        if (stored instanceof List<?> entries) {
+            for (Object entry : entries) {
+                if (entry instanceof Document reliant) {
+                    reliants.add(new Reliant(reliant.getString(RELIANT_CONNECTION), reliant.getString(RELIANT_TOKEN)));
+                }
+            }
+        }
         return new NameClaim(found.getString(FIELD_TENANT), found.getString(FIELD_NAME), found.getString(FIELD_TOKEN),
-                found.getString(FIELD_CONNECTION_ID), found.getString(FIELD_RELIED_ON), found.getString(FIELD_WITHDRAWING));
+                found.getString(FIELD_CONNECTION_ID), found.getString(FIELD_RELIED_ON), found.getString(FIELD_WITHDRAWING), reliants,
+                found.getString(FIELD_ABANDONED));
     }
 
     @Override
@@ -109,7 +127,9 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
         }
         Bson filter = Filters.and(key(expected.tenantId(), expected.name()), Filters.eq(FIELD_TOKEN, expected.token()), holder);
         Bson update = Updates.combine(Updates.set(FIELD_TOKEN, newToken), Updates.set(FIELD_CONNECTION_ID, null),
-                Updates.currentDate(FIELD_CLAIMED_AT), Updates.unset(FIELD_RELIED_ON), Updates.unset(FIELD_WITHDRAWING));
+                Updates.currentDate(FIELD_CLAIMED_AT), Updates.unset(FIELD_RELIED_ON), Updates.unset(FIELD_WITHDRAWING),
+                Updates.unset(FIELD_RELIANTS),
+                Updates.unset(FIELD_ABANDONED));
         // matchedCount: matching the filter is what winning the compare-and-set means.
         return claims.updateOne(filter, update).getMatchedCount() == 1;
     }
@@ -131,26 +151,86 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
     }
 
     @Override
-    public Reliance markReliedOn(String tenantId, String name, String connectionId) {
-        // One findOneAndUpdate with a pipeline update: the mark is set only when the
-        // claim holds this connection and is not withdrawing it, and the document
+    public Reliance markReliedOn(String tenantId, String name, String connectionId, String relianceToken) {
+        // One findOneAndUpdate with a pipeline update: the reliance is added only when
+        // the claim holds this connection and is not withdrawing it, and the document
         // returned is the claim as that same write left it, so the answer cannot be
         // overtaken by a withdrawal between a write and a read. A missing field in
         // the $cond reads as unset; the else branch writes the field back as it was.
+        // $setUnion: marking again under the same token adds nothing.
         Document holdsIt = new Document("$eq", List.of("$" + FIELD_CONNECTION_ID, new Document("$literal", connectionId)));
         Document notWithdrawing = new Document("$ne", List.of("$" + FIELD_WITHDRAWING, "$" + FIELD_CONNECTION_ID));
-        Document mark = new Document("$cond",
-                List.of(new Document("$and", List.of(holdsIt, notWithdrawing)), "$" + FIELD_CONNECTION_ID, "$" + FIELD_RELIED_ON));
-        Document after = claims.findOneAndUpdate(key(tenantId, name), List.of(new Document("$set", new Document(FIELD_RELIED_ON, mark))),
+        Document added = new Document("$setUnion", List.of(reliants(),
+                List.of(new Document("$literal", new Document(RELIANT_CONNECTION, connectionId).append(RELIANT_TOKEN, relianceToken)))));
+        Document mark = new Document("$cond", List.of(new Document("$and", List.of(holdsIt, notWithdrawing)), added, "$" + FIELD_RELIANTS));
+        Document after = claims.findOneAndUpdate(key(tenantId, name), List.of(new Document("$set", new Document(FIELD_RELIANTS, mark))),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         return IConnectionNameClaimStore.relianceOf(after == null ? null : toClaim(after), connectionId);
     }
 
     @Override
-    public boolean withdraw(String tenantId, String name, String connectionId) {
-        Bson filter = Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId), Filters.ne(FIELD_RELIED_ON, connectionId),
-                Filters.ne(FIELD_WITHDRAWING, connectionId));
-        return claims.updateOne(filter, Updates.set(FIELD_WITHDRAWING, connectionId)).getMatchedCount() == 1;
+    public boolean confirmReliance(String tenantId, String name, String connectionId, String relianceToken) {
+        Document holdsIt = new Document("$eq", List.of("$" + FIELD_CONNECTION_ID, new Document("$literal", connectionId)));
+        Document set = new Document(FIELD_RELIANTS, without(relianceToken)).append(FIELD_RELIED_ON,
+                new Document("$cond", List.of(holdsIt, "$" + FIELD_CONNECTION_ID, "$" + FIELD_RELIED_ON)));
+        Document after = claims.findOneAndUpdate(key(tenantId, name), List.of(new Document("$set", set)),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+        return after != null && toClaim(after).permanentlyReliedOn() && connectionId.equals(after.getString(FIELD_CONNECTION_ID));
+    }
+
+    @Override
+    public boolean releaseReliance(String tenantId, String name, String connectionId, String relianceToken) {
+        // Two stages of one update: the first removes the reliance, the second reads
+        // what it left. Returned as it was before, so the hand-off is decided from the
+        // same document the write started from (NameClaim#handsOffWithdrawal).
+        Document holdsIt = new Document("$eq", List.of("$" + FIELD_CONNECTION_ID, new Document("$literal", connectionId)));
+        Document abandoned = new Document("$eq", List.of("$" + FIELD_ABANDONED, "$" + FIELD_CONNECTION_ID));
+        Document notWithdrawing = new Document("$ne", List.of("$" + FIELD_WITHDRAWING, "$" + FIELD_CONNECTION_ID));
+        Document handOff = new Document("$and", List.of(holdsIt, abandoned, notWithdrawing, notReliedOn()));
+        Document before = claims.findOneAndUpdate(key(tenantId, name),
+                List.of(new Document("$set", new Document(FIELD_RELIANTS, without(relianceToken))), new Document("$set",
+                        new Document(FIELD_WITHDRAWING,
+                                new Document("$cond", List.of(handOff, "$" + FIELD_CONNECTION_ID, "$" + FIELD_WITHDRAWING))))),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE));
+        return before != null && toClaim(before).handsOffWithdrawal(connectionId, relianceToken);
+    }
+
+    @Override
+    public Withdrawal withdraw(String tenantId, String name, String connectionId) {
+        // One stage: both fields are computed from the claim as it was. Relied on: the
+        // creator's give-up is recorded instead of the withdrawal.
+        Bson filter = Filters.and(key(tenantId, name), Filters.eq(FIELD_CONNECTION_ID, connectionId), Filters.ne(FIELD_WITHDRAWING, connectionId));
+        Document free = notReliedOn();
+        Document set = new Document(FIELD_WITHDRAWING, new Document("$cond", List.of(free, "$" + FIELD_CONNECTION_ID, "$" + FIELD_WITHDRAWING)))
+                .append(FIELD_ABANDONED, new Document("$cond", List.of(free, "$" + FIELD_ABANDONED, "$" + FIELD_CONNECTION_ID)));
+        Document after = claims.findOneAndUpdate(filter, List.of(new Document("$set", set)),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+        if (after == null) {
+            return Withdrawal.REFUSED;
+        }
+        return toClaim(after).withdrawing() ? Withdrawal.WITHDRAWN : Withdrawal.LEFT_TO_RELIERS;
+    }
+
+    /** The stored provisional reliances, an absent field read as none. */
+    private static Document reliants() {
+        return new Document("$ifNull", Arrays.asList("$" + FIELD_RELIANTS, List.of()));
+    }
+
+    /** The provisional reliances without {@code token}'s. */
+    private static Document without(String token) {
+        return new Document("$filter", new Document("input", reliants()).append("cond",
+                new Document("$ne", List.of("$$this." + RELIANT_TOKEN, new Document("$literal", token)))));
+    }
+
+    /**
+     * Neither a permanent nor a provisional reliance on the connection the claim
+     * holds.
+     */
+    private static Document notReliedOn() {
+        Document permanent = new Document("$ne", List.of("$" + FIELD_RELIED_ON, "$" + FIELD_CONNECTION_ID));
+        Document provisional = new Document("$eq", List.of(new Document("$size", new Document("$filter", new Document("input", reliants())
+                .append("cond", new Document("$eq", List.of("$$this." + RELIANT_CONNECTION, "$" + FIELD_CONNECTION_ID))))), 0));
+        return new Document("$and", List.of(permanent, provisional));
     }
 
     @Override

@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.Reliance;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.Withdrawal;
 import ai.labs.eddi.configs.connections.names.InMemoryConnectionNameClaimStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -434,16 +435,18 @@ class RestImportServiceConnectionsTest {
 
         assertEquals(201, response.getStatus());
         assertEquals("1", response.getHeaderString("X-Connections-Skipped"));
-        assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
+        NameClaim claim = claims.find("default", "jira").orElseThrow();
+        assertTrue(claim.permanentlyReliedOn(), "the import landed: its reliance is confirmed");
+        assertTrue(claim.reliants().isEmpty(), "and no longer provisional");
         // The other import's rollback now fails to withdraw it, and keeps it.
-        assertFalse(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
     }
 
     @Test
     @DisplayName("a connection being rolled back by the import that created it cannot be relied on: the import is a 409 and writes nothing")
     void skipOverAWithdrawingConnectionIsAConflict() throws Exception {
         claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
-        assertTrue(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        assertEquals(Withdrawal.WITHDRAWN, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
         when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
 
         WebApplicationException thrown;
@@ -463,7 +466,7 @@ class RestImportServiceConnectionsTest {
     @DisplayName("strategy=upgrade over a connection being rolled back is a 409 before the upgrade writes anything")
     void upgradeOverAWithdrawingConnectionIsAConflict() throws Exception {
         claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
-        assertTrue(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        assertEquals(Withdrawal.WITHDRAWN, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
         when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
 
         WebApplicationException thrown;
@@ -500,7 +503,7 @@ class RestImportServiceConnectionsTest {
         // Once the create records its connection, its rollback can still withdraw it:
         // nothing relied on it.
         assertTrue(claims.recordConnection("default", "jira", "other-import", EXISTING_CONNECTION_ID));
-        assertTrue(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        assertEquals(Withdrawal.WITHDRAWN, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
     }
 
     @Test
@@ -522,7 +525,7 @@ class RestImportServiceConnectionsTest {
 
         assertEquals(201, response.getStatus());
         assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
-        assertFalse(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
     }
 
     @Test
@@ -532,8 +535,8 @@ class RestImportServiceConnectionsTest {
             private boolean first = true;
 
             @Override
-            public synchronized Reliance markReliedOn(String tenantId, String name, String connectionId) {
-                Reliance reliance = super.markReliedOn(tenantId, name, connectionId);
+            public synchronized Reliance markReliedOn(String tenantId, String name, String connectionId, String relianceToken) {
+                Reliance reliance = super.markReliedOn(tenantId, name, connectionId, relianceToken);
                 if (first) {
                     first = false;
                     // Refused (no connection recorded yet); the create records it right after.
@@ -554,7 +557,7 @@ class RestImportServiceConnectionsTest {
 
         assertEquals(201, response.getStatus());
         assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
-        assertFalse(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+        assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
     }
 
     @Test
@@ -682,7 +685,8 @@ class RestImportServiceConnectionsTest {
     @DisplayName("a claim store that cannot record the reliance fails the import instead of skipping unprotected")
     void aRelianceThatCannotBeRecordedFailsTheImport() throws Exception {
         claims = mock(InMemoryConnectionNameClaimStore.class);
-        when(claims.markReliedOn("default", "jira", EXISTING_CONNECTION_ID)).thenThrow(new IllegalStateException("claim store down"));
+        when(claims.markReliedOn(eq("default"), eq("jira"), eq(EXISTING_CONNECTION_ID), anyString()))
+                .thenThrow(new IllegalStateException("claim store down"));
         when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
 
         try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
@@ -719,7 +723,7 @@ class RestImportServiceConnectionsTest {
         when(connectionStore.idOfName("default", "jira")).thenReturn(null);
         when(restConnectionStore.createConnection(any())).thenAnswer(inv -> {
             // Another import found the name taken right after this create and relies on it.
-            assertEquals(IConnectionNameClaimStore.Reliance.MARKED, claims.markReliedOn("default", "jira", CREATED_CONNECTION_ID));
+            assertEquals(IConnectionNameClaimStore.Reliance.MARKED, claims.markReliedOn("default", "jira", CREATED_CONNECTION_ID, "another-import"));
             return Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build();
         });
         when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store down"));
@@ -732,7 +736,117 @@ class RestImportServiceConnectionsTest {
 
         verify(connectionStore, never()).deleteAllPermanently(CREATED_CONNECTION_ID);
         verify(documentDescriptorStore, never()).deleteAllDescriptor(CREATED_CONNECTION_ID);
-        assertEquals(CREATED_CONNECTION_ID, claims.find("default", "jira").orElseThrow().connectionId());
+        NameClaim claim = claims.find("default", "jira").orElseThrow();
+        assertEquals(CREATED_CONNECTION_ID, claim.connectionId());
+        assertTrue(claim.abandoned(), "left to the import relying on it");
+        // That import rolls back too: the last reliance taken back withdraws it.
+        assertTrue(claims.releaseReliance("default", "jira", CREATED_CONNECTION_ID, "another-import"));
+    }
+
+    @Test
+    @DisplayName("an import that relied on a connection and then rolls back takes its reliance back: the creator can still remove it")
+    void aFailedImportTakesItsRelianceBack() throws Exception {
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store down"));
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        NameClaim claim = claims.find("default", "jira").orElseThrow();
+        assertFalse(claim.reliedOn(), "nothing of the failed import references it");
+        verify(connectionStore, never()).deleteAllPermanently(any());
+        assertEquals(Withdrawal.WITHDRAWN, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+    }
+
+    @Test
+    @DisplayName("an import whose creator rolled back first and left the connection to it removes the connection when it rolls back too")
+    void theLastFailedRelierRemovesAnAbandonedConnection() throws Exception {
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        when(agentStore.create(any())).thenAnswer(inv -> {
+            // The creator's rollback runs while this import is still writing: it finds
+            // the connection relied on and leaves it to this import.
+            assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+            throw new IResourceStore.ResourceStoreException("agent store down");
+        });
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        verify(connectionStore).deleteAllPermanently(EXISTING_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(EXISTING_CONNECTION_ID);
+        assertTrue(claims.find("default", "jira").isEmpty(), "the name is free again");
+    }
+
+    @Test
+    @DisplayName("a hand-off whose delete fails takes the withdrawal back, so the connection is held normally again")
+    void aHandOffWhoseDeleteFailsIsCancelled() throws Exception {
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        when(agentStore.create(any())).thenAnswer(inv -> {
+            assertEquals(Withdrawal.LEFT_TO_RELIERS, claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+            throw new IResourceStore.ResourceStoreException("agent store down");
+        });
+        doThrow(new IllegalStateException("connection store down")).when(connectionStore).deleteAllPermanently(EXISTING_CONNECTION_ID);
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        NameClaim claim = claims.find("default", "jira").orElseThrow();
+        assertEquals(EXISTING_CONNECTION_ID, claim.connectionId());
+        assertFalse(claim.withdrawing());
+    }
+
+    @Test
+    @DisplayName("a reliance that cannot be taken back stays: the rollback keeps the connection and does not fail")
+    void aRelianceThatCannotBeTakenBackStays() throws Exception {
+        claims = new InMemoryConnectionNameClaimStore() {
+            @Override
+            public synchronized boolean releaseReliance(String tenantId, String name, String connectionId, String relianceToken) {
+                throw new IllegalStateException("claim store down");
+            }
+        };
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        when(agentStore.create(any())).thenThrow(new IResourceStore.ResourceStoreException("agent store down"));
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
+        verify(connectionStore, never()).deleteAllPermanently(any());
+    }
+
+    @Test
+    @DisplayName("strategy=upgrade confirms its reliance when it lands, and takes it back when the upgrade fails")
+    void upgradeConfirmsOrTakesBackItsReliance() throws Exception {
+        claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any()))
+                .thenThrow(new RuntimeException("Upgrade failed: store down")).thenReturn(upgraded());
+
+        try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
+            assertFalse(claims.find("default", "jira").orElseThrow().reliedOn(), "the failed upgrade took its reliance back");
+
+            importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null);
+        }
+
+        assertTrue(claims.find("default", "jira").orElseThrow().permanentlyReliedOn(), "the upgrade that landed confirmed it");
     }
 
     @Test

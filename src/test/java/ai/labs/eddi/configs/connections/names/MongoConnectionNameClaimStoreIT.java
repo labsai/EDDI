@@ -41,11 +41,13 @@ class MongoConnectionNameClaimStoreIT extends MongoTestBase implements Connectio
                 .insertOne(new Document("tenantId", "legacy-mongo").append("name", "jira").append("token", "t").append("connectionId", "c1"));
 
         var claim = store.find("legacy-mongo", "jira").orElseThrow();
-        assertTrue(!claim.reliedOn() && !claim.withdrawing());
-        assertEquals(Reliance.MARKED, store.markReliedOn("legacy-mongo", "jira", "c1"));
+        assertTrue(!claim.reliedOn() && !claim.withdrawing() && !claim.abandoned() && claim.reliants().isEmpty());
+        assertEquals(Reliance.MARKED, store.markReliedOn("legacy-mongo", "jira", "c1", "import-a"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.LEFT_TO_RELIERS, store.withdraw("legacy-mongo", "jira", "c1"));
+        assertTrue(store.releaseReliance("legacy-mongo", "jira", "c1", "import-a"), "the last reliance taken back withdraws it");
 
         getDatabase().getCollection(MongoConnectionNameClaimStore.COLLECTION)
                 .insertOne(new Document("tenantId", "legacy-mongo").append("name", "confluence").append("token", "t").append("connectionId", "c2"));
-        assertTrue(store.withdraw("legacy-mongo", "confluence", "c2"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.WITHDRAWN, store.withdraw("legacy-mongo", "confluence", "c2"));
     }
 }

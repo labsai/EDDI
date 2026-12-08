@@ -51,8 +51,10 @@ class PostgresConnectionNameClaimStoreIT extends PostgresTestBase implements Con
         var upgraded = new PostgresConnectionNameClaimStore(createDataSourceInstance(createDataSource()));
 
         var claim = upgraded.find("legacy-pg", "jira").orElseThrow();
-        assertTrue(!claim.reliedOn() && !claim.withdrawing());
-        assertEquals(Reliance.MARKED, upgraded.markReliedOn("legacy-pg", "jira", "c1"));
-        assertTrue(upgraded.withdraw("legacy-pg", "confluence", "c2"));
+        assertTrue(!claim.reliedOn() && !claim.withdrawing() && !claim.abandoned() && claim.reliants().isEmpty());
+        assertEquals(Reliance.MARKED, upgraded.markReliedOn("legacy-pg", "jira", "c1", "import-a"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.LEFT_TO_RELIERS, upgraded.withdraw("legacy-pg", "jira", "c1"));
+        assertTrue(upgraded.releaseReliance("legacy-pg", "jira", "c1", "import-a"), "the last reliance taken back withdraws it");
+        assertEquals(IConnectionNameClaimStore.Withdrawal.WITHDRAWN, upgraded.withdraw("legacy-pg", "confluence", "c2"));
     }
 }
