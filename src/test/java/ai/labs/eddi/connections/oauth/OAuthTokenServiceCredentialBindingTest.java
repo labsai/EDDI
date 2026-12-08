@@ -88,6 +88,9 @@ class OAuthTokenServiceCredentialBindingTest {
         tokenClient = mock(OAuthTokenClient.class);
         connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
+        // The stored document a mint re-reads to confirm the OAuth identity is
+        // unchanged.
+        lenient().when(connectionStore.readByName(anyString(), anyString())).thenAnswer(i -> connection(AuthType.OAUTH2_CLIENT_CREDENTIALS));
         ISecretProvider secretProvider = mock(ISecretProvider.class);
         tokenSealer = secretProvider;
         // A reversible stand-in for the vault's seal: the property under test is which
@@ -301,6 +304,20 @@ class OAuthTokenServiceCredentialBindingTest {
 
         assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
         assertTrue(grantStore.find(TENANT, CONNECTION, PRINCIPAL).isEmpty(), "a token that cannot be tied to one credential is not kept");
+    }
+
+    @Test
+    @DisplayName("a fresh service token (a channel's proof of possession) obtained while the credential changed is refused, and none is stored")
+    void freshServiceTokenRefusesAChangedCredential() {
+        var connection = connection(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        when(tokenClient.clientCredentials(any(), anyString())).thenReturn(token("token-1", null));
+
+        assertEquals("token-1", service.freshServiceToken(connection));
+        assertTrue(grantStore.find(TENANT, CONNECTION, PRINCIPAL).isEmpty(), "a proof never touches the grant store");
+
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenReturn("binding-A", "binding-B");
+        var refused = assertThrows(ConnectionException.class, () -> service.freshServiceToken(connection));
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
     }
 
     @Test

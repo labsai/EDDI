@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { toast } from "sonner";
 import { renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { ApprovalsPage } from "@/pages/approvals";
@@ -103,9 +104,51 @@ describe("ApprovalsPage — group pauses", () => {
 
     render();
     await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
-    await userEvent.click(await screen.findByRole("button", { name: /cancel discussion|^cancel$/i }));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
 
     await waitFor(() => expect(cancelled).toBe("gc-paused"));
+  });
+
+  it("does not claim a cancel that the discussion beat: 200 + COMPLETED already finished", async () => {
+    const info = vi.spyOn(toast, "info");
+    const success = vi.spyOn(toast, "success");
+    serveGroupPendings([PAUSED]);
+    server.use(
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json({ id: String(params.gcId), state: "COMPLETED", outcome: "ANSWERED" }),
+      ),
+    );
+
+    render();
+    await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+
+    await waitFor(() => expect(info).toHaveBeenCalledWith("The discussion had already finished"));
+    expect(success).not.toHaveBeenCalledWith("Cancelled");
+    info.mockRestore();
+    success.mockRestore();
+  });
+
+  it("reports a 202 from the queue's cancel as stopping, not cancelled", async () => {
+    const info = vi.spyOn(toast, "info");
+    const success = vi.spyOn(toast, "success");
+    serveGroupPendings([PAUSED]);
+    server.use(
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json({ id: String(params.gcId), state: "IN_PROGRESS" }, { status: 202 }),
+      ),
+    );
+
+    render();
+    await userEvent.click(await screen.findByTestId("cancel-gc-paused"));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+
+    await waitFor(() =>
+      expect(info).toHaveBeenCalledWith("Stopping the discussion — it ends once the current turn is done"),
+    );
+    expect(success).not.toHaveBeenCalledWith("Cancelled");
+    info.mockRestore();
+    success.mockRestore();
   });
 
   it("links to the paused discussion at the group's current version", async () => {

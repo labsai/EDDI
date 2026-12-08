@@ -17,7 +17,8 @@
       "unparsedJudgment": "अपठित निर्णय",
       "minorityReport": "अल्पमत मत",
       "finalAnswer": "अंतिम उत्तर",
-      "phase": "चरण"
+      "phase": "चरण",
+      "roundResult": "दौर का परिणाम"
     }
   },
   "Workforce": {

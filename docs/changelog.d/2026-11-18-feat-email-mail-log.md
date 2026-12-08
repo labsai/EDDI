@@ -166,3 +166,6 @@ Phase 2 of the email channel v2 plan: before EDDI starts ignoring mail it was no
   invalid, so the PostgreSQL prebuild statements were no recovery procedure. `docs/email-integration.md` now has the
   operator check `indisvalid` for both indexes on the ledger table itself and, once no build is in
   progress, drop and re-run an invalid one.
+- Merging main again (Microsoft Teams channel, #1588, and the email origin taint, #1499, among others): both sides' `en`..`zh`
+  locale blocks (`emailLog`, `teamsChannel`) and `channel-detail.tsx` lines are kept, the prompt lineage is the union of both
+  sides' hashes, and the operator revision moves to 99.

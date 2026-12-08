@@ -787,7 +787,10 @@
     "reloadPage": "重新加载页面",
     "deleteMembersKeptOpenConversations": "这些成员智能体因有活跃会话而被保留：{{names}}。",
     "deleteGroupDeletedState": "群组已删除。",
-    "deleteGroupKeptState": "群组已保留。"
+    "deleteGroupKeptState": "群组已保留。",
+    "inputDisabledNoAnswer": "讨论已结束，但没有得出答案",
+    "stateNoAnswer": "无答案",
+    "stateRoundFailed": "本轮失败"
   },
   "taskBoard": {
     "failed": "失败",
@@ -893,7 +896,9 @@
     "slackNotifyIntegration": "Slack 集成名称",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。",
-    "slackNotifyHint": "指定的 Slack 频道集成会发布与 Slack 发起的暂停相同的审批卡片——计划运行、团队节奏、Webhook、REST 和 MCP 也同样适用。由该集成自身的设置决定频道（hitlApprovalChannel）、谁可以点击按钮（hitlApproverUserIds）以及是否显示审批上下文。请求在其他地方被决定后，卡片会随之更新。关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。"
+    "slackNotifyHint": "指定的 Slack 频道集成会发布与 Slack 发起的暂停相同的审批卡片——计划运行、团队节奏、Webhook、REST 和 MCP 也同样适用。由该集成自身的设置决定频道（hitlApprovalChannel）、谁可以点击按钮（hitlApproverUserIds）以及是否显示审批上下文。请求在其他地方被决定后，卡片会随之更新。关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。",
+    "discussionStopping": "正在停止讨论——当前这一轮发言结束后即停止",
+    "discussionAlreadyEnded": "讨论已经结束"
   },
   "chatDrawer": {
     "timeout": "部署超时"
