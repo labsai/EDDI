@@ -54,13 +54,36 @@ class SchedulePollerServiceBranchTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         scheduleStore = mock(IScheduleStore.class);
         fireExecutor = mock(ScheduleFireExecutor.class);
         poller = new SchedulePollerService(scheduleStore, fireExecutor, new SimpleMeterRegistry(),
                 true, Duration.ofMinutes(5), 3, 15, 4,
                 Optional.of("test-instance"), "UTC", Duration.ofDays(90));
         poller.init();
+        // The resolution of a fire reads its row back: the row still holds the claim.
+        when(scheduleStore.readSchedule(anyString())).thenAnswer(inv -> {
+            ScheduleConfiguration row = dueRows.get((String) inv.getArgument(0));
+            return row == null ? null : claimedCopy(row);
+        });
+    }
+
+    /** The row as the store holds it while the dispatched fire holds its claim. */
+    private static ScheduleConfiguration claimedCopy(ScheduleConfiguration dispatched) {
+        var stored = new ScheduleConfiguration();
+        stored.setId(dispatched.getId());
+        stored.setName(dispatched.getName());
+        stored.setTriggerType(dispatched.getTriggerType());
+        stored.setCronExpression(dispatched.getCronExpression());
+        stored.setHeartbeatIntervalSeconds(dispatched.getHeartbeatIntervalSeconds());
+        stored.setOneTimeAt(dispatched.getOneTimeAt());
+        stored.setTimeZone(dispatched.getTimeZone());
+        stored.setMetadata(dispatched.getMetadata());
+        stored.setFailCount(dispatched.getFailCount());
+        stored.setNextFire(dispatched.getNextFire());
+        stored.setFireId(dispatched.getFireId());
+        stored.setFireStatus(FireStatus.CLAIMED);
+        return stored;
     }
 
     @Nested

@@ -727,25 +727,42 @@ public class SchedulePollerService {
      * completion ({@link #onFireCompleted}).
      */
     private void onFireSkipped(ScheduleConfiguration schedule) {
-        try {
-            Instant due = schedule.getNextFire();
-            if (due != null && due.isAfter(Instant.now())) {
-                scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), due);
-                recordSkip(schedule, due);
+        // A store read or write that fails is retried, as on completion: left to its
+        // lease, the claim's takeover would count a failed attempt for a fire that
+        // was only skipped.
+        for (int attempt = 1; attempt <= COMPLETE_ATTEMPTS; attempt++) {
+            try {
+                skip(schedule);
+                return;
+            } catch (Exception e) {
+                LOGGER.errorf(e, "[SCHEDULE] Failed to re-arm skipped schedule (attempt %d/%d): %s", attempt, COMPLETE_ATTEMPTS,
+                        schedule.getId());
+                if (attempt < COMPLETE_ATTEMPTS) {
+                    try {
+                        Thread.sleep(COMPLETE_RETRY_PAUSE_MILLIS * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private void skip(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        Instant due = schedule.getNextFire();
+        if (due != null && due.isAfter(Instant.now())) {
+            scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), due);
+            recordSkip(schedule, due);
+            return;
+        }
+        for (int attempt = 1; attempt < TIMING_ATTEMPTS; attempt++) {
+            if (skipFromStoredTiming(schedule, due, true)) {
                 return;
             }
-            for (int attempt = 1; attempt < TIMING_ATTEMPTS; attempt++) {
-                if (skipFromStoredTiming(schedule, due, true)) {
-                    return;
-                }
-                LOGGER.debugf("[SCHEDULE] The timing of schedule %s changed while its skip was resolved — re-reading it", schedule.getId());
-            }
-            skipFromStoredTiming(schedule, due, false);
-        } catch (Exception e) {
-            // A store that cannot be read or written leaves the claim to its lease,
-            // as on completion when the store stays down.
-            LOGGER.errorf(e, "[SCHEDULE] Failed to re-arm skipped schedule %s", schedule.getId());
+            LOGGER.debugf("[SCHEDULE] The timing of schedule %s changed while its skip was resolved — re-reading it", schedule.getId());
         }
+        skipFromStoredTiming(schedule, due, false);
     }
 
     /**

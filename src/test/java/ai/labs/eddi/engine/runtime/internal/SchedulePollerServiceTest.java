@@ -1078,6 +1078,28 @@ class SchedulePollerServiceTest {
         verify(scheduleStore, never()).markCompleted(any(), any(), any(), any());
     }
 
+    /**
+     * A skip whose read fails is retried like a completion: left to its lease, the
+     * takeover would count a failed attempt for a fire that was only skipped.
+     */
+    @Test
+    void skip_whenTheReadFailsOnce_isRetried() throws Exception {
+        var schedule = makeHeartbeatSchedule("skip-read-fails", 600, "hb");
+        Instant due = Instant.now().minusSeconds(10).truncatedTo(ChronoUnit.SECONDS);
+        schedule.setNextFire(due);
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("skip-read-fails")).thenThrow(new IResourceStore.ResourceStoreException("blip"))
+                .thenAnswer(inv -> claimedCopy(schedule));
+        when(scheduleStore.skipIfTimingUnchanged(any(), any(), any(), any())).thenReturn(true);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("skip-read-fails", FireStatus.SKIPPED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).skipIfTimingUnchanged(eq("skip-read-fails"), eq(schedule.getFireId()), eq(due.plusSeconds(600)), any());
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+    }
+
     /** A skip of a fire whose claim was released writes nothing either. */
     @Test
     void skip_afterTheClaimWasReleased_writesNothing() throws Exception {
