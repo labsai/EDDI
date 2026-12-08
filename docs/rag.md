@@ -1026,19 +1026,31 @@ update or ingestion run, and at startup, until it succeeds.
   rather than performed there, and the store is opened from the very expansion that was checked, so
   a variable repointed during the retry cannot move the delete. A vault secret whose value changes
   behind the same reference is not detected by this pin. A pgvector table named with a schema in one
-  place and without one in the other (`public.docs` and `docs`) may or may not be the same table, so
-  the removal stays held until both name it the same way, or its chunks are removed by hand.
+  place and without one in the other (`public.docs` and `docs`), or named without a schema under two
+  logins (`user`), may or may not be the same table, so the removal stays held until both name it the
+  same way, with its schema, or its chunks are removed by hand. Collection names of MongoDB Atlas,
+  Qdrant and Chroma are compared with their case (`Facts` and `facts` are two collections). A MongoDB
+  Atlas connection string is compared by its hosts only: its user name, password and options do not
+  make another destination, and the digest holds none of them.
 - **Retries run under the source's run claim** and re-read the stored configuration. A source added
   back under the same id and type at the same store takes its documents over, and the record is
   dropped. Added back at another store, only the old store's vectors are removed. Added back with
   the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
-  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed.
+  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed. The
+  run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
+  repointed between the request and the run cannot let it write where the removal is owed. Uploaded
+  files are deleted only while they still hold the bytes the retry listed: a file of the same name
+  uploaded to a source re-added meanwhile is kept.
 - **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
   record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves
   the store at all: a store variable repointed or removed since does not keep the files.
 - **Only the state the removed vectors belonged to is forgotten.** The record remembers the generation
-  of the source's ingestion state; a source re-added under the same id and run since keeps its own
-  document state and run history. Ingestion state also records the destination it was written for:
+  of the source's ingestion state (only one written at the destination it owes); a source re-added
+  under the same id and run since keeps its own document state and run history. That generation's
+  content hashes are forgotten *before* the vectors are deleted, so a purge that fails afterwards
+  leaves state that embeds again rather than state that vouches for deleted chunks. A removal that
+  outlives its claim's lease also makes any state for the same destination embed again, since its
+  delete may have taken chunks a run wrote meanwhile. Ingestion state also records the destination it was written for:
   a run at another destination (a repointed `${vars:…}` included) embeds every document again instead
   of trusting hashes and validators written for the old store.
 - **The startup sweep** handles up to 500 records per boot, least recently attempted first, so

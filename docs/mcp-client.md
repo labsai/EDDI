@@ -228,14 +228,18 @@ model is told the server cannot be used and the loop goes on. Neither caches the
 A tool opted into result caching (`toolCacheScopes`) is answered from the cache only
 while the grant still admits the agent: the grant is read before the cache is consulted,
 so a success cached before a revocation is not served after it, and the call goes to the
-tool, which refuses it. The error entry of a failed discovery names the server by its
+tool, which refuses it. Cached results are also kept apart by the credential binding the
+grant was checked for, so a server rebound to another secret or connection is not answered
+with a result obtained under the old one. A turn whose deadline passes during that grant
+read is neither answered from the cache nor sent. The error entry of a failed discovery names the server by its
 configured `name`, or else by the scheme, host and port of its URL, and carries the
 failure kind only: never the URL's userinfo, path or query, nor the provider's own
 diagnostics, which stay in the server log.
 When tool discovery for an `mcpcalls` server fails (credential refused, invalid
 configuration, unreachable server, open circuit breaker) and so lists no tools, each call
 the turn triggers takes that same failure path; a server that answers with no tools is
-still skipped.
+still skipped. In an agent test whose suite runs unmocked calls live, a call the suite
+mocks is still answered by its mock; only the unmocked calls take the failure.
 For a `${connection:…}` key the cached client and tool list are keyed on the connection's
 binding at the time of that check: a connection rebound to another credential gets a new
 session and a fresh tool list, and a handshake that finds the connection rebound since
