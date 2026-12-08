@@ -223,7 +223,9 @@ public class ContinuationFireHandler {
      * integration's creator was checked when it was configured, so it records no
      * marker either ({@link ConversationContinuations#STEP_STARTED_BY_NO_PERSON}).
      * A chain a schedule fire or any other unbound turn started in anybody else's
-     * conversation — {@code system:scheduler}'s included — is re-checked.
+     * conversation — {@code system:scheduler}'s included — is re-checked, except
+     * the fire of a schedule an administrator created, which books its chain as an
+     * administrator's ({@link ConversationContinuations#recordBookingCaller}).
      */
     private Result refusalForAccess(String conversationId, ConversationMemorySnapshot snapshot, Boolean bookedByAdmin) {
         String owner = snapshot.getUserId();

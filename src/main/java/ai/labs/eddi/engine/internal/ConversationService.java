@@ -1584,7 +1584,7 @@ public class ConversationService implements IConversationService, UserErasurePar
     void recordBookingCaller(IConversationMemory memory, InputData inputData) {
         if (callerIdentityContext != null) {
             ConversationContinuations.recordBookingCaller(memory, callerIdentityContext.current(),
-                    inputData != null && inputData.getContinuationNumber() != null);
+                    inputData != null && inputData.getContinuationNumber() != null, inputData != null && inputData.isStartedByAdminSchedule());
         }
     }
 

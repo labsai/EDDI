@@ -518,15 +518,25 @@ public class ConversationContinuations {
      * A {@code null} caller alone proves nothing about who the chain belongs to: a
      * schedule fire runs unbound in the conversation of the person it runs as, and
      * a schedule a non-admin created may run as {@code system:scheduler}. Such a
-     * chain records {@code false} and stays re-checked against its owner.
+     * chain records {@code false} and stays re-checked against its owner — unless
+     * the fire was admitted on its schedule's {@code creatorAdmin}
+     * ({@code adminSchedule}): that is an administrator's booking, recorded as
+     * {@code true}, so the chain is held to the principal that admitted its first
+     * fire. Re-checked against the user the schedule runs as, an administrator's
+     * schedule on an agent that user may not use stopped at its first continuation.
      */
-    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn) {
+    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn,
+                                           boolean adminSchedule) {
         IWritableConversationStep step = memory != null ? memory.getCurrentStep() : null;
         if (step == null) {
             return;
         }
         if (caller == null) {
             if (continuationTurn) {
+                return;
+            }
+            if (adminSchedule) {
+                storeBookedByAdmin(step, true);
                 return;
             }
             if (isChannelUser(memory.getUserId())) {
@@ -560,7 +570,15 @@ public class ConversationContinuations {
      * for a turn that is not a continuation (the {@code CONVERSATION_START} turn).
      */
     public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller) {
-        recordBookingCaller(memory, caller, false);
+        recordBookingCaller(memory, caller, false, false);
+    }
+
+    /**
+     * {@link #recordBookingCaller(IConversationMemory, CallerIdentity, boolean, boolean)}
+     * for a turn no schedule fire started.
+     */
+    public static void recordBookingCaller(IConversationMemory memory, CallerIdentity caller, boolean continuationTurn) {
+        recordBookingCaller(memory, caller, continuationTurn, false);
     }
 
     /**

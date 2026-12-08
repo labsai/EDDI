@@ -751,7 +751,7 @@ A continuation fire also checks that the schedule's `userId` owns the conversati
 otherwise (`owner_mismatch`); under enforced workspaces it re-checks that the owner may still `USE` the
 agent and stops the chain when not (`access_revoked`). That re-check skips three kinds of chain, so
 revoking the owner's access does not stop them: one an administrator booked in their own conversation
-(`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
+or a schedule an administrator created started (`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
 an inbound Slack, email or webhook channel owns — see [Long Jobs](long-jobs.md). A continuation is disabled by an
 undeploy and re-enabled by the next deploy like the agent's own schedules; a failed continuation fire
 is retried with the normal backoff and dead-lettered after `eddi.schedule.max-retries`. A fired

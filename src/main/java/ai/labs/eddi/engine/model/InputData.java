@@ -68,6 +68,18 @@ public class InputData {
     private Boolean continuationBookedByAdmin;
 
     /**
+     * Set only by a schedule fire ({@code ScheduleFireExecutor}): the schedule's
+     * creator was an administrator when they created it, which is what the fire's
+     * own {@code USE} check admits it by ({@code creatorAdmin}). The turn runs with
+     * no caller; a continuation it books is then an administrator's booking, so the
+     * chain is held to the principal that admitted its first fire instead of to the
+     * user the schedule runs as. Engine-only: never read from or written to a
+     * request body.
+     */
+    @JsonIgnore
+    private boolean startedByAdminSchedule;
+
+    /**
      * Set only by the engine, for a key that names one unit of work for good and is
      * never reused — a scheduled occurrence's ({@code ScheduleFireExecutor}). Such
      * a turn is not run when any stored step of its conversation already recorded
@@ -89,6 +101,16 @@ public class InputData {
     @JsonIgnore
     public void setContinuationBookedByAdmin(Boolean continuationBookedByAdmin) {
         this.continuationBookedByAdmin = continuationBookedByAdmin;
+    }
+
+    @JsonIgnore
+    public boolean isStartedByAdminSchedule() {
+        return startedByAdminSchedule;
+    }
+
+    @JsonIgnore
+    public void setStartedByAdminSchedule(boolean startedByAdminSchedule) {
+        this.startedByAdminSchedule = startedByAdminSchedule;
     }
 
     @JsonIgnore
