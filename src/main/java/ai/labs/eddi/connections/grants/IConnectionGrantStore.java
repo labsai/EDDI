@@ -89,9 +89,9 @@ public interface IConnectionGrantStore {
      * token: a provider that rotates refresh tokens then rejects one of the two, or
      * revokes the grant. The write fences cannot prevent that, since they act after
      * the provider has seen both requests. One conditional write settles it
-     * instead: either the claim is still this claimant's, and its lease now
-     * outlasts the token request (the lease exceeds the longest token-endpoint
-     * timeout), or a successor holds it and nothing is sent.
+     * instead: either the claim is still this claimant's, with a fresh lease
+     * (longer than the longest token-endpoint timeout) in which the request goes
+     * out at once, or a successor holds it and nothing is sent.
      * <p>
      * A lease that expired with nobody claiming is still this claim, and is
      * renewed, as by {@link #storeRefreshedHoldingClaim}: no other claimant exists

@@ -986,8 +986,12 @@ The fix is a claim taken **before** the network call:
    claim and can stall; a claimant whose lease was taken over meanwhile sends
    nothing (`503`, the grant unchanged), because its successor presents the same
    refresh token, and a rotating provider would reject one of the two or revoke
-   the grant. A renewal that lands leaves a lease longer than the longest
-   token-endpoint timeout, so nobody can claim before the request has finished.
+   the grant. A renewal that lands leaves a fresh lease, longer than the longest
+   token-endpoint timeout, and the request goes out at once, so the provider has
+   it long before anybody else could claim. What this cannot rule out is a
+   claimant that stalls for a whole lease between the renewal and the request
+   leaving the machine, or a provider that handles a request only after the lease
+   ran out.
 3. **Keep** the provider's answer at once — the new refresh token, unbound — guarded
    by a version CAS, holding the claim and renewing its lease. A provider that
    rotates refresh tokens has retired the stored one by the time it answers, so the

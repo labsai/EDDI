@@ -117,7 +117,7 @@ import java.util.function.Supplier;
  * fenced by its claim and the version it read. A claimant that stalled, after
  * claiming, long enough for a successor to take the lease over (reading the
  * grant, opening its refresh token, resolving the client credential) sends
- * nothing; one whose renewal lands holds a lease that outlasts the request.
+ * nothing; one whose renewal lands sends at once, under a fresh lease.
  */
 @ApplicationScoped
 public class OAuthTokenService implements AccessTokenSupplier {
@@ -980,12 +980,15 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * Renews this claim's lease, in one conditional write fenced by the claim and
      * the version read after it ({@link IConnectionGrantStore#renewRefreshClaim}),
      * or refuses to send anything. Renewal and a successor's claim are both
-     * conditional writes on the one row, so exactly one of them lands: a landed
-     * renewal leaves a lease ({@link #REFRESH_LEASE}) longer than the longest
-     * token-endpoint timeout ({@link OAuthTokenClient#MAX_TIMEOUT}, which bounds
-     * the whole exchange), so no successor can claim before the request has
-     * finished; a missed one means a successor holds the claim, and this refresh
-     * token must not be sent a second time.
+     * conditional writes on the one row, so exactly one of them lands. A landed
+     * renewal leaves a fresh lease ({@link #REFRESH_LEASE}), and the request goes
+     * out at once, so the provider has it long before any successor could claim;
+     * the lease also exceeds the longest per-request timeout
+     * ({@link OAuthTokenClient#MAX_TIMEOUT}), as the constructor checks. A missed
+     * one means a successor holds the claim, and this refresh token must not be
+     * sent a second time. Not covered: a stall of a whole lease between this write
+     * and the request leaving the socket, or a provider that handles a request only
+     * after the lease ran out.
      */
     private void holdClaimForTheRequest(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant,
                                         String claimId) {
