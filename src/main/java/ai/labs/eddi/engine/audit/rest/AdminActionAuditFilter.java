@@ -146,8 +146,9 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             // The changeset links a record to its change-log rows, so only a write that
             // has rows carries it: exactly the writes the change filter reads a note for
             // (a configuration write, an entry point, an import or sync, a sharing
-            // change), so no accepted note goes unsigned. Such a record also signs the
-            // rows' note, as a keyed digest. Classified on the segment path, as the
+            // change), so every accepted note's record carries the changeset. Such a
+            // record also signs the rows' note, as a keyed digest, when the ledger has a
+            // signing key. Classified on the segment path, as the
             // change filter does, so a matrix parameter cannot hide the write.
             ChangeContext change = changeContext == null ? null : changeContext.current();
             boolean configurationChange = change != null

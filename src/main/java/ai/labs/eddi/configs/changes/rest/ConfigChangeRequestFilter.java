@@ -326,9 +326,11 @@ public class ConfigChangeRequestFilter implements ContainerRequestFilter {
      * ledger's record of it carries the changeset and the note's keyed digest
      * ({@code AdminActionAuditFilter}): a {@linkplain #isConfigWrite configuration
      * write}, a configuration entry point (agent setup, a group template), an
-     * import or a sync, and a sharing change. The one classification for both, so a
-     * note can never be accepted for a write whose ledger record does not sign it.
-     * The read-only {@code POST}s are not among them.
+     * import or a sync, and a sharing change. The one classification for both, so
+     * wherever a note is accepted the ledger's record of the request carries its
+     * changeset and, when the ledger has a signing key, the note's digest (no
+     * record at all when administrative-action records or the ledger are off). The
+     * read-only {@code POST}s are not among them.
      */
     public static boolean recordsChange(String method, String path) {
         if (method == null || !WRITES.contains(method.toUpperCase(Locale.ROOT))) {
