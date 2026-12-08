@@ -592,6 +592,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean renewRun(String sourceId, String runId, Instant staleAfter) {
+        // One conditional update on the claim's row, like the reaper's: the server
+        // orders the two, so a claim reaped first is never revived.
+        var result = translating("renew a claim", () -> runs.updateOne(
+                Filters.and(Filters.eq(FIELD_RUN_ID, runId),
+                        Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())),
+                Updates.set(FIELD_STALE_AFTER, Date.from(staleAfter))));
+        return result.getMatchedCount() > 0;
+    }
+
+    @Override
     public void finishRun(IngestionRun run) {
         List<Bson> updates = new ArrayList<>(counterUpdates(run));
         updates.add(Updates.set(FIELD_STATUS, run.status().name()));

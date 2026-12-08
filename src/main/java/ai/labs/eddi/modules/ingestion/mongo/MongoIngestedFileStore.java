@@ -88,13 +88,14 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             // a snapshot rather than "everything that is not mine" means two uploads
             // of the same name racing leave a spare copy instead of leaving none.
             Set<ObjectId> previous = objectIdsOf(byFileId(sourceKey, fileId));
-            bucket.uploadFromStream(fileName, new ByteArrayInputStream(content),
+            ObjectId version = bucket.uploadFromStream(fileName, new ByteArrayInputStream(content),
                     new GridFSUploadOptions().metadata(metadata));
             previous.forEach(this::deleteIfPresent);
+            return new StoredFile(fileId, sourceKey, fileName, mimeType, content.length, hash, Instant.now(),
+                    version.toHexString());
         } catch (RuntimeException e) {
             throw new IngestedFileStoreException("Could not store uploaded file '" + fileName + "'", e);
         }
-        return new StoredFile(fileId, sourceKey, fileName, mimeType, content.length, hash, Instant.now());
     }
 
     @Override
@@ -152,6 +153,44 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             throw new IngestedFileStoreException("Could not delete uploaded file " + fileId, e);
         }
         return deleted;
+    }
+
+    /**
+     * The version is the GridFS copy's own {@code _id}: every upload is a new copy
+     * under a new id, and an id is never reused, so deleting by it can never take a
+     * replacement stored after {@code listed} was read. Copies that sort before it
+     * — a spare one left by two same-name uploads racing, which {@code listed}
+     * superseded — are deleted first, so none of them becomes the current file once
+     * {@code listed} is gone; then {@code listed} itself.
+     */
+    @Override
+    public boolean deleteVersion(String sourceKey, StoredFile listed) {
+        if (listed == null || listed.version() == null || !ObjectId.isValid(listed.version())) {
+            return false;
+        }
+        ObjectId target = new ObjectId(listed.version());
+        try {
+            List<GridFSFile> copies = bucket.find(byFileId(sourceKey, listed.fileId()))
+                    .sort(Sorts.ascending("uploadDate", "_id"))
+                    .into(new ArrayList<>());
+            int at = -1;
+            for (int i = 0; i < copies.size(); i++) {
+                if (target.equals(copies.get(i).getObjectId())) {
+                    at = i;
+                    break;
+                }
+            }
+            if (at < 0) {
+                // Replaced (the replacement's store dropped it) or deleted already.
+                return false;
+            }
+            for (int i = 0; i < at; i++) {
+                deleteIfPresent(copies.get(i).getObjectId());
+            }
+            return deleteIfPresent(target);
+        } catch (RuntimeException e) {
+            throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);
+        }
     }
 
     /**
@@ -237,7 +276,8 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
                 metadata.getString(META_MIME_TYPE),
                 file.getLength(),
                 metadata.getString(META_CONTENT_HASH),
-                uploaded == null ? Instant.EPOCH : uploaded.toInstant());
+                uploaded == null ? Instant.EPOCH : uploaded.toInstant(),
+                file.getObjectId().toHexString());
     }
 
     /**

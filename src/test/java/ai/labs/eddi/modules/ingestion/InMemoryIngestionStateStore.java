@@ -415,6 +415,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean renewRun(String sourceId, String runId, Instant staleAfter) {
+        IngestionRun run = runs.get(runId);
+        if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
+            return false;
+        }
+        staleAfters.put(runId, staleAfter);
+        return true;
+    }
+
+    @Override
     public synchronized void finishRun(IngestionRun run) {
         IngestionRun existing = runs.get(run.runId());
         if (existing == null || existing.status() != IngestionRun.Status.RUNNING) {

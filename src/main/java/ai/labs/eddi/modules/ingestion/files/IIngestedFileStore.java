@@ -50,6 +50,32 @@ public interface IIngestedFileStore {
     /** @return whether a file was removed */
     boolean delete(String sourceKey, String fileId);
 
+    /**
+     * Removes one stored version of a file — the one {@code listed} describes, as
+     * {@link #list} or {@link #find} returned it — and never a version stored
+     * since.
+     *
+     * <p>
+     * For a caller that decided to delete a file from a listing taken earlier: a
+     * file's id is derived from its name, so a same-name upload in between replaces
+     * the listed file under the same id, and {@link #delete} would take the
+     * replacement with it — identical bytes included, which a content-hash check
+     * cannot tell apart (#1179). The condition is part of the delete itself, not a
+     * read before it: on PostgreSQL one conditional {@code DELETE}; on MongoDB the
+     * listed GridFS copy by its own immutable id, which a replacement never shares.
+     * A copy the listed version had superseded (MongoDB keeps a spare one when two
+     * same-name uploads race) goes with it, so the older copy cannot come back as
+     * the current file.
+     *
+     * @param listed
+     *            the version to remove, as read from this store under
+     *            {@code sourceKey}; its {@link StoredFile#version()} must be the
+     *            one the store gave it
+     * @return whether the listed version was removed — false when it was gone
+     *         already or has been replaced
+     */
+    boolean deleteVersion(String sourceKey, StoredFile listed);
+
     /** Removes every file of a source. */
     long deleteAll(String sourceKey);
 
@@ -65,6 +91,12 @@ public interface IIngestedFileStore {
      * @param contentHash
      *            SHA-256 of the bytes, so the Manager can show that a re-upload
      *            really changed something
+     * @param version
+     *            opaque and unique to this one upload: a re-upload under the same
+     *            name, even of identical bytes, gets another. What
+     *            {@link #deleteVersion} matches on. {@code null} only for a row
+     *            stored before versions were recorded (PostgreSQL), and for files
+     *            not read from a store
      */
     record StoredFile(
             String fileId,
@@ -73,7 +105,14 @@ public interface IIngestedFileStore {
             String mimeType,
             long sizeBytes,
             String contentHash,
-            Instant uploadedAt) {
+            Instant uploadedAt,
+            String version) {
+
+        /** A file with no recorded version — see {@link #version()}. */
+        public StoredFile(String fileId, String sourceKey, String fileName, String mimeType, long sizeBytes,
+                String contentHash, Instant uploadedAt) {
+            this(fileId, sourceKey, fileName, mimeType, sizeBytes, contentHash, uploadedAt, null);
+        }
     }
 
     /** How many files a source holds and how much space they take. */

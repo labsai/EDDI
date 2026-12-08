@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -223,18 +222,18 @@ public class IngestedFileService {
                 // took the source past a limit is taken back out; nothing was replaced,
                 // so nothing is lost by it.
                 //
-                // Only if the stored file is still the one written here: another
+                // Only the version written here, in one conditional delete: another
                 // instance uploading the same name in the same window saw a
                 // replacement, skipped this check and told its caller "stored" — its
-                // file must not be deleted by this one. (Two instances adding
+                // file must not be deleted by this one, identical bytes or not. (Two instances
+                // adding
                 // different files to a source with one slot left can both see it full
                 // and both take theirs back; the uploader then retries. Liveness, not
                 // safety, and only across instances.)
                 Map<String, Long> after = sizesOf(sourceKey);
                 long total = after.values().stream().mapToLong(Long::longValue).sum();
                 if ((after.size() > limits.maxFilesOrDefault() || total > limits.maxTotalBytesOrDefault())
-                        && stillOurs(sourceKey, stored)) {
-                    fileStore.delete(sourceKey, fileId);
+                        && fileStore.deleteVersion(sourceKey, stored)) {
                     return new RejectedFile(fileName, "Other files were uploaded to this source at the same "
                             + "time and it is now full. Delete some files, or raise the limit in the source's "
                             + "settings.");
@@ -243,20 +242,6 @@ public class IngestedFileService {
             accepted.add(stored);
             return null;
         }
-    }
-
-    /**
-     * Whether the file under this name still holds the bytes stored here. By
-     * content hash: the stores do not hand back the upload time they persisted, so
-     * the hash is the one field both sides can compare. Two instances storing
-     * identical bytes under one name, into a full source, in the same instant, are
-     * indistinguishable — there the delete can still take the file the other
-     * reported stored.
-     */
-    private boolean stillOurs(String sourceKey, IIngestedFileStore.StoredFile stored) {
-        return fileStore.find(sourceKey, stored.fileId())
-                .map(current -> Objects.equals(current.contentHash(), stored.contentHash()))
-                .orElse(false);
     }
 
     private Map<String, Long> sizesOf(String sourceKey) {

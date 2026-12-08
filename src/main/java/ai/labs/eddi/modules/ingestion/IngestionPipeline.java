@@ -1199,6 +1199,29 @@ public class IngestionPipeline {
     }
 
     /**
+     * How long a claim taken now on {@code source} lasts without renewal — the
+     * deadline {@link #claimForMaintenance} records is at most this far ahead of a
+     * clock read before the call.
+     */
+    public Duration claimLease(IngestionSource source) {
+        return staleRunThreshold(source);
+    }
+
+    /**
+     * The heartbeat of a maintenance claim: moves its deadline one full lease
+     * ahead, while it is still the source's running claim
+     * ({@link IIngestionStateStore#renewRun}).
+     *
+     * @return the deadline now recorded, or empty when the claim is no longer held
+     *         — reaped, closed or purged — and its holder must stop writing under
+     *         it
+     */
+    public Optional<Instant> renewClaim(String ragConfigId, IngestionSource source, String claimId) {
+        Instant deadline = staleAfterClaim(source);
+        return stateStore.renewRun(stateKey(ragConfigId, source), claimId, deadline) ? Optional.of(deadline) : Optional.empty();
+    }
+
+    /**
      * Releases a claim from {@link #claimForMaintenance}.
      *
      * <p>

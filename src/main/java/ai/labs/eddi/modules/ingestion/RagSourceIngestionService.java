@@ -32,6 +32,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -131,6 +133,22 @@ public class RagSourceIngestionService {
         this.jsonSerialization = jsonSerialization;
         // Asked again by every run under its claim, for the store it acquired.
         pipeline.useRemovalGate(this::requireNoConflictAt);
+    }
+
+    /**
+     * Renews the claims an owed removal runs under — see
+     * {@link MaintenanceClaimLease}.
+     */
+    private MaintenanceClaimLease.Heartbeat heartbeat = MaintenanceClaimLease.SCHEDULED;
+
+    private final Clock clock = Clock.systemUTC();
+
+    /**
+     * Replaces the scheduler of the claims' heartbeats — for tests, which drive the
+     * renewals themselves rather than wait for them.
+     */
+    void useHeartbeat(MaintenanceClaimLease.Heartbeat heartbeat) {
+        this.heartbeat = heartbeat;
     }
 
     /**
@@ -1355,7 +1373,7 @@ public class RagSourceIngestionService {
         if (recorded.vectorsRemoved()) {
             // Checked first: nothing below touches the vector store.
             PendingCleanup filesOnly = minimised(recorded, target, source, recorded.destination());
-            underClaim(filesOnly, source, claimId -> settleFilesUnderClaim(filesOnly, source));
+            underClaim(filesOnly, source, lease -> settleFilesUnderClaim(filesOnly, source, lease));
             return;
         }
         IngestionPipeline.PinnedDestination pinned;
@@ -1395,16 +1413,24 @@ public class RagSourceIngestionService {
             noteAttempt(cleanup);
             return;
         }
-        underClaim(cleanup, source, claimId -> settleUnderClaim(cleanup, target, source, pinned, claimId));
+        underClaim(cleanup, source, lease -> settleUnderClaim(cleanup, target, source, pinned, lease));
     }
 
     /**
      * Takes the source's claim, runs {@code settle} under it and releases it; notes
      * an attempt unless {@code settle} reports the record settled ({@code null}).
+     *
+     * <p>
+     * The claim is held by a heartbeat for as long as {@code settle} runs
+     * ({@link MaintenanceClaimLease}): a delete at the vector store can outlast the
+     * deadline the claim was taken with, and a claim reaped while it ran would
+     * admit a run whose chunks the delete then takes. {@code settle} writes nothing
+     * under the claim once the lease says it is no longer held.
      */
-    private void underClaim(PendingCleanup cleanup, IngestionSource source, Function<String, PendingCleanup> settle) {
+    private void underClaim(PendingCleanup cleanup, IngestionSource source, Function<MaintenanceClaimLease, PendingCleanup> settle) {
         String ragConfigId = cleanup.ragConfigId();
         Optional<String> claim;
+        Instant claimedNotBefore = clock.instant();
         try {
             claim = pipeline.claimForMaintenance(ragConfigId, source);
         } catch (RuntimeException e) {
@@ -1420,13 +1446,23 @@ public class RagSourceIngestionService {
             return;
         }
         PendingCleanup stillOwed;
+        MaintenanceClaimLease lease = null;
         try {
-            stillOwed = settle.apply(claim.get());
+            String claimId = claim.get();
+            Duration leaseLength = pipeline.claimLease(source);
+            lease = new MaintenanceClaimLease(claimId, claimedNotBefore,
+                    leaseLength != null ? leaseLength : Duration.ZERO,
+                    () -> pipeline.renewClaim(ragConfigId, source, claimId), heartbeat, clock,
+                    "source " + source.getName() + " of knowledge base " + ragConfigId);
+            stillOwed = settle.apply(lease);
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "The owed removal of what source %s put into knowledge base %s failed; it stays owed",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
             stillOwed = cleanup;
         } finally {
+            if (lease != null) {
+                lease.close();
+            }
             try {
                 pipeline.releaseClaim(ragConfigId, source, claim.get());
             } catch (RuntimeException e) {
@@ -1464,7 +1500,7 @@ public class RagSourceIngestionService {
      * @return the record when it is still owed, {@code null} once it is settled
      */
     private PendingCleanup settleUnderClaim(PendingCleanup cleanup, RagConfiguration target, IngestionSource source,
-                                            IngestionPipeline.PinnedDestination pinned, String claimId) {
+                                            IngestionPipeline.PinnedDestination pinned, MaintenanceClaimLease lease) {
         String ragConfigId = cleanup.ragConfigId();
         // Decided from the record as it is now, not as it was listed: another retry may
         // have removed the vectors (and their state) in between, and deciding from the
@@ -1474,7 +1510,7 @@ public class RagSourceIngestionService {
             return null;
         }
         if (current.get().vectorsRemoved()) {
-            return settleFilesUnderClaim(cleanup.withVectorsRemoved(), source);
+            return settleFilesUnderClaim(cleanup.withVectorsRemoved(), source, lease);
         }
         if (current.get().destination() != null && IngestionPipeline.compareDestinations(current.get().destination(),
                 pinned.destination()) != IngestionPipeline.DestinationMatch.SAME) {
@@ -1496,7 +1532,7 @@ public class RagSourceIngestionService {
         RagConfiguration knowledgeBase = currentKnowledgeBase(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
         if (now == null) {
-            return removeOwed(cleanup, target, pinned, source, files, claimId);
+            return removeOwed(cleanup, target, pinned, source, files, lease);
         }
         // Against the recorded destination, which the pinned parameters were verified
         // to address.
@@ -1504,7 +1540,7 @@ public class RagSourceIngestionService {
             case DIFFERENT -> {
                 LOGGER.infof("Source %s is part of knowledge base %s again, at another vector location; only the vectors left at "
                         + "the old one are removed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
-                return removeOwed(cleanup, target, pinned, source, now.isUpload() ? List.of() : files, claimId);
+                return removeOwed(cleanup, target, pinned, source, now.isUpload() ? List.of() : files, lease);
             }
             case AMBIGUOUS -> {
                 LOGGER.errorf("Source %s is part of knowledge base %s again, at a vector location that may or may not be the one "
@@ -1523,7 +1559,7 @@ public class RagSourceIngestionService {
                     clearPendingCleanup(cleanup);
                     return null;
                 }
-                return removeOwed(cleanup, target, pinned, source, files, claimId);
+                return removeOwed(cleanup, target, pinned, source, files, lease);
             }
             default -> throw new IllegalStateException("Unknown destination match");
         }
@@ -1537,14 +1573,24 @@ public class RagSourceIngestionService {
     /**
      * The owed generation's content forgotten, then vectors, then the state that
      * vouched for them, then files, each only once the one before is done; the
-     * record cleared last.
+     * record cleared last. Each only while the claim is
+     * {@linkplain MaintenanceClaimLease#held() held}: its heartbeat keeps it from
+     * being reaped while the delete runs, and once it cannot be shown to be held
+     * nothing more is written under it.
      *
      * @return the record when it is still owed, {@code null} once it is settled
      */
     private PendingCleanup removeOwed(PendingCleanup cleanup, RagConfiguration target, IngestionPipeline.PinnedDestination pinned,
-                                      IngestionSource source, List<StoredFile> files, String claimId) {
+                                      IngestionSource source, List<StoredFile> files, MaintenanceClaimLease lease) {
         String ragConfigId = cleanup.ragConfigId();
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
+        if (!lease.held()) {
+            // Nothing written yet: the deciding reads took longer than the claim can be
+            // counted on. The next retry decides again under a claim of its own.
+            LOGGER.warnf("The claim on source %s of knowledge base %s ran out before its owed removal started; it stays owed",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return cleanup;
+        }
         // Before the vectors go, not after: once they are deleted, the state of the
         // generation the record owes vouches for vectors that are gone, and a purge
         // that then fails (or a worker that stops before it) left it vouching durably.
@@ -1570,29 +1616,25 @@ public class RagSourceIngestionService {
             // The pipeline has logged why; nothing says the chunks are gone.
             return cleanup;
         }
+        // The delete can take long. Renewed now, before anything is written on the
+        // strength of the claim: a heartbeat that found it reaped, or a claim that can
+        // no longer be confirmed, ends the removal here.
+        if (!lease.confirm()) {
+            return claimLost(cleanup, pinned, source, sourceKey);
+        }
         // Right away, not after the files: from here the state vouches for vectors that
         // are gone, and a source re-added and run before the record settles would
         // report every document "unchanged" over them. Only the generation the record
         // owes, and only while the claim holds — never the state of a run since.
-        IIngestionStateStore.PurgeOutcome purged = stateStore.purgeSourceGeneration(sourceKey, cleanup.stateGeneration(), claimId);
+        IIngestionStateStore.PurgeOutcome purged = stateStore.purgeSourceGeneration(sourceKey, cleanup.stateGeneration(),
+                lease.claimId());
         if (purged == IIngestionStateStore.PurgeOutcome.CLAIM_LOST) {
-            // The claim outlived its lease, and a run may hold the source now. Its state
-            // is not ours to purge; but the delete matched by source key at this
-            // destination, so it may have taken chunks that run wrote while it ran, under
-            // whatever generation that run trusts. So any state that may describe vectors
-            // here stops vouching for them, and every document embeds again; only state
-            // written for a destination that is certainly another is left (#1179). The
-            // vectors are not acknowledged: the next retry, under a claim it holds,
-            // decides again.
-            boolean elsewhere = stateStore.stateGeneration(sourceKey)
-                    .map(state -> IngestionPipeline.compareDestinations(state.destination(),
-                            pinned.destination()) == IngestionPipeline.DestinationMatch.DIFFERENT)
-                    .orElse(false);
-            if (!elsewhere) {
-                stateStore.invalidateContent(sourceKey);
-            }
-            LOGGER.warnf("The claim on source %s of knowledge base %s expired while its owed removal ran; it stays owed",
-                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return claimLost(cleanup, pinned, source, sourceKey);
+        }
+        if (!lease.held()) {
+            // The state went under the claim; acknowledging the vectors and deleting the
+            // files waits for a retry that holds one. Repeating the delete then is
+            // harmless.
             return cleanup;
         }
         PendingCleanup owed = cleanup.withVectorsRemoved();
@@ -1616,6 +1658,35 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * A removal whose claim was lost while its delete ran — reaped, or no longer
+     * confirmable by its heartbeat.
+     *
+     * <p>
+     * A run may hold the source now. Its state is not ours to purge; but the delete
+     * matched by source key at this destination, so it may have taken chunks that
+     * run wrote while it ran, under whatever generation that run trusts. So any
+     * state that may describe vectors here stops vouching for them, and every
+     * document embeds again; only state written for a destination that is certainly
+     * another is left (#1179). The vectors are not acknowledged and no file is
+     * deleted: the next retry, under a claim it holds, decides again.
+     *
+     * @return the record, still owed
+     */
+    private PendingCleanup claimLost(PendingCleanup cleanup, IngestionPipeline.PinnedDestination pinned, IngestionSource source,
+                                     String sourceKey) {
+        boolean elsewhere = stateStore.stateGeneration(sourceKey)
+                .map(state -> IngestionPipeline.compareDestinations(state.destination(),
+                        pinned.destination()) == IngestionPipeline.DestinationMatch.DIFFERENT)
+                .orElse(false);
+        if (!elsewhere) {
+            stateStore.invalidateContent(sourceKey);
+        }
+        LOGGER.warnf("The claim on source %s of knowledge base %s was lost while its owed removal ran; it stays owed",
+                LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(cleanup.ragConfigId()));
+        return cleanup;
+    }
+
+    /**
      * A record whose vectors — and the state that vouched for them — are gone, and
      * only the uploaded files are owed. Decided under the source's claim without
      * resolving the record's store parameters: no destination matters to files.
@@ -1632,7 +1703,7 @@ public class RagSourceIngestionService {
      *
      * @return the record when it is still owed, {@code null} once it is settled
      */
-    private PendingCleanup settleFilesUnderClaim(PendingCleanup cleanup, IngestionSource source) {
+    private PendingCleanup settleFilesUnderClaim(PendingCleanup cleanup, IngestionSource source, MaintenanceClaimLease lease) {
         String ragConfigId = cleanup.ragConfigId();
         if (stillRecorded(cleanup).isEmpty()) {
             return null;
@@ -1655,6 +1726,9 @@ public class RagSourceIngestionService {
                     + "now, so the removal is dropped", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
             clearPendingCleanup(cleanup);
             return null;
+        }
+        if (!lease.held()) {
+            return cleanup;
         }
         if (!deleteFiles(ragConfigId, source, files)) {
             return cleanup;
@@ -1822,11 +1896,14 @@ public class RagSourceIngestionService {
     /**
      * These files of a removed file source, one by one — never "every file under
      * the key", which would include one uploaded to a source re-added meanwhile.
-     * And each only while it still holds the bytes it was listed with: a file id is
-     * derived from the file's name, so a same-name upload to a source re-added
-     * after the listing replaces the listed file under the same id, and deleting by
-     * the id alone took the replacement (#1179). A file whose bytes changed is
-     * left, as the re-added source's.
+     * And each only in the version it was listed in
+     * ({@link IIngestedFileStore#deleteVersion}): a file id is derived from the
+     * file's name, so a same-name upload to a source re-added after the listing
+     * replaces the listed file under the same id, and deleting by the id alone took
+     * the replacement (#1179). The version check is part of the store's delete, in
+     * one step, so no upload can land between the check and the delete; a
+     * replacement — identical bytes included — is a version of its own and is left,
+     * as the re-added source's.
      *
      * @return whether they are all gone
      */
@@ -1835,17 +1912,11 @@ public class RagSourceIngestionService {
         int deleted = 0;
         for (StoredFile file : files) {
             try {
-                Optional<StoredFile> now = fileStore.find(sourceKey, file.fileId());
-                if (now.isEmpty()) {
-                    continue;
-                }
-                if (!Objects.equals(now.get().contentHash(), file.contentHash())) {
-                    LOGGER.infof("An uploaded file of source %s was replaced after the owed removal listed it; the replacement "
-                            + "is kept", LogSanitizer.sanitize(source.getName()));
-                    continue;
-                }
-                if (fileStore.delete(sourceKey, file.fileId())) {
+                if (fileStore.deleteVersion(sourceKey, file)) {
                     deleted++;
+                } else {
+                    LOGGER.infof("An uploaded file of source %s was gone or replaced after the owed removal listed it; a "
+                            + "replacement is kept", LogSanitizer.sanitize(source.getName()));
                 }
             } catch (RuntimeException e) {
                 LOGGER.errorf(e, "Could not delete an uploaded file of removed source %s of knowledge base %s; the removal "

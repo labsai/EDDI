@@ -1043,8 +1043,23 @@ update or ingestion run, and at startup, until it succeeds.
   `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed. The
   run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
   repointed between the request and the run cannot let it write where the removal is owed. Uploaded
-  files are deleted only while they still hold the bytes the retry listed: a file of the same name
-  uploaded to a source re-added meanwhile is kept.
+  files are deleted only in the version the retry listed, and the version check is part of the
+  delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
+  MongoDB): a file of the same name uploaded to a source re-added meanwhile — identical bytes
+  included — is a version of its own and is kept, however close to the delete it lands. Uploads are
+  therefore not refused while a cleanup is owed. (PostgreSQL adds a `version` column to
+  `rag_ingested_files` automatically; a file stored before it has none and is matched by having
+  none.)
+- **The claim is held for as long as the retry runs.** A delete at the vector store can take longer
+  than the claim's lease (the source's time budget plus 15 minutes), and a claim that expired
+  meanwhile would admit a run whose chunks the delete then takes. So a heartbeat renews the claim
+  every minute, a full lease ahead, while the retry works; a run is admitted only once a claim has
+  been reaped, and the store orders a renewal and a reap of the same claim. If a renewal finds the
+  claim reaped, or the claim cannot be confirmed before its last confirmed deadline (less two
+  minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
+  state for that destination embeds again. What no lease can do is recall a delete already sent: a
+  node frozen, or cut off from the state store, for a whole lease while its delete still runs can
+  still race a run admitted after the claim was reaped.
 - **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
   record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves
   the store at all: a store variable repointed or removed since does not keep the files.
@@ -1053,7 +1068,7 @@ update or ingestion run, and at startup, until it succeeds.
   under the same id and run since keeps its own document state and run history. That generation's
   content hashes are forgotten *before* the vectors are deleted, so a purge that fails afterwards
   leaves state that embeds again rather than state that vouches for deleted chunks. A removal that
-  outlives its claim's lease also makes any state for the same destination embed again, since its
+  loses its claim (see above) also makes any state for the same destination embed again, since its
   delete may have taken chunks a run wrote meanwhile. Ingestion state also records the destination it was written for:
   a run at another destination (a repointed `${vars:…}` included) embeds every document again instead
   of trusting hashes and validators written for the old store.

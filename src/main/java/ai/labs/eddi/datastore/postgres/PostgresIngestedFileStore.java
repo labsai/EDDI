@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * PostgreSQL implementation of {@link IIngestedFileStore}.
@@ -51,22 +52,50 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
             )
             """;
 
+    /**
+     * Each upload's own version — see {@link StoredFile#version()}. Nullable: rows
+     * stored before it was recorded have none, and {@link #deleteVersion} matches
+     * those by having none.
+     */
+    private static final String ADD_VERSION_COLUMN = "ALTER TABLE rag_ingested_files ADD COLUMN IF NOT EXISTS version TEXT";
+
     private static final String UPSERT = """
             INSERT INTO rag_ingested_files
-                (source_key, file_id, file_name, mime_type, content_hash, size_bytes, uploaded_at, content)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (source_key, file_id, file_name, mime_type, content_hash, size_bytes, uploaded_at, content, version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source_key, file_id) DO UPDATE SET
                 file_name = EXCLUDED.file_name,
                 mime_type = EXCLUDED.mime_type,
                 content_hash = EXCLUDED.content_hash,
                 size_bytes = EXCLUDED.size_bytes,
                 uploaded_at = EXCLUDED.uploaded_at,
-                content = EXCLUDED.content
+                content = EXCLUDED.content,
+                version = EXCLUDED.version
+            """;
+
+    /**
+     * One statement, so the version check and the delete cannot be told apart by a
+     * concurrent upsert: either the row still holds the listed version and goes, or
+     * a replacement holds another and nothing is deleted.
+     */
+    private static final String DELETE_VERSION = """
+            DELETE FROM rag_ingested_files
+             WHERE source_key = ? AND file_id = ? AND version = ?
+            """;
+
+    /**
+     * For a row listed before versions were recorded: every upsert since writes
+     * one, so a row still without a version is the listed row itself. The content
+     * hash is checked as well, for good measure.
+     */
+    private static final String DELETE_UNVERSIONED = """
+            DELETE FROM rag_ingested_files
+             WHERE source_key = ? AND file_id = ? AND version IS NULL AND content_hash IS NOT DISTINCT FROM ?
             """;
 
     /** Never selects {@code content}: listing a source must not read its bytes. */
     private static final String SELECT_METADATA = """
-            SELECT source_key, file_id, file_name, mime_type, content_hash, size_bytes, uploaded_at
+            SELECT source_key, file_id, file_name, mime_type, content_hash, size_bytes, uploaded_at, version
             FROM rag_ingested_files
             """;
 
@@ -95,6 +124,7 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
         try {
             PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresIngestedFileStore", statement -> {
                 statement.execute(CREATE_TABLE);
+                statement.execute(ADD_VERSION_COLUMN);
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -107,6 +137,7 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
         String fileId = IngestedFileIds.forFileName(fileName);
         String hash = ContentHashes.sha256Bytes(content);
         Instant uploadedAt = Instant.now();
+        String version = UUID.randomUUID().toString();
 
         try (Connection connection = connection();
                 PreparedStatement statement = connection.prepareStatement(UPSERT)) {
@@ -118,11 +149,12 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
             statement.setLong(6, content.length);
             statement.setTimestamp(7, Timestamp.from(uploadedAt));
             statement.setBytes(8, content);
+            statement.setString(9, version);
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestedFileStoreException("Could not store uploaded file '" + fileName + "'", e);
         }
-        return new StoredFile(fileId, sourceKey, fileName, mimeType, content.length, hash, uploadedAt);
+        return new StoredFile(fileId, sourceKey, fileName, mimeType, content.length, hash, uploadedAt, version);
     }
 
     @Override
@@ -187,6 +219,23 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
     }
 
     @Override
+    public boolean deleteVersion(String sourceKey, StoredFile listed) {
+        if (listed == null) {
+            return false;
+        }
+        boolean versioned = listed.version() != null;
+        try (Connection connection = connection();
+                PreparedStatement statement = connection.prepareStatement(versioned ? DELETE_VERSION : DELETE_UNVERSIONED)) {
+            statement.setString(1, sourceKey);
+            statement.setString(2, listed.fileId());
+            statement.setString(3, versioned ? listed.version() : listed.contentHash());
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);
+        }
+    }
+
+    @Override
     public long deleteAll(String sourceKey) {
         try (Connection connection = connection();
                 PreparedStatement statement = connection
@@ -223,6 +272,7 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
                 results.getString("mime_type"),
                 results.getLong("size_bytes"),
                 results.getString("content_hash"),
-                uploadedAt == null ? Instant.EPOCH : uploadedAt.toInstant());
+                uploadedAt == null ? Instant.EPOCH : uploadedAt.toInstant(),
+                results.getString("version"));
     }
 }

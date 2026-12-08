@@ -806,6 +806,21 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean renewRun(String sourceId, String runId, Instant staleAfter) {
+        // One conditional statement on the claim's row, like the reaper's UPDATE: the
+        // row lock orders the two, so a claim reaped first is never revived.
+        String sql = "UPDATE rag_ingestion_runs SET stale_after = ? WHERE run_id = ? AND source_id = ? AND status = 'RUNNING'";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, Timestamp.from(staleAfter));
+            statement.setString(2, runId);
+            statement.setString(3, sourceId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to renew a claim", e);
+        }
+    }
+
+    @Override
     public void finishRun(IngestionRun run) {
         String sql = """
                 UPDATE rag_ingestion_runs

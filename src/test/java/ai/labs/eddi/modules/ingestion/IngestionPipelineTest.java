@@ -1185,6 +1185,25 @@ class IngestionPipelineTest {
             assertEquals(1, history.getFirst().documentsFailed(), "the real run, with its failure, is still on top");
             assertTrue(stateStore.activeRun(sourceKey).isEmpty());
         }
+
+        @Test
+        @DisplayName("a held claim is renewed a full lease ahead; a reaped one is not, and is reported lost (#1179)")
+        void aClaimIsRenewedOnlyWhileHeld() {
+            var pipeline = uploadPipeline();
+            var source = uploadSource();
+            String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+            String claim = pipeline.claimForMaintenance(KB_RESOURCE_ID, source).orElseThrow();
+            Instant before = Instant.now();
+
+            Instant renewed = pipeline.renewClaim(KB_RESOURCE_ID, source, claim).orElseThrow();
+
+            assertFalse(renewed.isBefore(before.plus(pipeline.claimLease(source))), "a full lease ahead");
+            assertEquals(0, stateStore.reapStaleRuns(sourceKey, Instant.now().plusSeconds(3600)));
+
+            pipeline.releaseClaim(KB_RESOURCE_ID, source, claim);
+            assertTrue(pipeline.renewClaim(KB_RESOURCE_ID, source, claim).isEmpty(), "a released claim is not revived");
+            assertTrue(stateStore.activeRun(sourceKey).isEmpty());
+        }
     }
 
     @Nested

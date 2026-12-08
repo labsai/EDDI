@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -108,6 +109,75 @@ public interface IngestedFileStoreContract {
         assertTrue(store().load(SOURCE, gone.fileId()).isEmpty());
         assertEquals(List.of(kept.fileId()),
                 store().list(SOURCE).stream().map(IIngestedFileStore.StoredFile::fileId).toList());
+    }
+
+    @Test
+    @DisplayName("hands back the same version from the store as it lists, and a new one for every upload (#1179)")
+    default void versionsEveryUpload() {
+        var first = store().store(SOURCE, "handbook.pdf", "application/pdf", bytes("same"));
+        assertNotNull(first.version());
+        assertEquals(first.version(), store().find(SOURCE, first.fileId()).orElseThrow().version());
+        assertEquals(first.version(), store().list(SOURCE).get(0).version());
+
+        var second = store().store(SOURCE, "handbook.pdf", "application/pdf", bytes("same"));
+
+        assertNotEquals(first.version(), second.version(), "identical bytes, still another upload");
+        assertEquals(second.version(), store().find(SOURCE, first.fileId()).orElseThrow().version());
+    }
+
+    @Test
+    @DisplayName("deletes the version it was given, whether listed or just stored")
+    default void deletesTheListedVersion() {
+        var kept = store().store(SOURCE, "keep.txt", "text/plain", bytes("keep"));
+        store().store(SOURCE, "drop.txt", "text/plain", bytes("drop"));
+        var listed = store().list(SOURCE).stream().filter(file -> file.fileName().equals("drop.txt")).findFirst().orElseThrow();
+
+        assertTrue(store().deleteVersion(SOURCE, listed));
+
+        assertTrue(store().load(SOURCE, listed.fileId()).isEmpty());
+        assertEquals(List.of(kept.fileId()), store().list(SOURCE).stream().map(IIngestedFileStore.StoredFile::fileId).toList());
+        assertFalse(store().deleteVersion(SOURCE, listed), "gone already");
+
+        var stored = store().store(SOURCE, "again.txt", "text/plain", bytes("again"));
+        assertTrue(store().deleteVersion(SOURCE, stored));
+        assertTrue(store().find(SOURCE, stored.fileId()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("never deletes a same-name upload stored after the listing (#1179)")
+    default void keepsAReplacementStoredSinceTheListing() {
+        store().store(SOURCE, "handbook.pdf", "application/pdf", bytes("old"));
+        var listed = store().list(SOURCE).get(0);
+        store().store(SOURCE, "handbook.pdf", "application/pdf", bytes("replacement"));
+
+        assertFalse(store().deleteVersion(SOURCE, listed));
+
+        assertArrayEquals(bytes("replacement"), store().load(SOURCE, listed.fileId()).orElseThrow());
+    }
+
+    @Test
+    @DisplayName("never deletes a same-name upload of identical bytes stored after the listing (#1179)")
+    default void keepsAnIdenticalReplacement() {
+        store().store(SOURCE, "handbook.pdf", "application/pdf", bytes("same"));
+        var listed = store().list(SOURCE).get(0);
+        var replacement = store().store(SOURCE, "handbook.pdf", "application/pdf", bytes("same"));
+
+        assertFalse(store().deleteVersion(SOURCE, listed));
+
+        assertEquals(replacement.version(), store().find(SOURCE, listed.fileId()).orElseThrow().version());
+        assertArrayEquals(bytes("same"), store().load(SOURCE, listed.fileId()).orElseThrow());
+    }
+
+    @Test
+    @DisplayName("deletes a version only under its own source")
+    default void deletesAVersionOnlyUnderItsSource() {
+        var mine = store().store(SOURCE, "notes.txt", "text/plain", bytes("mine"));
+        store().store(OTHER_SOURCE, "notes.txt", "text/plain", bytes("theirs"));
+
+        assertFalse(store().deleteVersion(OTHER_SOURCE, mine));
+
+        assertTrue(store().find(OTHER_SOURCE, mine.fileId()).isPresent());
+        assertTrue(store().find(SOURCE, mine.fileId()).isPresent());
     }
 
     @Test

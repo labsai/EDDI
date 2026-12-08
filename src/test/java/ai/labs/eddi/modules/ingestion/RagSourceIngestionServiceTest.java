@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -30,10 +31,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -105,6 +108,36 @@ class RagSourceIngestionServiceTest {
         when(pipeline.destinationOf(anyString(), any())).thenReturn("dest:default");
         when(pipeline.pinDestination(anyString(), any())).thenAnswer(invocation -> new IngestionPipeline.PinnedDestination(
                 pipeline.destinationOf(invocation.getArgument(0), invocation.getArgument(1)), Map.of()));
+        // The claim's heartbeat, as the pipeline renews it, against the real store; its
+        // ticks are driven by the tests that need them.
+        when(pipeline.claimLease(any())).thenReturn(CLAIM_LEASE);
+        when(pipeline.renewClaim(anyString(), any(), anyString())).thenAnswer(invocation -> {
+            Instant deadline = Instant.now().plus(CLAIM_LEASE);
+            return stateStore.renewRun(IngestionPipeline.stateKey(invocation.getArgument(0), invocation.getArgument(1)),
+                    invocation.getArgument(2), deadline) ? Optional.of(deadline) : Optional.empty();
+        });
+        heartbeats = new ManualHeartbeat();
+        service.useHeartbeat(heartbeats);
+    }
+
+    private static final Duration CLAIM_LEASE = Duration.ofMinutes(25);
+
+    private ManualHeartbeat heartbeats;
+
+    /** The claims' heartbeat, ticked by hand. */
+    private static final class ManualHeartbeat implements MaintenanceClaimLease.Heartbeat {
+
+        private final List<Runnable> ticks = new ArrayList<>();
+
+        @Override
+        public AutoCloseable every(Duration interval, Runnable tick) {
+            ticks.add(tick);
+            return () -> ticks.remove(tick);
+        }
+
+        void tick() {
+            List.copyOf(ticks).forEach(Runnable::run);
+        }
     }
 
     private static IngestionSource source(String cron) {
@@ -1257,12 +1290,12 @@ class RagSourceIngestionServiceTest {
                 boolean broken = true;
 
                 @Override
-                public boolean delete(String sourceKey, String fileId) {
+                public boolean deleteVersion(String sourceKey, StoredFile listed) {
                     if (broken) {
                         broken = false;
                         throw new IllegalStateException("file store unwell");
                     }
-                    return super.delete(sourceKey, fileId);
+                    return super.deleteVersion(sourceKey, listed);
                 }
             };
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
@@ -1289,7 +1322,7 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore = new InMemoryIngestedFileStore() {
                 @Override
-                public boolean delete(String sourceKey, String fileId) {
+                public boolean deleteVersion(String sourceKey, StoredFile listed) {
                     throw new IllegalStateException("file store unwell");
                 }
             };
@@ -1684,6 +1717,142 @@ class RagSourceIngestionServiceTest {
             assertFalse(owed().vectorsRemoved());
         }
 
+        /**
+         * The maintenance claim as one taken a lease ago would be now: its recorded
+         * deadline has passed, and only nobody has reaped it yet.
+         */
+        private void claimsArePastTheirDeadline() {
+            doAnswer(invocation -> stateStore.startRun(IngestionPipeline.stateKey(invocation.getArgument(0), invocation.getArgument(1)),
+                    Instant.now().minusSeconds(1))).when(pipeline).claimForMaintenance(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("the heartbeat holds the claim through a delete that outlasts its deadline: no run is admitted, and the removal completes (#1179)")
+        void theHeartbeatKeepsARunOutWhileTheDeleteRuns() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            claimsArePastTheirDeadline();
+            var admitted = new AtomicReference<Optional<String>>();
+            var reaped = new AtomicInteger(-1);
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
+                // The delete is still running when the heartbeat ticks, and then a run of
+                // a source re-added meanwhile tries to take the source, reaping first as
+                // every claimant does.
+                heartbeats.tick();
+                reaped.set(stateStore.reapStaleRuns(keyOf(source), Instant.now().plusSeconds(60)));
+                admitted.set(stateStore.startRun(keyOf(source)));
+                return true;
+            });
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertEquals(0, reaped.get(), "renewed, the claim is not stale");
+            assertTrue(admitted.get().isEmpty(), "no run is admitted while the delete runs");
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty(), "the removal completes under the claim it held");
+            assertTrue(fileStore.list(keyOf(source)).isEmpty());
+            assertTrue(stateStore.lookup(keyOf(source), "handbook.pdf").isEmpty(), "the owed generation's state is purged");
+            assertTrue(stateStore.activeRun(keyOf(source)).isEmpty(), "and the claim released");
+        }
+
+        @Test
+        @DisplayName("without a heartbeat tick the same delete loses its claim to the run, and acknowledges nothing (#1179)")
+        void withoutARenewalTheRunIsAdmittedAndTheRemovalStaysOwed() throws Exception {
+            // The control for the test above: the same delete, the same claimant, no tick.
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            claimsArePastTheirDeadline();
+            var admitted = new AtomicReference<Optional<String>>();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
+                stateStore.reapStaleRuns(keyOf(source), Instant.now().plusSeconds(60));
+                admitted.set(stateStore.startRun(keyOf(source)));
+                return true;
+            });
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertTrue(admitted.get().isPresent(), "reaped and taken over");
+            assertFalse(owed().vectorsRemoved(), "nothing acknowledged on a claim it no longer held");
+            assertEquals(1, fileStore.list(keyOf(source)).size(), "and no file deleted");
+            assertNull(stateStore.lookup(keyOf(source), "handbook.pdf").orElseThrow().contentHash(),
+                    "the state that may vouch for deleted chunks embeds again");
+            assertEquals(admitted.get().orElseThrow(), stateStore.activeRun(keyOf(source)).orElseThrow().runId(),
+                    "the run that took over keeps its claim");
+        }
+
+        @Test
+        @DisplayName("a heartbeat that finds the claim reaped mid-delete ends the removal before any write under it (#1179)")
+        void aHeartbeatThatFindsTheClaimGoneEndsTheRemoval() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
+                // Reaped while the delete ran (this process stalled past the lease); the
+                // next tick finds it so. Whatever the store says afterwards, the lease
+                // stays lost.
+                stateStore.reapStaleRuns(keyOf(source), Instant.now().plusSeconds(60));
+                heartbeats.tick();
+                return true;
+            });
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            verify(pipeline, times(1)).renewClaim(anyString(), any(), anyString());
+            assertFalse(owed().vectorsRemoved());
+            assertEquals(1, owed().attempts());
+            assertEquals(1, fileStore.list(keyOf(source)).size());
+            assertNull(stateStore.lookup(keyOf(source), "handbook.pdf").orElseThrow().contentHash());
+        }
+
+        @Test
+        @DisplayName("a renewal the state store cannot answer does not end a removal whose lease still runs (#1179)")
+        void anUnansweredRenewalDoesNotEndTheRemoval() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            doThrow(new IngestionStateStoreException("state store unwell", new IllegalStateException()))
+                    .when(pipeline).renewClaim(anyString(), any(), anyString());
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
+                heartbeats.tick();
+                return true;
+            });
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertTrue(fileStore.list(keyOf(source)).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a claim that cannot be counted on before the delete starts deletes nothing (#1179)")
+        void aClaimThatRanOutBeforeTheDeleteDeletesNothing() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            // A lease shorter than the margin: never counted on.
+            when(pipeline.claimLease(any())).thenReturn(Duration.ofSeconds(1));
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
+            assertEquals(1, owed().attempts());
+            assertEquals(1, fileStore.list(keyOf(source)).size());
+        }
+
         @Test
         @DisplayName("a file-only record is kept when the destination cannot be told as it is recorded, and its retry needs none (#1179)")
         void aFilesOnlyRecordSurvivesAnUnresolvableDestination() throws Exception {
@@ -1733,6 +1902,39 @@ class RagSourceIngestionServiceTest {
             assertEquals(List.of("old.pdf"), left.stream().map(f -> f.fileName()).toList(), "the listed file of another name went");
             assertEquals(new String(fileStore.load(keyOf(source), left.get(0).fileId()).orElseThrow(), UTF_8), "replacement");
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a same-name upload of identical bytes landing right at the delete survives it (#1179)")
+        void anIdenticalReplacementAtTheDeleteIsNotDeleted() throws Exception {
+            var source = uploadSource("src-files");
+            var replacement = new AtomicReference<StoredFile>();
+            fileStore = new InMemoryIngestedFileStore() {
+                @Override
+                public boolean deleteVersion(String sourceKey, StoredFile listed) {
+                    // The source is re-added and the same file uploaded again — same name,
+                    // same bytes, same content hash — after every check a caller could
+                    // make, right before the delete. Only the store's own conditional
+                    // delete can still tell the two uploads apart.
+                    if (replacement.get() == null) {
+                        replacement.set(store(sourceKey, listed.fileName(), listed.mimeType(), "x".getBytes(UTF_8)));
+                    }
+                    return super.deleteVersion(sourceKey, listed);
+                }
+            };
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+            currentIs(knowledgeBase());
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            var left = fileStore.list(keyOf(source));
+            assertEquals(1, left.size(), "the replacement is kept");
+            assertEquals(replacement.get().version(), left.get(0).version());
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty(), "what the removal owed is gone");
         }
 
         @Test

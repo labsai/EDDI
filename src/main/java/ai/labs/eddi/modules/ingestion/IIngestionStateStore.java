@@ -398,12 +398,13 @@ public interface IIngestionStateStore {
      *
      * @param staleAfter
      *            when this run counts as abandoned if it is still {@code RUNNING} —
-     *            fixed at the claim, from the time budget the run was started
-     *            under. {@link #reapStaleRuns} judges the run by this and nothing
-     *            else, so lowering the source's budget while it runs cannot have it
-     *            reaped, and its worker fenced, while it is still working.
-     *            {@code null} leaves the run to the start-time rule, as for runs
-     *            claimed before deadlines were recorded.
+     *            set at the claim, from the time budget the run was started under,
+     *            and moved only by its holder ({@link #renewRun}).
+     *            {@link #reapStaleRuns} judges the run by this and nothing else, so
+     *            lowering the source's budget while it runs cannot have it reaped,
+     *            and its worker fenced, while it is still working. {@code null}
+     *            leaves the run to the start-time rule, as for runs claimed before
+     *            deadlines were recorded.
      */
     Optional<String> startRun(String sourceId, Instant staleAfter);
 
@@ -413,6 +414,27 @@ public interface IIngestionStateStore {
     default Optional<String> startRun(String sourceId) {
         return startRun(sourceId, null);
     }
+
+    /**
+     * Moves the deadline of a claim its holder is still working under — the
+     * heartbeat of a maintenance claim whose work (a removal from the vector store)
+     * can outlast the deadline it was claimed with (#1179).
+     *
+     * <p>
+     * One conditional write, on the claim's own row and only while it is still
+     * {@code RUNNING}: {@link #reapStaleRuns} fails the row in one conditional
+     * write too, so the database orders the two. Either the renewal lands first —
+     * the deadline has moved and the reaper no longer matches the row — or the
+     * reaper does, and the renewal matches nothing. A claim that was reaped, closed
+     * or purged is never revived.
+     *
+     * @param staleAfter
+     *            the new deadline, as {@link #startRun(String, Instant)} takes it
+     * @return whether {@code runId} is still the source's running claim, now with
+     *         that deadline; false once it is not, which the holder must treat as
+     *         having lost it
+     */
+    boolean renewRun(String sourceId, String runId, Instant staleAfter);
 
     /** Closes a run with its outcome and counters. */
     void finishRun(IngestionRun run);

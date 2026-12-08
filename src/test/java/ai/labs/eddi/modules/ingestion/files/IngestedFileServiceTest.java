@@ -36,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -339,6 +340,33 @@ class IngestedFileServiceTest {
 
             var kept = racingStore.find(sourceKey, IngestedFileIds.forFileName("mine.txt"));
             assertTrue(kept.isPresent(), "the other instance's file must survive");
+        }
+
+        @Test
+        @DisplayName("the overshoot check keeps another instance's same-name upload even when its bytes are identical (#1179)")
+        void theOvershootCheckKeepsAnIdenticalReplacement() {
+            // Identical bytes have the identical hash, so a check by content hash could
+            // not tell the two uploads apart. The conditional delete matches the version
+            // this upload stored, which the other instance's upload replaced.
+            var source = source(1, 1000L, 1_000_000L);
+            String sourceKey = IngestionPipeline.stateKey(KB_ID, source);
+            var theirs = new AtomicReference<IIngestedFileStore.StoredFile>();
+            var racingStore = new InMemoryIngestedFileStore() {
+                @Override
+                public IIngestedFileStore.StoredFile store(String key, String fileName, String mimeType,
+                                                           byte[] content) {
+                    IIngestedFileStore.StoredFile mine = super.store(key, fileName, mimeType, content);
+                    theirs.set(super.store(key, fileName, mimeType, content));
+                    super.store(key, "other-node.txt", "text/plain", "x".getBytes(StandardCharsets.UTF_8));
+                    return mine;
+                }
+            };
+            var racing = new IngestedFileService(racingStore, extractors(), pipeline, stateStore, meterRegistry);
+
+            racing.upload(KB_ID, source, List.of(file("mine.txt", 10)));
+
+            var kept = racingStore.find(sourceKey, IngestedFileIds.forFileName("mine.txt"));
+            assertEquals(theirs.get().version(), kept.orElseThrow().version(), "the other instance's file must survive");
         }
 
         @Test

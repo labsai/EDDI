@@ -559,6 +559,41 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a renewed claim outlives the deadline it was claimed with: the reaper no longer matches it (#1179)")
+    default void renewedClaimIsNotReaped() {
+        String claim = store().startRun(SOURCE, Instant.now().minusSeconds(1)).orElseThrow();
+
+        assertTrue(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(1800)));
+
+        assertEquals(0, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)));
+        assertEquals(claim, store().activeRun(SOURCE).orElseThrow().runId());
+        assertTrue(store().startRun(SOURCE, Instant.now().plusSeconds(1800)).isEmpty(), "still exclusive");
+    }
+
+    @Test
+    @DisplayName("a claim reaped before its renewal is not revived by it (#1179)")
+    default void reapedClaimIsNotRenewed() {
+        String claim = store().startRun(SOURCE, Instant.now().minusSeconds(1)).orElseThrow();
+        assertEquals(1, store().reapStaleRuns(SOURCE, Instant.now().minusSeconds(3600)));
+        String next = store().startRun(SOURCE, Instant.now().plusSeconds(1800)).orElseThrow();
+
+        assertFalse(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(3600)));
+
+        assertEquals(next, store().activeRun(SOURCE).orElseThrow().runId());
+    }
+
+    @Test
+    @DisplayName("a closed claim, or one of another source, is not renewed (#1179)")
+    default void onlyARunningClaimOfItsSourceIsRenewed() {
+        String claim = store().startRun(SOURCE, Instant.now().plusSeconds(60)).orElseThrow();
+
+        assertFalse(store().renewRun(OTHER_SOURCE, claim, Instant.now().plusSeconds(3600)), "another source's key");
+        closeRun(claim, SOURCE, IngestionRun.Status.MAINTENANCE);
+        assertFalse(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(3600)), "closed");
+        assertTrue(store().activeRun(SOURCE).isEmpty());
+    }
+
+    @Test
     @DisplayName("a healthy run is not reaped")
     default void healthyRunSurvivesReaping() {
         openRun(SOURCE);

@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -31,10 +32,10 @@ public class InMemoryIngestedFileStore implements IIngestedFileStore {
     }
 
     @Override
-    public StoredFile store(String sourceKey, String fileName, String mimeType, byte[] content) {
+    public synchronized StoredFile store(String sourceKey, String fileName, String mimeType, byte[] content) {
         String fileId = IngestedFileIds.forFileName(fileName);
         StoredFile metadata = new StoredFile(fileId, sourceKey, fileName, mimeType, content.length,
-                ContentHashes.sha256Bytes(content), Instant.now());
+                ContentHashes.sha256Bytes(content), Instant.now(), UUID.randomUUID().toString());
         // LinkedHashMap so listing order is upload order, as the real stores sort it.
         bySourceKey.computeIfAbsent(sourceKey, key -> new LinkedHashMap<>())
                 .put(fileId, new Entry(metadata, content.clone()));
@@ -61,6 +62,23 @@ public class InMemoryIngestedFileStore implements IIngestedFileStore {
     @Override
     public boolean delete(String sourceKey, String fileId) {
         return files(sourceKey).remove(fileId) != null;
+    }
+
+    /**
+     * The compare and the remove under one lock, as the real stores do in one step.
+     */
+    @Override
+    public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
+        if (listed == null || listed.version() == null) {
+            return false;
+        }
+        Map<String, Entry> files = files(sourceKey);
+        Entry current = files.get(listed.fileId());
+        if (current == null || !listed.version().equals(current.metadata().version())) {
+            return false;
+        }
+        files.remove(listed.fileId());
+        return true;
     }
 
     @Override
