@@ -6,7 +6,7 @@ package ai.labs.eddi.engine.audit.checkpoint.rest;
 
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointFormat;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys;
-import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKey;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.PublicCheckpointKey;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKeyException;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointService.Outcome;
@@ -113,7 +113,9 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
         // Versions are consecutive from 1, so the first gap above the current one ends
         // it.
         for (int version = 1; version <= Math.max(current, MAX_KEY_VERSION_SCAN); version++) {
-            Optional<CheckpointKey> key = version == current && createCurrent ? Optional.of(service.signingKey()) : keys.existingKey(version);
+            Optional<PublicCheckpointKey> key = version == current && createCurrent
+                    ? Optional.of(service.signingPublicKey())
+                    : keys.existingPublicKey(version);
             if (key.isPresent()) {
                 result.add(view(key.get(), version == current));
             } else if (version > current) {
@@ -123,7 +125,7 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
         return result;
     }
 
-    private static PublicKeyView view(CheckpointKey key, boolean current) {
+    private static PublicKeyView view(PublicCheckpointKey key, boolean current) {
         String base64 = key.publicKeyBase64();
         String pem = "-----BEGIN PUBLIC KEY-----\n"
                 + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(key.publicKey().getEncoded())

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.audit.AuditRecoveryBudget;
 import ai.labs.eddi.engine.audit.AuditVerificationStatus;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKey;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.PublicCheckpointKey;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointKeys.CheckpointKeyException;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
@@ -234,12 +235,11 @@ public class AuditCheckpointService {
         boolean lostRace = false;
         heldKeyOrRefuse();
         Optional<AuditCheckpoint> previous = checkpointStore.latest();
-        // Which checkpoint rows have a signature that verifies, as far as this run had
-        // to find out. Only those cover an entry.
-        Map<Long, Boolean> verified = new HashMap<>();
+        // The leaves each checkpoint row signs, as far as this run had to find out
+        // (see covered). Only those cover an entry.
+        Map<Long, Map<String, AuditCheckpointLeaf>> trusted = new HashMap<>();
         if (previous.isPresent()) {
             requireTrustworthyHead(previous.get(), horizon);
-            verified.put(previous.get().number(), true);
             lastCreatedSeconds.set(previous.get().createdAt() / 1000);
         }
         long readUpTo = 0;
@@ -253,7 +253,7 @@ public class AuditCheckpointService {
             if (horizon <= scanFrom) {
                 break;
             }
-            Pending pending = collectUncovered(scanFrom, horizon, verified);
+            Pending pending = collectUncovered(scanFrom, horizon, trusted);
             if (pending.refs().isEmpty()) {
                 break;
             }
@@ -265,7 +265,6 @@ public class AuditCheckpointService {
             written++;
             entries += checkpoint.leafCount();
             previous = Optional.of(checkpoint);
-            verified.put(checkpoint.number(), true);
             lastCreatedSeconds.set(checkpoint.createdAt() / 1000);
             readUpTo = pending.readUpTo();
             if (readUpTo >= horizon) {
@@ -325,10 +324,10 @@ public class AuditCheckpointService {
     private record Pending(List<AuditEntryRef> refs, long readUpTo) {
     }
 
-    private Pending collectUncovered(long fromMs, long toMs, Map<Long, Boolean> verified) {
+    private Pending collectUncovered(long fromMs, long toMs, Map<Long, Map<String, AuditCheckpointLeaf>> trusted) {
         List<AuditEntryRef> uncovered = new ArrayList<>();
         long readUpTo = scan(fromMs, toMs, page -> {
-            Set<String> covered = covered(page, verified);
+            Set<String> covered = covered(page, trusted);
             for (AuditEntryRef ref : page) {
                 if (!covered.contains(ref.id())) {
                     uncovered.add(ref);
@@ -340,31 +339,119 @@ public class AuditCheckpointService {
     }
 
     /**
-     * Which of these entries are a leaf of a checkpoint whose signature verifies.
+     * Which of these entries are a leaf that a checkpoint signs.
      * <p>
-     * The store can only say which rows list an entry. A row is a checkpoint when
-     * its signature verifies, and only then does it cover anything: leaf rows under
-     * a row someone wrote by hand must not make an entry look covered. Each row's
-     * signature is checked once per run or per verification call.
+     * The store can only say which rows list an entry, and those rows are in a
+     * database someone may be able to write to. An entry counts as covered only
+     * when all of this holds:
+     * <ul>
+     * <li>the checkpoint row's signature verifies, so the row is a checkpoint;</li>
+     * <li>its stored leaves are exactly the ones its signed root commits to: the
+     * signed count, at positions 0 to count less one, hashing to the root
+     * ({@link #signedLeaves});</li>
+     * <li>the leaf recomputes from the entry as it is stored now, or from the
+     * entry's erasure marker ({@link #matchLeaf}). The root binds the leaf hash,
+     * not the {@code entryId} column next to it, so a leaf row pointed at another
+     * entry recomputes to another hash and covers nothing.</li>
+     * </ul>
+     * A covered entry that was altered after its checkpoint therefore counts as
+     * uncovered here. A later run whose look-back reaches it signs it again, as it
+     * is now; the earlier checkpoint keeps reporting it as changed
+     * ({@code ENTRIES_CHANGED}), so the alteration stays on record.
      *
-     * @param verified
-     *            the answers so far, by checkpoint number; added to
+     * @param trusted
+     *            the signed leaves read so far, by checkpoint number; added to
      */
-    private Set<String> covered(List<AuditEntryRef> page, Map<Long, Boolean> verified) {
+    private Set<String> covered(List<AuditEntryRef> page, Map<Long, Map<String, AuditCheckpointLeaf>> trusted) {
         Set<String> covered = new HashSet<>();
-        checkpointStore.coveringCheckpoints(page.stream().map(AuditEntryRef::id).toList()).forEach((entryId, numbers) -> {
+        Map<String, AuditEntryRef> refs = new HashMap<>();
+        for (AuditEntryRef ref : page) {
+            refs.putIfAbsent(ref.id(), ref);
+        }
+        // Leaves that did not recompute from the row's current HMAC: an erasure
+        // changes it, and only the full row (its marker) tells.
+        Map<String, List<AuditCheckpointLeaf>> unmatched = new HashMap<>();
+        checkpointStore.coveringCheckpoints(refs.keySet()).forEach((entryId, numbers) -> {
+            AuditEntryRef ref = refs.get(entryId);
+            if (ref == null) {
+                return;
+            }
+            String current = currentLeafHash(ref);
             for (Long number : numbers) {
-                if (verified.computeIfAbsent(number, this::signatureVerifies)) {
+                AuditCheckpointLeaf leaf = signedLeaves(number, trusted).get(entryId);
+                if (leaf == null) {
+                    continue;
+                }
+                if (leaf.leafHash().equals(current)) {
                     covered.add(entryId);
+                    unmatched.remove(entryId);
                     return;
                 }
+                unmatched.computeIfAbsent(entryId, k -> new ArrayList<>()).add(leaf);
             }
         });
+        if (!unmatched.isEmpty()) {
+            for (AuditEntry entry : auditStore.getEntriesByIds(new ArrayList<>(unmatched.keySet()))) {
+                List<AuditCheckpointLeaf> leaves = unmatched.get(entry.id());
+                if (leaves != null && leaves.stream().anyMatch(leaf -> matchLeaf(leaf, entry) == LeafMatch.REDACTED)) {
+                    covered.add(entry.id());
+                }
+            }
+        }
         return covered;
     }
 
-    private boolean signatureVerifies(long number) {
-        return checkpointStore.byNumber(number).map(checkpoint -> checkSignature(checkpoint) == null).orElse(false);
+    /** The leaf hash of the entry as it is stored now, or null if it has none. */
+    private static String currentLeafHash(AuditEntryRef ref) {
+        try {
+            return AuditCheckpointFormat.leafHash(ref.id(), ref.conversationId(), ref.sequence(), ref.hmac(),
+                    AuditCheckpointFormat.signatureDigest(ref.agentSignature()));
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    /**
+     * The leaves checkpoint {@code number} signs, by entry id, read once per run or
+     * verification call: empty when the row is not a checkpoint (no such row, or
+     * its signature does not verify), or when its stored leaves are not exactly the
+     * ones its signed root commits to. Reads at most the signed leaf count plus
+     * one, and only after the signature has authenticated that count.
+     */
+    private Map<String, AuditCheckpointLeaf> signedLeaves(long number, Map<Long, Map<String, AuditCheckpointLeaf>> trusted) {
+        Map<String, AuditCheckpointLeaf> known = trusted.get(number);
+        if (known != null) {
+            return known;
+        }
+        Map<String, AuditCheckpointLeaf> leaves = checkpointStore.byNumber(number).map(this::readSignedLeaves).orElse(Map.of());
+        trusted.put(number, leaves);
+        return leaves;
+    }
+
+    private Map<String, AuditCheckpointLeaf> readSignedLeaves(AuditCheckpoint checkpoint) {
+        if (checkSignature(checkpoint) != null) {
+            return Map.of();
+        }
+        return signedSubset(checkpoint, readLeaves(checkpoint));
+    }
+
+    /**
+     * The leaves at the positions the checkpoint signs, by entry id, when they are
+     * exactly the ones its root commits to; empty otherwise. A row past the signed
+     * count is left out here (verification reports it), so it neither covers an
+     * entry nor takes coverage away from the signed ones.
+     */
+    private static Map<String, AuditCheckpointLeaf> signedSubset(AuditCheckpoint checkpoint, List<AuditCheckpointLeaf> leaves) {
+        List<AuditCheckpointLeaf> signed = leaves.size() > checkpoint.leafCount() ? leaves.subList(0, (int) checkpoint.leafCount()) : leaves;
+        return checkRoot(checkpoint, signed) == null ? byEntry(signed) : Map.of();
+    }
+
+    private static Map<String, AuditCheckpointLeaf> byEntry(List<AuditCheckpointLeaf> leaves) {
+        Map<String, AuditCheckpointLeaf> byEntry = new HashMap<>(leaves.size() * 2);
+        for (AuditCheckpointLeaf leaf : leaves) {
+            byEntry.putIfAbsent(leaf.entryId(), leaf);
+        }
+        return byEntry;
     }
 
     /** Receives one page of whole timestamp groups; false stops the scan. */
@@ -480,8 +567,19 @@ public class AuditCheckpointService {
      *             if the vault is unavailable, or holds no key, or another key, for
      *             a version that has signed checkpoints
      */
-    public CheckpointKey signingKey() {
+    CheckpointKey signingKey() {
         return heldKeyOrRefuse().orElseGet(() -> keys.signingKey(settings.keyVersion()));
+    }
+
+    /**
+     * The public half of {@link #signingKey()}, created like it if the configured
+     * version has never been used.
+     *
+     * @throws CheckpointKeyException
+     *             as {@link #signingKey()} does
+     */
+    public PublicCheckpointKey signingPublicKey() {
+        return signingKey().publicView();
     }
 
     /**
@@ -531,7 +629,7 @@ public class AuditCheckpointService {
         long leaves = 0;
         boolean truncated = false;
         long strayCheckpointRows = checkpointStore.countOutsideChain();
-        Map<Long, Boolean> verified = new HashMap<>();
+        Map<Long, Map<String, AuditCheckpointLeaf>> trusted = new HashMap<>();
         boolean allValid = strayCheckpointRows == 0;
         for (AuditCheckpoint checkpoint : range) {
             // Verifying loads every covered entry. One checkpoint is always verified,
@@ -544,7 +642,7 @@ public class AuditCheckpointService {
             if (predecessor == null || predecessor.number() != checkpoint.number() - 1) {
                 predecessor = checkpoint.number() == 0 ? null : checkpointStore.byNumber(checkpoint.number() - 1).orElse(null);
             }
-            Result result = verifyOne(checkpoint, predecessor, verified);
+            Result result = verifyOne(checkpoint, predecessor, trusted);
             results.add(result);
             uncovered += result.uncoveredEntries();
             allValid &= result.status() == Status.VALID;
@@ -561,13 +659,12 @@ public class AuditCheckpointService {
                 strayCheckpointRows, truncated, nextFrom, results);
     }
 
-    private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor, Map<Long, Boolean> verified) {
+    private Result verifyOne(AuditCheckpoint checkpoint, AuditCheckpoint predecessor, Map<Long, Map<String, AuditCheckpointLeaf>> trusted) {
         EntryCheck entries = new EntryCheck();
         Status status = Status.VALID;
         String detail = null;
 
         Verdict signature = checkSignature(checkpoint);
-        verified.put(checkpoint.number(), signature == null);
         if (signature != null) {
             status = signature.status();
             detail = signature.detail();
@@ -584,6 +681,9 @@ public class AuditCheckpointService {
         // many leaves as a forged row claims would be work its author chose.
         List<AuditCheckpointLeaf> leaves = signature == null ? readLeaves(checkpoint) : List.of();
         String rootProblem = signature == null ? checkRoot(checkpoint, leaves) : null;
+        // What this checkpoint covers, for the window scans of this call: its signed
+        // leaves when the stored ones are exactly those, nothing otherwise.
+        trusted.put(checkpoint.number(), signature == null ? signedSubset(checkpoint, leaves) : Map.of());
         if (signature == null && rootProblem == null) {
             checkEntries(leaves, entries);
             // The signed leaves are all there. A leaf row beside them, at a position the
@@ -609,7 +709,7 @@ public class AuditCheckpointService {
         // signature may claim any range, and a claim of "everything" must not make this
         // call read the whole ledger.
         if (signature == null) {
-            countUncovered(checkpoint, entries, verified);
+            countUncovered(checkpoint, entries, trusted);
         }
         return new Result(checkpoint.number(), status, detail, checkpoint.createdAt(), checkpoint.leafCount(), entries.intact, entries.redacted,
                 entries.missing, entries.changed, entries.uncovered, entries.ledgerFailed, entries.ledgerIntegrity, entries.missingIds,
@@ -843,12 +943,12 @@ public class AuditCheckpointService {
                 && marker.get("originalHmac") instanceof String original ? original : null;
     }
 
-    private void countUncovered(AuditCheckpoint checkpoint, EntryCheck check, Map<Long, Boolean> verified) {
+    private void countUncovered(AuditCheckpoint checkpoint, EntryCheck check, Map<Long, Map<String, AuditCheckpointLeaf>> trusted) {
         if (checkpoint.toExclusive() <= checkpoint.fromInclusive()) {
             return;
         }
         scan(checkpoint.fromInclusive(), checkpoint.toExclusive(), page -> {
-            Set<String> covered = covered(page, verified);
+            Set<String> covered = covered(page, trusted);
             for (AuditEntryRef ref : page) {
                 if (!covered.contains(ref.id())) {
                     check.uncovered++;

@@ -102,8 +102,10 @@ public interface IAuditCheckpointStore {
     }
 
     /**
-     * How many leaf rows of this checkpoint lie outside the positions it signs,
-     * {@code 0} to {@code leafCount - 1}. No writer stores such a row.
+     * How many leaf rows of this checkpoint lie outside the positions it signs, the
+     * integers {@code 0} to {@code leafCount - 1} (on a store that could hold one,
+     * a position that is not an integer counts too). No writer stores such a row,
+     * and {@link #coveringCheckpoints} leaves it out.
      */
     long strayLeafCount(String checkpointId, long leafCount);
 

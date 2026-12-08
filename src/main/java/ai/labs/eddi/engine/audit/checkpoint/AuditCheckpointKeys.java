@@ -80,18 +80,45 @@ public class AuditCheckpointKeys {
      * @param publicKey
      *            the public half
      * @param privateKey
-     *            the private half; never leaves this package
+     *            the private half; never leaves this package, which is why the
+     *            record and every method that hands it out are package-private.
+     *            Callers outside get a {@link PublicCheckpointKey}
      */
-    public record CheckpointKey(int version, String keyId, PublicKey publicKey, PrivateKey privateKey) {
+    record CheckpointKey(int version, String keyId, PublicKey publicKey, PrivateKey privateKey) {
 
         /** The public half as Base64 X.509 SubjectPublicKeyInfo (DER). */
-        public String publicKeyBase64() {
+        String publicKeyBase64() {
             return Base64.getEncoder().encodeToString(publicKey.getEncoded());
+        }
+
+        /** This key without its private half. */
+        PublicCheckpointKey publicView() {
+            return new PublicCheckpointKey(version, keyId, publicKey);
         }
 
         @Override
         public String toString() {
             return "CheckpointKey[version=" + version + ", keyId=" + keyId + "]";
+        }
+    }
+
+    /**
+     * The public half of one key version: what leaves the checkpoint package, for
+     * the REST API and for verifiers. It has no private half to expose, whatever
+     * serialises it.
+     *
+     * @param version
+     *            the key version
+     * @param keyId
+     *            SHA-256 of {@code publicKey}'s SubjectPublicKeyInfo encoding, hex
+     * @param publicKey
+     *            the public half
+     */
+    public record PublicCheckpointKey(int version, String keyId, PublicKey publicKey) {
+
+        /** The public half as Base64 X.509 SubjectPublicKeyInfo (DER). */
+        public String publicKeyBase64() {
+            return Base64.getEncoder().encodeToString(publicKey.getEncoded());
         }
     }
 
@@ -108,7 +135,7 @@ public class AuditCheckpointKeys {
      * @throws CheckpointKeyException
      *             if the vault is unavailable or the stored key is unusable
      */
-    public CheckpointKey signingKey(int version) {
+    CheckpointKey signingKey(int version) {
         // Signing needs the vault whether or not the key is cached: a warm node must
         // fail a run while the vault is down, exactly as a cold one does. The cache
         // only saves decoding.
@@ -136,7 +163,7 @@ public class AuditCheckpointKeys {
      * @throws CheckpointKeyException
      *             if the vault is unavailable or the stored key is unusable
      */
-    public Optional<CheckpointKey> existingKey(int version) {
+    Optional<CheckpointKey> existingKey(int version) {
         CheckpointKey cached = cache.get(version);
         if (cached != null) {
             return Optional.of(cached);
@@ -156,8 +183,19 @@ public class AuditCheckpointKeys {
         }
     }
 
+    /**
+     * The public half of key {@code version} if the vault holds one. Never creates
+     * a key.
+     *
+     * @throws CheckpointKeyException
+     *             if the vault is unavailable or the stored key is unusable
+     */
+    public Optional<PublicCheckpointKey> existingPublicKey(int version) {
+        return existingKey(version).map(CheckpointKey::publicView);
+    }
+
     /** Signs {@code statement} with the private half of {@code key}, Base64. */
-    public String sign(CheckpointKey key, byte[] statement) {
+    String sign(CheckpointKey key, byte[] statement) {
         try {
             Signature signature = Signature.getInstance("ML-DSA-87");
             signature.initSign(key.privateKey());

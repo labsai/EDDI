@@ -15,4 +15,4 @@
 - **Snapshot and copies:** `ui/manager/src/test/mocks/openapi-operations.json` now lists the checkpoint endpoints; the Kubernetes dashboard copies are regenerated; operator revision renumbered after the merge of `main`.
 - **Docs:** offline verification needs the HMAC key or a public commitment to see content; the window claim is limited to entries the scan observed; lost-key recovery needs the old key back; `eddi.email.tls13-only` does not cover plaintext system mail; the DKIM `pass` counter says nothing about alignment; hybrid groups other than `X25519MLKEM768`; the timestamp of a checkpoint is the signing node's clock.
 
-**Not changed, on purpose:** checkpoint coverage and window snapshot guarantees against someone who can write to the database (see the PR thread), and the per-request verification work budget; both are tracked as follow-ups.
+**Not changed, on purpose:** window snapshot guarantees against someone who can write to the database (see the PR thread), and the per-request verification work budget; both are tracked as follow-ups. Checkpoint coverage was fixed afterwards (`2026-12-08-pqc-pr1-checkpoint-coverage.md`).

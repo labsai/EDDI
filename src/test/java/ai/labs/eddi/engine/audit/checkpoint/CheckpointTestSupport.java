@@ -64,6 +64,22 @@ public final class CheckpointTestSupport {
         return instance;
     }
 
+    /**
+     * The same vault as {@link #vault} seen by a replica whose reads all come too
+     * early: {@code readSystemValue} finds nothing, while a pin still meets what
+     * another replica pinned first.
+     */
+    @SuppressWarnings("unchecked")
+    public static Instance<ISecretProvider> vaultWhoseReadsMiss(Map<String, String> values) {
+        Instance<ISecretProvider> instance = vault(values);
+        try {
+            lenient().when(instance.get().readSystemValue(anyString())).thenReturn(Optional.empty());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return instance;
+    }
+
     public static AuditCheckpointKeys keys() {
         return new AuditCheckpointKeys(vault(new ConcurrentHashMap<>()));
     }

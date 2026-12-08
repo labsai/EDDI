@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointVerification.St
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditEntryRef;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -58,6 +59,15 @@ public interface AuditCheckpointStoreContract {
 
     /** The checkpoint store of this backend, empty. */
     IAuditCheckpointStore checkpointStore();
+
+    /**
+     * The ledgers the tests below start keep a writer thread; it goes with the
+     * test.
+     */
+    @AfterEach
+    default void stopTheLedgers() {
+        AuditLedgerTestFactory.shutdownAll();
+    }
 
     /** Overwrites a stored entry's HMAC in the database, as an attacker would. */
     void overwriteHmac(String entryId, String hmac);

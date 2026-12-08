@@ -70,9 +70,22 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
      * any type as {@code _id} and sorts a string above every number, so without the
      * type test a hand-written row with a text id would be read as the newest
      * checkpoint. A comparison with a number alone is not enough either: the sort
-     * that finds the newest row has to be restricted too.
+     * that finds the newest row has to be restricted too. The type is an integer
+     * one: a fractional {@code _id} such as 0.5 compares like a number but reads
+     * back truncated, as another checkpoint's number.
      */
-    private static final Bson IN_CHAIN = Filters.and(Filters.type(F_ID, "number"), Filters.gte(F_ID, 0L));
+    private static final Bson IN_CHAIN = Filters.and(integral(F_ID), Filters.gte(F_ID, 0L));
+
+    /**
+     * A leaf row at a position a checkpoint can sign: an integer index of 0 or
+     * more. A fractional index such as 0.5 passes a comparison with 0 but reads
+     * back truncated, as the position of a signed leaf.
+     */
+    private static final Bson SIGNABLE_INDEX = Filters.and(integral(L_INDEX), Filters.gte(L_INDEX, 0L));
+
+    private static Bson integral(String field) {
+        return Filters.or(Filters.type(field, "int"), Filters.type(field, "long"));
+    }
 
     private final MongoCollection<Document> checkpoints;
     private final MongoCollection<Document> leaves;
@@ -172,7 +185,7 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
         List<AuditCheckpointLeaf> result = new ArrayList<>();
         // A range on the index position, not skip(): reading a large checkpoint page by
         // page must not rescan the leaves before each page.
-        var rows = leaves.find(Filters.and(Filters.eq(F_CHECKPOINT_ID, checkpointId), Filters.gte(L_INDEX, Math.max(0L, skip))))
+        var rows = leaves.find(Filters.and(Filters.eq(F_CHECKPOINT_ID, checkpointId), integral(L_INDEX), Filters.gte(L_INDEX, Math.max(0L, skip))))
                 .sort(new Document(L_INDEX, 1)).limit(Math.max(1, limit));
         for (Document doc : rows) {
             result.add(new AuditCheckpointLeaf(doc.getString(F_CHECKPOINT_ID), ((Number) doc.get(L_INDEX)).longValue(), doc.getString(L_ENTRY_ID),
@@ -187,10 +200,11 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
         if (entryIds == null || entryIds.isEmpty()) {
             return covering;
         }
-        // Leaf rows at a negative position are never signed; the upper bound needs the
+        // Leaf rows at a negative or fractional position are never signed; the upper
+        // bound needs the
         // checkpoint's leaf count and is applied below.
         Map<String, List<Document>> leavesByCheckpoint = new LinkedHashMap<>();
-        for (Document doc : leaves.find(Filters.and(Filters.in(L_ENTRY_ID, new ArrayList<>(entryIds)), Filters.gte(L_INDEX, 0L)))
+        for (Document doc : leaves.find(Filters.and(Filters.in(L_ENTRY_ID, new ArrayList<>(entryIds)), SIGNABLE_INDEX))
                 .projection(new Document(L_ENTRY_ID, 1).append(F_CHECKPOINT_ID, 1).append(L_INDEX, 1))) {
             leavesByCheckpoint.computeIfAbsent(doc.getString(F_CHECKPOINT_ID), k -> new ArrayList<>()).add(doc);
         }
@@ -213,7 +227,8 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
     @Override
     public long strayLeafCount(String checkpointId, long leafCount) {
         return leaves.countDocuments(
-                Filters.and(Filters.eq(F_CHECKPOINT_ID, checkpointId), Filters.or(Filters.lt(L_INDEX, 0L), Filters.gte(L_INDEX, leafCount))));
+                Filters.and(Filters.eq(F_CHECKPOINT_ID, checkpointId),
+                        Filters.or(Filters.nor(integral(L_INDEX)), Filters.lt(L_INDEX, 0L), Filters.gte(L_INDEX, leafCount))));
     }
 
     @Override

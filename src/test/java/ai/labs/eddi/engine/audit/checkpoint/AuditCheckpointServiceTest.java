@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.secrets.ISecretProvider;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -503,6 +504,75 @@ class AuditCheckpointServiceTest {
             assertEquals(new RunResult(Outcome.CREATED, 1, 2, 2), result);
             assertEquals(first.stream().map(AuditEntry::id).toList(),
                     checkpoints.leaves(checkpoints.byNumber(2).orElseThrow().id(), 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+        }
+
+        /**
+         * The signed root binds each leaf's hash, not the entry id stored next to it.
+         * Someone who can write to the database points a real leaf at an entry they
+         * want to keep out of every checkpoint; the root still verifies. The leaf does
+         * not recompute from that entry, so it covers neither it nor the entry it was
+         * taken from, and the next run signs both.
+         */
+        @Test
+        void aSignedLeafRepointedAtAnotherEntry_coversNeither_andTheNextRunSignsBoth() {
+            List<AuditEntry> first = append(T0, 3);
+            service.run(null);
+            AuditCheckpoint signedFirst = checkpoints.byNumber(0).orElseThrow();
+            AuditEntry hidden = entry("conv-hidden", 0, T0.plusSeconds(10), "v5:key:hidden", null);
+            ledger.appendEntry(hidden);
+            AuditCheckpointLeaf leaf = checkpoints.leaves(signedFirst.id(), 0, 10).get(1);
+            checkpoints.tamperLeaf(signedFirst.id(), 1,
+                    new AuditCheckpointLeaf(leaf.checkpointId(), leaf.index(), hidden.id(), leaf.leafHash(), leaf.signatureDigest()));
+            clock.advance(Duration.ofMinutes(10));
+
+            RunResult result = service.run(null);
+
+            assertEquals(new RunResult(Outcome.CREATED, 1, 2, 1), result);
+            assertEquals(List.of(first.get(1).id(), hidden.id()),
+                    checkpoints.leaves(checkpoints.byNumber(1).orElseThrow().id(), 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+            // The earlier checkpoint keeps saying what happened to it.
+            assertEquals(Status.ENTRIES_CHANGED, service.verify(0, 1).checkpoints().getFirst().status());
+        }
+
+        /**
+         * Leaf rows that no longer hash to the signed root are not the signed leaves:
+         * none of them covers anything, and a run whose look-back reaches the entries
+         * signs them again.
+         */
+        @Test
+        void leavesThatNoLongerHashToTheSignedRoot_coverNothing() {
+            List<AuditEntry> first = append(T0, 3);
+            service.run(null);
+            AuditCheckpoint signedFirst = checkpoints.byNumber(0).orElseThrow();
+            AuditCheckpointLeaf leaf = checkpoints.leaves(signedFirst.id(), 0, 10).get(2);
+            checkpoints.tamperLeaf(signedFirst.id(), 2,
+                    new AuditCheckpointLeaf(leaf.checkpointId(), leaf.index(), leaf.entryId(), "33".repeat(32), leaf.signatureDigest()));
+            clock.advance(Duration.ofMinutes(10));
+
+            assertEquals(new RunResult(Outcome.CREATED, 1, 3, 1), service.run(null));
+            assertEquals(first.stream().map(AuditEntry::id).toList(),
+                    checkpoints.leaves(checkpoints.byNumber(1).orElseThrow().id(), 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+        }
+
+        /**
+         * A row beyond the signed count is bound by nothing: it does not cover the
+         * entry it names, and it does not take coverage away from the signed leaves.
+         */
+        @Test
+        void aLeafRowBeyondTheSignedCount_coversNothing_andTheSignedLeavesStillCover() {
+            append(T0, 3);
+            service.run(null);
+            AuditCheckpoint signedFirst = checkpoints.byNumber(0).orElseThrow();
+            AuditEntry hidden = entry("conv-hidden", 0, T0.plusSeconds(10), "v5:key:hidden", null);
+            ledger.appendEntry(hidden);
+            String hiddenLeaf = AuditCheckpointFormat.leafHash(hidden.id(), hidden.conversationId(), hidden.sequence(), hidden.hmac(),
+                    AuditCheckpointFormat.signatureDigest(null));
+            checkpoints.insertLeaves(List.of(new AuditCheckpointLeaf(signedFirst.id(), 3, hidden.id(), hiddenLeaf, null)));
+            clock.advance(Duration.ofMinutes(10));
+
+            assertEquals(new RunResult(Outcome.CREATED, 1, 1, 1), service.run(null));
+            assertEquals(List.of(hidden.id()),
+                    checkpoints.leaves(checkpoints.byNumber(1).orElseThrow().id(), 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
         }
 
         /**
@@ -1079,6 +1149,11 @@ class AuditCheckpointServiceTest {
             service = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 10_000), ledgerService);
         }
 
+        @AfterEach
+        void stopTheLedger() {
+            AuditLedgerTestFactory.shutdown(ledgerService);
+        }
+
         private void turn(String userId, int step) {
             ledgerService.submit(new AuditEntry(UUID.randomUUID().toString(), "conv-erasure", "agent-1", 1, userId, "production", step,
                     "ai.labs.llm", "llm", 0, 5L, Map.of("input", "my ssn is 123-45-6789"), Map.of("output", "noted"), Map.of("prompt", "p"),
@@ -1106,6 +1181,26 @@ class AuditCheckpointServiceTest {
             assertEquals(1, result.intactEntries());
             assertEquals(0, result.changedEntries() + result.missingEntries());
             assertEquals(Map.of("VALID", 5L), result.ledgerIntegrity(), "the redacted rows verify under the ledger's key as well");
+        }
+
+        /**
+         * Coverage recomputes each leaf from the row. An erased row no longer gives its
+         * leaf from its own HMAC, only through its marker; it must still count as
+         * covered, or every run whose look-back reaches it would sign it again.
+         */
+        @Test
+        void anErasedEntry_staysCovered_andIsNotSignedAgain() {
+            for (int i = 0; i < 3; i++) {
+                turn(USER, i);
+            }
+            AuditLedgerTestFactory.flush(ledgerService);
+            service.run(null);
+            assertTrue(ledgerService.eraseUser(USER).complete());
+            clock.advance(Duration.ofMinutes(10));
+
+            assertEquals(Outcome.IDLE, service.run(null).outcome());
+            assertEquals(0, verifyOnly().uncoveredEntries());
+            assertEquals(3, verifyOnly().redactedEntries());
         }
 
         @Test
@@ -1372,6 +1467,27 @@ class AuditCheckpointServiceTest {
             assertEquals(1, vault.size());
             assertTrue(vault.containsKey("audit-checkpoint-key:v1"));
             assertTrue(AuditCheckpointKeys.verify(a.publicKey(), new byte[]{1, 2, 3}, nodeB.sign(b, new byte[]{1, 2, 3})));
+        }
+
+        /**
+         * Both replicas read the vault before either has pinned a key, so both generate
+         * a candidate. The vault keeps the first pin; the loser must take that key, not
+         * its own candidate.
+         */
+        @Test
+        void aReplicaThatLosesThePin_adoptsTheWinnersKey_notItsOwnCandidate() {
+            Map<String, String> vault = new ConcurrentHashMap<>();
+            AuditCheckpointKeys nodeA = new AuditCheckpointKeys(CheckpointTestSupport.vault(vault));
+            // Node B's read comes before A's pin: it finds nothing and generates its own.
+            AuditCheckpointKeys nodeB = new AuditCheckpointKeys(CheckpointTestSupport.vaultWhoseReadsMiss(vault));
+            CheckpointKey a = nodeA.signingKey(1);
+
+            CheckpointKey b = nodeB.signingKey(1);
+
+            assertEquals(a.keyId(), b.keyId(), "B adopted the key A pinned");
+            assertEquals(1, vault.size());
+            assertTrue(AuditCheckpointKeys.verify(a.publicKey(), new byte[]{4, 5, 6}, nodeB.sign(b, new byte[]{4, 5, 6})),
+                    "what B signs verifies under A's public key");
         }
 
         @Test

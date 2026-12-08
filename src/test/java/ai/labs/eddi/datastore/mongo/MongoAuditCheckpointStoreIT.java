@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointStoreContract;
 import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointStore;
 import ai.labs.eddi.engine.audit.checkpoint.MongoAuditCheckpointStore;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
+import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
 import org.bson.Document;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -105,5 +107,34 @@ class MongoAuditCheckpointStoreIT extends MongoTestBase implements AuditCheckpoi
         assertTrue(checkpointStore.commit(new AuditCheckpoint("next", 1, "ab".repeat(32), 1, 2, 0,
                 "cd".repeat(32), 3, 2, "ef".repeat(32), "ML-DSA-87", "c2ln", "eddi-audit-checkpoint-v1")));
         assertEquals(1, checkpointStore.latest().orElseThrow().number());
+    }
+
+    /**
+     * A fractional number compares like an integer but reads back truncated: a leaf
+     * row at index 0.5 would pass "0 or more, below the leaf count" and be read as
+     * position 0, and a checkpoint row with {@code _id} 0.5 as checkpoint 0.
+     */
+    @Test
+    void fractionalPositionsAndNumbers_areNotPartOfTheChain_andAreCounted() {
+        checkpointStore.insertLeaves(List.of(new AuditCheckpointLeaf("cp", 0, "real", "aa".repeat(32), "bb".repeat(32))));
+        assertTrue(checkpointStore.commit(new AuditCheckpoint("cp", 0, "00".repeat(32), 0, 2, 1, "cd".repeat(32), 3, 2, "ef".repeat(32),
+                "ML-DSA-87", "c2ln", "eddi-audit-checkpoint-v1")));
+        getDatabase().getCollection("audit_checkpoint_leaves").insertOne(new Document("_id", "cp:half").append("checkpointId", "cp")
+                .append("index", 0.5).append("entryId", "hidden").append("leafHash", "aa".repeat(32)));
+        getDatabase().getCollection("audit_checkpoints")
+                .insertOne(new Document("_id", 0.5).append("checkpointId", "half").append("leafCount", 1L).append("keyVersion", 2)
+                        .append("previousHash", "ab".repeat(32)).append("merkleRoot", "cd".repeat(32)).append("keyId", "ef".repeat(32))
+                        .append("fromInclusive", 0L).append("toExclusive", 2L).append("createdAt", 3L).append("algorithm", "ML-DSA-87")
+                        .append("signature", "c2ln").append("format", "eddi-audit-checkpoint-v1"));
+        getDatabase().getCollection("audit_checkpoint_leaves").insertOne(new Document("_id", "half:0").append("checkpointId", "half")
+                .append("index", 0L).append("entryId", "also-hidden").append("leafHash", "aa".repeat(32)));
+
+        assertTrue(checkpointStore.coveringCheckpoints(List.of("hidden", "also-hidden")).isEmpty());
+        assertEquals(Set.of(0L), checkpointStore.coveringCheckpoints(List.of("real")).get("real"));
+        assertEquals(List.of("real"), checkpointStore.leaves("cp", 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+        assertEquals(1, checkpointStore.strayLeafCount("cp", 1));
+        assertEquals(1, checkpointStore.countOutsideChain());
+        assertEquals(1, checkpointStore.count());
+        assertEquals("cp", checkpointStore.latest().orElseThrow().id());
     }
 }

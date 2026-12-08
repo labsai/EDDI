@@ -192,7 +192,7 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         assertEquals(5, found, "every entry is covered exactly once");
 
         // --- The deployment's own verification agrees.
-        assertVerified(entryIds);
+        assertVerified(conversation, entryIds);
 
         // --- The system schedule exists, is the server's, and cannot be taken over.
         ScheduleConfiguration schedule = scheduleStore.readScheduleByName(AuditCheckpointSchedules.SCHEDULE_NAME).orElseThrow();
@@ -211,7 +211,7 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
         List<String> laterIds = given().get("/auditstore/" + later).then().extract().jsonPath().getList("id");
         await("the audit-checkpoints schedule to cover the new entries", 200, () -> coveredBy(laterIds, newest + 1) == 3);
 
-        assertVerified(laterIds);
+        assertVerified(later, laterIds);
     }
 
     /**
@@ -223,24 +223,34 @@ public class AuditCheckpointIT extends BaseIntegrationIT {
      * every checkpoint is intact and that the rows written here are not among the
      * reported ones.
      */
-    private static void assertVerified(List<String> ownEntryIds) {
-        JsonPath report = given().queryParam("limit", 100).get(CHECKPOINTS + "/verify").then().statusCode(200).extract().jsonPath();
-        assertEquals(0, report.getLong("strayCheckpointRows"), report.prettify());
-        List<Map<String, Object>> results = report.getList("checkpoints");
-        assertTrue(results.size() > 0);
-        long verifiedByTheLedger = 0;
-        for (Map<String, Object> result : results) {
-            assertTrue(List.of("VALID", "LEDGER_CHECK_FAILED").contains(result.get("status")), report.prettify());
-            for (String list : List.of("missingEntryIds", "changedEntryIds", "ledgerFailedEntryIds")) {
-                @SuppressWarnings("unchecked")
-                List<String> reported = (List<String>) result.get(list);
-                assertTrue(reported.stream().noneMatch(ownEntryIds::contains), list + ": " + reported);
+    private static void assertVerified(String conversation, List<String> ownEntryIds) {
+        // Every page of the chain: a call stops at its budget and says where to go on.
+        Long from = 0L;
+        int pages = 0;
+        while (from != null) {
+            JsonPath report = given().queryParam("from", from).queryParam("limit", 100).get(CHECKPOINTS + "/verify").then().statusCode(200)
+                    .extract().jsonPath();
+            assertEquals(0, report.getLong("strayCheckpointRows"), report.prettify());
+            List<Map<String, Object>> results = report.getList("checkpoints");
+            assertTrue(results.size() > 0);
+            for (Map<String, Object> result : results) {
+                assertTrue(List.of("VALID", "LEDGER_CHECK_FAILED").contains(result.get("status")), report.prettify());
+                for (String list : List.of("missingEntryIds", "changedEntryIds", "ledgerFailedEntryIds")) {
+                    @SuppressWarnings("unchecked")
+                    List<String> reported = (List<String>) result.get(list);
+                    assertTrue(reported.stream().noneMatch(ownEntryIds::contains), list + ": " + reported);
+                }
             }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> ledgerIntegrity = (Map<String, Object>) result.get("ledgerIntegrity");
-            verifiedByTheLedger += ((Number) ledgerIntegrity.getOrDefault("VALID", 0)).longValue();
+            Number next = report.get("nextFrom");
+            from = next == null ? null : next.longValue();
+            assertTrue(++pages < 1_000, "verification does not converge");
         }
-        assertTrue(verifiedByTheLedger >= ownEntryIds.size(), report.prettify());
+        // The ledger's own verdict on exactly the rows written here, not a total that
+        // other tests' rows could make up: every one VALID (an UNSIGNED row is not
+        // among the checkpoint's ledger failures, so the report above would miss it).
+        JsonPath ledgerReport = given().get("/auditstore/verify/" + conversation).then().statusCode(200).extract().jsonPath();
+        assertEquals(ownEntryIds.size(), ledgerReport.getInt("entriesChecked"), ledgerReport.prettify());
+        assertEquals(ownEntryIds.size(), ledgerReport.getInt("valid"), ledgerReport.prettify());
     }
 
     /**
