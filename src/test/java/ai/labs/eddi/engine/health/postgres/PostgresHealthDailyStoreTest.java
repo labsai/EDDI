@@ -25,6 +25,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -97,7 +98,11 @@ class PostgresHealthDailyStoreTest {
 
         var order = inOrder(connection, hold, held, upsert, delete);
         order.verify(connection).setAutoCommit(false);
-        order.verify(hold).executeQuery();
+        // verify(...) returns null here; the try-with-resources only keeps a
+        // resource-leak analyzer from flagging the call
+        try (ResultSet verified = order.verify(hold).executeQuery()) {
+            assertNull(verified);
+        }
         order.verify(held).close();
         order.verify(upsert).executeBatch();
         order.verify(delete).executeUpdate();
