@@ -232,9 +232,10 @@ class PostgresAttachmentStoreTest {
 
         sut.deleteByConversation("conv-1");
 
-        InOrder order = inOrder(lock, reservations);
+        InOrder order = inOrder(lock, locked, reservations);
         order.verify(lock).setString(1, "eddi-attachments-quota:conversation:conv-1");
         order.verify(lock).executeQuery();
+        order.verify(locked).close();
         order.verify(reservations).executeUpdate();
     }
 
