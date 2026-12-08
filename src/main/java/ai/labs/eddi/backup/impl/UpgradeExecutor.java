@@ -416,10 +416,11 @@ public class UpgradeExecutor {
      * compares versions only then). The run then records an agent failure instead
      * of a 409 (a 207): snippets it created stay, and the workflow and extension
      * versions it wrote stay in their stores but are not referenced by the agent. A
-     * retry starts from that partly changed target. When the settings are not
-     * adopted — the agent row is SKIP, or a CONFLICT not named — the newer agent
-     * version keeps its own settings and the written workflows are attached to it,
-     * so the run succeeds (a 201).
+     * retry starts from that partly changed target. When the agent row is SKIP, no
+     * settings are written: the newer agent version keeps its own settings, the
+     * written workflows are attached to it, and no agent failure is recorded (a 201
+     * unless another resource failed). An agent CONFLICT not named is a failure
+     * ({@code resolveConflict}) whether or not the agent changed.
      *
      * @param precondition
      *            what the check decided; {@code null} skips the comparison
