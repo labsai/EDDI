@@ -2535,6 +2535,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * about to dangle; a create of its own would be refused while the document
      * still exists, so there is nothing better to do than to have the caller
      * retry.</li>
+     * <li><b>A claim that names no connection yet</b>: a create wrote the document
+     * but has not recorded it on the claim, and its import may still roll it back.
+     * Not a skip: decided again after a short pause; when it stays that way, the
+     * import fails with 409.</li>
      * <li><b>No claim, or a claim on another connection</b>: the name is looked up
      * again. Gone: a withdrawal just finished (it removes the descriptor before it
      * releases the claim), so the name is free. Still the same connection: one that
@@ -2569,13 +2573,21 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             + "rollback of the import that created it, so this import cannot reference it. Nothing was imported; retry, and "
                             + "this import creates the connection from the archive.");
                 default :
+                    if (reliance == Reliance.OTHER_HOLDER && createStillRecording(tenant, name, nameClaims)) {
+                        // The claim names no connection yet: its create has written the
+                        // document but not recorded it, and that create's import could still
+                        // roll it back. Not a connection that predates claims - wait for it.
+                        pauseBeforeDecidingAgain(attempt);
+                        continue;
+                    }
                     if (holder.equals(connectionStore.idOfName(tenant, name))) {
                         return true;
                     }
             }
         }
         throw new ConnectionWithdrawnConflict("Connection '" + name + "' kept changing while this import checked it (created and removed "
-                + "by other requests), so this import cannot tell what it would reference. Nothing was imported; retry.");
+                + "by other requests, or created by a request that has not finished), so this import cannot tell what it would reference. "
+                + "Nothing was imported; retry.");
     }
 
     /**
@@ -2618,6 +2630,36 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         throw new ConnectionWithdrawnConflict("Another create of connection '" + name + "' is still in progress, so this import cannot tell "
                 + "what it would reference. Nothing was imported; retry once that create has landed.");
     }
+
+    /**
+     * Whether the name's claim is held by a create that has not yet recorded its
+     * connection (connection id still null) - the window between a create writing
+     * the document and the claim naming it.
+     */
+    private static boolean createStillRecording(String tenant, String name, IConnectionNameClaimStore nameClaims) {
+        try {
+            Optional<NameClaim> claim = nameClaims.find(tenant, name);
+            return claim.isPresent() && claim.get().connectionId() == null;
+        } catch (RuntimeException e) {
+            throw new ConnectionImportFailure("Connection '" + name + "' already exists, but this import could not read its name claim ("
+                    + e.getClass().getSimpleName() + "), so it cannot tell whether the import that created it could still remove it. The "
+                    + "import is rolled back; retry once the configuration store is reachable.", e);
+        }
+    }
+
+    /** A short, growing pause before {@link #relyOnExisting} decides again. */
+    private static void pauseBeforeDecidingAgain(int attempt) {
+        try {
+            Thread.sleep(RELIANCE_PAUSE_MS * (attempt + 1L));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ConnectionWithdrawnConflict("Interrupted while waiting for a concurrent create of a connection to land. Nothing was "
+                    + "imported; retry.");
+        }
+    }
+
+    /** The base pause, in milliseconds, of {@link #pauseBeforeDecidingAgain}. */
+    static final long RELIANCE_PAUSE_MS = 100;
 
     /** How often {@link #relyOnExisting} decides again on a name that changed. */
     private static final int RELIANCE_ATTEMPTS = 3;

@@ -474,6 +474,51 @@ class RestImportServiceConnectionsTest {
     }
 
     @Test
+    @DisplayName("a connection whose create has written the document but not yet recorded it on the claim is never an unmarked skip: "
+            + "while it stays unrecorded the import is a 409")
+    void skipOverAnUnrecordedCreateIsAConflict() throws Exception {
+        claims.seed("default", "jira", "other-import", null);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+
+        WebApplicationException thrown;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            thrown = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        assertEquals(409, thrown.getResponse().getStatus());
+        verify(restConnectionStore, never()).createConnection(any());
+        verify(agentStore, never()).create(any());
+        // Once the create records its connection, its rollback can still withdraw it:
+        // nothing relied on it.
+        assertTrue(claims.recordConnection("default", "jira", "other-import", EXISTING_CONNECTION_ID));
+        assertTrue(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+    }
+
+    @Test
+    @DisplayName("a create that records its connection while the import waits is relied on, and its own rollback then keeps it")
+    void skipWaitsForAnUnrecordedCreate() throws Exception {
+        claims.seed("default", "jira", "other-import", null);
+        // First look: the document exists, the claim does not name it yet. Second look,
+        // after the pause: the other create has recorded its connection.
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID).thenAnswer(invocation -> {
+            claims.recordConnection("default", "jira", "other-import", EXISTING_CONNECTION_ID);
+            return EXISTING_CONNECTION_ID;
+        });
+
+        Response response;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+        }
+
+        assertEquals(201, response.getStatus());
+        assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
+        assertFalse(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+    }
+
+    @Test
     @DisplayName("a connection that predates name claims is skipped as before: no rollback removes it")
     void skipOfAConnectionWithoutAClaim() throws Exception {
         claims = new InMemoryConnectionNameClaimStore();

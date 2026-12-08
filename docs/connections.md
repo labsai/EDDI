@@ -1123,8 +1123,11 @@ exclude each other, each a single conditional write on the claim's row:
   the connection from the archive. An import whose create is refused with 409 because
   another request created the name a moment earlier relies on that connection like any
   skip — or, while that create is still in flight on another replica, fails with 409 for
-  the caller to retry; it never skips without the mark. If the claim store cannot record a reliance, the import fails rather than skip
-  unprotected.
+  the caller to retry; it never skips without the mark. The same holds for a connection
+  whose document exists but whose claim does not name it yet (its create has not
+  finished recording it): the import waits briefly and decides again, and fails with 409
+  if it is still unrecorded. If the claim store cannot record a reliance, the import fails
+  rather than skip unprotected.
 * A connection that predates name claims has no claim to mark and is skipped as
   before. No rollback removes it: a rollback only removes connections it created, and
   those always have a claim.
