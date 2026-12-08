@@ -798,6 +798,14 @@ public class Conversation implements IConversation {
                 data.setPublic(true);
                 currentStep.storeData(data);
             }
+            // The text extracted from the earlier run's files goes with them: the history
+            // and the conversation log read it from this step, so a replacement whose files
+            // are refused (or yield no text) would otherwise still hand it to the model.
+            if (currentStep.getData(MemoryKeys.ATTACHMENT_EXTRACTS.key()) != null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of());
+                extracts.setPublic(false);
+                currentStep.storeData(extracts);
+            }
         }
 
         boolean isSecretInput = isSecretInputFlagged(contexts);

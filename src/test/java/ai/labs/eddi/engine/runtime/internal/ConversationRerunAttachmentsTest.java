@@ -8,8 +8,10 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -102,5 +105,55 @@ class ConversationRerunAttachmentsTest {
         conversation.rerun(Map.of());
 
         assertEquals(List.of(1, 1), seenCounts);
+    }
+
+    /**
+     * What the history and the conversation log hand the model for the step's
+     * input.
+     */
+    private String promptInput() {
+        var steps = memory.getAllSteps();
+        return ConversationLogGenerator.withAttachmentExtracts(steps, steps.size() - 1, "read this");
+    }
+
+    /**
+     * The first run's forwarder extracts text from its file, as AttachmentForwarder
+     * persists it.
+     */
+    private void firstRunExtracts(String text) throws Exception {
+        doAnswer(invocation -> {
+            if (memory.getCurrentStep().getData(MemoryKeys.ATTACHMENT_EXTRACTS) == null
+                    && memory.getCurrentStep().getData(MemoryKeys.ATTACHMENT_ERRORS) == null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of(text));
+                extracts.setPublic(false);
+                memory.getCurrentStep().storeData(extracts);
+            }
+            return null;
+        }).when(lifecycleManager).executeLifecycle(any(), any());
+    }
+
+    @Test
+    void aRefusedReplacement_leavesNoEarlierExtractInThePrompt() throws Exception {
+        firstRunExtracts("FIRST-RUN PDF TEXT");
+        var conversation = new Conversation(List.of(workflow), memory, propertiesHandler, mock(IConversation.IConversationOutputRenderer.class));
+
+        conversation.say("read this", attachment(GOOD));
+        assertTrue(promptInput().contains("FIRST-RUN PDF TEXT"), "the first run's extract reaches the prompt");
+
+        conversation.rerun(attachment(REFUSED));
+
+        assertFalse(promptInput().contains("FIRST-RUN PDF TEXT"), "the refused replacement must not leave the first run's text");
+        assertEquals("read this", promptInput());
+    }
+
+    @Test
+    void aRerunWithoutAttachments_keepsTheEarlierExtract() throws Exception {
+        firstRunExtracts("FIRST-RUN PDF TEXT");
+        var conversation = new Conversation(List.of(workflow), memory, propertiesHandler, mock(IConversation.IConversationOutputRenderer.class));
+
+        conversation.say("read this", attachment(GOOD));
+        conversation.rerun(Map.of());
+
+        assertTrue(promptInput().contains("FIRST-RUN PDF TEXT"), "a rerun that supplies no files keeps the earlier text");
     }
 }
