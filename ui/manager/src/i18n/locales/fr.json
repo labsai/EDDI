@@ -3653,6 +3653,9 @@
     "selectGroup": "Choisir un groupe…",
     "unknownGroup": "{{id}} (introuvable)",
     "plaintextSecret": "Stockez {{fields}} dans le coffre à secrets et référencez-le avec ${vault:…} — les identifiants en clair ne sont pas enregistrés.",
+    "confirmOpenTitle": "Retirer le dernier expéditeur autorisé ?",
+    "confirmOpenDesc": "Avec une liste d'autorisation vide, tout expéditeur peut faire agir l'agent, dans la seule limite de l'authentification de l'expéditeur, et seulement si elle est activée. La modification est consignée dans le journal d'audit.",
+    "confirmOpenConfirm": "Enregistrer et ouvrir",
     "plaintextStored": "Ce canal stocke {{fields}} en clair. Déplacez-le dans le coffre à secrets et enregistrez pour le remplacer par une référence.",
     "triggerReserved": "« help » est réservé : le bot y répond par la liste des cibles, il ne peut donc pas servir de déclencheur.",
     "triggerDuplicate": "Ce déclencheur est déjà sur cette cible.",
@@ -5726,7 +5729,28 @@
       "title": "Exécution de test",
       "turn": "Tour {{index}}",
       "repetition": "Répétition {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} réussies ({{needed}} requises)"
+      "repetitionsPassed": "{{passed}}/{{total}} réussies ({{needed}} requises)",
+      "callArguments": "Arguments",
+      "approvals": "Approbations",
+      "captured": "Capturé",
+      "argumentsOmitted": "(arguments non enregistrés)",
+      "argumentsTruncated": "(tronqué)",
+      "approvalUndecided": "non décidé",
+      "value": {
+        "APPROVED": "Approuvé",
+        "REJECTED": "Rejeté",
+        "TIMEOUT": "Délai dépassé",
+        "MOCKED": "Simulé",
+        "LIVE": "Réel",
+        "NOT_EXECUTED": "Non exécuté",
+        "BLOCKED": "Bloqué",
+        "TOOL_CALL": "Appel d’outil",
+        "RULE": "Règle",
+        "WAIT_INDEFINITELY": "Attendre indéfiniment",
+        "AUTO_APPROVE": "Approbation automatique",
+        "AUTO_REJECT": "Rejet automatique",
+        "ABORT": "Interrompre"
+      }
     },
     "suiteVersion": "version {{version}} de la suite",
     "status": {
@@ -6066,7 +6090,7 @@
       "toolsWithoutApprovals": "Enregistré, mais un agent ciblé par cette intégration a des outils sans approbation d'outils. Le contenu des e-mails est une entrée non fiable : ajoutez hitlConfig.toolApprovals pour les outils qui modifient des choses.",
       "aiDisclosureDisabled": "Enregistré, mais les réponses n'indiquent plus qu'une IA les a rédigées. Les règles de transparence comme l'AI Act européen attendent que les gens sachent qu'ils parlent à une IA.",
       "honorReplyTo": "Enregistré, mais les réponses vont à l'adresse Reply-To, que DMARC n'authentifie pas : quiconque peut envoyer un e-mail authentifié depuis un domaine autorisé décide où va la réponse.",
-      "allowlistEmptied": "Enregistré, mais la liste d'autorisation est désormais vide : tout expéditeur peut faire agir l'agent, limité seulement par l'authentification de l'expéditeur.",
+      "allowlistEmptied": "Enregistré, mais la liste d'autorisation est désormais vide : tout expéditeur peut faire agir l'agent, limité seulement par l'authentification de l'expéditeur, et seulement si elle est activée.",
       "allowlistBroad": "Enregistré, mais une entrée de la liste d'autorisation admet tout un suffixe public (comme *@*.co.uk) ou le propre domaine de cette intégration. Préférez des adresses exactes.",
       "mailboxNotLinked": "Enregistré, mais la boîte n’est pas encore associée à sa connexion de boîte dédiée et ne peut donc pas être lue. Un administrateur l’associe sous Connexions → Autorisations de boîtes aux lettres."
     },
@@ -6451,5 +6475,24 @@
     "approved": "Modification approuvée et appliquée",
     "rejected": "Modification rejetée ; rien n'a été appliqué",
     "approveBlockedDirty": "Enregistrez d'abord vos modifications du quota, ou rechargez la page pour les abandonner : les enregistrer après une approbation écraserait le quota approuvé."
+  },
+  "teamsChannel": {
+    "appId": "ID d'application Microsoft",
+    "appIdHint": "Obligatoire. L'ID d'application Microsoft du bot Azure.",
+    "tenantId": "ID de locataire",
+    "tenantIdHint": "Obligatoire. Le locataire Entra de l'inscription d'application monolocataire du bot.",
+    "connection": "Connexion",
+    "connectionHint": "Obligatoire. Une connexion SERVICE OAuth client credentials pour le même ID d'application, avec l'URL de jeton du locataire et le scope https://api.botframework.com/.default. L'enregistrement obtient un jeton pour le prouver.",
+    "allowedTenantIds": "Autres locataires autorisés",
+    "allowedTenantIdsHint": "Facultatif, séparés par des virgules. Vide signifie uniquement le locataire du bot.",
+    "conversationId": "ID du canal ou de la conversation de groupe",
+    "conversationIdHint": "Facultatif. Une conversation 19:… dans laquelle cette intégration répond. Laissez vide pour les conversations personnelles.",
+    "downloadFailed": "Impossible de télécharger le package d'application (HTTP {{status}}).",
+    "saveBeforeDownload": "Enregistrez le canal comme intégration Teams pour télécharger son package d'application.",
+    "packageVersion": "Version du package",
+    "packageVersionHint": "Augmentez-la à chaque mise à jour d'une application installée : Teams refuse une mise à jour dont la version n'a pas augmenté. Trois nombres, p. ex. 1.0.1.",
+    "endpointHint": "Collez cette URL dans Configuration → Point de terminaison de messagerie du bot Azure. Toutes les intégrations Teams la partagent.",
+    "appPackageHint": "Chargez le package d'application dans Teams (Applications → Gérer vos applications → Charger une application) ou dans le centre d'administration Teams.",
+    "downloadAppPackage": "Télécharger le package d'application"
   }
 }

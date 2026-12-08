@@ -3620,6 +3620,9 @@
     "selectGroup": "选择群组…",
     "unknownGroup": "{{id}}（未找到）",
     "plaintextSecret": "请将 {{fields}} 存入密钥保险库，并以 ${vault:…} 引用 — 明文凭据不会被保存。",
+    "confirmOpenTitle": "移除最后一个允许的发件人？",
+    "confirmOpenDesc": "允许列表为空时，任何发件人都能让该智能体运行，仅受发件人认证限制，且仅在启用认证时如此。此更改会记录在审计日志中。",
+    "confirmOpenConfirm": "保存并开放",
     "plaintextStored": "此渠道以明文存储 {{fields}}。请将其移入密钥保险库并保存，以替换为引用。",
     "triggerReserved": "“help”是保留词：机器人会用目标列表回应它，因此不能用作触发词。",
     "triggerDuplicate": "此触发词已在该目标上。",
@@ -5671,7 +5674,28 @@
       "title": "测试运行",
       "turn": "第 {{index}} 轮",
       "repetition": "第 {{index}} 次重复",
-      "repetitionsPassed": "{{passed}}/{{total}} 通过（需要 {{needed}}）"
+      "repetitionsPassed": "{{passed}}/{{total}} 通过（需要 {{needed}}）",
+      "callArguments": "参数",
+      "approvals": "审批",
+      "captured": "已捕获",
+      "argumentsOmitted": "（未记录参数）",
+      "argumentsTruncated": "（已截断）",
+      "approvalUndecided": "未决定",
+      "value": {
+        "APPROVED": "已批准",
+        "REJECTED": "已拒绝",
+        "TIMEOUT": "已超时",
+        "MOCKED": "已模拟",
+        "LIVE": "真实",
+        "NOT_EXECUTED": "未执行",
+        "BLOCKED": "已阻止",
+        "TOOL_CALL": "工具调用",
+        "RULE": "规则",
+        "WAIT_INDEFINITELY": "无限期等待",
+        "AUTO_APPROVE": "自动批准",
+        "AUTO_REJECT": "自动拒绝",
+        "ABORT": "中止"
+      }
     },
     "suiteVersion": "套件 v{{version}}",
     "status": {
@@ -6011,7 +6035,7 @@
       "toolsWithoutApprovals": "已保存，但此集成指向的某个智能体有工具却没有工具审批。邮件内容是不可信的输入：请为会更改内容的工具添加 hitlConfig.toolApprovals。",
       "aiDisclosureDisabled": "已保存，但回复不再说明由 AI 撰写。欧盟《人工智能法案》等透明度规则要求人们知道自己在与 AI 交流。",
       "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。",
-      "allowlistEmptied": "已保存，但允许列表现在为空：任何发件人都能让该代理运行，仅受发件人认证的限制。",
+      "allowlistEmptied": "已保存，但允许列表现在为空：任何发件人都能让该代理运行，仅受发件人认证的限制，且仅在启用认证时如此。",
       "allowlistBroad": "已保存，但某个允许列表条目接纳了整个公共后缀（如 *@*.co.uk）或此集成自己的域名。请优先使用精确地址。",
       "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。"
     },
@@ -6396,5 +6420,24 @@
     "approved": "更改已批准并应用",
     "rejected": "更改已拒绝；未应用任何内容",
     "approveBlockedDirty": "请先保存您对配额的编辑，或重新加载页面以放弃这些编辑：在批准后再保存会覆盖已批准的配额。"
+  },
+  "teamsChannel": {
+    "appId": "Microsoft 应用 ID",
+    "appIdHint": "必填。Azure 机器人的 Microsoft 应用 ID。",
+    "tenantId": "租户 ID",
+    "tenantIdHint": "必填。机器人单租户应用注册所在的 Entra 租户。",
+    "connection": "连接",
+    "connectionHint": "必填。同一应用 ID 的 SERVICE OAuth 客户端凭据连接，使用该租户的令牌 URL 和作用域 https://api.botframework.com/.default。保存时会获取一个令牌以作证明。",
+    "allowedTenantIds": "其他允许的租户",
+    "allowedTenantIdsHint": "可选，以逗号分隔。为空表示仅限机器人自己的租户。",
+    "conversationId": "频道或群聊 ID",
+    "conversationIdHint": "可选。此集成在其中回复的 19:… 会话。留空则服务个人聊天。",
+    "downloadFailed": "无法下载应用包（HTTP {{status}}）。",
+    "saveBeforeDownload": "请先将频道保存为 Teams 集成，然后再下载其应用包。",
+    "packageVersion": "包版本",
+    "packageVersionHint": "每次更新已安装的应用时都要提高它：Teams 会拒绝版本未提高的更新。三个数字，例如 1.0.1。",
+    "endpointHint": "将此 URL 粘贴到 Azure 机器人的“配置 → 消息传递终结点”字段。所有 Teams 集成共用此地址。",
+    "appPackageHint": "在 Teams 中上传应用包（应用 → 管理你的应用 → 上传应用）或在 Teams 管理中心上传。",
+    "downloadAppPackage": "下载应用包"
   }
 }

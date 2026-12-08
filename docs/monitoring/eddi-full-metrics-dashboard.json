@@ -11145,7 +11145,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_continuation_*` — turns an agent started itself with the reserved `CONTINUE_CONVERSATION` action. `scheduled` counts continuations armed after a committed turn, `run` the continuation turns that ran, `refused` the ones ignored or stopped, by reason: `disabled` (the agent sets no maxContinuations — usually a rule emitting the action on an agent that never opted in), `limit`, `cost_ceiling`, `not_settled`, `group_member`, `schedule_failed`, and at fire time `ended`, `awaiting_human`, `gone`, `restricted`, `undeployed` (retried), `interrupted`, `duplicate` (a re-delivered fire that found its turn already ran).",
+          "description": "`eddi_continuation_*` — turns an agent started itself with the reserved `CONTINUE_CONVERSATION` action. `scheduled` counts continuations armed after a committed turn, `run` the continuation turns that ran, `refused` the ones ignored or stopped, by reason: `disabled` (the agent sets no maxContinuations — usually a rule emitting the action on an agent that never opted in), `limit`, `cost_ceiling`, `not_settled`, `group_member`, `schedule_failed`, and at fire time `ended`, `awaiting_human`, `gone`, `restricted`, `undeployed` (retried), `interrupted`, `duplicate` (a re-delivered fire that found its turn already ran). `recovered` counts continuations a turn decided and committed but never armed (the node stopped in between), armed afterwards by the recovery sweep. `deferred` counts fires of an older decision that waited because a newer turn's decision was not yet confirmed armed by the recovery sweep; the newer schedule may already be enabled (retried 30 s later).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -11185,6 +11185,28 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "refused — {{reason}}"
+            },
+            {
+              "refId": "D",
+              "expr": "sum(rate(eddi_continuation_recovered_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "recovered"
+            },
+            {
+              "refId": "E",
+              "expr": "sum(rate(eddi_continuation_deferred_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "deferred"
             }
           ],
           "fieldConfig": {
@@ -13783,6 +13805,93 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "credential refused {{type}} {{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 488,
+          "type": "timeseries",
+          "title": "Teams requests and activities",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "Bot Connector requests refused because their token failed a check (`eddi_teams_requests_refused_total`, by `reason`: the failed check, e.g. audience, signature, service_url, endorsement) and verified activities by `outcome` (`eddi_teams_activities_total`: handled, duplicate, no_integration, tenant_refused, identity_mismatch, identity_unverified, targeted_ignored, bot_removed, busy). A rising tenant_refused or identity_mismatch means traffic for a bot whose integration or connection does not accept it; identity_unverified means Entra's token endpoint could not be reached to prove the connection.",
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 95
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_teams_requests_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "refused {{reason}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (outcome) (rate(eddi_teams_activities_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "activity {{outcome}}"
             }
           ],
           "fieldConfig": {
