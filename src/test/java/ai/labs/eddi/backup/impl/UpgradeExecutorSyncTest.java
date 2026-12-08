@@ -587,7 +587,7 @@ class UpgradeExecutorSyncTest {
         verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
         verify(workflowStore, never()).updateWorkflow(any(), any(), any());
         verify(agentStore, never()).updateAgent(any(), any(), any(), any());
-        verify(descriptorStore, never()).updateDescriptor(any(), any(), any());
+        verify(descriptorStore, never()).updateDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -780,7 +780,7 @@ class UpgradeExecutorSyncTest {
         verify(workflowStore, never()).updateWorkflow(any(), any(), any());
         verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
         verify(agentStore, never()).updateAgent(any(), any(), any(), any());
-        verify(descriptorStore, never()).updateDescriptor(any(), any(), any());
+        verify(descriptorStore, never()).updateDescriptor(any(), any(), any(), any());
     }
 
     /**
