@@ -672,11 +672,23 @@ public class Conversation implements IConversation {
             storePropertiesPermanently(owed);
             return;
         }
-        // The keys the deferred write rewrites are no longer contested (it records them
-        // as ACCEPTED); decided now so the stored document agrees. The owed markers
-        // stay
-        // in the stored document until the write has succeeded (S5).
-        liftContestedMarkers(longTermKeysToWrite(owed));
+        // The keys this turn rewrites are no longer contested (the write records them
+        // as ACCEPTED); decided now so the stored document agrees. A make-up write is
+        // not: the store may still refuse it (the slot changed or was removed), and then
+        // nothing was accepted, so the marker is lifted only when the write confirms it
+        // (see storePropertiesPermanently). The owed markers stay in the stored document
+        // until the write has succeeded (S5).
+        Set<String> rewritten = longTermKeysToWrite(owed);
+        rewritten.removeIf(key -> isMakeUp(owed, key, conversationMemory.getConversationProperties().get(key)));
+        liftContestedMarkers(rewritten);
+    }
+
+    /**
+     * Whether the write of {@code key} is a make-up write: owed by an earlier turn
+     * and not changed by this one.
+     */
+    private boolean isMakeUp(Set<String> owed, String key, Property property) {
+        return owed.contains(key) && property != null && property.equals(longTermAtTurnStart.get(key));
     }
 
     /**
@@ -1114,7 +1126,7 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
-                boolean makeUp = writeOwed && property.equals(longTermAtTurnStart.get(propertyEntry.getKey()));
+                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
                 if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been

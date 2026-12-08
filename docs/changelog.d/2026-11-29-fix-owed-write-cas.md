@@ -31,6 +31,14 @@ left for this change.
 - **MongoDB `replaceIfUnchanged` hardening.** An id that is not an `ObjectId` is now a no-match (`false`) instead of
   an exception, and success is judged by the matched count rather than the modified count, so a replacement that
   writes byte-identical content is not reported as lost.
+- **Contested marker follows the confirmed outcome.** The contested-memory marker of a key is lifted before the turn is
+  saved only for keys this turn changed. A make-up write lifts it when the store accepts the write; a refused one
+  (the slot changed or was removed) leaves the key contested, since nothing was accepted. The marker in the stored
+  document of a make-up write that does succeed is therefore lifted by the write, in the live conversation.
+- **Known residual.** If the process stops after a refusal and before the conversation document drops the owed key,
+  the next turn retries the debt; an entry erased in between then looks like an empty slot. That window is the one the
+  merge base has on every attempt (it wrote the erased value back at once), and closing it needs a persisted refusal
+  record; it is left for a follow-up.
 - **Docs.** [`conversation-memory.md`](../conversation-memory.md) and [`metrics.md`](../metrics.md) describe the
   conditional write.
 

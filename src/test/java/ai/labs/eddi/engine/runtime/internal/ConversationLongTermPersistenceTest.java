@@ -268,6 +268,31 @@ class ConversationLongTermPersistenceTest {
     }
 
     @Test
+    @DisplayName("F4 — a refused make-up write keeps the key contested")
+    void contestedMarkerFollowsTheConfirmedMakeUpOutcome() throws Exception {
+        long changedAt = System.currentTimeMillis() - 60_000;
+        memory.setConversationState(ConversationState.READY);
+        memory.getConversationProperties().put("K", new Property("K", "1", Scope.longTerm));
+        memory.getConversationProperties().put(Conversation.KEY_CONTESTED_MEMORIES,
+                new Property(Conversation.KEY_CONTESTED_MEMORIES, new LinkedHashMap<>(Map.of("K", true)), Scope.conversation));
+        memory.setPendingLongTermWrites(Set.of("K"));
+        memory.setPendingLongTermWritesSince(Map.of("K", changedAt));
+        var older = new UserMemoryEntry("e", "user-1", "K", "0", "fact", Visibility.global, "agent-1", List.of(), "conv-a", false, 0,
+                Instant.ofEpochMilli(changedAt - 1_000), Instant.ofEpochMilli(changedAt - 1_000));
+        when(userMemoryStore.getAllEntries("user-1")).thenReturn(List.of(older));
+        when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(false);
+
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        // Scheduled, not yet confirmed: the marker stays until the write has an outcome.
+        assertTrue(memory.getConversationProperties().containsKey(Conversation.KEY_CONTESTED_MEMORIES));
+        commit();
+
+        verify(propertiesHandler).countLongTermWrite("skipped_newer");
+        assertEquals(Map.of("K", true), memory.getConversationProperties().get(Conversation.KEY_CONTESTED_MEMORIES).getValueObject(),
+                "the store refused the write, so nothing was accepted: K is still contested");
+    }
+
+    @Test
     @DisplayName("F4 — a conditional make-up write the store fails is still owed, and retried by the next turn")
     void failedConditionalWriteStaysOwed() throws Exception {
         long changedAt = System.currentTimeMillis() - 60_000;
