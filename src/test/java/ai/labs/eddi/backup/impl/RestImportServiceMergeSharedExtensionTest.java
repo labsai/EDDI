@@ -422,6 +422,10 @@ class RestImportServiceMergeSharedExtensionTest {
                 argThat((DocumentDescriptor d) -> "Original name".equals(d.getName())
                         && d.getResource().toString().endsWith(LOCAL_API_CALLS_ID + "?version=3")),
                 eq(ChangeKind.ROLLBACK));
+        // Overtaken, the restored version is still recorded as the rollback's, without
+        // moving the descriptor; rewritten, setDescriptor records it.
+        verify(documentDescriptorStore, times(rewritten ? 0 : 1)).recordChange(
+                URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + LOCAL_API_CALLS_ID + "?version=3"), ChangeKind.ROLLBACK);
     }
 
     private static DocumentDescriptor apiCallsDescriptorAt(int version) {

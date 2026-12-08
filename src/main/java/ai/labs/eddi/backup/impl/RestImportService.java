@@ -1783,6 +1783,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             if (published != null && published.getVersion() != null && published.getVersion() > importedVersion + 1) {
                 LOGGER.warnf("Restored %s '%s', but its descriptor already names the newer version %s; left as it is",
                         storeClass.getSimpleName(), LogSanitizer.sanitize(id), published.getVersion());
+                // The restored version still gets its change-log row, as advanceDescriptor
+                // records a version a later write overtook: the rollback did write it.
+                documentDescriptorStore.recordChange(restoredUri, ChangeKind.ROLLBACK);
                 return;
             }
             current.setResource(restoredUri);
