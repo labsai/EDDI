@@ -85,7 +85,9 @@ public class McpErrorResultInterceptor {
         try {
             result = context.proceed();
         } catch (ForbiddenException e) {
-            throw new ToolCallException(errorJson(e.getMessage() != null ? e.getMessage() : "Access denied", "FORBIDDEN", null));
+            // The refusal stays the cause: the server answers with the message only, and
+            // McpAuditInterceptor (outside this one) tells a role-gate refusal by it.
+            throw new ToolCallException(errorJson(e.getMessage() != null ? e.getMessage() : "Access denied", "FORBIDDEN", null), e);
         }
         if (result instanceof String text && isErrorPayload(text)) {
             throw new ToolCallException(text);

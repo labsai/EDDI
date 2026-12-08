@@ -1960,6 +1960,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         // disable redirect-following outright, so the request can only ever reach the
         // origin the caller vouched for.
         boolean headerCarriesCredential = false;
+        boolean callerTokenReleased = false;
         for (String headerName : headers.keySet()) {
             String headerValue = prePostUtils.templateValues(headers.get(headerName), templateDataObjects);
             // Resolve global variable references, then vault references in headers
@@ -1997,6 +1998,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
             if (callerTokenReferenced) {
                 // Echo redaction covers the caller's token too, not only vault plaintexts.
                 addCredential(resolvedSecrets, callerIdentityResolver.currentCallerToken());
+                // resolveValue returned, so the token was released into this request.
+                callerTokenReleased = true;
             }
             if (!Objects.equals(beforeCallerResolution, headerValue)) {
                 // A ${caller:token}/${caller:userId} was resolved into this header.
@@ -2061,19 +2064,19 @@ public class ApiCallExecutor implements IApiCallExecutor {
             request.setHttpHeader(headerName, headerValue);
         }
         // Engine-owned, set after the configured headers so no config can drop it — and
-        // only
-        // on a call to this deployment, so this marker never reaches a third-party API.
-        AgentCallMarker.apply(agentCallMarker, request, targetUri);
+        // only on a call to this deployment, so no EDDI header reaches a third-party
+        // API. A request carrying the released caller token is one by construction
+        // (the token is only released to this deployment), so it is always marked.
+        AgentCallMarker.apply(agentCallMarker, request, targetUri, callerTokenReleased);
         // The origin taint (email plan v3 §5.3), engine-owned the same way: set last,
-        // so
-        // no configured header replaces it. Unlike the marker it goes to every target,
-        // not only those recognised as this deployment — EDDI reached under a name the
-        // self-check does not know would otherwise start an untainted conversation.
-        // The value says only that a mail started the turn, and only a tainted turn
-        // sends it (as A2A already does to any peer). With it goes whether a person
-        // approved this very call, which lets EDDI's own API take a configuration write
-        // from a tainted turn (EscalationGuard.CONFIG_PATHS) — engine-set, so no
-        // configuration can claim it.
+        // so no configured header replaces it. Unlike the marker it goes to every
+        // target, not only those recognised as this deployment — EDDI reached under a
+        // name the self-check does not know would otherwise start an untainted
+        // conversation. The value says only that a mail started the turn, and only a
+        // tainted turn sends it (as A2A already does to any peer). With it goes whether
+        // a person approved this very call, which lets EDDI's own API take a
+        // configuration write from a tainted turn (EscalationGuard.CONFIG_PATHS) —
+        // engine-set, so no configuration can claim it.
         applyTurnOrigin(request, ApprovedCallScope.isActiveFor(conversationIdOf(templateDataObjects)));
 
         // A resolved credential in any header must never be replayed to another

@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import {
   getEnrichedChannelDescriptors,
   getChannel,
@@ -111,9 +111,22 @@ export function useEmailSenders(id: string, enabled = true) {
  * detail page was seeded from, which would otherwise write the old lists back
  * on its next save.
  */
+const EMAIL_SENDERS_UPDATE_KEY = ["email-senders-update"] as const;
+
+/** Whether a sender change for this integration is still being applied, even by an editor since unmounted. */
+export function useIsApplyingEmailSenders(id: string): boolean {
+  return (
+    useIsMutating({
+      mutationKey: EMAIL_SENDERS_UPDATE_KEY,
+      predicate: (mutation) => (mutation.state.variables as { id?: string } | undefined)?.id === id,
+    }) > 0
+  );
+}
+
 export function useUpdateEmailSenders() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: EMAIL_SENDERS_UPDATE_KEY,
     mutationFn: ({ id, change }: { id: string; change: EmailSenderChange }) => updateEmailSenders(id, change),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: CHANNELS_KEY });

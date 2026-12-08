@@ -87,6 +87,9 @@ class LlmStoreRescueValidationTest {
     private static LlmConfiguration recoveryConfig(String convertToObject, List<String> recoverFields, String onUnwrappable, String onInvalidJson) {
         var task = new LlmConfiguration.Task();
         task.setId("t1");
+        // A provider, so the save-time LLM checks accept the task and only the rescue
+        // options are under test.
+        task.setType("openai");
         if (convertToObject != null) {
             task.setParameters(new HashMap<>(Map.of("convertToObject", convertToObject)));
         }

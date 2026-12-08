@@ -14,6 +14,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,7 +36,7 @@ import static org.mockito.Mockito.when;
 class LlmStoreDocumentsValidationTest {
 
     private static final String ID = "5f1c0f3a9d8e4b2a7c6d1e0f";
-    private static final String NOT_LIVE = "langchain.task[0].documents.sharing.delegation is not available in this version";
+    private static final String NOT_LIVE = "langchain.task[0].documents.sharing.handoff is not available in this version";
 
     private LlmStore store;
     private IResourceStorage<LlmConfiguration> storage;
@@ -51,7 +52,7 @@ class LlmStoreDocumentsValidationTest {
 
     private static LlmConfiguration withDelegation() {
         var sharing = new DocumentsConfig.Sharing();
-        sharing.setDelegation(true);
+        sharing.setHandoff(true);
         var documents = new DocumentsConfig();
         documents.setSharing(sharing);
         var task = new LlmConfiguration.Task();
@@ -82,6 +83,10 @@ class LlmStoreDocumentsValidationTest {
     void emptyBlockSaves() throws Exception {
         var task = new LlmConfiguration.Task();
         task.setId("t1");
+        // A task the save-time LLM checks accept, so only the documents block is under
+        // test.
+        task.setType("openai");
+        task.setParameters(Map.of("modelName", "gpt-4o"));
         task.setDocuments(new DocumentsConfig());
         var config = new LlmConfiguration(List.of(task));
         IResourceStorage.IResource<LlmConfiguration> resource = mock(IResourceStorage.IResource.class);

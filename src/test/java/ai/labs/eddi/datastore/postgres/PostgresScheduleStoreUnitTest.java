@@ -34,6 +34,7 @@ import static ai.labs.eddi.utils.LogCaptureSupport.assertNoForgedRecordBoundary;
 import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.*;
 
 /**
@@ -1716,7 +1717,7 @@ class PostgresScheduleStoreUnitTest {
     // ─── ensureSchema failure ───────────────────────────────────
 
     @Test
-    void ensureSchema_sqlException_logsButDoesNotThrow() throws Exception {
+    void ensureSchema_sqlException_surfacesToTheCaller() throws Exception {
         // given
         DataSource failDs = mock(DataSource.class);
         when(failDs.getConnection()).thenThrow(new SQLException("Schema error"));
@@ -1727,8 +1728,10 @@ class PostgresScheduleStoreUnitTest {
 
         var freshStore = new PostgresScheduleStore(failInstance, jsonSerialization, 100);
 
-        // when/then — ensureSchema catches the error, but subsequent DB calls fail
-        assertThrows(IResourceStore.ResourceStoreException.class,
+        // when/then — a failed schema creation is no longer swallowed: the caller sees
+        // it
+        // (and the next call retries it)
+        assertThrows(IllegalStateException.class,
                 () -> freshStore.readAllSchedules(10));
     }
 
@@ -2058,5 +2061,44 @@ class PostgresScheduleStoreUnitTest {
         when(resultSet.getLong("next_retry_at")).thenReturn(0L);
         when(resultSet.getLong("created_at")).thenReturn(nowMs);
         when(resultSet.getLong("updated_at")).thenReturn(nowMs);
+    }
+
+    // ─── a role without DDL rights (schema step refused) ────────
+
+    /**
+     * Probes of {@code PostgresSchema.tableHasColumns} answer {@code present};
+     * every other statement keeps the shared mocks.
+     */
+    private PreparedStatement catalogueAnswers(boolean present) throws SQLException {
+        ResultSet found = mock(ResultSet.class);
+        when(found.next()).thenReturn(present);
+        PreparedStatement probe = mock(PreparedStatement.class,
+                invocation -> "executeQuery".equals(invocation.getMethod().getName()) ? found : RETURNS_DEFAULTS.answer(invocation));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
+        return probe;
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithTheProvisionedTablesPresent_usesThem() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        PreparedStatement probe = catalogueAnswers(true);
+        when(resultSet.next()).thenReturn(false);
+
+        // the schema step is not fatal: the read runs and finds nothing
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> sut.readSchedule("missing"));
+
+        // both tables, and the columns added after the first release, were checked
+        verify(probe, atLeastOnce()).setString(1, "eddi_schedules");
+        verify(probe, atLeastOnce()).setString(1, "eddi_schedule_fire_logs");
+        verify(probe, atLeastOnce()).setString(2, "creator_admin");
+        verify(probe, atLeastOnce()).setString(2, "user_id");
+    }
+
+    @Test
+    void ensureSchema_ddlRefusedWithATableMissing_stillFails() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        catalogueAnswers(false);
+
+        assertThrows(IllegalStateException.class, () -> sut.readSchedule("missing"));
     }
 }

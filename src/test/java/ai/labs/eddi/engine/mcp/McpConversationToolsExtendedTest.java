@@ -195,7 +195,8 @@ class McpConversationToolsExtendedTest {
         String result = localTools.listConversations(AGENT_ID, null, null, null);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Factory error"));
+        assertFalse(result.contains("Factory error"), "an internal failure is not echoed to the caller");
+        assertTrue(result.contains("reference"), result);
     }
 
     @Test
@@ -207,7 +208,7 @@ class McpConversationToolsExtendedTest {
         String result = tools.listConversations(AGENT_ID, null, null, null);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("DB error"));
+        assertFalse(result.contains("DB error"), "an internal failure is not echoed to the caller");
     }
 
     // ==================== getAgent ====================
@@ -300,7 +301,7 @@ class McpConversationToolsExtendedTest {
         String result = tools.getAgent(AGENT_ID, 1);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("DB error"));
+        assertFalse(result.contains("DB error"), "an internal failure is not echoed to the caller");
     }
 
     @Test
@@ -409,23 +410,45 @@ class McpConversationToolsExtendedTest {
     }
 
     @Test
-    void readConversationLog_zeroLogSize_treatedAsNull() throws Exception {
-        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), isNull()))
+    void readConversationLog_zeroLogSize_isTheBoundedDefault() throws Exception {
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50)))
                 .thenReturn(new IConversationService.ConversationLogResult("log", "text/plain"));
 
         tools.readConversationLog(CONV_ID, 0);
 
-        verify(conversationService).readConversationLog(CONV_ID, "text", null);
+        verify(conversationService).readConversationLog(CONV_ID, "text", 50);
     }
 
     @Test
-    void readConversationLog_negativeLogSize_treatedAsNull() throws Exception {
-        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), isNull()))
+    void readConversationLog_negativeLogSize_isTheBoundedDefault() throws Exception {
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50)))
                 .thenReturn(new IConversationService.ConversationLogResult("log", "text/plain"));
 
         tools.readConversationLog(CONV_ID, -1);
 
-        verify(conversationService).readConversationLog(CONV_ID, "text", null);
+        verify(conversationService).readConversationLog(CONV_ID, "text", 50);
+    }
+
+    @Test
+    void readConversationLog_logSizeIsClamped() throws Exception {
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(500)))
+                .thenReturn(new IConversationService.ConversationLogResult("log", "text/plain"));
+
+        tools.readConversationLog(CONV_ID, 1_000_000);
+
+        verify(conversationService).readConversationLog(CONV_ID, "text", 500);
+    }
+
+    @Test
+    void readConversationLog_longTextIsCutWithAnExplicitMarker() throws Exception {
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50)))
+                .thenReturn(new IConversationService.ConversationLogResult("x".repeat(100_050), "text/plain"));
+
+        String result = tools.readConversationLog(CONV_ID, null);
+
+        assertTrue(result.contains("[truncated: true"), result.substring(result.length() - 200));
+        assertTrue(result.startsWith("x".repeat(100)));
+        assertTrue(result.length() < 100_400);
     }
 
     // ==================== readAgentLogs — edge cases ====================
@@ -596,7 +619,7 @@ class McpConversationToolsExtendedTest {
         when(jsonSerialization.serialize(any(LinkedHashMap.class))).thenReturn("{\"conversationId\":\"test-conv-id\"}");
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
-            tools.chatWithAgent(AGENT_ID, "Hello!", null, "production");
+            tools.chatWithAgent(AGENT_ID, "Hello!", null, "production", null);
         }
 
         assertEquals(List.of(TurnOrigin.EMAIL, TurnOrigin.EMAIL), seen);
@@ -617,21 +640,21 @@ class McpConversationToolsExtendedTest {
         when(jsonSerialization.serialize(any(LinkedHashMap.class))).thenReturn("{\"conversationId\":\"test-conv-id\"}");
 
         // Blank string should trigger new conversation creation
-        tools.chatWithAgent(AGENT_ID, "Hello!", "  ", "production");
+        tools.chatWithAgent(AGENT_ID, "Hello!", "  ", "production", null);
 
         verify(conversationService).startConversation(any(), eq(AGENT_ID), isNull(), anyMap());
     }
 
     @Test
     void chatWithAgent_blankAgentId_returnsError() {
-        String result = tools.chatWithAgent("  ", "Hello!", null, null);
+        String result = tools.chatWithAgent("  ", "Hello!", null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("agentId is required"));
     }
 
     @Test
     void chatWithAgent_blankMessage_returnsError() {
-        String result = tools.chatWithAgent(AGENT_ID, "  ", null, null);
+        String result = tools.chatWithAgent(AGENT_ID, "  ", null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("message is required"));
     }
@@ -640,21 +663,21 @@ class McpConversationToolsExtendedTest {
 
     @Test
     void talkToAgent_blankAgentId_returnsError() {
-        String result = tools.talkToAgent("  ", CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent("  ", CONV_ID, "Hello!", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("agentId is required"));
     }
 
     @Test
     void talkToAgent_blankConversationId_returnsError() {
-        String result = tools.talkToAgent(AGENT_ID, "  ", "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, "  ", "Hello!", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("conversationId is required"));
     }
 
     @Test
     void talkToAgent_blankMessage_returnsError() {
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "  ", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "  ", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("message is required"));
     }
@@ -752,7 +775,7 @@ class McpConversationToolsExtendedTest {
 
         when(jsonSerialization.serialize(any(LinkedHashMap.class))).thenReturn("{\"agentResponse\":\"Hello! How can I help?\"}");
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertNotNull(result);
         assertTrue(result.contains("agentResponse"));
@@ -777,7 +800,7 @@ class McpConversationToolsExtendedTest {
 
         when(jsonSerialization.serialize(any(LinkedHashMap.class))).thenReturn("{\"quickReplies\":[\"Yes\",\"No\"]}");
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertNotNull(result);
     }
@@ -797,7 +820,7 @@ class McpConversationToolsExtendedTest {
 
         when(jsonSerialization.serialize(any(LinkedHashMap.class))).thenReturn("{}");
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertNotNull(result);
     }
@@ -817,7 +840,7 @@ class McpConversationToolsExtendedTest {
 
         when(jsonSerialization.serialize(any(LinkedHashMap.class))).thenReturn("{}");
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertNotNull(result);
     }
