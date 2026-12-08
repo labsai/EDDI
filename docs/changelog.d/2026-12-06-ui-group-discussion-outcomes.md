@@ -79,6 +79,13 @@ without an answer showed a green "Completed", and a failed turn could be shown a
   Stop toast says the discussion ends once the current turn is done, not before its next turn — a
   turn already past its checkpoint can still start. The conversation viewer's header badge reads
   the outcome like the sessions list ("No answer", "Round failed").
+- Review round four. Whether a cancel answer is stale is decided by a leg counter that every new
+  server leg (start, continuation, approval resume) advances, not by the live controller: an
+  answer that arrives after a continuation has itself finished no longer overwrites how that
+  round ended. A pending "Stop and start new" is dropped as soon as the user selects another
+  discussion, on the terminal-event path too, not only while waiting for the stored document.
+  And the stored document's end is confirmed by a fresh read before the board is cleared: after
+  a continuation the cached copy can still be the previous round's terminal one.
 
 ### Design decisions
 
@@ -105,6 +112,12 @@ New: `ui/packages/core/src/groups-outcome.test.ts`,
 Round three added a late-202-after-continuation case to `group-discussion.test.ts` and a
 dropped-stream case to `workforce-board-lifecycle.test.tsx`; the cancel tests locate their
 buttons by `data-testid`.
+Round four added a finished-continuation case and a no-replacement case to
+`group-discussion.test.ts`, a stale-cache and a changed-selection case to
+`workforce-board-lifecycle.test.tsx`, and two `TaskForceEngineTest` cases
+(`planPhase_failedPlannerTurn_speakerCompleteCarriesTheErrorOutcome`,
+`executePhase_failedTaskTurn_speakerCompleteCarriesTheErrorOutcome`) that fail with the old
+five-argument `SpeakerCompleteEvent` constructor.
 Only the affected test files were run locally, plus typecheck, lint and `i18n:check` for both
 apps and the packages; CI runs the full suites.
 

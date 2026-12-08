@@ -8,6 +8,7 @@ import { ThemeProvider } from "@eddi/ui";
 import { createTestQueryClient, renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { useGroupStreamStore } from "@eddi/app-kit/hooks/use-group-discussion-stream";
+import { GROUP_CONVERSATIONS_KEY } from "@eddi/app-kit/hooks/use-groups";
 import { WorkforceBoard } from "@/pages/workforce/workforce-board";
 
 /**
@@ -313,6 +314,93 @@ describe("WorkforceBoard — lifecycle", () => {
     storedState = "CANCELLED";
     await act(() => queryClient.invalidateQueries());
     await waitFor(() => expect(screen.getByTestId("board-ready")).toBeInTheDocument());
+  });
+
+  it("'Stop and start new' answered 202 does not trust a cached terminal copy the server no longer reports", async () => {
+    let close: (() => void) | undefined;
+    let storedState = "IN_PROGRESS";
+    server.use(
+      http.post("*/groups/:groupId/conversations/stream", () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(frame("group_start", { groupConversationId: "gc-live", question: "Ship it?" }));
+            close = () => controller.close();
+          },
+        });
+        return new HttpResponse(body, { headers: { "Content-Type": "text/event-stream" } });
+      }),
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: "IN_PROGRESS" }), { status: 202 }),
+      ),
+      http.get("*/groups/:groupId/conversations/:gcId", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: storedState })),
+      ),
+    );
+    const queryClient = createTestQueryClient();
+    renderPage("/workforce/grp1?version=1", <WorkforceBoard />, "/workforce/:boardId", queryClient);
+    await startDiscussion();
+    await screen.findByTestId("board-stop-btn");
+
+    await userEvent.click(screen.getByTestId("new-discussion-btn"));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.stopping).toBe(true));
+    act(() => close!());
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.interrupted).toBe(true));
+
+    // The cached copy says the run is over (as an earlier round's would), while
+    // the server still runs the current one: the board is kept.
+    const key = [...GROUP_CONVERSATIONS_KEY, "grp1", "gc-live"];
+    act(() => queryClient.setQueryData(key, conversationDoc("gc-live", { state: "COMPLETED" })));
+    await waitFor(() => expect(queryClient.getQueryData<{ state: string }>(key)?.state).toBe("IN_PROGRESS"));
+    expect(screen.queryByTestId("board-ready")).not.toBeInTheDocument();
+
+    storedState = "CANCELLED";
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(screen.getByTestId("board-ready")).toBeInTheDocument());
+  });
+
+  it("'Stop and start new' answered 202 is dropped when another discussion is selected before the stream ends", async () => {
+    let push: ((type: string, data: unknown) => void) | undefined;
+    server.use(
+      http.post("*/groups/:groupId/conversations/stream", () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(frame("group_start", { groupConversationId: "gc-live", question: "Ship it?" }));
+            push = (type, data) => {
+              controller.enqueue(frame(type, data));
+              if (type === "cancelled") controller.close();
+            };
+          },
+        });
+        return new HttpResponse(body, { headers: { "Content-Type": "text/event-stream" } });
+      }),
+      http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: "IN_PROGRESS" }), { status: 202 }),
+      ),
+      http.get("*/groups/:groupId/conversations/:gcId", ({ params }) =>
+        HttpResponse.json(conversationDoc(String(params.gcId), { state: "COMPLETED" })),
+      ),
+    );
+    const router = renderSwitchableBoard("/workforce/grp1?version=1");
+    await startDiscussion();
+    await waitFor(() => expect(router.search).toContain("conversation=gc-live"));
+
+    await userEvent.click(screen.getByTestId("new-discussion-btn"));
+    await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.stopping).toBe(true));
+
+    // The user opens another discussion of this board, then the stopped run ends.
+    act(() => router.navigate!("/workforce/grp1?version=1&conversation=gc-other"));
+    await waitFor(() => expect(router.search).toContain("conversation=gc-other"));
+    act(() => push!("cancelled", { reason: "user" }));
+    await waitFor(() => expect(useGroupStreamStore.getState().streams.grp1?.stopping).not.toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    // Not cleared: the selection stays, and so does the stopped run's stream.
+    expect(router.search).toContain("conversation=gc-other");
+    expect(useGroupStreamStore.getState().streams.grp1).toMatchObject({ conversationId: "gc-live", isStreaming: false });
   });
 
   /**

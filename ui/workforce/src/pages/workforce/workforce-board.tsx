@@ -611,9 +611,24 @@ function WorkforceBoard() {
    * document can confirm: one stopped without a stream here. A stream that
    * drops before its terminal event (`interrupted`) hands over to the same
    * wait. Until that document is terminal the board keeps the discussion on
-   * screen — the server may still be finishing its current turn.
+   * screen — the server may still be finishing its current turn — and its end
+   * is confirmed by a fresh read (`confirmedEnded`), never by the cached copy
+   * alone: after a continuation that copy can still be the previous round's.
+   *
+   * `discussion` is the discussion being stopped (null while `group_start` has
+   * not named it yet) and `selectedAt` what was selected when the user
+   * confirmed. Selecting any other discussion meanwhile discards the pending
+   * action, whichever way the wait ends.
    */
-  const [newAfterCancel, setNewAfterCancel] = useState<{ board: string; awaitStored: string | null } | null>(null);
+  const [newAfterCancel, setNewAfterCancel] = useState<{
+    board: string;
+    awaitStored: string | null;
+    discussion: string | null;
+    selectedAt: string | null;
+    confirmedEnded?: boolean;
+  } | null>(null);
+  /** The pending action a fresh read is in flight for, so it is read once. */
+  const freshReadFor = useRef<object | null>(null);
   /** The board on screen now, for a stop that settles after the user moved on. */
   const currentBoardRef = useRef(boardId);
   useEffect(() => {
@@ -741,6 +756,10 @@ function WorkforceBoard() {
     const { kind, targetId } = confirmStop;
     const askedOn = boardId;
     const pendingBefore = !streamState.conversationId && isStreaming;
+    // What is being stopped, and what was on screen: a later change of
+    // selection is the user moving on, and discards the pending "new".
+    const discussion = targetId ?? streamState.conversationId ?? null;
+    const selectedAt = selectedConvId;
     const stopped = await stopDiscussion(targetId);
     // The user moved to another board while the cancel was in flight: the
     // board change already dismissed the dialog, and clearing now would clear
@@ -757,11 +776,11 @@ function WorkforceBoard() {
       // A stopped background one has no stream to wait for, but is not over
       // either: its stored document says when it is.
       if (askedOn && (streamsStopped || targetId)) {
-        setNewAfterCancel({ board: askedOn, awaitStored: streamsStopped ? null : targetId! });
+        setNewAfterCancel({ board: askedOn, awaitStored: streamsStopped ? null : targetId!, discussion, selectedAt });
       } else startFresh();
     } else if (stopped) startFresh();
-    else if (pendingBefore && askedOn) setNewAfterCancel({ board: askedOn, awaitStored: null });
-  }, [confirmStop, boardId, stopDiscussion, startFresh, streamState.conversationId, isStreaming]);
+    else if (pendingBefore && askedOn) setNewAfterCancel({ board: askedOn, awaitStored: null, discussion, selectedAt });
+  }, [confirmStop, boardId, stopDiscussion, startFresh, streamState.conversationId, isStreaming, selectedConvId]);
 
   // The pending cancel has landed (or the run ended some other way): the
   // stream is no longer running, so the new discussion the user asked for can
@@ -769,6 +788,14 @@ function WorkforceBoard() {
   // — the discussion was not stopped, so nothing should be cleared.
   useEffect(() => {
     if (!newAfterCancel || newAfterCancel.board !== boardId) return;
+    // The user selected another discussion meanwhile: the board is theirs now,
+    // however the stopped one ends. The one change that is not theirs is the
+    // board selecting the stopped discussion once `group_start` named it.
+    const stoppedId = newAfterCancel.discussion ?? streamState.conversationId;
+    if (selectedConvId !== newAfterCancel.selectedAt && selectedConvId !== stoppedId) {
+      setNewAfterCancel(null);
+      return;
+    }
     // A stream that dropped before its terminal event says nothing about how the
     // run ended, and neither does a 202 for a discussion this tab does not
     // stream: only the stored document, polled while it runs, can confirm it.
@@ -776,14 +803,37 @@ function WorkforceBoard() {
       newAfterCancel.awaitStored ??
       (streamState.interrupted && !streamState.isStreaming ? streamState.conversationId : null);
     if (awaited) {
-      // The user selected another discussion meanwhile: the board is theirs now.
       if (selectedConvId !== awaited) {
         setNewAfterCancel(null);
         return;
       }
+      if (newAfterCancel.confirmedEnded) {
+        setNewAfterCancel(null);
+        startFresh();
+        return;
+      }
       if (selectedConversation?.id !== awaited || !isTerminalGroupState(selectedConversation.state)) return;
-      setNewAfterCancel(null);
-      startFresh();
+      // The cached copy can still be the previous round's (a continuation does
+      // not touch it), so its end is confirmed by a fresh read. One that reports
+      // the run still going updates the cache, which polls again until it ends.
+      if (freshReadFor.current === newAfterCancel || !boardId) return;
+      const pending = newAfterCancel;
+      freshReadFor.current = pending;
+      void queryClient
+        .fetchQuery({
+          queryKey: [...GROUP_CONVERSATIONS_KEY, boardId, awaited],
+          queryFn: () => getGroupConversation(boardId, awaited),
+          staleTime: 0,
+        })
+        .then((doc) => {
+          if (!isTerminalGroupState(doc.state)) return;
+          setNewAfterCancel((current) => (current === pending ? { ...current, confirmedEnded: true } : current));
+        })
+        // A failed read confirms nothing: the board keeps the discussion.
+        .catch(() => undefined)
+        .finally(() => {
+          if (freshReadFor.current === pending) freshReadFor.current = null;
+        });
       return;
     }
     if (streamState.cancelRequested || streamState.stopping) return;
@@ -801,6 +851,7 @@ function WorkforceBoard() {
     selectedConversation?.id,
     selectedConversation?.state,
     startFresh,
+    queryClient,
   ]);
 
   // ─── Lifecycle mutations ──────────────────────────────────────

@@ -534,6 +534,13 @@ export class GroupDiscussion<A = unknown> {
    * Stop, reset) and must not write any more.
    */
   private abortController: AbortController | null = null;
+  /**
+   * Counts the server legs this controller has started (a new run, a
+   * continuation, an approval resume). Unlike {@link abortController} it is not
+   * cleared when a leg's stream ends, so a late answer can still tell that a
+   * newer leg started after it was asked, even once that leg has finished.
+   */
+  private legGeneration = 0;
 
   constructor({ groupId, transport, store }: GroupDiscussionOptions<A>) {
     this.groupId = groupId;
@@ -560,6 +567,7 @@ export class GroupDiscussion<A = unknown> {
     this.abortController?.abort();
     const abort = new AbortController();
     this.abortController = abort;
+    this.legGeneration++;
     return abort;
   }
 
@@ -757,10 +765,12 @@ export class GroupDiscussion<A = unknown> {
     // The stream this Stop was asked under. A continuation of the same discussion
     // (`continueRound`, `approve`) keeps the conversation id but installs a new
     // controller, and an answer that arrives after it must not be applied to it:
-    // that round's server leg never received this Stop. A stream that has since
-    // ended on its own (no controller left) supersedes nothing.
-    const owner = this.abortController;
-    const superseded = () => this.abortController !== null && this.abortController !== owner;
+    // that round's server leg never received this Stop — and neither may it be
+    // applied once that newer leg has ended too, or the old round's answer would
+    // overwrite how the newer one ended. A stream that has since ended on its own,
+    // with no newer leg started, supersedes nothing.
+    const owner = this.legGeneration;
+    const superseded = () => this.legGeneration !== owner;
     try {
       const answer = readCancelAnswer(await this.transport.cancel(this.groupId, gcId));
       const state = answer?.data?.state;
