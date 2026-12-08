@@ -220,8 +220,8 @@ test.describe("MCP over OAuth — a client signs itself in and calls a tool", ()
     expect(result?.protocolVersion, "initialize returned no protocol version").toBeTruthy();
 
     // The half that a 200 on initialize does not prove: a tool actually runs for
-    // this identity. list_agents is eddi-viewer-gated, which is the role the
-    // seeded administrator holds only because the realm grants it deliberately.
+    // this identity. list_agents is in the AUTHOR tier (eddi-admin, eddi-editor;
+    // McpToolTiers), so it runs only if the token's realm roles reached the tool.
     const call = await request.post(`${API_BASE}/mcp`, {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -238,7 +238,13 @@ test.describe("MCP over OAuth — a client signs itself in and calls a tool", ()
       JSON.stringify(body),
       "list_agents answered with an error — a 'requires role' here means the token's roles did"
         + " not survive, and an auth error means /mcp did not accept this session",
-    ).not.toMatch(/requires role|Unauthorized|Forbidden/i);
+    ).not.toMatch(/requires (one of )?roles?|Unauthorized|Forbidden/i);
     expect(body.result, `list_agents returned no result: ${JSON.stringify(body)}`).toBeTruthy();
+    // A refused call is still a `result` — a tool error, `isError: true`
+    // (McpErrorResultInterceptor) — so a truthy result alone proves nothing.
+    expect(
+      (body.result as { isError?: boolean }).isError,
+      `list_agents answered with a tool error: ${JSON.stringify(body)}`,
+    ).not.toBe(true);
   });
 });
