@@ -28,6 +28,7 @@ class SecretResolverTest {
     @BeforeEach
     void setUp() {
         secretProvider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(secretProvider);
         meterRegistry = new SimpleMeterRegistry();
         when(secretProvider.isAvailable()).thenReturn(true);
         resolver = new SecretResolver(secretProvider, meterRegistry, 5, 100);

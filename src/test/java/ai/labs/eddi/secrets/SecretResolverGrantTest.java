@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -58,6 +60,7 @@ class SecretResolverGrantTest {
     @BeforeEach
     void setUp() throws Exception {
         provider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(provider);
         meters = new SimpleMeterRegistry();
         when(provider.isAvailable()).thenReturn(true);
         when(provider.resolve(KEY)).thenReturn("sk-plaintext");
@@ -192,9 +195,9 @@ class SecretResolverGrantTest {
             // Had the stale grant been cached, the retry would hit it and admit B.
             assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_B)),
                     "the stale grant read during the write must neither be cached nor released on");
-            // The first attempt reads the row before and after the value; the retry reads
-            // it again.
-            assertEquals(3, reads[0], "the retry read the grant again");
+            // The first attempt reads the record once, with the value; the retry reads it
+            // again.
+            assertEquals(2, reads[0], "the retry read the grant again");
         }
 
         @Test
@@ -397,36 +400,43 @@ class SecretResolverGrantTest {
             assertEquals(0.0, meters.counter("eddi.vault.resolve.errors").count(), "it did resolve");
         }
 
-        @Test
-        @DisplayName("a value replaced with its grant on another node, between the grant read and the value read, is not released on the old grant")
-        void replacementBetweenTheGrantAndTheValueIsRefused() throws Exception {
-            var row = new AtomicReference<>(revision("c", List.of(AGENT_A)));
-            when(provider.getMetadata(KEY)).thenAnswer(invocation -> row.get());
-            // A remote write: no invalidation reaches this node while it reads.
-            when(provider.resolve(KEY)).thenAnswer(invocation -> {
-                row.set(revision("c2", List.of(AGENT_B)));
-                return "sk-new";
+        /**
+         * The vault's single read of the record, answering {@code record} and
+         * {@code value} together.
+         */
+        private void recordRead(SecretMetadata record, String value) throws Exception {
+            when(provider.resolveWithMetadata(eq(KEY), any())).thenAnswer(invocation -> {
+                Consumer<SecretMetadata> beforeDecrypt = invocation.getArgument(1);
+                beforeDecrypt.accept(record);
+                return new ISecretProvider.ResolvedSecret(value, record);
             });
+        }
+
+        @Test
+        @DisplayName("a value replaced with its grant on another node is checked on the grant of its own record, not on the old one")
+        void replacementIsCheckedOnItsOwnRecordsGrant() throws Exception {
+            // Every metadata read still reports the old state, granted to A; the record
+            // the value is read from is the replacement, granted to B.
+            grant(List.of(AGENT_A));
+            recordRead(revision("c2", List.of(AGENT_B)), "sk-new");
+
             var e = assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)),
                     "sk-new belongs to a revision whose grant excludes A");
             assertEquals(SecretResolver.SecretNotGrantedException.class, e.getClass(), "settled, so a refusal, not a transient one");
             assertFalse(e.getMessage().contains("sk-new"), "never the value");
+            verify(provider, never()).getMetadata(KEY);
         }
 
         @Test
-        @DisplayName("a value replaced under the read, its grant unchanged, is read again: the value released is the checked revision's")
-        void valueReplacedUnderTheReadIsReadAgain() throws Exception {
-            var row = new AtomicReference<>(revision("c", List.of(AGENT_A)));
-            when(provider.getMetadata(KEY)).thenAnswer(invocation -> row.get());
-            var reads = new int[]{0};
-            when(provider.resolve(KEY)).thenAnswer(invocation -> {
-                if (reads[0]++ == 0) {
-                    row.set(revision("c2", List.of(AGENT_A))); // the value changes under the read
-                }
-                return "sk-new";
-            });
+        @DisplayName("a value is read once, with its record: the value released and cached is the checked revision's")
+        void valueIsReadOnceWithItsRecord() throws Exception {
+            grant(List.of(AGENT_A)); // an older revision, as a separate metadata read would see it
+            recordRead(revision("c2", List.of(AGENT_A)), "sk-new");
+
             assertEquals("sk-new", resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
-            assertEquals(2, reads[0], "the first read straddled the write, so the value was read again");
+            assertEquals("sk-new", resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)), "a cache hit on the record's own revision");
+            verify(provider, times(1)).resolveWithMetadata(eq(KEY), any());
+            verify(provider, never()).getMetadata(KEY);
         }
 
         @Test
@@ -489,8 +499,8 @@ class SecretResolverGrantTest {
 
             assertEquals("sk-plaintext", resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)),
                     "the refusal came from a grant that changed meanwhile; the settled grant admits A");
-            // Once racing, then before and after the value in the settled attempt.
-            assertEquals(3, reads[0], "the grant was read again, bound to the settled state");
+            // Once racing, then once, with the value, in the settled attempt.
+            assertEquals(2, reads[0], "the grant was read again, bound to the settled state");
         }
 
         @Test
@@ -573,10 +583,12 @@ class SecretResolverGrantTest {
 
         @Test
         void outsideAgentGrantsDoesNotReadTheGrant() throws Exception {
-            // The row's metadata is read only to record the revision of the value
-            // cached; a grant that cannot be read refuses nothing outside agent grants.
-            doThrow(new ISecretProvider.SecretProviderException("grant unreadable")).when(provider).getMetadata(KEY);
-            assertEquals("sk-plaintext", resolver.resolveValue(REF, SecretAccess.outsideAgentGrants("outbound proxy")));
+            // The value and its record are one read: a record that cannot be read leaves
+            // the reference unresolved, as any failed read does, but refuses nothing
+            // outside agent grants.
+            doThrow(new ISecretProvider.SecretProviderException("record unreadable")).when(provider).getMetadata(KEY);
+            assertEquals(REF, assertDoesNotThrow(() -> resolver.resolveValue(REF, SecretAccess.outsideAgentGrants("outbound proxy"))));
+            assertEquals(0.0, refusals());
         }
 
         @Test
@@ -617,10 +629,11 @@ class SecretResolverGrantTest {
             var off = resolver("off");
             off.requireGranted(List.of(REF), SecretAccess.agent(AGENT_B), "test");
             verify(provider, never()).getMetadata(KEY);
-            // A resolution reads the row only to record the revision of the value it
-            // caches: a grant that cannot be read refuses nothing when grants are off.
-            doThrow(new ISecretProvider.SecretProviderException("grant unreadable")).when(provider).getMetadata(KEY);
-            assertEquals("sk-plaintext", off.resolveValue(REF, SecretAccess.agent(AGENT_B)));
+            // A resolution reads the record with its value: one that cannot be read leaves
+            // the reference unresolved, but refuses nothing when grants are off.
+            doThrow(new ISecretProvider.SecretProviderException("record unreadable")).when(provider).getMetadata(KEY);
+            assertEquals(REF, assertDoesNotThrow(() -> off.resolveValue(REF, SecretAccess.agent(AGENT_B))));
+            assertEquals(0.0, refusals());
         }
 
         @Test
@@ -692,5 +705,21 @@ class SecretResolverGrantTest {
             when(provider.isAvailable()).thenReturn(false);
             assertDoesNotThrow(() -> resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_B), "x"));
         }
+    }
+
+    @Test
+    @DisplayName("a cache-miss read the record's grant refuses publishes that grant, so a later cached check refuses too")
+    void refusedCacheMissPublishesTheObservedGrant() throws Exception {
+        // The grant cache holds [A]; no value is cached.
+        resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_A), "test");
+        // The record no longer admits A, and this node has not been told.
+        grant(List.of(AGENT_B));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class,
+                () -> resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_A), "test"),
+                "a cached check must not admit what the record just refused");
+        verify(provider, never()).resolve(KEY);
     }
 }

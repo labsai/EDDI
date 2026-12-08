@@ -248,4 +248,60 @@ class OAuthTokenServiceMailboxRecheckTest {
         assertNotEquals(null, service().accessToken(perUser, "alice"));
         verify(accountCheck, never()).check(any(), any(), any());
     }
+
+    @Test
+    @DisplayName("a mismatch found by a claimant whose lease was taken over never deletes the row the successor is refreshing")
+    void mismatchOfAFormerClaimantSparesTheSuccessorsRow() throws Exception {
+        when(accountCheck.check(any(), any(), any())).thenAnswer(invocation -> {
+            // The check stalls past the lease; a successor claims the row this refresh
+            // kept, and has not written yet, so the row still holds the kept token.
+            grantStore.takeOverClaim(TENANT, CONNECTION, PRINCIPAL, "successor", Duration.ofMinutes(1));
+            return MailboxAccountCheck.Outcome.MISMATCH;
+        });
+
+        ConnectionException refused = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason(),
+                "the token is withheld, but the grant was not deleted, so the caller is not told it was");
+        ConnectionGrant successorsRow = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+        assertEquals("successor", successorsRow.getRefreshInProgress());
+        assertFalse(successorsRow.isAccessTokenUsable(Instant.now(), Duration.ZERO), "the mismatched token is never served");
+        // The successor's answer (a refresh token the provider may just have rotated)
+        // still has a row to land in.
+        var successorsAnswer = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+        successorsAnswer.setAccessTokenIv("iv-successor");
+        assertTrue(grantStore.storeRefreshedHoldingClaim(successorsAnswer, successorsRow.getVersion(), "successor", Duration.ofMinutes(1)));
+        assertEquals(1.0, meters.counter("eddi.connection.token.refresh.count", "outcome", "account_mismatch").count());
+    }
+
+    @Test
+    @DisplayName("a mismatch whose lease merely ran out, with nobody claiming, still deletes the grant")
+    void mismatchWithAnExpiredLeaseNobodyTookDeletes() throws Exception {
+        when(accountCheck.check(any(), any(), any())).thenAnswer(invocation -> {
+            grantStore.expireLease(TENANT, CONNECTION, PRINCIPAL);
+            return MailboxAccountCheck.Outcome.MISMATCH;
+        });
+
+        ConnectionException refused = assertThrows(ConnectionException.class, () -> service().accessToken(connection(), PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.NOT_CONNECTED, refused.getReason());
+        assertFalse(grantStore.find(TENANT, CONNECTION, PRINCIPAL).isPresent());
+    }
+
+    @Test
+    @DisplayName("a refreshed mailbox token is staged expired at the epoch, so a replica whose clock runs far behind still refuses it")
+    void stagedTokenIsExpiredWhateverTheReadersClock() throws Exception {
+        when(accountCheck.check(any(), any(), any())).thenAnswer(invocation -> {
+            ConnectionGrant staged = grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow();
+            // A node of an earlier version judges by expiry alone, on its own clock.
+            assertFalse(staged.isAccessTokenUsable(Instant.now().minus(Duration.ofDays(365)), Duration.ofSeconds(30)),
+                    "expired as of the writer's now would be served by a reader a year behind");
+            assertEquals(OAuthTokenService.STAGED_EXPIRY, staged.getExpiresAt());
+            return MailboxAccountCheck.Outcome.MATCH;
+        });
+
+        assertEquals("ya29.refreshed", service().accessToken(connection(), PRINCIPAL));
+        assertTrue(grantStore.find(TENANT, CONNECTION, PRINCIPAL).orElseThrow().getExpiresAt().isAfter(Instant.now().plusSeconds(600)),
+                "the confirmed grant carries its real lifetime");
+    }
 }

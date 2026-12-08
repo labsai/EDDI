@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.SingleRecordReads;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
@@ -48,6 +50,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -84,6 +87,7 @@ class ConnectionResolverGrantTest {
                     secrets.credentialBinding(connection.getOauth().clientCredentialReference(connection.getAuthType()), true));
         }).when(tokens).boundAccessToken(any(), any());
         provider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(provider);
         when(provider.isAvailable()).thenReturn(true);
         when(provider.getMetadata(new SecretReference("default", "rotated-secret")))
                 .thenReturn(new SecretMetadata("default", "rotated-secret", Instant.now(), null, null, "c", null, List.of(AGENT_B)));
@@ -583,8 +587,12 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
-    @DisplayName("with grants off, a client secret that names no vault secret does not stop the cached token: nothing is checked")
+    @DisplayName("with grants off, a client secret that names no vault secret is not refused by the resolver's grant checks")
     void grantsOffDoNotCheckTheCredentialsShape() throws Exception {
+        // The resolver layer only, over a token supplier double. Whether the real token
+        // service serves a token of a credential that changed is the credential
+        // binding's call, in every mode: see
+        // OAuthTokenServiceCredentialBindingTest.grantsOffStillRenewATokenOfAReplacedCredential.
         var connection = oauthService();
         connection.getOauth().setClientSecret("${vars:exo-secret}");
         register(connection);
@@ -739,6 +747,125 @@ class ConnectionResolverGrantTest {
         assertEquals("Bearer minted-for-the-other-caller", pinnedToB
                 .resolveBoundForDiscovery("${connection:exo}", GRAPH, SecretAccess.outsideAgentGrants("A2A peer session")).credential()
                 .orElseThrow().headerValue());
+    }
+
+    @Test
+    @DisplayName("a grant narrowed after the grant check is the grant a cached match is judged on: the narrower state's token is withheld")
+    void cachedMatchIsJudgedOnItsOwnGrant() throws Exception {
+        register(oauthService());
+        var ref = new SecretReference("default", "client-secret");
+        var wide = new SecretMetadata("default", "client-secret", Instant.now(), null, null, "c", null, List.of(AGENT_A, AGENT_B));
+        var narrow = new SecretMetadata("default", "client-secret", Instant.now(), null, null, "c", null, List.of(AGENT_B));
+        var vaultState = new AtomicReference<>(wide);
+        when(provider.getMetadata(ref)).thenAnswer(inv -> vaultState.get());
+        // The token belongs to the narrower state (minted under it, the reference
+        // unchanged): its fingerprint, as another node computed it. Handing it over
+        // arms the race below, so the grant check before the lookup runs undisturbed.
+        var armed = new AtomicBoolean();
+        String token = "minted-under-the-narrow-grant";
+        String binding = bindingOf(narrow);
+        doAnswer(inv -> {
+            armed.set(true);
+            return new AccessTokenSupplier.BoundAccessToken(token, binding);
+        }).when(tokens).boundAccessToken(any(), any());
+        // A temporary widening admits AGENT_A at the grant check after the lookup; the
+        // narrowing is applied on this node right after that check, before the token is
+        // matched against this node's cached state.
+        SecretResolver racing = spy(secrets);
+        doAnswer(inv -> {
+            if (!armed.getAndSet(false)) {
+                return inv.callRealMethod();
+            }
+            inv.callRealMethod(); // admits AGENT_A on the cached wide grant
+            vaultState.set(narrow);
+            racing.invalidateGrantLocal(ref);
+            racing.credentialBinding("${vault:client-secret}", true); // this node's cache now holds the narrow state
+            return null;
+        }).when(racing).requireGranted(any(Iterable.class), any(), any());
+        var checked = new ConnectionResolver(registry, new CredentialReferenceResolver(racing, identityVariables()),
+                mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        checked.resolutionPrincipalContext = principals;
+
+        var refused = assertThrows(ConnectionException.class,
+                () -> checked.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, refused.getReason());
+        // The agent the token's own state admits still gets it.
+        assertEquals(token, checked.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+    }
+
+    @Test
+    @DisplayName("a fresh match is judged on the snapshot that matched, not on a grant cached again after it")
+    void freshMatchIsJudgedOnTheSnapshotThatMatched() throws Exception {
+        register(oauthService());
+        var ref = new SecretReference("default", "client-secret");
+        var wide = new SecretMetadata("default", "client-secret", Instant.now(), null, null, "c", null, List.of(AGENT_A, AGENT_B));
+        var narrow = new SecretMetadata("default", "client-secret", Instant.now(), null, null, "c2", null, List.of(AGENT_B));
+        var vaultState = new AtomicReference<>(wide);
+        when(provider.getMetadata(ref)).thenAnswer(inv -> vaultState.get());
+        var racingEnabled = new AtomicBoolean(true);
+        var armed = new AtomicBoolean();
+        var checksAfterTheLookup = new AtomicInteger();
+        String token = "minted-under-the-new-state";
+        String binding = bindingOf(narrow);
+        doAnswer(inv -> {
+            armed.set(racingEnabled.get());
+            return new AccessTokenSupplier.BoundAccessToken(token, binding);
+        }).when(tokens).boundAccessToken(any(), any());
+        // After the lookup: the first grant check admits AGENT_A on this node's cached
+        // wide grant, and the vault moves to the narrow state (the token's) right after
+        // it. Any further grant check would find a wide entry, published concurrently,
+        // in the cache: the token must be judged on the narrow snapshot its fingerprint
+        // matched, not on a grant read again.
+        SecretResolver racing = spy(secrets);
+        doAnswer(inv -> {
+            if (!armed.get()) {
+                return inv.callRealMethod();
+            }
+            if (checksAfterTheLookup.incrementAndGet() == 1) {
+                inv.callRealMethod();
+                vaultState.set(narrow);
+                return null;
+            }
+            vaultState.set(wide);
+            racing.invalidateGrantLocal(ref);
+            racing.credentialBinding("${vault:client-secret}", true);
+            vaultState.set(narrow);
+            return inv.callRealMethod();
+        }).when(racing).requireGranted(any(Iterable.class), any(), any());
+        var checked = new ConnectionResolver(registry, new CredentialReferenceResolver(racing, identityVariables()),
+                mock(CallerIdentityContext.class),
+                new SimpleMeterRegistry(), tokens, true);
+        checked.resolutionPrincipalContext = principals;
+
+        var refused = assertThrows(ConnectionException.class,
+                () -> checked.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_A)));
+        assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, refused.getReason());
+
+        // The agent the matching state admits still gets the token.
+        racingEnabled.set(false);
+        armed.set(false);
+        racing.invalidateGrantLocal(ref);
+        assertEquals(token, checked.resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.agent(AGENT_B)));
+    }
+
+    /**
+     * The fingerprint of {@code state}, as a node whose vault holds it computes it.
+     */
+    private static String bindingOf(SecretMetadata state) throws Exception {
+        ISecretProvider vault = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(vault);
+        when(vault.isAvailable()).thenReturn(true);
+        when(vault.getMetadata(new SecretReference(state.tenantId(), state.keyName()))).thenReturn(state);
+        var elsewhere = new SecretResolver(vault, new SimpleMeterRegistry(), 5, 100, "enforce");
+        elsewhere.init();
+        return elsewhere.credentialBinding("${vault:" + state.keyName() + "}", true);
+    }
+
+    private static GlobalVariableResolver identityVariables() {
+        GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        return variables;
     }
 
     @Test

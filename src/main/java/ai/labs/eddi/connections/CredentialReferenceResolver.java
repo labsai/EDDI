@@ -232,11 +232,11 @@ public class CredentialReferenceResolver {
     public SecretResolver.BoundValue resolveVaultBackedWithBindingFor(String template, String destination, String connectionName, String what,
                                                                       SecretAccess access) {
         String expanded = vaultBackedExpansion(template, connectionName, what);
-        // The secret's allowedHosts is checked on the metadata the binding read takes,
-        // before the value is read and again after it, rather than once beforehand:
-        // the checksum does not cover the list, so a list narrowed in between would
-        // otherwise let the value go to a host the revision it came from refuses. A
-        // list that cannot be read is a vault outage there, retried, not a refusal.
+        // The secret's allowedHosts is checked on the record the value is read from,
+        // before it is decrypted, rather than once beforehand: the checksum does not
+        // cover the list, so a list narrowed in between would otherwise let the value
+        // go to a host the revision it came from refuses. A record that cannot be
+        // read is a vault outage there, retried, not a refusal.
         Consumer<SecretMetadata> hostCheck = destination == null || vaultHostAllowlist == null
                 ? null
                 : metadata -> vaultHostAllowlist.requireAllowed(expanded, metadata, destination,
@@ -335,15 +335,22 @@ public class CredentialReferenceResolver {
     /**
      * {@link #requireGrantedVaultBacked}, and refuses a token obtained with another
      * credential than the one this check read: {@code tokenBinding} must be the
-     * fingerprint ({@link #credentialBinding}) of the very expansion whose grant
-     * was just checked.
+     * fingerprint ({@link #credentialBinding}) of a state of the very expansion
+     * whose grant was just checked, and the grant of that same state must admit
+     * {@code access}.
      * <p>
      * For the check made after a token was acquired. A grant check on its own reads
      * the credential the field names now, which need not be the one the token came
      * from: a {@code ${vars:…}} repointed to a secret the agent is not granted
      * while the token was minted, and pointed back before this check, would pass
      * the check with a token minted from the other secret (#1179). The variable is
-     * expanded once, for the grant check and the fingerprint both. Only under
+     * expanded once, for the grant check and the fingerprint both. Nor does a grant
+     * check followed by a separate read of the fingerprint establish that the state
+     * the token belongs to admits the agent: a grant narrowed between the two, the
+     * reference unchanged, would pass the check on the wider grant and match the
+     * fingerprint of the narrower one. So the token is released only on one
+     * snapshot of the secret's state that both has the token's fingerprint and
+     * admits {@code access} ({@link SecretResolver#bindingAdmits}). Only under
      * {@code enforce}, for an access the grant governs: elsewhere the grant check
      * refuses nothing, and neither does this.
      *
@@ -354,6 +361,9 @@ public class CredentialReferenceResolver {
      *             when the token was not obtained with the checked credential, a
      *             transient {@code SECRET_CHANGING}: the next acquisition renews
      *             the token under the current credential
+     * @throws ConnectionException
+     *             {@code SECRET_NOT_GRANTED} when the state the token was obtained
+     *             under does not admit {@code access}
      */
     public void requireGrantedVaultBackedFor(String template, SecretAccess access, String connectionName, String what, String tokenBinding) {
         // One expansion for the grant check and the fingerprints compared below.
@@ -362,18 +372,32 @@ public class CredentialReferenceResolver {
         if (!checksShape(access) || secretResolver.grantEnforcement() != VaultGrantGate.Mode.ENFORCE) {
             return;
         }
-        if (tokenBinding != null && tokenBinding.equals(credentialBindingOf(effective, connectionName, what, false))) {
-            return; // the same cached state the grant check above read
-        }
-        if (tokenBinding != null && tokenBinding.equals(credentialBindingOf(effective, connectionName, what, true))) {
-            // The token is bound to a newer state than the cached one the grant check
-            // read; the fresh read cached that state's grant, so check it again there.
-            requireGrantedExpanded(effective, effective, access, connectionName, what);
+        if (tokenStateAdmits(effective, tokenBinding, access, connectionName, what)) {
             return;
         }
         throw new CredentialNotTheTokens("The access token of connection '" + connectionName + "' was not obtained with the " + what
                 + " whose grant was just checked: the credential changed while the token was being obtained. It is not handed out; "
                 + "the next request obtains one under the current credential.");
+    }
+
+    /**
+     * Whether a state of the secret {@code expanded} names has the fingerprint
+     * {@code tokenBinding} and admits {@code access}, judged on one snapshot; see
+     * {@link SecretResolver#bindingAdmits}.
+     */
+    private boolean tokenStateAdmits(String expanded, String tokenBinding, SecretAccess access, String connectionName, String what) {
+        if (tokenBinding == null || expanded == null || !ConnectionConfiguration.isVaultReferenceOnly(expanded)) {
+            return false;
+        }
+        try {
+            return secretResolver.bindingAdmits(expanded, tokenBinding, access, "the " + what + " of connection '" + connectionName + "'");
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new ConnectionException(reasonOf(e), e.getMessage(), e);
+        } catch (SecretResolver.CredentialBindingUnavailableException e) {
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The " + what + " for connection '"
+                    + connectionName + "' could not be read to check a stored token against it. The grant is unchanged; the next "
+                    + "request will retry.", e);
+        }
     }
 
     /**
