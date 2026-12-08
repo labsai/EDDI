@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.engine.runtime.internal.LessonConsolidationService;
 import ai.labs.eddi.engine.runtime.internal.ScheduleFireExecutor;
 import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
@@ -1619,36 +1620,146 @@ class RestScheduleStoreTest {
 
     /**
      * The due time of a run in flight, retrying or dead-lettered names that run
-     * ({@code ScheduleFireExecutor.runIdOf}). A PUT that re-armed it - a
-     * dead-lettered one-shot saved with the same past oneTimeAt was re-armed at
-     * "now" - gave the run's retries, the takeover of its claim and the reset check
-     * another run id and another idempotency key, so a turn already stored under
-     * the old one was not found and the input could run twice.
+     * ({@code ScheduleFireExecutor.runIdOf}), and the STORE keeps it, in the same
+     * write, judged on the row's status when the write lands. The REST layer must
+     * not put the due time it read into the body: when the run completed between
+     * that read and the write, the row is PENDING by then, the store accepts the
+     * body's value, and the completed occurrence's due time - in the past - is
+     * armed again, so the next poll fires it a second time (with
+     * {@code conversationStrategy=new} into a fresh conversation, past the
+     * idempotency check). The body carries the newly computed time whatever status
+     * was read.
      */
     @ParameterizedTest
     @EnumSource(value = FireStatus.class, names = {"CLAIMED", "FAILED", "DEAD_LETTERED"})
-    void update_keepsTheDueTimeOfAnUnresolvedRun(FireStatus status) throws Exception {
+    void update_ofAnUnresolvedRun_passesTheNewTimeAndLeavesTheKeepToTheStore(FireStatus status) throws Exception {
         Instant due = Instant.parse("2026-01-01T09:00:00Z");
         var stored = makeCronSchedule("u-run");
         stored.setUserId("system:scheduler");
-        stored.setCronExpression(null);
-        stored.setOneTimeAt(due.toString());
         stored.setNextFire(due);
         stored.setFireStatus(status);
         when(scheduleStore.readSchedule("u-run")).thenReturn(stored);
 
         var body = makeCronSchedule("u-run");
         body.setUserId("system:scheduler");
-        body.setCronExpression(null);
-        body.setOneTimeAt(due.toString()); // the same past instant: computeRearmNextFire says "now"
+        body.setCronExpression("*/5 * * * *");
         body.setMessage("edited");
 
+        Instant before = Instant.now();
         assertEquals(200, rest.updateSchedule("u-run", body).getStatus());
 
         ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
         verify(scheduleStore).updateSchedule(eq("u-run"), written.capture());
-        assertEquals(due, written.getValue().getNextFire(), "the run's due time must stay: it names the run");
+        assertNotEquals(due, written.getValue().getNextFire(),
+                "the due time read before the write must not be written back: the run may complete in between");
+        assertTrue(written.getValue().getNextFire().isAfter(before), "the body carries the time computed from the edit");
         assertEquals("edited", written.getValue().getMessage(), "the rest of the edit still applies");
+    }
+
+    /**
+     * The interleaving itself: the PUT reads the row CLAIMED, the fire completes
+     * and re-arms it at its next occurrence, and only then does the PUT write. What
+     * reaches the store is the edit's own time, never the completed run's due time.
+     */
+    @Test
+    void update_whenTheRunCompletesBetweenTheReadAndTheWrite_neverReArmsTheCompletedOccurrence() throws Exception {
+        Instant completedDue = Instant.now().minusSeconds(30);
+        var stored = makeCronSchedule("u-race");
+        stored.setUserId("system:scheduler");
+        stored.setNextFire(completedDue);
+        stored.setFireStatus(FireStatus.CLAIMED);
+        when(scheduleStore.readSchedule("u-race")).thenReturn(stored);
+
+        var body = makeCronSchedule("u-race");
+        body.setUserId("system:scheduler");
+
+        assertEquals(200, rest.updateSchedule("u-race", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-race"), written.capture());
+        assertTrue(written.getValue().getNextFire().isAfter(completedDue),
+                "a PENDING row accepts the body's nextFire, so it must never be the completed occurrence's: "
+                        + written.getValue().getNextFire());
+    }
+
+    /**
+     * {@code /dismiss} re-arms from the timing stored when it writes. An edit that
+     * lands between its read and its write makes the conditional write match
+     * nothing; the dismissal reads the row again and re-arms from the edit.
+     */
+    @Test
+    void dismiss_whenTheTimingIsEditedBetweenTheReadAndTheWrite_reArmsFromTheEdit() throws Exception {
+        var before = makeCronSchedule("dl-1");
+        before.setFireStatus(FireStatus.DEAD_LETTERED);
+        before.setCronExpression("0 9 * * *");
+        var edited = makeCronSchedule("dl-1");
+        edited.setFireStatus(FireStatus.DEAD_LETTERED);
+        edited.setCronExpression("*/5 * * * *");
+        when(scheduleStore.readSchedule("dl-1")).thenReturn(before, edited);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)))).thenReturn(false);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(edited)))).thenReturn(true);
+
+        assertEquals(200, rest.dismissDeadLetter("dl-1").getStatus());
+
+        ArgumentCaptor<Instant> rearmed = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), rearmed.capture(), eq(ScheduleTiming.of(edited)));
+        assertTrue(rearmed.getValue().isBefore(Instant.now().plusSeconds(301)),
+                "re-armed from the edited */5 cron, not the daily one it read first: " + rearmed.getValue());
+        verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+    }
+
+    /** A row requeued between the dismissal's reads is no longer dismissed: 409. */
+    @Test
+    void dismiss_whenTheRowLeavesDeadLetteredOnTheReRead_isAConflict() throws Exception {
+        var before = makeCronSchedule("dl-2");
+        before.setFireStatus(FireStatus.DEAD_LETTERED);
+        var requeued = makeCronSchedule("dl-2");
+        requeued.setFireStatus(FireStatus.PENDING);
+        when(scheduleStore.readSchedule("dl-2")).thenReturn(before, requeued);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), any())).thenReturn(false);
+
+        assertEquals(409, rest.dismissDeadLetter("dl-2").getStatus());
+        verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+    }
+
+    /**
+     * {@code /enable} re-arms from the timing stored when it writes, like /dismiss.
+     */
+    @Test
+    void enable_whenTheTimingIsEditedBetweenTheReadAndTheWrite_reArmsFromTheEdit() throws Exception {
+        var before = makeCronSchedule("en-1");
+        before.setFireStatus(FireStatus.FAILED);
+        before.setCronExpression(null);
+        before.setOneTimeAt("2099-01-01T00:00:00Z");
+        var edited = makeCronSchedule("en-1");
+        edited.setFireStatus(FireStatus.FAILED);
+        edited.setCronExpression(null);
+        edited.setOneTimeAt("2098-06-01T00:00:00Z");
+        when(scheduleStore.readSchedule("en-1")).thenReturn(before, edited);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(before)))).thenReturn(false);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(edited)))).thenReturn(true);
+
+        assertEquals(200, rest.enableSchedule("en-1").getStatus());
+
+        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2098-06-01T00:00:00Z"), ScheduleTiming.of(edited));
+        verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any());
+    }
+
+    /**
+     * An edit on every read cannot keep a resolution from finishing: the last
+     * attempt writes unconditionally, from the timing it read.
+     */
+    @Test
+    void enable_whenEveryConditionalWriteMisses_writesTheLastReadTimingUnconditionally() throws Exception {
+        var s = makeCronSchedule("en-2");
+        s.setFireStatus(FireStatus.DEAD_LETTERED);
+        when(scheduleStore.readSchedule("en-2")).thenReturn(s);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-2"), any(), any())).thenReturn(false);
+
+        assertEquals(200, rest.enableSchedule("en-2").getStatus());
+
+        verify(scheduleStore, times(2)).enableIfTimingUnchanged(eq("en-2"), any(), any());
+        verify(scheduleStore).setScheduleEnabled(eq("en-2"), eq(true), notNull());
     }
 
     @Test

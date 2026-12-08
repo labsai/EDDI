@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.runtime.internal.CronDescriber;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
@@ -470,14 +471,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             // running. Carry them over from the stored row instead.
             carryOverNonEditableFields(stored, schedule);
 
-            // Recompute nextFire - except for a row on an unresolved run, whose due time
-            // names that run (FireStatus.holdsUnresolvedRun). The store's write enforces
-            // that against the row's status when it is written; this only keeps the body
-            // honest about what the row will hold.
+            // Recompute nextFire from the edited timing, and hand it to the store as it
+            // is. A row on an unresolved run keeps the due time that names that run
+            // (FireStatus.holdsUnresolvedRun) - but the store decides that, in the same
+            // atomic write, against the status the row has when the write lands. Putting
+            // the due time read above into the body instead wrote an occurrence that had
+            // completed in the meantime back onto the now PENDING row, and the next poll
+            // fired it a second time.
             computeInitialNextFire(schedule);
-            if (stored != null && stored.getFireStatus() != null && stored.getFireStatus().holdsUnresolvedRun()) {
-                schedule.setNextFire(stored.getNextFire());
-            }
 
             scheduleStore.updateSchedule(scheduleId, schedule);
             return Response.ok().build();
@@ -833,9 +834,26 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (guard != null) {
                 return guard;
             }
+            // The next fire is computed from the timing stored when the write lands: an
+            // edit made while the run was dead-lettered kept the run's due time and
+            // stored its new timing, which is what the dismissal must re-arm from. The
+            // write is conditional on the timing that was read; when an edit lands in
+            // between, it matches nothing and the row is read again.
+            for (int attempt = 1; attempt < RESOLVE_ATTEMPTS; attempt++) {
+                ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
+                if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
+                    return notDeadLettered(attempt == 1 ? schedule.getFireStatus() : null);
+                }
+                if (scheduleStore.dismissDeadLetterIfTimingUnchanged(scheduleId, computeNextFireForSchedule(schedule),
+                        ScheduleTiming.of(schedule))) {
+                    return Response.ok().build();
+                }
+            }
+            // Edited on every read: the last attempt takes the timing it reads,
+            // unconditionally.
             ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
             if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
-                return notDeadLettered(schedule.getFireStatus());
+                return notDeadLettered(null);
             }
             Instant nextFire = computeNextFireForSchedule(schedule);
             try {
@@ -856,6 +874,13 @@ public class RestScheduleStore implements IRestScheduleStore {
     }
 
     // --- Helpers ---
+
+    /**
+     * How often {@code /enable} and {@code /dismiss} read the row again when an
+     * edit changed its timing between their read and their write; the last attempt
+     * writes unconditionally.
+     */
+    private static final int RESOLVE_ATTEMPTS = 3;
 
     private static Response notDeadLettered(FireStatus current) {
         return Response.status(Response.Status.CONFLICT)
@@ -1735,9 +1760,16 @@ public class RestScheduleStore implements IRestScheduleStore {
     // Fix #3: Atomic enable/disable instead of read-then-write race
     private Response setEnabled(String scheduleId, boolean enabled) {
         try {
-            Instant nextFire = null;
-            if (enabled) {
-                // Need to read schedule to compute nextFire
+            if (!enabled) {
+                scheduleStore.setScheduleEnabled(scheduleId, false, null);
+                return Response.ok().build();
+            }
+            // Enabling resolves a failed or dead-lettered run and re-arms from the
+            // timing stored when the write lands - an edit made while the run was
+            // unresolved kept its due time and stored the new timing. Conditional on the
+            // timing that was read, as in dismissDeadLetter; the last attempt takes the
+            // timing it reads, unconditionally.
+            for (int attempt = 1; attempt <= RESOLVE_ATTEMPTS; attempt++) {
                 ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
                 if (!schedule.isEnabled() && schedule.getCreatedBy() != null) {
                     Response capGuard = requireWithinScheduleCaps(schedule.getCreatedBy());
@@ -1745,9 +1777,15 @@ public class RestScheduleStore implements IRestScheduleStore {
                         return capGuard;
                     }
                 }
-                nextFire = computeRearmNextFire(schedule);
+                Instant nextFire = computeRearmNextFire(schedule);
+                if (attempt == RESOLVE_ATTEMPTS) {
+                    scheduleStore.setScheduleEnabled(scheduleId, true, nextFire);
+                    return Response.ok().build();
+                }
+                if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule))) {
+                    return Response.ok().build();
+                }
             }
-            scheduleStore.setScheduleEnabled(scheduleId, enabled, nextFire);
             return Response.ok().build();
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);

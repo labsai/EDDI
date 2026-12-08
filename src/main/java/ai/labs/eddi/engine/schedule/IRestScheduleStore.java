@@ -60,7 +60,8 @@ public interface IRestScheduleStore {
     @Operation(description = "Update an existing schedule. Omitted metadata, tenantId and allowSelfScheduling keep their "
             + "stored values. enabled is ignored and always keeps its stored value — use /enable and /disable. While a run is "
             + "unresolved (firing, retrying or dead-lettered), the update keeps its due time, which names that run; the edited "
-            + "timing applies once the run completes or is resolved with /enable, /retry or /dismiss. A RAG-ingestion schedule cannot be updated here (409 — change the source's cron on the knowledge "
+            + "cron or interval applies once the run completes or is resolved with /enable or /dismiss (/retry fires at once, and "
+            + "the edited timing applies after it); an edited oneTimeAt is armed only by /enable. A RAG-ingestion schedule cannot be updated here (409 — change the source's cron on the knowledge "
             + "base); a team-cadence schedule requires EDIT on its group.")
     Response updateSchedule(@PathParam("scheduleId") String scheduleId, ScheduleConfiguration schedule);
 

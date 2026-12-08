@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
@@ -824,6 +826,162 @@ class SchedulePollerServiceTest {
 
         // One-shot: null nextFire → MongoScheduleStore disables automatically
         verify(scheduleStore).markCompleted(eq("one-1"), any(), isNull());
+    }
+
+    // --- A run is resolved from the timing stored when it is written ---
+
+    /**
+     * The stored row as the store would return it while this fire still holds its
+     * claim: the edited configuration, with the claim the dispatched copy recorded.
+     */
+    private static Answer<ScheduleConfiguration> storedWhileClaimed(ScheduleConfiguration dispatched, ScheduleConfiguration edited) {
+        return inv -> {
+            edited.setFireId(dispatched.getFireId());
+            edited.setFireStatus(FireStatus.CLAIMED);
+            edited.setNextFire(dispatched.getNextFire());
+            return edited;
+        };
+    }
+
+    /**
+     * A one-shot edited into a cron schedule while its run is claimed: the PUT kept
+     * the run's due time and stored the cron. Completion used to compute from the
+     * dispatched copy - a one-shot, so a null next fire - and disabled the new
+     * recurring schedule as a used-up one-shot. It now re-arms it from the stored
+     * cron.
+     */
+    @Test
+    void completion_ofAOneShotEditedIntoACronDuringTheClaim_reArmsTheCron() throws Exception {
+        var schedule = makeCronSchedule("edit-1", null, "do-it");
+        schedule.setOneTimeAt(Instant.now().minusSeconds(60).toString());
+        var edited = makeCronSchedule("edit-1", "*/5 * * * *", "do-it");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("edit-1")).thenAnswer(storedWhileClaimed(schedule, edited));
+        when(scheduleStore.completeIfTimingUnchanged(eq("edit-1"), any(), any(), any(), any())).thenReturn(true);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("edit-1", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).completeIfTimingUnchanged(eq("edit-1"), eq(schedule.getFireId()), next.capture(), isNull(),
+                eq(ScheduleTiming.of(edited)));
+        assertNotNull(next.getValue(), "the stored cron re-arms the schedule; a null next fire would disable it");
+        assertTrue(next.getValue().isBefore(Instant.now().plusSeconds(301)), "the */5 cron's next occurrence: " + next.getValue());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any(), any());
+    }
+
+    /**
+     * An interval edited during the run is the cadence of the next fire, anchored
+     * on the run's due time.
+     */
+    @Test
+    void completion_ofAHeartbeatWhoseIntervalWasEditedDuringTheClaim_followsTheEditedInterval() throws Exception {
+        var schedule = makeHeartbeatSchedule("edit-2", 3600, "check");
+        Instant due = Instant.now().minusSeconds(10).truncatedTo(ChronoUnit.SECONDS);
+        schedule.setNextFire(due);
+        var edited = makeHeartbeatSchedule("edit-2", 120, "check");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("edit-2")).thenAnswer(storedWhileClaimed(schedule, edited));
+        when(scheduleStore.completeIfTimingUnchanged(eq("edit-2"), any(), any(), any(), any())).thenReturn(true);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("edit-2", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).completeIfTimingUnchanged(eq("edit-2"), any(), eq(due.plusSeconds(120)), isNull(), eq(ScheduleTiming.of(edited)));
+    }
+
+    /**
+     * The edit lands between the completion's read and its write: the write is
+     * conditional on the timing it computed from, so it matches nothing, and the
+     * completion reads the row again and re-arms from the edit.
+     */
+    @Test
+    void completion_whenAnEditLandsBetweenTheReadAndTheWrite_recomputesFromTheEdit() throws Exception {
+        var schedule = makeCronSchedule("edit-3", "0 9 * * *", "m");
+        var first = makeCronSchedule("edit-3", "0 9 * * *", "m");
+        var edited = makeCronSchedule("edit-3", "*/5 * * * *", "m");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        Answer<ScheduleConfiguration> firstRead = storedWhileClaimed(schedule, first);
+        Answer<ScheduleConfiguration> secondRead = storedWhileClaimed(schedule, edited);
+        when(scheduleStore.readSchedule("edit-3")).thenAnswer(firstRead).thenAnswer(secondRead);
+        when(scheduleStore.completeIfTimingUnchanged(eq("edit-3"), any(), any(), any(), eq(ScheduleTiming.of(first)))).thenReturn(false);
+        when(scheduleStore.completeIfTimingUnchanged(eq("edit-3"), any(), any(), any(), eq(ScheduleTiming.of(edited)))).thenReturn(true);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("edit-3", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).completeIfTimingUnchanged(eq("edit-3"), any(), next.capture(), isNull(), eq(ScheduleTiming.of(edited)));
+        assertTrue(next.getValue().isBefore(Instant.now().plusSeconds(301)), "recomputed from the edited */5 cron: " + next.getValue());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
+    }
+
+    /**
+     * An edit on every read cannot leave a completed fire claimed: the last attempt
+     * writes unconditionally, fenced on the claim, from the timing it read.
+     */
+    @Test
+    void completion_whenEveryConditionalWriteMisses_writesUnconditionallyOnTheLastAttempt() throws Exception {
+        var schedule = makeCronSchedule("edit-4", "0 9 * * *", "m");
+        var stored = makeCronSchedule("edit-4", "*/5 * * * *", "m");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("edit-4")).thenAnswer(storedWhileClaimed(schedule, stored));
+        when(scheduleStore.completeIfTimingUnchanged(any(), any(), any(), any(), any())).thenReturn(false);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("edit-4", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, times(2)).completeIfTimingUnchanged(eq("edit-4"), any(), any(), any(), any());
+        verify(scheduleStore).markCompleted(eq("edit-4"), eq(schedule.getFireId()), notNull());
+    }
+
+    /**
+     * A stored row that no longer shows this fire's claim (taken over, or a lagging
+     * read) is not a timing to trust: the dispatched copy is used, and the fenced
+     * write lands nowhere if the claim is really gone.
+     */
+    @Test
+    void completion_whenTheStoredRowShowsAnotherClaim_usesTheDispatchedCopy() throws Exception {
+        var schedule = makeCronSchedule("edit-5", "0 9 * * *", "m");
+        var other = makeCronSchedule("edit-5", "*/5 * * * *", "m");
+        other.setFireId("edit-5_someone-else");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("edit-5")).thenReturn(other);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("edit-5", FireStatus.COMPLETED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, never()).completeIfTimingUnchanged(any(), any(), any(), any(), any());
+        ArgumentCaptor<Instant> next = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).markCompleted(eq("edit-5"), eq(schedule.getFireId()), next.capture());
+        var at = next.getValue().atZone(ZoneOffset.UTC);
+        assertEquals(9, at.getHour(), "computed from the dispatched daily 09:00 cron: " + at);
+        assertEquals(0, at.getMinute(), "computed from the dispatched daily 09:00 cron: " + at);
+    }
+
+    /** A skipped fire re-arms from the stored timing too, conditionally. */
+    @Test
+    void skip_ofAHeartbeatWhoseIntervalWasEditedDuringTheClaim_followsTheEditedInterval() throws Exception {
+        var schedule = makeHeartbeatSchedule("edit-6", 3600, "hb");
+        Instant due = Instant.now().minusSeconds(10).truncatedTo(ChronoUnit.SECONDS);
+        schedule.setNextFire(due);
+        var edited = makeHeartbeatSchedule("edit-6", 600, "hb");
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("edit-6")).thenAnswer(storedWhileClaimed(schedule, edited));
+        when(scheduleStore.skipIfTimingUnchanged(any(), any(), any(), any())).thenReturn(true);
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("edit-6", FireStatus.SKIPPED.name()));
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore).skipIfTimingUnchanged(eq("edit-6"), any(), eq(due.plusSeconds(600)), eq(ScheduleTiming.of(edited)));
+        verify(scheduleStore, never()).markSkipped(any(), any(), any());
     }
 
     // --- Finding #17: concurrent dispatch + error isolation ---

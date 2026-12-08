@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.utils.LogCaptureSupport;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -1876,6 +1877,67 @@ class PostgresScheduleStoreUnitTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
         assertFalse(sql.getValue().contains("disabled_reason"), sql.getValue());
+    }
+
+    /**
+     * A completion that re-arms from the stored timing is conditional on it, in the
+     * same fenced statement: an edit that changed the timing since the read makes
+     * it match nothing, and the caller reads the row again.
+     */
+    @Test
+    void completeIfTimingUnchanged_addsTheTimingConditionAfterTheFence_andReportsWhetherItWrote() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1, 0);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.HEARTBEAT, null, 120L, "UTC", null);
+        Instant next = Instant.ofEpochMilli(9_000);
+
+        assertTrue(sut.completeIfTimingUnchanged("sched-1", "sched-1_fire-a", next, null, timing));
+        assertFalse(sut.completeIfTimingUnchanged("sched-1", "sched-1_fire-a", next, null, timing));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, times(2)).prepareStatement(sql.capture());
+        String statement = sql.getAllValues().get(0);
+        assertTrue(statement.contains("AND fire_id=? AND (trigger_type IS NOT DISTINCT FROM ? OR (? = 'CRON' AND trigger_type IS NULL))"
+                + " AND cron_expression IS NOT DISTINCT FROM ? AND heartbeat_interval_seconds IS NOT DISTINCT FROM ?"
+                + " AND time_zone IS NOT DISTINCT FROM ? AND one_time_at IS NOT DISTINCT FROM ?"), statement);
+        verify(preparedStatement, times(2)).setString(5, "sched-1_fire-a");
+        verify(preparedStatement, times(2)).setString(6, "HEARTBEAT");
+        verify(preparedStatement, times(2)).setString(7, "HEARTBEAT");
+        verify(preparedStatement, times(2)).setString(8, null);
+        verify(preparedStatement, times(2)).setLong(9, 120L);
+        verify(preparedStatement, times(2)).setString(10, "UTC");
+        verify(preparedStatement, times(2)).setString(11, null);
+    }
+
+    @Test
+    void dismissDeadLetterIfTimingUnchanged_isConditionalOnDeadLetteredAndOnTheTiming() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, "0 9 * * *", null, "UTC", null);
+
+        assertFalse(sut.dismissDeadLetterIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing),
+                "a miss is reported, not thrown: the caller reads the row again");
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("fire_status='DEAD_LETTERED' AND (trigger_type IS NOT DISTINCT FROM ?"), sql.getValue());
+        verify(preparedStatement).setString(3, "sched-1");
+        verify(preparedStatement).setString(4, "CRON");
+        verify(preparedStatement).setString(6, "0 9 * * *");
+        verify(preparedStatement).setNull(7, Types.BIGINT);
+    }
+
+    @Test
+    void enableIfTimingUnchanged_isConditionalOnTheTiming() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, null, null, "UTC", "2099-01-01T00:00:00Z");
+
+        assertTrue(sut.enableIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().startsWith("UPDATE eddi_schedules SET enabled=?, next_fire=?"), sql.getValue());
+        assertTrue(sql.getValue().contains("WHERE id=? AND (trigger_type IS NOT DISTINCT FROM ?"), sql.getValue());
+        verify(preparedStatement).setString(5, "sched-1");
+        verify(preparedStatement).setString(11, "2099-01-01T00:00:00Z");
     }
 
     @Test

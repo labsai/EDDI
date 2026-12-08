@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.schedule;
 
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.datastore.IResourceStore;
 
 import java.time.Duration;
@@ -47,7 +48,11 @@ public interface IScheduleStore {
      * row's status when it is written: a {@code CLAIMED}, {@code FAILED} or
      * {@code DEAD_LETTERED} row keeps the due time that names its run, so the run's
      * retries, a takeover of its claim and a reset's check keep its idempotency
-     * key. The edited timing applies once the run is resolved.
+     * key. The rest of the update, the edited timing included, is written in the
+     * same atomic operation, so the configuration and the due time can never be
+     * split across two writes. The resolution of the run computes the next due time
+     * from the timing stored by then, not from the configuration it fired with (see
+     * {@link #completeIfTimingUnchanged}).
      */
     void updateSchedule(String scheduleId, ScheduleConfiguration schedule)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
@@ -695,6 +700,64 @@ public interface IScheduleStore {
      */
     void dismissDeadLetter(String scheduleId, Instant nextFire)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
+
+    // --- Resolutions that re-arm from the stored timing ---
+    //
+    // A run's resolution computes the next due time from the schedule's timing. A
+    // PUT
+    // that lands on an unresolved run stores the new timing but keeps the run's due
+    // time (see updateSchedule), so the timing that counts is the one stored when
+    // the
+    // resolution writes - not the one the fire was dispatched with, nor the one the
+    // resolver read a moment earlier. Each method below is its unconditional
+    // counterpart plus one more condition: the timing fields must still equal
+    // expectedTiming, the values the deadline was computed from. On false the
+    // caller
+    // reads the row again and decides: the claim gone (or the row no longer
+    // dead-lettered) means there is nothing left to resolve; otherwise it
+    // recomputes
+    // from the timing it now reads and tries again.
+
+    /**
+     * {@link #markCompleted(String, String, Instant, String)}, applied only while
+     * the row's timing equals {@code expectedTiming}.
+     *
+     * @return whether the row was written; {@code false} when the claim is gone or
+     *         the timing changed since it was read
+     */
+    boolean completeIfTimingUnchanged(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason,
+                                      ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #markSkipped(String, String, Instant)}, applied only while the row's
+     * timing equals {@code expectedTiming}.
+     *
+     * @return whether the row was written
+     */
+    boolean skipIfTimingUnchanged(String scheduleId, String expectedFireId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #dismissDeadLetter(String, Instant)}, applied only while the row's
+     * timing equals {@code expectedTiming}.
+     *
+     * @return whether the row was written; {@code false} when it is missing, no
+     *         longer dead-lettered, or its timing changed since it was read
+     */
+    boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #setScheduleEnabled(String, boolean, Instant)} with
+     * {@code enabled=true}, applied only while the row's timing equals
+     * {@code expectedTiming}.
+     *
+     * @return whether the row was written; {@code false} when it is missing or its
+     *         timing changed since it was read
+     */
+    boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException;
 
     // --- Fire Log ---
 

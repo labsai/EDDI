@@ -267,10 +267,17 @@ Two consequences worth knowing:
   dead-lettered), a `PUT` keeps its due time (`nextFire`): that time names the run
   (see [Fire timeouts](#fire-timeouts) for its idempotency key), and moving it would give the run's
   retries, the takeover of its claim and a `reset-conversation` check a key no turn was
-  sent with. The rest of the edit applies at once; the edited cron, interval or
-  `oneTimeAt` applies when the run completes, or once it is resolved with `/enable`,
-  `/retry` or `/dismiss`. The store decides this against the row's status at the
-  moment of the write.
+  sent with. The rest of the edit, the edited timing included, is saved at once, in
+  the same write; the store decides about `nextFire` against the row's status at the
+  moment of that write. The run's resolution then re-arms the schedule from the timing
+  stored at that moment, not from the one the run started with: an edited cron or
+  interval applies when the run completes, or once it is resolved with `/enable` or
+  `/dismiss` (a one-shot edited into a cron schedule is re-armed at its first
+  occurrence, not disabled). Two exceptions: `/retry` starts an immediate occurrence,
+  so the edited timing applies from the occurrence after it; and an edited
+  `oneTimeAt` is armed only by `/enable`. A schedule that is a one-shot by the time
+  its run completes or is dismissed is disabled, like any used-up one-shot: save the
+  new `oneTimeAt`, then `POST /{id}/enable`.
 - An agent import with `strategy=merge` that updates an existing schedule keeps
   that schedule's `enabled` state on the target, as it keeps its owner.
 

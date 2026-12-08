@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -570,6 +572,19 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null)) {
+            throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
+        }
+    }
+
+    @Override
+    public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming));
+    }
+
+    private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // Re-enabling always clears the failure state. Doing it only when a nextFire
         // was supplied left a one-shot schedule enabled but stuck in FAILED/
@@ -579,6 +594,7 @@ public class PostgresScheduleStore implements IScheduleStore {
                         ? "UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?"
                         : "UPDATE eddi_schedules SET enabled=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?")
                 : "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=?";
+        sql += timingIs(expectedTiming);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             long now = Instant.now().toEpochMilli();
             if (enabled && nextFire != null) {
@@ -587,23 +603,21 @@ public class PostgresScheduleStore implements IScheduleStore {
                 ps.setString(3, FireStatus.PENDING.name());
                 ps.setLong(4, now);
                 ps.setString(5, scheduleId);
+                bindTiming(ps, 6, expectedTiming);
             } else if (enabled) {
                 ps.setBoolean(1, true);
                 ps.setString(2, FireStatus.PENDING.name());
                 ps.setLong(3, now);
                 ps.setString(4, scheduleId);
+                bindTiming(ps, 5, expectedTiming);
             } else {
                 ps.setBoolean(1, enabled);
                 ps.setString(2, disabledReason);
                 ps.setLong(3, now);
                 ps.setString(4, scheduleId);
+                bindTiming(ps, 5, expectedTiming);
             }
-            int rows = ps.executeUpdate();
-            if (rows == 0) {
-                throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
-            }
-        } catch (IResourceStore.ResourceNotFoundException e) {
-            throw e;
+            return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
         }
@@ -1207,8 +1221,54 @@ public class PostgresScheduleStore implements IScheduleStore {
         }
     }
 
+    /**
+     * The condition of a resolution that re-arms from the stored timing: the timing
+     * columns still hold what the deadline was computed from (see
+     * {@link IScheduleStore#completeIfTimingUnchanged}). A row without a trigger
+     * type reads back as {@code CRON}, the model's default, so an expected
+     * {@code CRON} matches it too. Empty when {@code timing} is null.
+     */
+    private static String timingIs(ScheduleTiming timing) {
+        return timing == null
+                ? ""
+                : " AND (trigger_type IS NOT DISTINCT FROM ? OR (? = 'CRON' AND trigger_type IS NULL))"
+                        + " AND cron_expression IS NOT DISTINCT FROM ? AND heartbeat_interval_seconds IS NOT DISTINCT FROM ?"
+                        + " AND time_zone IS NOT DISTINCT FROM ? AND one_time_at IS NOT DISTINCT FROM ?";
+    }
+
+    /**
+     * Binds {@link #timingIs}'s parameters from {@code index}.
+     *
+     * @return the next free index
+     */
+    private static int bindTiming(PreparedStatement ps, int index, ScheduleTiming timing) throws SQLException {
+        if (timing == null) {
+            return index;
+        }
+        String type = timing.triggerType() != null ? timing.triggerType().name() : null;
+        ps.setString(index++, type);
+        ps.setString(index++, type);
+        ps.setString(index++, timing.cronExpression());
+        setNullableLong(ps, index++, timing.heartbeatIntervalSeconds());
+        ps.setString(index++, timing.timeZone());
+        ps.setString(index++, timing.oneTimeAt());
+        return index;
+    }
+
     @Override
     public void markCompleted(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason)
+            throws IResourceStore.ResourceStoreException {
+        complete(scheduleId, expectedFireId, nextFire, disabledReason, null);
+    }
+
+    @Override
+    public boolean completeIfTimingUnchanged(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason,
+                                             ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return complete(scheduleId, expectedFireId, nextFire, disabledReason, Objects.requireNonNull(expectedTiming));
+    }
+
+    private boolean complete(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = Instant.now().toEpochMilli();
@@ -1224,7 +1284,7 @@ public class PostgresScheduleStore implements IScheduleStore {
                     claimed_by=NULL, claimed_at=NULL, fire_id=NULL, next_retry_at=NULL,
                     occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     enabled=false, next_fire=NULL, %supdated_at=? WHERE id=?""".formatted(withReason ? "disabled_reason=?, " : ""))
-                + fenceOn(expectedFireId);
+                + fenceOn(expectedFireId) + timingIs(expectedTiming);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nowMs);
             if (nextFire != null) {
@@ -1232,6 +1292,7 @@ public class PostgresScheduleStore implements IScheduleStore {
                 ps.setLong(3, nowMs);
                 ps.setString(4, scheduleId);
                 bindFence(ps, 5, expectedFireId);
+                bindTiming(ps, expectedFireId != null ? 6 : 5, expectedTiming);
             } else {
                 int index = 2;
                 if (withReason) {
@@ -1240,8 +1301,9 @@ public class PostgresScheduleStore implements IScheduleStore {
                 ps.setLong(index++, nowMs);
                 ps.setString(index++, scheduleId);
                 bindFence(ps, index, expectedFireId);
+                bindTiming(ps, expectedFireId != null ? index + 1 : index, expectedTiming);
             }
-            ps.executeUpdate();
+            return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark completed: " + scheduleId, e);
         }
@@ -1255,18 +1317,30 @@ public class PostgresScheduleStore implements IScheduleStore {
      */
     @Override
     public void markSkipped(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException {
+        skip(scheduleId, expectedFireId, nextFire, null);
+    }
+
+    @Override
+    public boolean skipIfTimingUnchanged(String scheduleId, String expectedFireId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return skip(scheduleId, expectedFireId, nextFire, Objects.requireNonNull(expectedTiming));
+    }
+
+    private boolean skip(String scheduleId, String expectedFireId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = Instant.now().toEpochMilli();
         String sql = """
                 UPDATE eddi_schedules SET fire_status='PENDING', claimed_by=NULL, claimed_at=NULL,
                     fire_id=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
-                    next_fire=?, updated_at=? WHERE id=?""" + fenceOn(expectedFireId);
+                    next_fire=?, updated_at=? WHERE id=?""" + fenceOn(expectedFireId) + timingIs(expectedTiming);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nextFire.toEpochMilli());
             ps.setLong(2, nowMs);
             ps.setString(3, scheduleId);
             bindFence(ps, 4, expectedFireId);
-            ps.executeUpdate();
+            bindTiming(ps, expectedFireId != null ? 5 : 4, expectedTiming);
+            return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark skipped: " + scheduleId, e);
         }
@@ -1339,6 +1413,23 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public void dismissDeadLetter(String scheduleId, Instant nextFire)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        if (!dismiss(scheduleId, nextFire, null)) {
+            throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
+        }
+        LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
+    }
+
+    @Override
+    public boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        boolean dismissed = dismiss(scheduleId, nextFire, Objects.requireNonNull(expectedTiming));
+        if (dismissed) {
+            LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
+        }
+        return dismissed;
+    }
+
+    private boolean dismiss(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = Instant.now().toEpochMilli();
         // Conditional on DEAD_LETTERED — see IScheduleStore#dismissDeadLetter.
@@ -1346,27 +1437,21 @@ public class PostgresScheduleStore implements IScheduleStore {
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, claimed_by=NULL, claimed_at=NULL,
                     fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     next_fire=?, updated_at=?
-                WHERE id=? AND fire_status='DEAD_LETTERED'
-                """ : """
+                WHERE id=? AND fire_status='DEAD_LETTERED'""" : """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, claimed_by=NULL, claimed_at=NULL,
                     fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     enabled=false, next_fire=NULL, updated_at=?
-                WHERE id=? AND fire_status='DEAD_LETTERED'
-                """;
+                WHERE id=? AND fire_status='DEAD_LETTERED'""";
+        sql += timingIs(expectedTiming);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             int i = 1;
             if (nextFire != null) {
                 ps.setLong(i++, nextFire.toEpochMilli());
             }
             ps.setLong(i++, nowMs);
-            ps.setString(i, scheduleId);
-            int rows = ps.executeUpdate();
-            if (rows == 0) {
-                throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
-            }
-            LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
-        } catch (IResourceStore.ResourceNotFoundException e) {
-            throw e;
+            ps.setString(i++, scheduleId);
+            bindTiming(ps, i, expectedTiming);
+            return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to dismiss dead letter: " + scheduleId, e);
         }
