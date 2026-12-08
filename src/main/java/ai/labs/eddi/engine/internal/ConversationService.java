@@ -866,7 +866,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             try {
                 createDescriptorOrDiscard(agentId, latestAgent, userId, conversationId, conversationUri,
-                        groupConversationIdOf(context));
+                        groupConversationIdOf(context), conversationMemory);
             } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
                 // Discarded: the greeting's long-term memories go with it.
                 conversationStepRunner.discardDeferredWork(conversationMemory);
@@ -914,9 +914,17 @@ public class ConversationService implements IConversationService, UserErasurePar
      * to a conversation without one.
      */
     private void createDescriptorOrDiscard(String agentId, IAgent latestAgent, String userId, String conversationId, URI conversationUri,
-                                           String groupConversationId)
+                                           String groupConversationId, IConversationMemory memory)
             throws ResourceStoreException, ResourceNotFoundException {
         try {
+            if (conversationContinuations != null && conversationContinuations.descriptorWindowClosed(memory)) {
+                // The recovery sweep drops a decision whose descriptor has not appeared
+                // within DESCRIPTOR_WAIT_LIMIT. A start that stalled for half of that
+                // publishes nothing any more: published after the drop, and stopped before
+                // its own arm, it would leave a job nothing can recover. Discarded instead.
+                throw new ResourceStoreException("The start of conversation " + conversationId
+                        + " stalled too long before its descriptor was written; its continuation decision has expired");
+            }
             conversationSetup.createConversationDescriptor(agentId, latestAgent, userId, conversationId, conversationUri,
                     groupConversationId);
         } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
@@ -1092,7 +1100,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      * decision and its write ({@link #awaitContinuationCommit}).
      */
     record InFlightSignal(boolean signalled, boolean settled) {
+        /** Nothing runs there (or no node holds the conversation). */
         static final InFlightSignal NONE = new InFlightSignal(false, true);
+        /**
+         * A node holds the conversation but did not answer: whether a turn runs there,
+         * and whether it is past its continuation write, is unknown.
+         */
+        static final InFlightSignal UNANSWERED = new InFlightSignal(false, false);
     }
 
     /**
@@ -1188,6 +1202,14 @@ public class ConversationService implements IConversationService, UserErasurePar
             return InFlightSignal.NONE;
         }
         var reply = clusterRpc.call(holder.get().node(), IClusterRpc.CONVERSATION_CANCEL, Map.of("conversationId", conversationId));
+        if (reply.isEmpty()) {
+            // The node holding the conversation did not answer: a turn may be running
+            // there and about to store a continuation it decided. Neither signalled nor
+            // settled — the cancel does not confirm what it cannot see.
+            LOGGER.warnf("The node %s holding conversation %s did not answer the cancel signal", holder.get().node(),
+                    sanitize(conversationId));
+            return InFlightSignal.UNANSWERED;
+        }
         boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
         if (!signalled) {
             return InFlightSignal.NONE;

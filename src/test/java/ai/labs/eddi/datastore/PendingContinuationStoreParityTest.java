@@ -37,10 +37,14 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.bson.codecs.RawBsonDocumentCodec;
 import org.bson.codecs.configuration.CodecRegistries;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -323,6 +327,64 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
 
         storeNextTurn(store, id, false);
         assertNull(stored(store, id), backend + ": the next turn commits over the deferred record");
+    }
+
+    @Test
+    @DisplayName("postgres: a record whose sweepAt is not a number neither fails the sweep's index build nor hides the other records")
+    void malformedQueuePlaceDoesNotBlockPostgresRecovery() throws Exception {
+        var dataSource = PostgresTestBase.createDataSourceInstance();
+        IConversationMemoryStore store = new PostgresConversationMemoryStore(dataSource, jsonSerialization);
+        String malformed = storeDecidingTurn(store);
+        String valid = storeDecidingTurn(store);
+        try (Connection conn = dataSource.get().getConnection(); Statement statement = conn.createStatement()) {
+            // Built anew over the malformed row: an index an earlier test left behind
+            // would otherwise only be maintained, not built.
+            statement.execute("DROP INDEX CONCURRENTLY IF EXISTS " + PostgresConversationMemoryStore.PENDING_CONTINUATION_INDEX);
+            try (PreparedStatement update = conn.prepareStatement("UPDATE conversation_memories SET data = jsonb_set(data, "
+                    + "'{pendingContinuation,sweepAt}', '\"not-a-number\"'::jsonb) WHERE id = ?::uuid")) {
+                update.setString(1, malformed);
+                assertEquals(1, update.executeUpdate());
+            }
+        }
+
+        IConversationMemoryStore fresh = new PostgresConversationMemoryStore(dataSource, jsonSerialization);
+        assertNotNull(awaitCandidate(fresh, valid), "the index is built and the valid decision is listed");
+        assertNull(candidate(fresh, malformed), "the malformed record is out of the sweep's reach");
+
+        // A write to the malformed row is not refused by the index either.
+        assertTrue(fresh.clearPendingContinuation(malformed, null, null));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("writing the same decision again keeps its place in the sweep's queue; a new decision gets its own")
+    void rewriteKeepsTheQueuePlace(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        IConversationMemoryStore store = factory.get();
+        String id = storeDecidingTurn(store);
+        PendingContinuation decided = stored(store, id);
+        long sweepAt = decided.getSweepAt();
+
+        // No move in between: the rewrite keeps the decision time.
+        ConversationMemorySnapshot copy = store.loadConversationMemorySnapshot(id);
+        assertTrue(store.storeConversationMemorySnapshotIfState(copy, ConversationState.READY));
+        assertEquals(sweepAt, stored(store, id).getSweepAt(), backend);
+        assertNull(stored(store, id).getSweepAttempts(), backend);
+
+        // A copy loaded before a move and written after it (the move does not move the
+        // revision, so the write is accepted) keeps the moved place.
+        ConversationMemorySnapshot stale = store.loadConversationMemorySnapshot(id);
+        long later = sweepAt + 3_600_000L;
+        assertTrue(store.deferPendingContinuation(id, 1, decided.getDecisionId(), sweepAt, later, 2));
+        assertTrue(store.storeConversationMemorySnapshotIfState(stale, ConversationState.READY));
+        assertEquals(later, stored(store, id).getSweepAt(), backend + ": the rewrite did not put the old place back");
+        assertEquals(2, stored(store, id).getSweepAttempts(), backend + ": nor the old attempts");
+
+        // A new decision of the next turn starts at its own decision time.
+        storeNextTurn(store, id, true);
+        PendingContinuation next = stored(store, id);
+        assertNotEquals(decided.getDecisionId(), next.getDecisionId(), backend);
+        assertEquals(next.getDecidedAt(), next.getSweepAt(), backend + ": a new decision is not moved back");
+        assertNull(next.getSweepAttempts(), backend);
     }
 
     @ParameterizedTest(name = "{0}")

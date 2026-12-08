@@ -680,17 +680,26 @@ class ConversationContinuationsTest {
         }
 
         @Test
-        @DisplayName("a cancel that lands while the schedule is written withdraws it again")
+        @DisplayName("a cancel (or a lost lease) that lands while the schedule is written withdraws that decision's row, and only it")
         void cancelledWhileArming() throws Exception {
             var memory = memoryWith(new ContinuationPolicy(4, ""), IConversation.CONTINUE_CONVERSATION);
             continuations.decide(memory);
+            String rowId = ConversationContinuations.scheduleId(CONVERSATION_ID, 1,
+                    (String) stepValue(memory, ConversationContinuations.STEP_DECISION));
+            var created = new AtomicInteger();
             doAnswer(inv -> {
-                memory.setCancelled(true);
-                return true;
+                // The arm's own insert raises the flag; the withdrawal's fence finds the row.
+                if (created.getAndIncrement() == 0) {
+                    memory.setCancelled(true);
+                    return true;
+                }
+                return false;
             }).when(scheduleStore).createScheduleIfAbsent(any());
 
             assertFalse(continuations.armIfDecided(CONVERSATION_ID, memory, Environment.production));
-            verify(scheduleStore).deleteSchedulesByName(ConversationContinuations.scheduleName(CONVERSATION_ID));
+            verify(scheduleStore).deleteSchedule(rowId);
+            // Never by conversation: a newer holder's decision and schedule stay.
+            verify(scheduleStore, never()).deleteSchedulesByName(anyString());
             assertEquals(1.0, refused(ConversationContinuations.REASON_INTERRUPTED));
         }
 
@@ -1490,6 +1499,32 @@ class ConversationContinuationsTest {
 
             verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
             verify(scheduleStore, never()).createScheduleIfAbsent(any());
+        }
+
+        @Test
+        @DisplayName("a start may write its descriptor only within half the sweep's wait limit of its decision")
+        void descriptorPublishWindowIsHalfTheWaitLimit() {
+            assertEquals(ConversationContinuations.DESCRIPTOR_WAIT_LIMIT.dividedBy(2), ConversationContinuations.DESCRIPTOR_PUBLISH_LIMIT);
+            var memory = mock(IConversationMemory.class);
+            long decidedAt = NOW.toEpochMilli();
+            doReturn(new PendingContinuation(1, 5, "go on", "production", decidedAt, DECISION)).when(memory).getPendingContinuation();
+
+            assertFalse(ConversationContinuations.descriptorWindowClosed(memory,
+                    decidedAt + ConversationContinuations.DESCRIPTOR_PUBLISH_LIMIT.toMillis()));
+            assertTrue(ConversationContinuations.descriptorWindowClosed(memory,
+                    decidedAt + ConversationContinuations.DESCRIPTOR_PUBLISH_LIMIT.toMillis() + 1));
+
+            // On the component's own clock, the one that stamps decidedAt.
+            doReturn(new PendingContinuation(1, 5, "go on", "production",
+                    NOW.minus(ConversationContinuations.DESCRIPTOR_PUBLISH_LIMIT).minusSeconds(1).toEpochMilli(), DECISION)).when(memory)
+                    .getPendingContinuation();
+            assertTrue(recovering.descriptorWindowClosed(memory));
+            doReturn(new PendingContinuation(1, 5, "go on", "production", NOW.toEpochMilli(), DECISION)).when(memory).getPendingContinuation();
+            assertFalse(recovering.descriptorWindowClosed(memory));
+
+            doReturn(null).when(memory).getPendingContinuation();
+            assertFalse(ConversationContinuations.descriptorWindowClosed(memory, Long.MAX_VALUE), "a start that decided nothing");
+            assertFalse(ConversationContinuations.descriptorWindowClosed(null, Long.MAX_VALUE));
         }
 
         @Test

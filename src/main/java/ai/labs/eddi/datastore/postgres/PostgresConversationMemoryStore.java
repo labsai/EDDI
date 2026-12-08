@@ -114,12 +114,25 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     private static final String PENDING_CONTINUATION_UNHANDLED = "(data->'pendingContinuation'->'decidedAt') IS NOT NULL";
     private static final String PENDING_CONTINUATION_NUMBER = " AND (data->'pendingContinuation'->>'number')::int = ?"
             + " AND (data->'pendingContinuation'->>'decisionId') IS NOT DISTINCT FROM ?::text";
-    private static final String PENDING_CONTINUATION_SWEEP_AT = "((data->'pendingContinuation'->>'sweepAt')::bigint)";
     /**
-     * Named apart from the {@code decidedAt} index an earlier build of #1180
-     * created: {@code IF NOT EXISTS} would keep that definition.
+     * The record's place in the queue, as an expression that cannot fail: a
+     * {@code sweepAt} that is not a JSON number (a record edited by hand) yields
+     * {@code NULL} instead of a cast error. A cast error would fail the index build
+     * — and with it every sweep read, for every conversation, while the index is
+     * not valid — or refuse every later write of that row. Such a record is out of
+     * the sweep's reach ({@code NULL} never compares below a cutoff), as it is on
+     * MongoDB, where a string never compares below a number; the engine itself only
+     * ever writes a number there. {@code numeric}, not {@code bigint}: the JSON
+     * number cast never fails on a fraction or a huge value either.
      */
-    static final String PENDING_CONTINUATION_INDEX = "idx_conv_pending_continuation_sweep";
+    static final String PENDING_CONTINUATION_SWEEP_AT = "(CASE WHEN jsonb_typeof(data->'pendingContinuation'->'sweepAt') = 'number'"
+            + " THEN (data->'pendingContinuation'->'sweepAt')::numeric END)";
+    /**
+     * Named apart from the indexes earlier builds of #1180 created (over
+     * {@code decidedAt}, then over a {@code sweepAt} cast that could fail):
+     * {@code IF NOT EXISTS} would keep their definitions.
+     */
+    public static final String PENDING_CONTINUATION_INDEX = "idx_conv_pending_continuation_queue";
     private static final String CREATE_INDEX_PENDING_CONTINUATION = "CREATE INDEX CONCURRENTLY IF NOT EXISTS " + PENDING_CONTINUATION_INDEX
             + " ON conversation_memories (" + PENDING_CONTINUATION_SWEEP_AT + ") WHERE " + PENDING_CONTINUATION_UNHANDLED;
     /** First half of the index build's advisory lock key ("pcon"). */
@@ -304,6 +317,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
 
     @Override
     public String storeConversationMemorySnapshot(ConversationMemorySnapshot snapshot) throws IResourceStore.ResourceStoreException {
+        IConversationMemoryStore.carryQueuePlace(this, snapshot);
         ensureSchema();
         try {
             String conversationId = snapshot.getConversationId();
@@ -410,6 +424,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     @Override
     public boolean storeConversationMemorySnapshotIfState(ConversationMemorySnapshot snapshot, ConversationState expectedState)
             throws IResourceStore.ResourceStoreException {
+        IConversationMemoryStore.carryQueuePlace(this, snapshot);
         ensureSchema();
         String conversationId = snapshot.getConversationId();
         if (conversationId == null || expectedState == null) {

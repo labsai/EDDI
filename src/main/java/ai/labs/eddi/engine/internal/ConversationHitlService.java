@@ -340,7 +340,11 @@ class ConversationHitlService {
         // ask that node to signal it. Always false on a single node.
         var remote = !pausedOnly && inFlightMemory == null ? conversationService.signalRemoteInFlightForCancel(conversationId) : null;
         boolean remoteSignalled = remote != null && remote.signalled();
-        if (remoteSignalled) {
+        if (remote != null) {
+            // Signalled: whether that turn is past its write. Not signalled: settled,
+            // unless the node holding the conversation did not answer at all — then a
+            // turn may be running there, about to store a decision, and nothing here
+            // is confirmed (InFlightSignal.UNANSWERED).
             commitSettled = remote.settled();
         }
 
@@ -416,8 +420,11 @@ class ConversationHitlService {
                 // As below: the signalled turn was still writing a continuation it decided
                 // before the signal, past the wait, so the withdrawal may have run before
                 // that decision was stored. The state change stands; the cancel is not
-                // confirmed, and a repeat finds the decision stored and withdraws it.
-                throw new ResourceStoreException("The running turn was still storing its continuation; the cancel could not be confirmed");
+                // confirmed, and a repeat finds the decision stored and withdraws it. Or
+                // the node holding the conversation did not answer the signal at all.
+                throw new ResourceStoreException(inFlightMemory == null && !remoteSignalled
+                        ? "The node holding the conversation did not answer the cancel; the cancel could not be confirmed"
+                        : "The running turn was still storing its continuation; the cancel could not be confirmed");
             }
             return IConversationService.CancelOutcome.CANCELLED;
         }
@@ -453,6 +460,14 @@ class ConversationHitlService {
                 // still fire could not be deleted. Not a cancel to confirm — the caller
                 // retries.
                 throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
+            }
+            if (!commitSettled) {
+                // The node holding the conversation did not answer the signal: a turn may
+                // be running there and store a decision after this withdrawal. Neither
+                // CANCELLED nor "nothing to cancel" can be confirmed; a repeat reaches
+                // that node or finds it gone, and withdraws what it stored.
+                throw new ResourceStoreException(
+                        "The node holding the conversation did not answer the cancel; the cancel could not be confirmed");
             }
             if (withdrawn > 0) {
                 return IConversationService.CancelOutcome.CANCELLED;

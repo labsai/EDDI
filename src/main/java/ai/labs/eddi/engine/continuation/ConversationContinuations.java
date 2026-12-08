@@ -231,14 +231,45 @@ public class ConversationContinuations {
     /**
      * How long after its decision a record whose conversation has no descriptor is
      * kept for the descriptor to appear ({@link Recovery#AWAITING_DESCRIPTOR}). A
-     * start turn writes its descriptor right after it stored its memory; one that
-     * has not done so a day later stopped in between, and nothing can arm the
-     * decision of a conversation without an owner. Past it the record is removed
-     * ({@link Recovery#NO_DESCRIPTOR}), so such records do not pile up in the
-     * sweep's queue — the retention job, which starts from ended conversations,
-     * never reaches them.
+     * start turn writes its descriptor right after it stored its memory, and never
+     * later than {@link #DESCRIPTOR_PUBLISH_LIMIT} after its decision (it discards
+     * the conversation instead); one that has not done so a day later stopped in
+     * between, and nothing can arm the decision of a conversation without an owner.
+     * Past it the record is removed ({@link Recovery#NO_DESCRIPTOR}), so such
+     * records do not pile up in the sweep's queue — the retention job, which starts
+     * from ended conversations, never reaches them.
      */
     static final Duration DESCRIPTOR_WAIT_LIMIT = Duration.ofHours(24);
+
+    /**
+     * How long after its decision a start turn may still write its conversation's
+     * descriptor: half of {@link #DESCRIPTOR_WAIT_LIMIT}. A start that stalled
+     * longer between storing the decision and writing the descriptor discards the
+     * conversation instead ({@link #descriptorWindowClosed}). So the sweep never
+     * drops a decision whose start can still publish the descriptor and then stop
+     * before its own arm — unless that one descriptor write itself takes longer
+     * than the other half (twelve hours).
+     */
+    public static final Duration DESCRIPTOR_PUBLISH_LIMIT = DESCRIPTOR_WAIT_LIMIT.dividedBy(2);
+
+    /**
+     * Whether a start turn whose memory holds {@code memory}'s decision is past
+     * {@link #DESCRIPTOR_PUBLISH_LIMIT} and must not write its descriptor any more.
+     * {@code false} for a start that decided nothing.
+     */
+    public boolean descriptorWindowClosed(IConversationMemory memory) {
+        // This component's clock: the one that stamped the decision's decidedAt.
+        return descriptorWindowClosed(memory, clock.millis());
+    }
+
+    /**
+     * {@link #descriptorWindowClosed(IConversationMemory)} at {@code nowMillis}.
+     */
+    static boolean descriptorWindowClosed(IConversationMemory memory, long nowMillis) {
+        PendingContinuation pending = memory != null ? memory.getPendingContinuation() : null;
+        Long decidedAt = pending != null ? pending.getDecidedAt() : null;
+        return decidedAt != null && nowMillis - decidedAt > DESCRIPTOR_PUBLISH_LIMIT.toMillis();
+    }
 
     /** The agent does not set {@code maxContinuations}. */
     public static final String REASON_DISABLED = "disabled";
@@ -632,8 +663,15 @@ public class ConversationContinuations {
             }
             if (memory.isCancelled()) {
                 // The cancel landed while the schedule was being written: its disarm
-                // ran before the row existed, so withdraw the row here.
-                disarm(conversationId);
+                // ran before the row existed, so withdraw the row here. Only this arm's
+                // own decision: the flag also stands for a lost lease, and by now the new
+                // holder may have committed and armed a newer decision, whose record
+                // and schedule a withdrawal by conversation would remove.
+                PendingContinuation attempted = pendingOf(memory);
+                disarmDecision(conversationId, memory.getAgentId(), memory.getUserId(), attempted != null
+                        ? attempted
+                        : new PendingContinuation(number.intValue(), policy.maxContinuations(), policy.input(),
+                                environment != null ? environment.toString() : null, null, decisionId));
                 refuse(REASON_INTERRUPTED, conversationId, "the turn was cancelled while its continuation was armed");
                 return false;
             }

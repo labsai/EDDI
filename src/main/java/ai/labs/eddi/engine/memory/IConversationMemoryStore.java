@@ -682,6 +682,46 @@ public interface IConversationMemoryStore {
      * @throws IResourceStore.ResourceStoreException
      *             on persistence failures
      */
+    /**
+     * Keeps the recovery sweep's place of a decision that is written again.
+     * {@link #deferPendingContinuation} moves a record back without moving the
+     * revision, so a later write of the same conversation from a copy loaded before
+     * that move — a turn's re-store that clears its owed long-term markers, say —
+     * would put the record's old {@code sweepAt} and {@code sweepAttempts} back,
+     * and with them the record at the head of the queue before its wait is over.
+     * Called by the stores right before such a write: when {@code snapshot} carries
+     * an unhandled decision and the stored record names the same decision (number
+     * and decision id) with a later place, the stored place and attempts are copied
+     * into {@code snapshot}. A new decision keeps its own place (its decision
+     * time); a handled record is not looked at.
+     * <p>
+     * Not atomic with the write: a move that lands between this read and the write
+     * is still lost, which costs that record one early attempt — the next pass
+     * moves it back again. Never throws: a read that fails leaves {@code snapshot}
+     * as it is.
+     */
+    static void carryQueuePlace(IConversationMemoryStore store, ConversationMemorySnapshot snapshot) {
+        PendingContinuation writing = snapshot != null ? snapshot.getPendingContinuation() : null;
+        if (writing == null || snapshot.getConversationId() == null || writing.getDecidedAt() == null || writing.getNumber() == null) {
+            return;
+        }
+        PendingContinuation stored;
+        try {
+            PendingContinuationCandidate candidate = store.readPendingContinuation(snapshot.getConversationId());
+            stored = candidate != null ? candidate.pending() : null;
+        } catch (Exception e) {
+            return;
+        }
+        if (stored == null || stored.getDecidedAt() == null || stored.getSweepAt() == null
+                || !Objects.equals(stored.getNumber(), writing.getNumber()) || !Objects.equals(stored.getDecisionId(), writing.getDecisionId())) {
+            return;
+        }
+        if (writing.getSweepAt() == null || stored.getSweepAt() > writing.getSweepAt()) {
+            writing.setSweepAt(stored.getSweepAt());
+            writing.setSweepAttempts(stored.getSweepAttempts());
+        }
+    }
+
     boolean deferPendingContinuation(String conversationId, Integer number, String decisionId, long expectedSweepAt, long sweepAt,
                                      int attempts)
             throws IResourceStore.ResourceStoreException;

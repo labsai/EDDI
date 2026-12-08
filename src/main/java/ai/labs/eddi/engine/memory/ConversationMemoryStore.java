@@ -217,6 +217,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Override
     public String storeConversationMemorySnapshot(ConversationMemorySnapshot snapshot) throws IResourceStore.ResourceStoreException {
+        IConversationMemoryStore.carryQueuePlace(this, snapshot);
         String conversationId = snapshot.getConversationId();
         if (conversationId != null) {
             if (isPureAppend(snapshot)) {
@@ -266,6 +267,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     @Override
     public boolean storeConversationMemorySnapshotIfState(ConversationMemorySnapshot snapshot, ConversationState expectedState)
             throws IResourceStore.ResourceStoreException {
+        IConversationMemoryStore.carryQueuePlace(this, snapshot);
         String conversationId = snapshot.getConversationId();
         if (conversationId == null || expectedState == null) {
             // A conditional store only makes sense against an existing document with a

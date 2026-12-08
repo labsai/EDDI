@@ -430,9 +430,10 @@ into main's shorter wording; operator revision 94.
   time when the turn stores it), and a record the sweep cannot settle — a failed recovery, no descriptor yet, a
   record that cannot be read — is moved to the back of the queue with a narrow conditional update (neither the
   revision nor the fence moves; only while the record still stands where the sweep read it): 1 minute after the
-  first try, doubling, at most 1 hour. A record is reached after at most `ceil(records ahead / batch-size)` passes,
+  first try, doubling, at most 1 hour — each plus the grace period, which applies to the new place too. A record is reached after at most `ceil(records ahead / batch-size)` passes,
   whatever fails ahead of it. `FAILURE_BACKOFF` and `MAX_BACKED_OFF` are gone. The indexes are new names
-  (`idx_pending_continuation_sweep` on MongoDB, `idx_conv_pending_continuation_sweep` on PostgreSQL), because
+  (`idx_pending_continuation_sweep` on MongoDB, on PostgreSQL first `idx_conv_pending_continuation_sweep`, renamed in
+  the next follow-up), because
   `IF NOT EXISTS` would keep the `decidedAt` definition an earlier build of this branch created.
 - **A decision whose descriptor never appears is dropped after 24 hours** (`ConversationContinuations.recover`,
   `DESCRIPTOR_WAIT_LIMIT`). This reverses the "no age-based drop" of the previous follow-up: a start that has not
@@ -459,6 +460,44 @@ into main's shorter wording; operator revision 94.
   `ConversationHitlServiceCancelTest` (`inProgressCancelOfATurnStillWritingIsNotConfirmed`,
   `leaseLostDuringTheWaitScopesTheWithdrawal`, `turnBoundCancelOfALeaseLostTurnWithdrawsOnlyItsOwnDecision`,
   `failedScopedWithdrawalIsNotConfirmed`).
+
+### Review follow-up on b6a7da242b (2026-12-08)
+
+- **A start may publish its descriptor only within 12 hours of its decision** (`ConversationContinuations.DESCRIPTOR_PUBLISH_LIMIT`,
+  `descriptorWindowClosed`, `ConversationService.createDescriptorOrDiscard`). The sweep drops a decision without a
+  descriptor after 24 hours; a start that stalled past that, then wrote its descriptor and stopped before its own arm,
+  would have left a job nothing could recover. A start whose decision is older than half the wait limit now discards
+  the conversation instead of publishing it, so a dropped decision's descriptor can only appear if that single
+  descriptor write itself took more than twelve hours.
+- **An unanswered cancel signal is not a settled turn** (`ConversationService.InFlightSignal.UNANSWERED`,
+  `ConversationHitlService.cancelConversation`). When a node holds the conversation but does not answer the cancel
+  RPC, a turn may be running there and store a decision after the withdrawal. The cancel no longer confirms in that
+  case: it answers `500` (safe to repeat) whether it moved the stored state or not, instead of `CANCELLED` or
+  "nothing to cancel". A node that answered "nothing runs here" still counts as settled.
+- **The arm's late cleanup withdraws only its own decision** (`ConversationContinuations.armIfDecided`). An arm
+  whose flag went up while it wrote the schedule — a cancel, or a lost lease — withdrew by conversation; after a
+  lease loss that could remove a newer holder's record and schedule. It now uses `disarmDecision` with the decision
+  it armed.
+- **PostgreSQL: a malformed `sweepAt` cannot break the sweep's index** (`PostgresConversationMemoryStore`). The index
+  expression was a `::bigint` cast, so one record with a non-numeric `sweepAt` failed the index build — and every
+  sweep read, for every conversation — or refused that row's writes. The expression is now a `CASE` over
+  `jsonb_typeof` with a `numeric` cast, which yields `NULL` instead (such a record is out of the sweep's reach, as on
+  MongoDB). New index name `idx_conv_pending_continuation_queue`, because `IF NOT EXISTS` would keep the earlier
+  definition.
+- **Writing the same decision again keeps its queue place** (`IConversationMemoryStore.carryQueuePlace`, called by
+  both stores' snapshot writes). A move back does not move the revision, so a later write from a copy loaded before
+  it (the re-store that clears owed long-term markers) put the old `sweepAt`/`sweepAttempts` back. Before such a
+  write the stores now copy the stored place into the snapshot when the stored record names the same decision and
+  stands later. Not atomic with the write: a move that lands in between costs that record one early attempt.
+- **Docs** (`long-jobs.md`): retries are due after backoff plus grace period (about 2, 3, 5, 9 … 61 minutes); the
+  engine retires a decision and sends `job.finished` (`schedule_failed`) only once the store confirmed no schedule
+  row exists; the new PostgreSQL index name and DDL; the 12-hour publish limit; the `500` for a holding node that does
+  not answer, and the arm's scoped late cleanup. `hitl.md`: when a full cancel answers `500`.
+- Tests: `ConversationHitlServiceCancelTest.unansweredRemoteSignalIsNotConfirmed`; the lease-race and the
+  wait tests now use a checkpoint (a thread queued on the commit lock) instead of sleeps;
+  `ConversationContinuationsTest` (`cancelledWhileArming` scoped to the decision's row,
+  `descriptorPublishWindowIsHalfTheWaitLimit`); `PendingContinuationStoreParityTest`
+  (`rewriteKeepsTheQueuePlace` on both stores, `malformedQueuePlaceDoesNotBlockPostgresRecovery`).
 
 ### Tests
 

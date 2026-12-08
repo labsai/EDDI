@@ -179,7 +179,8 @@ class ConversationHitlServiceCancelTest {
             assertTrue(writing.await(5, TimeUnit.SECONDS));
             Future<IConversationService.CancelOutcome> cancel = executor
                     .submit(() -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
-            Thread.sleep(100);
+            // Checkpoint: the cancel is waiting for the write, not past it.
+            assertTrue(awaitWaiter(commitLock), "the cancel waits for the write");
             verify(conversationService, never()).disarmContinuations(anyString());
             finishWrite.countDown();
 
@@ -289,6 +290,52 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("a cancel whose signal the node holding the conversation did not answer is not confirmed")
+    void unansweredRemoteSignalIsNotConfirmed() throws Exception {
+        // A turn may run on that node and store a decision after this withdrawal: an
+        // unanswered call is not "nothing runs there".
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        doReturn(ConversationService.InFlightSignal.UNANSWERED).when(conversationService).signalRemoteInFlightForCancel(ID);
+        doReturn(1).when(conversationService).disarmContinuations(ID);
+
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+        verify(conversationService).disarmContinuations(ID);
+
+        // An IN_PROGRESS conversation is still interrupted, but not confirmed either.
+        when(store.getConversationState(ID)).thenReturn(ConversationState.IN_PROGRESS);
+        when(store.compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(true);
+        assertThrows(IResourceStore.ResourceStoreException.class,
+                () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+        // Tried by both cancels; the second one moved the state.
+        verify(store, times(2)).compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+        verify(conversationService).cacheConversationState(ID, ConversationState.EXECUTION_INTERRUPTED);
+
+        // A node that answered "nothing runs here" is settled.
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
+        when(store.compareAndSetState(eq(ID), any(), any())).thenReturn(false);
+        doReturn(ConversationService.InFlightSignal.NONE).when(conversationService).signalRemoteInFlightForCancel(ID);
+        assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+    }
+
+    /**
+     * Waits (bounded) until a thread is queued on {@code lock} — the cancel's
+     * bounded wait for the turn's write — instead of guessing with a sleep.
+     */
+    private static boolean awaitWaiter(ReentrantLock lock) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!lock.hasQueuedThreads()) {
+            if (System.nanoTime() > deadline) {
+                return false;
+            }
+            Thread.onSpinWait();
+            Thread.sleep(1);
+        }
+        return true;
+    }
+
+    @Test
     @DisplayName("a turn-bound cancel whose turn still runs signals it and withdraws continuations, but writes no state")
     void turnBoundCancelActsOnItsOwnTurnOnly() throws Exception {
         IConversationMemory running = mock(IConversationMemory.class);
@@ -391,8 +438,10 @@ class ConversationHitlServiceCancelTest {
                 commitLock.lock();
                 try {
                     writing.countDown();
-                    Thread.sleep(200);
-                    leaseLost.set(true); // the renewals stopped while it wrote
+                    // Checkpoint: the cancel is waiting for this write. Only then do the
+                    // renewals stop, so the lease is lost during the wait, never before it.
+                    assertTrue(awaitWaiter(commitLock), "the cancel waits for the write");
+                    leaseLost.set(true);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 } finally {

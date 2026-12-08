@@ -119,9 +119,12 @@ failed, was cancelled, lost its cluster lease or could not be stored arms nothin
 that fails is retried a few times on the spot; one that keeps failing is counted
 (`schedule_failed`) and logged. With the recovery sweep on and the decision stored, it is left to
 the sweep and the job carries on. Otherwise — the sweep switched off, or no stored decision it could
-arm — the decision is retired and the job ends there, with `job.finished` (`schedule_failed`) for
-its owner. A decision that cannot even be retired is not announced as ended, since a sweep could
-still arm it; the failure is logged instead.
+arm — the engine first makes sure no schedule row exists: an attempt of the write may have landed
+before it reported its failure. Only when the store confirms the row is absent is the decision
+retired and the job ended there, with `job.finished` (`schedule_failed`) for its owner. When the row
+is there, or its absence cannot be confirmed, nothing is retired and nothing is announced, since
+that row may still fire; the same holds for a decision that cannot be retired, since a sweep could
+still arm it. Both are logged at WARN.
 
 ### Crash recovery
 
@@ -146,7 +149,10 @@ milliseconds after the commit, has long happened or never will), lowest first an
 conversation has no descriptor yet, or the record cannot be read — is moved to the back of the
 queue with a narrow update of the record (`sweepAt` becomes the time it may be tried again, and
 `sweepAttempts` counts the tries): the wait is 1 minute after the first try and doubles with each
-one, up to 1 hour. Nothing about it is kept in memory, so there is no cap past which the order
+one, up to 1 hour. The grace period applies to the new place as well, so a record is tried again
+only once `sweepAt + grace-period` has passed: with the defaults the first retry comes about
+2 minutes after the failure (plus up to one interval until the next pass), then about 3, 5, 9
+minutes and so on, up to about 61 minutes apart. Nothing about it is kept in memory, so there is no cap past which the order
 breaks: however many records fail, and whoever owns them, a record is reached after at most
 `ceil(records ahead of it / batch-size)` passes, and a record tried once is not ahead of it again
 until its wait is over. A move that itself fails leaves the record where it was, to be tried in the
@@ -157,7 +163,7 @@ next pass, and is logged at WARN. For each one:
 | is READY and its continuation has no schedule | Writes the schedule disabled, reads the record again, enables the schedule, and marks the record handled. Counted as `eddi_continuation_recovered_total` and logged at WARN. |
 | is READY and the schedule exists (the turn armed it) | Writes nothing; marks the record handled, which takes it out of the index. |
 | is not READY — ended, paused for a human, interrupted | Arms nothing — an ended conversation is never revived — and removes the record. The same holds when the conversation leaves READY between the sweep's read and its second read of the record: the schedule it wrote is never enabled. |
-| has no descriptor yet — its start turn stores the conversation, with the decision, before it writes the descriptor | Arms nothing and leaves the record as it is: a conversation without a descriptor records no owner, and only administrators may reach it, but a missing descriptor does not prove the start stopped. A start that stalled there writes the descriptor later, and if its node then stops before its own arm, the record is all that is left of the job. The record is moved to the back of the queue between tries, like a failed one (above), and is armed once the descriptor exists. A start that has still not written its descriptor 24 hours after the decision stopped in between, and nothing can arm a conversation without an owner: the record is then removed (logged at WARN), so such records do not pile up in the queue — the retention job, which starts from ended conversations, never reaches them. A start whose descriptor write fails tries to discard the conversation, record and all; if that clean-up fails too, the record stays and is removed by the 24-hour limit. |
+| has no descriptor yet — its start turn stores the conversation, with the decision, before it writes the descriptor | Arms nothing and leaves the record as it is: a conversation without a descriptor records no owner, and only administrators may reach it, but a missing descriptor does not prove the start stopped. A start that stalled there writes the descriptor later, and if its node then stops before its own arm, the record is all that is left of the job. The record is moved to the back of the queue between tries, like a failed one (above), and is armed once the descriptor exists. A start never writes its descriptor later than 12 hours after its decision (past that it discards the conversation instead), so one that has still not written it 24 hours after the decision stopped in between, and nothing can arm a conversation without an owner: the record is then removed (logged at WARN), so such records do not pile up in the queue — the retention job, which starts from ended conversations, never reaches them. A start whose descriptor write fails tries to discard the conversation, record and all; if that clean-up fails too, the record stays and is removed by the 24-hour limit. |
 | had its descriptor deleted (a soft delete archives it) | Arms nothing and removes the record: a deleted conversation is not revived. A descriptor store that cannot be read leaves the record for the next pass. |
 | was cancelled or ended while the sweep worked | Never enables the schedule it wrote: a cancel fences the decision's row before it removes the record, so the sweep finds the row withdrawn, or the cancel deletes a row the sweep had already enabled. |
 | ran a newer turn while the sweep worked — one that decided again, or decided nothing | That turn removed or replaced the record, which retires a decision whose schedule was never confirmed. If the sweep reads the record after that turn, it never enables the schedule and deletes it — unless the turn's own arm enabled that row meanwhile, which then stays armed. If the turn lands between the enable and the mark, the schedule stays armed, as any armed continuation does when a later turn takes the record: its fire waits if the newer turn decided again (deferred behind that decision, below), and runs the continuation if it decided nothing. The sweep does not take it back, so a fire the poller already claimed keeps its retries. If the sweep had already marked the record, the continuation is armed and behaves like one the turn armed itself. |
@@ -230,7 +236,14 @@ it — a holder that cannot renew counts its lease as lost before the lease stor
 take it over — so nothing newer than this turn can exist, and every continuation of the
 conversation is withdrawn. Once the lease is lost, another node may already run a later turn and
 have stored and armed its own decision: then only the decision this turn holds (the one it
-stored, or the one it was loaded with) is withdrawn, by its own id, and a newer one stays.
+stored, or the one it was loaded with) is withdrawn, by its own id, and a newer one stays. The
+same holds for a turn whose flag goes up — a cancel, or a lost lease — while it is writing its own
+schedule: it withdraws that one decision again, never the conversation's other continuations.
+
+When the turn runs on another node and that node does not answer the cancel's signal at all, a turn
+may still be running there and store its decision after the withdrawal. The cancel then does not
+confirm either outcome: it withdraws what it can and answers `500`, safe to repeat — the repeat
+reaches that node, or finds that it no longer holds the conversation.
 
 **Known limit.** The cancel removes the record without moving the conversation's revision, so a write that re-stores a copy loaded before the cancel (the carry-over of a schedule fire's new conversation, or the re-store that clears a turn's owed long-term markers) can put the withdrawn record back, and the sweep may then arm it. A second, narrower window has a related cause — once the schedules are deleted by name, nothing records the withdrawal: when two recoveries of one decision overlap (a sweep still running after its leader lease passed to another node) and a cancel completes between the first one's check and its enable, the first can enable a row the second inserted after the cancel, under the same schedule id. That continuation then runs once after the cancel answered `CANCELLED`, and the job carries on as if it had not been cancelled; cancel it again. Both are tracked in [#1580](https://github.com/labsai/EDDI/issues/1580), whose per-conversation epoch closes both.
 
@@ -255,20 +268,21 @@ whatever is left — except a decision whose schedule write failed while it was 
 retired when its owner was told the job had ended.
 
 **PostgreSQL: the sweep's index.** On PostgreSQL the sweep reads from a partial expression index,
-`idx_conv_pending_continuation_sweep`. The first sweep after an upgrade starts building it in the
+`idx_conv_pending_continuation_queue`. The first sweep after an upgrade starts building it in the
 background with `CREATE INDEX CONCURRENTLY` (writes carry on meanwhile), under an advisory lock so
 replicas do not build it twice; a build that fails is retried after 30 s, 2 min and 10 min, and
 after that the next sweep starts another round. **Until the index exists and is valid, the sweep
 returns no candidates at all** — never a full-table scan every minute — so nothing is recovered,
 and no record is marked handled, until then; the records wait in the conversations meanwhile. If
-the warning `Could not build the index idx_conv_pending_continuation_sweep` keeps coming back, build it
+the warning `Could not build the index idx_conv_pending_continuation_queue` keeps coming back, build it
 by hand, outside a transaction (`CONCURRENTLY` refuses to run inside one), as the role that owns
 `conversation_memories` (creating an index needs ownership of the table) — the one EDDI connects
 with, which created it:
 
 ```sql
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_conv_pending_continuation_sweep
-    ON conversation_memories (((data->'pendingContinuation'->>'sweepAt')::bigint))
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_conv_pending_continuation_queue
+    ON conversation_memories ((CASE WHEN jsonb_typeof(data->'pendingContinuation'->'sweepAt') = 'number'
+        THEN (data->'pendingContinuation'->'sweepAt')::numeric END))
     WHERE (data->'pendingContinuation'->'decidedAt') IS NOT NULL;
 ```
 
@@ -276,11 +290,11 @@ A `CONCURRENTLY` build that fails or is interrupted leaves the index behind mark
 `IF NOT EXISTS` then does nothing. Check it with
 
 ```sql
-SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass('idx_conv_pending_continuation_sweep');
+SELECT i.indisvalid FROM pg_index i WHERE i.indexrelid = to_regclass('idx_conv_pending_continuation_queue');
 ```
 
 No row means the index does not exist; `false` means it is invalid: drop it with
-`DROP INDEX CONCURRENTLY IF EXISTS idx_conv_pending_continuation_sweep;` and run the `CREATE` again. Once
+`DROP INDEX CONCURRENTLY IF EXISTS idx_conv_pending_continuation_queue;` and run the `CREATE` again. Once
 the query answers `true`, the next sweep picks the index up without a restart.
 
 A schedule rather than the conversation coordinator's queue, because the queue lives in memory and
@@ -368,8 +382,10 @@ MCP `fire_schedule_now` tool refuses it) and is never exported with its agent.
   `cost_ceiling`, …) and `job.failed` when a continuation fire failed. Ids only. A schedule
   write that failed raises no `job.finished` while the recovery sweep will arm the stored decision
   (the sweep is on): the job is not over. With the sweep off, or with no stored decision it could
-  arm, it raises `job.finished` with `schedule_failed`, after retiring the decision — and nothing
-  at all if the decision cannot be retired.
+  arm, it raises `job.finished` with `schedule_failed` only once the store confirmed that no
+  schedule row exists and the decision was retired. Nothing at all is raised when the row is
+  there or its absence cannot be confirmed (a write that reported a failure may have landed, and
+  that row can still fire), or when the decision cannot be retired.
 - **Metrics** — `eddi_continuation_scheduled_total`, `eddi_continuation_run_total`,
   `eddi_continuation_refused_total{reason}`, `eddi_continuation_recovered_total` and
   `eddi_continuation_deferred_total`; see [Metrics](metrics.md#self-continuation-metrics).
