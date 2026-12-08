@@ -425,14 +425,15 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (ForbiddenException e) {
             throw e;
         } catch (IGroupConversationService.GroupDiscussionException e) {
-            // Another operation (follow-up / continue / close) is mid-flight — a retryable
+            // Another operation (follow-up / continue / close) is mid-flight, or a
+            // dynamically created agent could not be cleaned up yet — a retryable
             // conflict, not a server error. Curated body: never surface the raw exception
             // text to the client (CodeQL: information exposure through an error message);
             // the detail is logged server-side with the id sanitized.
             LOGGER.infof("Delete of group conversation %s conflicted: %s",
                     sanitize(groupConversationId), sanitize(e.getMessage()));
             return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
-                    .entity("Group conversation is busy — another operation is in progress. Please retry.")
+                    .entity("Group conversation is busy — another operation is in progress, or its agents are still being cleaned up. Please retry.")
                     .build();
         } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
             throw sneakyThrow(e);
