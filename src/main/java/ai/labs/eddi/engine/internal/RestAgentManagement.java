@@ -410,7 +410,7 @@ public class RestAgentManagement implements IRestAgentManagement {
     private void endConversationUnlessMapped(String intent, String userId, String conversationId) {
         UserConversation mapped;
         try {
-            mapped = userConversationStore.readUserConversation(intent, userId);
+            mapped = userConversationStore.readUserConversationFromPrimary(intent, userId);
         } catch (IResourceStore.ResourceStoreException | RuntimeException readFailure) {
             log.warnf(readFailure, "Claim for managed conversation %s failed and the mapping could not be re-read; leaving it running",
                     sanitize(conversationId));

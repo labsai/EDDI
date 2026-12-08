@@ -62,6 +62,9 @@ class RestAgentManagementExtendedTest {
         // The claim is the store's default method over createUserConversation and
         // readUserConversation; let the mock run it so those stubs decide.
         when(userConversationStore.createOrAdopt(any())).thenCallRealMethod();
+        // The claim path's primary read defaults to readUserConversation, so the
+        // stubs of that read decide it too.
+        doCallRealMethod().when(userConversationStore).readUserConversationFromPrimary(any(), any());
     }
 
     private RestAgentManagement create(boolean checkAuth) throws Exception {
@@ -961,6 +964,26 @@ class RestAgentManagementExtendedTest {
         void claimFailureWithOwnMappingLeavesTheConversation() throws Exception {
             var mgmt = create(false);
             when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null).thenReturn(own);
+            givenOwnStartSucceeds();
+            doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                    .when(userConversationStore).createUserConversation(any());
+
+            assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> mgmt.loadConversationMemory("intent-1", "user-1", "en", false, false, List.of(), asyncResponse));
+
+            verify(restAgentEngine, never()).endConversation(anyString());
+        }
+
+        @Test
+        @DisplayName("claim fails, the mapping is only visible on the primary: the own conversation is left running")
+        void claimFailureReReadsThePrimary() throws Exception {
+            var mgmt = create(false);
+            // A lagging secondary still sees no mapping; the primary holds the committed
+            // one.
+            when(userConversationStore.readUserConversation("intent-1", "user-1")).thenReturn(null);
+            // doReturn: when(...) would run the real default, and the stub would bind to
+            // the readUserConversation call inside it.
+            doReturn(own).when(userConversationStore).readUserConversationFromPrimary("intent-1", "user-1");
             givenOwnStartSucceeds();
             doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
                     .when(userConversationStore).createUserConversation(any());

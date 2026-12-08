@@ -15,6 +15,18 @@ public interface IUserConversationStore {
     UserConversation readUserConversation(String intent, String userId) throws IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #readUserConversation}, read where a write that just committed is
+     * certain to be visible. The MongoDB client reads from the nearest member, and
+     * a lagging secondary can answer "no mapping" for one the primary already
+     * holds; the claim path decides on this read whether to end a conversation, so
+     * it reads the primary. The default is the plain read, for a store without
+     * replicas.
+     */
+    default UserConversation readUserConversationFromPrimary(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        return readUserConversation(intent, userId);
+    }
+
+    /**
      * Reverse lookup: find the managed-conversation mapping that references the
      * given conversationId. Used to resolve a conversation back to its originating
      * channel/thread (e.g. after a HITL resume, to push the outcome to Slack).
@@ -46,10 +58,10 @@ public interface IUserConversationStore {
      * acknowledgement or a connection close that throws), and a concurrent caller
      * may already have adopted the committed mapping. So after a throw — checked or
      * unchecked, as the MongoDB store lets driver failures through unchecked — the
-     * caller re-reads the mapping with {@link #readUserConversation} and ends its
-     * own conversation only when no mapping exists or the mapping names another
-     * conversation. When the mapping names the caller's conversation, or the
-     * re-read fails too, the caller leaves its conversation running.
+     * caller re-reads the mapping with {@link #readUserConversationFromPrimary} and
+     * ends its own conversation only when no mapping exists or the mapping names
+     * another conversation. When the mapping names the caller's conversation, or
+     * the re-read fails too, the caller leaves its conversation running.
      *
      * @return {@code candidate} if it was stored, otherwise the mapping that won
      * @throws IResourceStore.ResourceStoreException
@@ -61,7 +73,7 @@ public interface IUserConversationStore {
             createUserConversation(candidate);
             return candidate;
         } catch (ResourceAlreadyExistsException e) {
-            UserConversation winner = readUserConversation(candidate.getIntent(), candidate.getUserId());
+            UserConversation winner = readUserConversationFromPrimary(candidate.getIntent(), candidate.getUserId());
             if (winner == null) {
                 throw new IResourceStore.ResourceStoreException(
                         "The managed conversation mapping was claimed concurrently and removed again before it could be read");

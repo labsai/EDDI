@@ -83,6 +83,9 @@ class McpConversationToolsTest {
         userConversationStore = mock(IUserConversationStore.class);
         // The claim is the store's default method; let it run over the stubs below.
         lenient().when(userConversationStore.createOrAdopt(any())).thenCallRealMethod();
+        // The claim path's primary read defaults to readUserConversation, so the
+        // stubs of that read decide it too.
+        lenient().doCallRealMethod().when(userConversationStore).readUserConversationFromPrimary(any(), any());
         RestAgentEngine = mock(IRestAgentEngine.class);
         // Default: lenient serialize returns empty JSON
         lenient().when(jsonSerialization.serialize(any())).thenReturn("{}");
@@ -996,6 +999,27 @@ class McpConversationToolsTest {
         // conversation started here, and a concurrent call may already be using it.
         var own = new UserConversation("support", "user1", Environment.production, AGENT_ID, "own-conv-id");
         when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null).thenReturn(own);
+        givenSupportTrigger();
+        when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
+                .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));
+        doThrow(new IResourceStore.ResourceStoreException("connection closed after commit"))
+                .when(userConversationStore).createUserConversation(any());
+
+        String result = tools.chatManaged("support", "user1", "Hello!", "production");
+
+        assertTrue(result.contains("error"), result);
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void chatManaged_claimFailsAndMappingOnlyOnPrimary_leavesItRunning() throws Exception {
+        // A lagging secondary still sees no mapping; the primary holds the committed
+        // one.
+        var own = new UserConversation("support", "user1", Environment.production, AGENT_ID, "own-conv-id");
+        when(userConversationStore.readUserConversation("support", "user1")).thenReturn(null);
+        // doReturn: when(...) would run the real default, and the stub would bind to
+        // the readUserConversation call inside it.
+        doReturn(own).when(userConversationStore).readUserConversationFromPrimary("support", "user1");
         givenSupportTrigger();
         when(conversationService.startConversation(eq(Environment.production), eq(AGENT_ID), eq("user1"), anyMap()))
                 .thenReturn(new ConversationResult("own-conv-id", URI.create("eddi://conv/own-conv-id")));

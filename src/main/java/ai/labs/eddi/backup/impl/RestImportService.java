@@ -1775,6 +1775,16 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // may only edit the content.
             DocumentDescriptor current = documentDescriptorStore.readDescriptor(currentDescriptorId.getId(),
                     currentDescriptorId.getVersion());
+            // An edit that landed after the restore write already published a newer
+            // version into this descriptor; pointing it back at the restored version
+            // would hide that edit. Only a descriptor at or below the restored version is
+            // this rollback's to rewrite.
+            IResourceId published = current.getResource() == null ? null : RestUtilities.extractResourceId(current.getResource());
+            if (published != null && published.getVersion() != null && published.getVersion() > importedVersion + 1) {
+                LOGGER.warnf("Restored %s '%s', but its descriptor already names the newer version %s; left as it is",
+                        storeClass.getSimpleName(), LogSanitizer.sanitize(id), published.getVersion());
+                return;
+            }
             current.setResource(restoredUri);
             current.setName(previousDescriptor.getName());
             current.setDescription(previousDescriptor.getDescription());

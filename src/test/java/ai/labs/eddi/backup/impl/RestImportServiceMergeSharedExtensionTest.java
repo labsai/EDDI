@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.dictionary.IDictionaryStore;
@@ -41,6 +42,8 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
 
 import java.io.ByteArrayInputStream;
@@ -67,6 +70,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -377,6 +381,60 @@ class RestImportServiceMergeSharedExtensionTest {
         // The import itself must still meet the ceiling.
         assertEquals(400, restApiCallsStore.updateApiCalls(LOCAL_API_CALLS_ID, 1, original).getStatus());
 
+        mergeApiCallsThenFailOnTheAgent(apiCallsStore, restApiCallsStore);
+
+        // v1 -> v2 (the merge), and the rollback v2 -> v3
+        assertEquals(3, current.get(), "the rollback must write the pre-import content back");
+        assertEquals(2, written.size());
+        assertSame(original, written.get(1), "restored to the content from before the import");
+    }
+
+    /**
+     * The rollback rewrites the descriptor after its restore write. An edit that
+     * landed in between already published a newer version into it, and pointing the
+     * descriptor back at the restored version would hide that edit; a descriptor at
+     * the version the merge produced is the rollback's to rewrite.
+     */
+    @ParameterizedTest(name = "descriptor at v{0}: rewritten = {1}")
+    @CsvSource({"2, true", "4, false"})
+    @DisplayName("the rollback rewrites the descriptor only when no newer version was published into it")
+    void rollbackRewritesTheDescriptorOnlyUpToTheRestoredVersion(int publishedVersion, boolean rewritten) throws Exception {
+        stubArchiveWithOneApiCalls();
+        var apiCallsStore = mock(IApiCallsStore.class);
+        when(apiCallsStore.read(LOCAL_API_CALLS_ID, 1)).thenReturn(new ApiCallsConfiguration());
+        var current = new AtomicInteger(1);
+        when(apiCallsStore.update(eq(LOCAL_API_CALLS_ID), anyInt(), any())).thenAnswer(i -> current.incrementAndGet());
+        var restApiCallsStore = new RestApiCallsStore(apiCallsStore, documentDescriptorStore, mock(IJsonSchemaCreator.class),
+                mock(ResourceAccessGuard.class));
+        // The first read is the snapshot taken before the merge update; every later
+        // one sees the descriptor as it stands when the rollback runs.
+        when(documentDescriptorStore.getCurrentResourceId(LOCAL_API_CALLS_ID)).thenReturn(resourceId(LOCAL_API_CALLS_ID, 1));
+        var beforeMerge = apiCallsDescriptorAt(1);
+        beforeMerge.setName("Original name");
+        when(documentDescriptorStore.readDescriptor(LOCAL_API_CALLS_ID, 1)).thenReturn(beforeMerge)
+                .thenAnswer(i -> apiCallsDescriptorAt(publishedVersion));
+
+        mergeApiCallsThenFailOnTheAgent(apiCallsStore, restApiCallsStore);
+
+        // v1 -> v2 (the merge), and the rollback v2 -> v3
+        assertEquals(3, current.get(), "the content is restored either way");
+        verify(documentDescriptorStore, times(rewritten ? 1 : 0)).setDescriptor(eq(LOCAL_API_CALLS_ID), anyInt(),
+                argThat((DocumentDescriptor d) -> "Original name".equals(d.getName())
+                        && d.getResource().toString().endsWith(LOCAL_API_CALLS_ID + "?version=3")),
+                eq(ChangeKind.ROLLBACK));
+    }
+
+    private static DocumentDescriptor apiCallsDescriptorAt(int version) {
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create("eddi://ai.labs.apicalls/apicallstore/apicalls/" + LOCAL_API_CALLS_ID + "?version=" + version));
+        return descriptor;
+    }
+
+    /**
+     * Runs a merge of {@link #stubArchiveWithOneApiCalls()}: the httpcalls update
+     * succeeds, the agent write fails, and the rollback runs.
+     */
+    private void mergeApiCallsThenFailOnTheAgent(IApiCallsStore apiCallsStore, RestApiCallsStore restApiCallsStore) throws Exception {
         var workflowStore = mock(IWorkflowStore.class);
         when(workflowStore.create(any())).thenReturn(resourceId("cccc11112222333344445551", 1));
         var agentStore = mock(IAgentStore.class);
@@ -395,11 +453,6 @@ class RestImportServiceMergeSharedExtensionTest {
             assertThrows(InternalServerErrorException.class, () -> importService.importAgent(
                     new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
         }
-
-        // v1 -> v2 (the merge), and the rollback v2 -> v3
-        assertEquals(3, current.get(), "the rollback must write the pre-import content back");
-        assertEquals(2, written.size());
-        assertSame(original, written.get(1), "restored to the content from before the import");
     }
 
     /**
