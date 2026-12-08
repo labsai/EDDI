@@ -217,6 +217,14 @@ each of their conversations, and every node drains its asynchronous writers — 
    because no conversation has that id any more. To clear the id sooner, delete the
    rows whose `conversationId` (`conversation_id` on PostgreSQL) is the erased id from
    `attachment_grants`
+
+   **Derived files** (views EDDI stores of an uploaded file: its structure, page text,
+   images, slices) belong to the uploaded file's owner and are stored under its
+   conversation, so the same per-conversation delete removes every view of the user's
+   files. A view the user's conversation produced of *someone else's* file — one it was
+   granted — belongs to that file's owner and stays; the user's grant on it goes, and
+   with it the user's access. `attachmentsDeleted` counts uploaded files; their
+   views are deleted with them and not counted.
 3. HITL tool execution journal entries — **permanently deleted**
 4. Conversation descriptors — **permanently deleted**
 5. Conversation memory checkpoints — **permanently deleted**
@@ -339,9 +347,36 @@ each of their conversations, and every node drains its asynchronous writers — 
     worker is an async writer (`agentHealthTurns`) — its queue is drained, every write is guarded,
     and the participant verifies that no row, discard marker or pending removal of the user is left;
     otherwise the step `agentHealthTurns` fails and a re-run finishes it
-    ([details](agent-health.md#gdpr)). The export
+    ([details](agent-health.md#gdpr)). The days of the deleted rows are marked dirty so the
+    daily aggregates are recomputed without the user (the cascade erases the rows of the user's
+    conversations with each conversation's agent known; should their days be unreadable, that
+    agent's daily aggregates are recomputed in full — they hold no personal data). Daily aggregates older than `eddi.health.facts-retention` (90 days) cannot be
+    recomputed: the user's contribution to their counts stays until `eddi.health.daily-retention`
+    (730 days) removes them; they hold no user id or content. The export
     carries them under `turns` in the `agentHealthTurns` section of `additionalData`, newest first,
     at most 10,000; past that the section says `"truncated": true`. See [Agent Health](agent-health.md#gdpr)
+19. **Configuration change history** (`configChanges`) — **pseudonymized**, not deleted, by the
+    `configChanges` participant: every row whose actor is the erased user names the keyed pseudonym
+    instead, and loses its note, the text the person wrote. What was changed, when and how stays,
+    because it describes the configuration, not the person. The rows `system` and `anonymous` wrote
+    name no person and are never touched. A configuration write that was already under way when the
+    erasure ran checks the erased-subject record after it stores its row and pseudonymizes that row
+    itself. The check is measured from when the write was admitted (its request, or its MCP or dynamic-agent tool
+    call, carried into the cascade and across EDDI's internal calls), not from the row's own time,
+    so a write admitted before the erasure is scrubbed even when its row lands after the erasure
+    finished; a write admitted after the time the erasure records just before its participants run
+    is the user acting again and its check keeps it — though the participant's pass has no time
+    cutoff, so such a row that lands before the pass reaches it is pseudonymized and loses its note
+    all the same. A dynamic agent's writes are admitted when its tool call begins, before it reads
+    anything. The check compares times to the millisecond with no skew allowance (see Clocks
+    below). One row escapes and keeps the name and the note until the
+    erasure is run again: a row whose rewrite failed (counted in
+    `eddi_config_changes_erasure_check_failures_total` and logged at error with the row's id).
+    Re-run the erasure once the store has recovered: it rewrites every row the user wrote. The export carries the rows the user wrote
+    under `changes` in the `configChanges` section of `additionalData`, newest first, at most
+    10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
+    previous release has no `configChanges` participant: re-run such an erasure once every node is
+    upgraded. See [Configuration change history](config-change-history.md)
 
 #### The erasure guarantee for asynchronously written data
 
@@ -559,7 +594,11 @@ consequence of a deployment condition the guarantee states it relies on:
    is used as well, so a single slow erasing node cannot move the cut-off back; a
    *writer* whose clock runs more than the skew ahead could still stamp content
    captured before the erasure as after it. Conversation tombstones have no time
-   component and do not depend on clocks at all.
+   component and do not depend on clocks at all. The configuration change history's
+   own check (a write under way during the erasure scrubbing its row) allows **no**
+   skew: it compares the write's admission time with the erasure time to the
+   millisecond, so a writer whose clock runs ahead of the erasing node can leave the
+   person's name and note on that row until the erasure is run again.
 4. **Rolling upgrades.** A node of an older release does not drain, or does not run
    every stop step the erasing node runs (it does not list it in `stopSteps`), and
    the erasing node then reports `clusterStop` failed — a failure, re-run after the
@@ -671,6 +710,8 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   agent and version, score, tags, comment, triage status and note — without the
   reviewing maintainer's identity; capped at 10,000). Processing restriction (Art. 18)
   blocks new ratings
+- Configuration changes the user made (`configChanges`: resource, version, kind, time,
+  origin, client, note and changeset, under `changes`; capped at 10,000)
 - HITL oversight (`hitlOversight`): audit samples of the user's conversations (redacted tool arguments) and the approval-decision
   facts of their conversations and decisions (capped at 10,000 each)
 - Alerting (`alerts`): for a user who runs agents, the alert rules they created or last

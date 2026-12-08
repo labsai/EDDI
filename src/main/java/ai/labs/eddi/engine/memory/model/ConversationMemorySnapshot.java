@@ -125,6 +125,13 @@ public class ConversationMemorySnapshot {
      * filter and value.
      */
     private transient Long fenceToken;
+    /**
+     * The document size limit this write was checked against
+     * ({@code eddi.conversations.max-document-bytes}), or {@code null} when it was
+     * not. Never persisted: an append that is re-applied on top of another turn's
+     * append re-checks the merged document against it.
+     */
+    private transient Long maxDocumentBytes;
     private String conversationId;
     private String agentId;
     private Integer agentVersion;
@@ -150,6 +157,12 @@ public class ConversationMemorySnapshot {
      * it.
      */
     private ResolutionPrincipal.Provenance resolutionProvenance;
+    /**
+     * The origin taint ({@code TurnOrigin#EMAIL}) of the conversation, or
+     * {@code null}. Absent in documents written before it existed; an email
+     * conversation among those is still recognised by its user id.
+     */
+    private String origin;
     private Deployment.Environment environment;
     private ConversationState conversationState;
     /**
@@ -161,6 +174,13 @@ public class ConversationMemorySnapshot {
      * by a turn; absent in documents written before it existed.
      */
     private String endReason;
+    /**
+     * The self-continuation the latest committed step decided on and that may not
+     * be armed yet — the outbox record the recovery sweep arms from (see
+     * {@link PendingContinuation}). {@code null} when the latest step did not
+     * decide to continue; derived from that step on every write.
+     */
+    private PendingContinuation pendingContinuation;
     private String hitlPausedWorkflowId;
     private int hitlPausedAbsoluteTaskIndex = -1;
     private Instant hitlPausedAt;
@@ -617,6 +637,14 @@ public class ConversationMemorySnapshot {
         this.resolutionProvenance = resolutionProvenance;
     }
 
+    public String getOrigin() {
+        return origin;
+    }
+
+    public void setOrigin(String origin) {
+        this.origin = origin;
+    }
+
     public Deployment.Environment getEnvironment() {
         return environment;
     }
@@ -639,6 +667,14 @@ public class ConversationMemorySnapshot {
 
     public void setEndReason(String endReason) {
         this.endReason = endReason;
+    }
+
+    public PendingContinuation getPendingContinuation() {
+        return pendingContinuation;
+    }
+
+    public void setPendingContinuation(PendingContinuation pendingContinuation) {
+        this.pendingContinuation = pendingContinuation;
     }
 
     public String getHitlPausedWorkflowId() {
@@ -798,6 +834,17 @@ public class ConversationMemorySnapshot {
     @JsonProperty("_fence")
     public void setFence(Long fence) {
         this.fence = fence;
+    }
+
+    /** See {@link #maxDocumentBytes}. */
+    @JsonIgnore
+    public Long getMaxDocumentBytes() {
+        return maxDocumentBytes;
+    }
+
+    @JsonIgnore
+    public void setMaxDocumentBytes(Long maxDocumentBytes) {
+        this.maxDocumentBytes = maxDocumentBytes;
     }
 
     /** The fencing token this write carries; see {@link #fenceToken}. */

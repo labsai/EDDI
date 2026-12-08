@@ -777,7 +777,20 @@
     "finishEditingFirst": "请先保存或取消你正在编辑的部分",
     "editBasics": "编辑名称、成员和设置",
     "hitlApprovalCompletesBacklogTask": "审批通过即视为待办已完成",
-    "hitlApprovalCompletesBacklogTaskHelp": "常设团队：经人工审批通过的任务在节奏运行回写时保持完成状态，而不会返回待办列表再次执行。超时自动批准不计入。"
+    "hitlApprovalCompletesBacklogTaskHelp": "常设团队：经人工审批通过的任务在节奏运行回写时保持完成状态，而不会返回待办列表再次执行。超时自动批准不计入。",
+    "endConversationsTitle": "结束活跃会话？",
+    "endConversationsDesc": "这些成员智能体已部署且有活跃会话，因此未被删除。删除它们会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
+    "activeConversationsN": "活跃会话：{{n}}",
+    "endConversationsConfirm": "结束会话并删除",
+    "keepTheseAgents": "保留这些智能体",
+    "endConversationsUnavailable": "无法加载关于有活动会话的成员的确认，可能是因为 EDDI 已更新。这些成员未被删除。请重新加载页面并再次删除它们。",
+    "reloadPage": "重新加载页面",
+    "deleteMembersKeptOpenConversations": "这些成员智能体因有活跃会话而被保留：{{names}}。",
+    "deleteGroupDeletedState": "群组已删除。",
+    "deleteGroupKeptState": "群组已保留。",
+    "inputDisabledNoAnswer": "讨论已结束，但没有得出答案",
+    "stateNoAnswer": "无答案",
+    "stateRoundFailed": "本轮失败"
   },
   "taskBoard": {
     "failed": "失败",
@@ -874,7 +887,18 @@
     "confirmCancelGroupButton": "取消讨论",
     "noticeAutoApprove": "如无人提前决定，将于 {{time}} 自动批准",
     "noticeAutoReject": "如无人提前决定，将于 {{time}} 自动拒绝",
-    "noticeAutoAbort": "如无人提前决定，将于 {{time}} 自动停止"
+    "noticeAutoAbort": "如无人提前决定，将于 {{time}} 自动停止",
+    "slackNotifyEmpty": "请指定一个 Slack 集成，或关闭此项以使用部署默认值（如已设置）。",
+    "slackNotifyPipe": "名称包含 '|'，审批按钮无法携带该字符——请重命名该集成。",
+    "slackNotifyTooLong": "最多 {{max}} 个字符。",
+    "slackNotifyEnableGroup": "为此群组的审批卡片使用指定的 Slack 集成",
+    "slackNotifyEnableAgent": "为此智能体的审批卡片使用指定的 Slack 集成",
+    "slackNotifyIntegration": "Slack 集成名称",
+    "slackNotifyPlaceholder": "ops-slack",
+    "slackNotifyOffHint": "关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。",
+    "slackNotifyHint": "指定的 Slack 频道集成会发布与 Slack 发起的暂停相同的审批卡片——计划运行、团队节奏、Webhook、REST 和 MCP 也同样适用。由该集成自身的设置决定频道（hitlApprovalChannel）、谁可以点击按钮（hitlApproverUserIds）以及是否显示审批上下文。请求在其他地方被决定后，卡片会随之更新。关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。",
+    "discussionStopping": "正在停止讨论——当前这一轮发言结束后即停止",
+    "discussionAlreadyEnded": "讨论已经结束"
   },
   "chatDrawer": {
     "timeout": "部署超时"

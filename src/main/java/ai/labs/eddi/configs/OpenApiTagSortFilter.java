@@ -18,7 +18,7 @@ import org.eclipse.microprofile.openapi.models.tags.Tag;
  *
  * @since 6.1.1
  */
-@OpenApiFilter(OpenApiFilter.RunStage.BUILD)
+@OpenApiFilter(stages = OpenApiFilter.RunStage.BUILD)
 public class OpenApiTagSortFilter implements OASFilter {
 
     @Override

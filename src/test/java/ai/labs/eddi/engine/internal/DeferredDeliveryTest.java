@@ -120,4 +120,44 @@ class DeferredDeliveryTest {
 
         assertEquals(List.of("now"), order);
     }
+
+    @Test
+    @DisplayName("the backstop answers fenced only while no store call started, and no store call starts after it")
+    void backstopRefusesTheWriteItAnsweredFencedFor() {
+        var delivery = new DeferredDelivery();
+        List<ConversationState> delivered = new ArrayList<>();
+        delivery.defer(delivered::add);
+
+        var answered = delivery.deliverUnlessStored(TurnNotStored.Reason.FENCED.error(), TurnNotStored.Reason.OUTCOME_UNKNOWN.error());
+
+        assertEquals("fenced", answered.errorType());
+        assertEquals(List.of(ConversationState.ERROR), delivered);
+        assertFalse(delivery.beginWrite(), "a write after a fenced answer could make the answer false");
+    }
+
+    @Test
+    @DisplayName("a store call in flight when the backstop claims is answered outcome_unknown, never fenced")
+    void writeInFlightIsAnsweredOutcomeUnknown() {
+        var delivery = new DeferredDelivery();
+        List<ConversationState> delivered = new ArrayList<>();
+        delivery.defer(delivered::add);
+        assertTrue(delivery.beginWrite());
+
+        var answered = delivery.deliverUnlessStored(TurnNotStored.Reason.FENCED.error(), TurnNotStored.Reason.OUTCOME_UNKNOWN.error());
+
+        assertEquals("outcome_unknown", answered.errorType());
+        assertEquals(List.of(ConversationState.ERROR), delivered);
+    }
+
+    @Test
+    @DisplayName("the watchdog may mark a turn interrupted only when it kept the store call from starting")
+    void watchdogAndWriteExcludeEachOther() {
+        var notStarted = new DeferredDelivery();
+        assertTrue(notStarted.refuseWriteUnlessStarted());
+        assertFalse(notStarted.beginWrite());
+
+        var started = new DeferredDelivery();
+        assertTrue(started.beginWrite());
+        assertFalse(started.refuseWriteUnlessStarted(), "the write's own outcome decides the state");
+    }
 }

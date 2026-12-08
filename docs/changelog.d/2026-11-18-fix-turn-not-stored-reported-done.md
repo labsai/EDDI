@@ -301,3 +301,38 @@ Repo: EDDI, branch `fix/turn-not-stored-reported-done`.
   confirms other than `AWAITING_HUMAN` suppresses the setup, and an unreadable one completes it (a timeout armed for a
   pause that is gone finds nothing to decide) (CodeRabbit).
 - Test: `ConversationServiceTurnNotStoredTest.unreadableStateAfterTheWatchdogCancelCompletesThePauseSetup`.
+
+## 🐛 fix(engine): turn-not-stored races closed after the main merge review (2026-12-05)
+
+Repo: EDDI, branch `fix/turn-not-stored-reported-done`. Findings of CodeRabbit's review of the merge of `main`.
+
+- **Keyed streams.** A streamed owner whose turn was not stored used to *abandon* its idempotency key, which made every
+  request waiting on that key run the input again, although a `store_failure` or `outcome_unknown` write may have
+  landed. The owner now completes the key with its answer-less snapshot (carried on `TurnNotStoredException`); a
+  waiting stream ends with the same `turn_not_stored` error event, and `RestAgentEngineStreaming` never turns a
+  not-stored snapshot into `done`. The snapshot is `ERROR`, so it is not kept for replay.
+- **Store-call gate** (`DeferredDelivery#beginWrite`). The backstop answers `fenced` only while no store call of the
+  turn has started, decided under its claim lock, and refuses any store call from then on; a store call in flight is
+  answered `outcome_unknown`. The watchdog marks a turn `EXECUTION_INTERRUPTED` only when it kept the store call from
+  starting (`refuseWriteUnlessStarted`); a write in flight decides the state itself, so a commit after the watchdog's
+  state read is never overwritten.
+- **Fence read with the state.** `StateAndRevision` carries the stored `_fence` (both stores project it), and a
+  single-node turn writes with the largest of its loaded, remembered and stored fence, so an evicted or expired
+  `raisedFences` entry no longer makes a queued turn's write fail after its model work.
+- **Merged appends re-check the size limit.** A size-guarded append that is re-applied on top of another turn's append
+  checks the stored document plus its tail (BSON size on MongoDB, JSON text on PostgreSQL) against the limit, bound to
+  the revision it measured; over it, `ConversationTooLargeException`.
+- **Start endpoint.** A greeting over `eddi.conversations.max-document-bytes` answers `507`
+  `{"error":"conversation_too_large",…,"limitBytes":…}` instead of a `500`.
+- **Owed writes and contested rows.** `Conversation.isNewerElsewhere` treats a matching row as already written only
+  when it is `ACCEPTED`; an older `CONTESTED` row is rewritten, which accepts it.
+- Docs: AGENTS.md scopes the "no user memories" guarantee to deferred property writes (tool writes are immediate) and
+  names the HITL resume exception; the make-up write is an attempt; `skipped_newer` also counts an already-matching
+  value; the size estimate is described as best effort; a `done` after `cancelled` is no proof of storage.
+- Not changed: the descriptor's agent version is still moved before the write (ordering from `main`, same exposure for
+  every failed write), and an owed write can recreate an entry the user deleted (needs a deletion tombstone) — both
+  answered on the PR as follow-ups.
+- Tests: `ConversationServiceTurnNotStoredTest` (keyed stream waiter, timeout during the write),
+  `DeferredDeliveryTest` (gate), `ConversationStepRunnerLeaseTest.storedFenceIsUsedWithoutARememberedRaise`,
+  `MongoConversationMemoryStoreTest` / `PostgresConversationMemoryStoreTest` (merged append re-check, fence read),
+  `RestAgentEngineConfigurationRefusalTest` (507 start), `ConversationLongTermPersistenceTest` (contested row).

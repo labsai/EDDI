@@ -2348,6 +2348,62 @@
             }
           },
           "description": "Quarkus' own view of its worker pools: blocking REST requests and work dispatched through Vert.x. Turns submitted by the coordinator are on 'Turn executor load'."
+        },
+        {
+          "id": 478,
+          "type": "timeseries",
+          "title": "Deployment failure rate by reason",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 36
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_deployment_failed_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "description": "`eddi_deployment_failed_total` by `reason` (VAULT_GRANT_MISSING, STEP_TYPE_UNKNOWN, CONFIG_INVALID, REFERENCE_MISSING, DEPLOYMENT_FAILED), as a per-second rate: agent deployments that ended in ERROR. The reason is also returned as `failure.code` by the deployment status endpoint."
         }
       ]
     },
@@ -2444,6 +2500,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "repeat refused"
+            },
+            {
+              "refId": "G",
+              "expr": "sum(rate(eddi_tool_execution_escalation_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "escalation refused"
             }
           ],
           "fieldConfig": {
@@ -4725,6 +4792,158 @@
           }
         },
         {
+          "id": 482,
+          "type": "timeseries",
+          "title": "streamTextField outcome",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_llm_stream_text_field_total` — how a task's `streamTextField` reached the client, once per task execution that streams to a client and completes `postResponse` (not a task count): `streamed` (live), `single_chunk` (sent once after the parse) or `not_found` (nothing sent).",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 33
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_llm_stream_text_field_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 483,
+          "type": "timeseries",
+          "title": "Streamed text retracted by reason",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_llm_stream_retracted_total` — streamed reply text withdrawn with `stream_retracted`: `reason` is `retry`, `guardrail`, `fallback` or `replaced`; `cause` is the re-ask trigger, the guardrail type, or for `replaced` `parse`, `best_across_steps`, `rejected`, `failed` or `paused`.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 33
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason, cause) (rate(eddi_llm_stream_retracted_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}} / {{cause}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
           "id": 190,
           "type": "timeseries",
           "title": "Structured output outcomes (convertToObject)",
@@ -4813,7 +5032,7 @@
             "h": 7,
             "w": 8,
             "x": 16,
-            "y": 33
+            "y": 40
           },
           "targets": [
             {
@@ -4900,7 +5119,7 @@
             "h": 7,
             "w": 16,
             "x": 0,
-            "y": 33
+            "y": 40
           },
           "targets": [
             {
@@ -4964,6 +5183,104 @@
           }
         },
         {
+          "id": 484,
+          "type": "timeseries",
+          "title": "Tool-context block size (entries, tokens, dropped)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_llm_tool_context_entries`, `eddi_llm_tool_context_tokens` and `eddi_llm_tool_context_dropped` (distribution summaries) — per turn, how many earlier tool calls the toolContext block showed, its estimated token cost, and how many calls did not fit. A persistently high dropped average means maxTokens or maxTurns is too small for the agent.",
+          "gridPos": {
+            "h": 7,
+            "w": 16,
+            "x": 0,
+            "y": 89
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(eddi_llm_tool_context_entries_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_entries_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "avg entries per turn"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_llm_tool_context_tokens_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_tokens_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "avg tokens per turn"
+            },
+            {
+              "refId": "C",
+              "expr": "sum(rate(eddi_llm_tool_context_dropped_sum{job=~\"$job\"}[$__rate_interval])) / clamp_min(sum(rate(eddi_llm_tool_context_dropped_count{job=~\"$job\"}[$__rate_interval])), 1e-9)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "avg dropped per turn"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
           "id": 153,
           "type": "timeseries",
           "title": "Cascade executions by agent mode",
@@ -4976,7 +5293,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 40
+            "y": 47
           },
           "targets": [
             {
@@ -5052,7 +5369,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 40
+            "y": 47
           },
           "targets": [
             {
@@ -5139,7 +5456,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 47
+            "y": 54
           },
           "targets": [
             {
@@ -5215,7 +5532,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 47
+            "y": 54
           },
           "targets": [
             {
@@ -5291,7 +5608,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 54
+            "y": 61
           },
           "targets": [
             {
@@ -5367,7 +5684,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 61
+            "y": 68
           },
           "targets": [
             {
@@ -5443,7 +5760,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 82
+            "y": 89
           },
           "targets": [
             {
@@ -5530,7 +5847,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 61
+            "y": 68
           },
           "targets": [
             {
@@ -5606,7 +5923,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 54
+            "y": 61
           },
           "targets": [
             {
@@ -5682,7 +5999,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 68
+            "y": 75
           },
           "targets": [
             {
@@ -5758,7 +6075,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 68
+            "y": 75
           },
           "targets": [
             {
@@ -5834,7 +6151,7 @@
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 75
+            "y": 82
           },
           "targets": [
             {
@@ -5921,7 +6238,7 @@
             "h": 7,
             "w": 12,
             "x": 12,
-            "y": 75
+            "y": 82
           },
           "targets": [
             {
@@ -5992,12 +6309,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_llm_answer_tool_total` by outcome: reply, text (answered in plain text, handled by onInvalidJson), duplicate, discarded_by_pause, no_reply, collision_dropped.",
+          "description": "`eddi_llm_answer_tool_total` by outcome: reply, text (answered in plain text, handled by onInvalidJson), duplicate, discarded_by_pause, no_reply, collision_dropped, choice_downgraded (a forced Gemini tool call sent as auto), choice_downgrade_retry. Also `eddi_llm_lazy_tools_unloaded_total`: lazily loaded tools evicted to stay within maxToolsInContext.",
           "gridPos": {
             "h": 7,
             "w": 12,
             "x": 0,
-            "y": 82
+            "y": 89
           },
           "targets": [
             {
@@ -6010,6 +6327,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "{{outcome}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_llm_lazy_tools_unloaded_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "lazy tools unloaded"
             }
           ],
           "fieldConfig": {
@@ -8342,6 +8670,82 @@
               "sort": "desc"
             }
           }
+        },
+        {
+          "id": 451,
+          "type": "timeseries",
+          "title": "Slack approval cards by outcome",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_slack_hitl_notify_total` by `outcome` — Slack approval cards posted for pauses through `hitlConfig.notify.slack` or `eddi.slack.hitl.notify.default-integration` (scheduled runs, team cadences, webhooks, REST/MCP). `posted` and `resolved` are the normal path; `no_integration`, `no_channel`, `no_token` and `failed` mean approvers were NOT reached in Slack — check the named integration.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 68
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_slack_hitl_notify_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
         }
       ]
     },
@@ -9999,6 +10403,158 @@
               "sort": "desc"
             }
           }
+        },
+        {
+          "id": 487,
+          "type": "timeseries",
+          "title": "Standalone sub-agent cleanup by outcome",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_subagents_standalone_cleanup_total` by `outcome`: sub-agents `create_sub_agent` deployed outside a discussion, per cleanup attempt when their conversation ended or was deleted. `deleted` and `retained` are normal; a steady `skipped` (lease unavailable or degraded, agent changed meanwhile) or `failed` rate means sub-agents stay deployed and count against their user's cap. `pending`: the delete failed with its outcome unreadable; the agent stays undeployed until the pending-delete sweep decides.",
+          "gridPos": {
+            "h": 7,
+            "w": 8,
+            "x": 8,
+            "y": 85
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_subagents_standalone_cleanup_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 486,
+          "type": "timeseries",
+          "title": "Pending sub-agent deletes by outcome",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_subagents_pending_delete_total` by `outcome`: permanent deletes of dynamic sub-agents that the pending-delete sweep owns (every delete first records an intent, which the teardown clears when it finishes). `intent_failed`: the intent could not be written, so nothing was deleted. `recorded` names what a delete left behind and `cleared` closes a marker; `record_failed` is a marker update that failed after the delete (the intent still hands it to the sweep). A steady `retry_failed` means the store keeps refusing the cleanup, and any `exhausted` leaves data an administrator has to remove by hand (the ERROR log names the agent). `abandoned`: the id has a configuration again, nothing deleted. `survived`: the configuration was still there; deployment records the teardown undeployed were put back unless decided since. `deferred`: the agent's guard was held elsewhere, retried later.",
+          "gridPos": {
+            "h": 7,
+            "w": 8,
+            "x": 16,
+            "y": 85
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(eddi_subagents_pending_delete_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
         }
       ]
     },
@@ -10589,7 +11145,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_continuation_*` — turns an agent started itself with the reserved `CONTINUE_CONVERSATION` action. `scheduled` counts continuations armed after a committed turn, `run` the continuation turns that ran, `refused` the ones ignored or stopped, by reason: `disabled` (the agent sets no maxContinuations — usually a rule emitting the action on an agent that never opted in), `limit`, `cost_ceiling`, `not_settled`, `group_member`, `schedule_failed`, and at fire time `ended`, `awaiting_human`, `gone`, `restricted`, `undeployed` (retried), `interrupted`, `duplicate` (a re-delivered fire that found its turn already ran).",
+          "description": "`eddi_continuation_*` — turns an agent started itself with the reserved `CONTINUE_CONVERSATION` action. `scheduled` counts continuations armed after a committed turn, `run` the continuation turns that ran, `refused` the ones ignored or stopped, by reason: `disabled` (the agent sets no maxContinuations — usually a rule emitting the action on an agent that never opted in), `limit`, `cost_ceiling`, `not_settled`, `group_member`, `schedule_failed`, and at fire time `ended`, `awaiting_human`, `gone`, `restricted`, `undeployed` (retried), `interrupted`, `duplicate` (a re-delivered fire that found its turn already ran). `recovered` counts continuations a turn decided and committed but never armed (the node stopped in between), armed afterwards by the recovery sweep. `deferred` counts fires of an older decision that waited because a newer turn's decision was not yet confirmed armed by the recovery sweep; the newer schedule may already be enabled (retried 30 s later).",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -10629,6 +11185,28 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "refused — {{reason}}"
+            },
+            {
+              "refId": "D",
+              "expr": "sum(rate(eddi_continuation_recovered_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "recovered"
+            },
+            {
+              "refId": "E",
+              "expr": "sum(rate(eddi_continuation_deferred_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "deferred"
             }
           ],
           "fieldConfig": {
@@ -12439,7 +13017,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_attachment_*_total` — multimodal attachment handling, and files shared between conversations (by path) or refused (by reason).",
+          "description": "`eddi_attachment_*_total` — multimodal attachment handling, files shared between conversations (by path) or refused (by reason), and the derived files (views of an uploaded file: structure, page text, images, slices) stored by kind and in bytes.",
           "gridPos": {
             "h": 7,
             "w": 12,
@@ -12512,6 +13090,28 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "share refused: {{reason}}"
+            },
+            {
+              "refId": "G",
+              "expr": "sum by (kind) (rate(eddi_attachment_derived_stored_total{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "derived stored: {{kind}}"
+            },
+            {
+              "refId": "H",
+              "expr": "sum(rate(eddi_attachment_derived_bytes_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "derived bytes"
             }
           ],
           "fieldConfig": {
@@ -12547,7 +13147,20 @@
                 ]
               }
             },
-            "overrides": []
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byFrameRefID",
+                  "options": "H"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "Bps"
+                  }
+                ]
+              }
+            ]
           },
           "options": {
             "legend": {
@@ -13192,6 +13805,93 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "credential refused {{type}} {{reason}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 488,
+          "type": "timeseries",
+          "title": "Teams requests and activities",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "Bot Connector requests refused because their token failed a check (`eddi_teams_requests_refused_total`, by `reason`: the failed check, e.g. audience, signature, service_url, endorsement) and verified activities by `outcome` (`eddi_teams_activities_total`: handled, duplicate, no_integration, tenant_refused, identity_mismatch, identity_unverified, targeted_ignored, bot_removed, busy). A rising tenant_refused or identity_mismatch means traffic for a bot whose integration or connection does not accept it; identity_unverified means Entra's token endpoint could not be reached to prove the connection.",
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 95
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_teams_requests_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "refused {{reason}}"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (outcome) (rate(eddi_teams_activities_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "activity {{outcome}}"
             }
           ],
           "fieldConfig": {
@@ -14651,7 +15351,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "description": "`eddi_vault_errors_count_total` (provider) and `eddi_vault_resolve_errors_total` (resolver). A resolve error means a `${vault:...}` reference did not resolve — the dependent HTTP call or model provider is now failing. `eddi_vault_reseal_failures_total` counts sealed rows (OAuth grants) a DEK rotation could not open and skipped — each is a linked account that may need reconnecting. `eddi_vault_legacy_unbound_opened_count_total` counts fallback attempts for values that only open through the no-AAD legacy fallback (cumulative; a refused one counts too); once its rate stays at zero after a `rotate-dek` on every tenant, `eddi.vault.accept-unbound-legacy-data=false` can retire the fallback.",
+          "description": "`eddi_vault_errors_count_total` (provider) and `eddi_vault_resolve_errors_total` (resolver). A resolve error means a `${vault:...}` reference did not resolve — the dependent HTTP call or model provider is now failing. `eddi_vault_reseal_failures_total` counts sealed rows (OAuth grants) a DEK rotation could not open and skipped — each is a linked account that may need reconnecting. `eddi_vault_legacy_unbound_opened_count_total` counts fallback attempts for values that only open through the no-AAD legacy fallback (cumulative; a refused one counts too); once its rate stays at zero after a `rotate-dek` on every tenant, `eddi.vault.accept-unbound-legacy-data=false` can retire the fallback. `eddi_vault_grant_refusals_total` counts resolutions refused under `eddi.vault.grant-enforcement=enforce` because the secret's agent grant (`allowedAgents`) leaves out the agent asking, or could not be read: an agent deployed on another node, or before its grant was narrowed, that is now refused at its next turn.",
           "gridPos": {
             "h": 6,
             "w": 10,
@@ -14702,6 +15402,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "legacy unbound opens"
+            },
+            {
+              "refId": "E",
+              "expr": "sum(rate(eddi_vault_grant_refusals_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "grant refusals"
             }
           ],
           "fieldConfig": {
@@ -16115,6 +16826,102 @@
               "sort": "desc"
             }
           }
+        },
+        {
+          "id": 485,
+          "type": "timeseries",
+          "title": "Configuration change log: rows, unbound writes, failed appends, failed erasure checks",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_config_changes_recorded_total`: rows appended to the configuration change log (one per configuration write). `eddi_config_changes_unbound_total`: rows written with no change context in effect, recorded as `SYSTEM`; non-zero means a writer path that binds none. `eddi_config_changes_append_failures_total`: rows that could not be written while the configuration write itself succeeded; alert on it. `eddi_config_changes_erasure_check_failures_total`: post-append erasure checks that did not complete. Either the erased-subject record could not be read, and the row was pseudonymised anyway (fail closed) if that rewrite succeeded, or the rewrite itself failed, and the row may still name an erased actor and keep the note. For the second case the error log line `GDPR: config change <id> may name an erased actor` names the row: look it up and re-run the erasure of its actor once the store has recovered. See docs/config-change-history.md.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 89
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(eddi_config_changes_recorded_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "recorded"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_config_changes_unbound_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "unbound"
+            },
+            {
+              "refId": "C",
+              "expr": "sum(rate(eddi_config_changes_append_failures_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "append failures"
+            },
+            {
+              "refId": "D",
+              "expr": "sum(rate(eddi_config_changes_erasure_check_failures_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "erasure check failures"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          }
         }
       ]
     },
@@ -17480,6 +18287,82 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "{{source}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 477,
+          "type": "timeseries",
+          "title": "Refused vector-space checks by reason",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_rag_vector_space_refused_total` — retrievals, ingests and runs refused because the vector store holds another embedding model's vectors (`space`), vectors of another size (`dimension`), or the knowledge base is being re-embedded (`maintenance`). A `space` or `dimension` rate that does not fall means a knowledge base needs POST /ragstore/rags/{id}/reembed. For `maintenance`, check GET /ragstore/rags/{id}/vector-space first: `rebuilding: true` while a re-embed is still running is the rebuild itself; with none running, the last one did not finish and has to be started again. A re-embed removes documents sent through POST /ingest, which have to be sent again (see `notReEmbedded` in its answer and docs/rag.md).",
+          "gridPos": {
+            "h": 6,
+            "w": 12,
+            "x": 0,
+            "y": 37
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (reason) (rate(eddi_rag_vector_space_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "{{reason}}"
             }
           ],
           "fieldConfig": {
@@ -21111,6 +21994,202 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "queued"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 480,
+          "type": "timeseries",
+          "title": "Agent Health rollup backlog",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_health_rollup_lag_seconds` — age of the oldest agent day waiting for the `health-rollup` job, and `eddi_health_rollup_pending` — how many wait, both as the node's last pass left them. The lag should stay below a few `eddi.health.rollup-interval` (5 minutes by default); while it grows, the health views fall behind the turns.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 51
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max(eddi_health_rollup_lag_seconds{job=~\"$job\"}) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "lag (s)"
+            },
+            {
+              "refId": "B",
+              "expr": "max(eddi_health_rollup_pending{job=~\"$job\"}) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "pending days"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": false,
+                "axisSoftMin": 0,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "gradientMode": "none",
+                "scaleDistribution": {
+                  "type": "linear"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "text",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 481,
+          "type": "timeseries",
+          "title": "Agent Health rollup work",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "description": "`eddi_health_rollup_days_total` — agent days recomputed, `eddi_health_rollup_rows_total` — daily rows written, `eddi_health_rollup_failures_total` — agent days whose rollup failed (retried on the next pass; should stay at zero), and the mean pass duration from `eddi_health_rollup_duration_seconds`.",
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 51
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(eddi_health_rollup_days_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "days/s"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(eddi_health_rollup_rows_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "rows/s"
+            },
+            {
+              "refId": "C",
+              "expr": "sum(rate(eddi_health_rollup_failures_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "failures/s"
+            },
+            {
+              "refId": "D",
+              "expr": "sum(rate(eddi_health_rollup_duration_seconds_sum{job=~\"$job\"}[$__rate_interval])) / sum(rate(eddi_health_rollup_duration_seconds_count{job=~\"$job\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "mean pass (s)"
             }
           ],
           "fieldConfig": {

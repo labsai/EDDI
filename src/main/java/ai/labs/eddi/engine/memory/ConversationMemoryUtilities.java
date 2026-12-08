@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
@@ -106,6 +107,7 @@ public class ConversationMemoryUtilities {
         // (not verified) and skipping the write would let a re-store silently keep a
         // provenance the live memory no longer claims.
         snapshot.setResolutionProvenance(conversationMemory.getResolutionProvenance());
+        snapshot.setOrigin(conversationMemory.getOrigin());
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -126,6 +128,11 @@ public class ConversationMemoryUtilities {
         snapshot.setHitlPendingToolCalls(conversationMemory.getHitlPendingToolCalls());
         snapshot.setHitlApprovalContext(conversationMemory.getHitlApprovalContext());
         snapshot.setHitlPlanHash(conversationMemory.getHitlPlanHash());
+        // The continuation outbox record goes into the SAME document write as the step
+        // that decided it, so a crash after the commit cannot lose the decision. It is
+        // derived from the current step, never carried blindly: a later turn that did
+        // not continue clears it by being written.
+        snapshot.setPendingContinuation(ConversationContinuations.pendingOf(conversationMemory));
         return snapshot;
     }
 
@@ -182,6 +189,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setRevision(snapshot.getRevision());
         conversationMemory.setStoredFence(snapshot.getFence());
         conversationMemory.setResolutionProvenance(snapshot.getResolutionProvenance());
+        conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -192,6 +200,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlPendingToolCalls(snapshot.getHitlPendingToolCalls());
         conversationMemory.setHitlApprovalContext(snapshot.getHitlApprovalContext());
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
+        conversationMemory.setPendingContinuation(snapshot.getPendingContinuation());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
         conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());
@@ -311,6 +320,19 @@ public class ConversationMemoryUtilities {
         return combineCost(conversationCost(steps), conversationCost(redoCache));
     }
 
+    /**
+     * The total a snapshot of {@code snapshot} would report as its
+     * {@code conversationCost} — {@code 0.0} for a snapshot that is null or carries
+     * no cost.
+     */
+    public static double totalCost(ConversationMemorySnapshot snapshot) {
+        if (snapshot == null) {
+            return 0.0;
+        }
+        Double total = conversationCost(snapshot.getConversationSteps(), snapshot.getRedoCache());
+        return total != null && Double.isFinite(total) && total > 0.0 ? total : 0.0;
+    }
+
     /** The live and the undone spend added up — {@code null} only when both are. */
     static Double combineCost(Double live, Double undone) {
         if (live == null) {
@@ -341,7 +363,7 @@ public class ConversationMemoryUtilities {
     }
 
     private static boolean isSpendKey(String key) {
-        return AUDIT_COST.equals(key) || AUDIT_DISCARDED_COST.equals(key);
+        return AUDIT_COST.equals(key) || AUDIT_DISCARDED_COST.equals(key) || AUDIT_DELEGATED_COST.equals(key);
     }
 
     /**
@@ -1286,7 +1308,7 @@ public class ConversationMemoryUtilities {
         Double conversationCost() {
             double total = 0.0;
             boolean found = false;
-            for (String key : List.of(AUDIT_COST, AUDIT_DISCARDED_COST)) {
+            for (String key : List.of(AUDIT_COST, AUDIT_DISCARDED_COST, AUDIT_DELEGATED_COST)) {
                 for (IData<Object> data : steps.<Object>getExactDataPerStep(key)) {
                     if (data != null && data.getResult() instanceof Number cost && Double.isFinite(cost.doubleValue())
                             && cost.doubleValue() >= 0.0) {

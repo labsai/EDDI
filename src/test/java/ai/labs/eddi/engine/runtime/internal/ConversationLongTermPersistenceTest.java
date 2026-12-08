@@ -201,6 +201,24 @@ class ConversationLongTermPersistenceTest {
     }
 
     @Test
+    @DisplayName("F4 — the same value in an older CONTESTED row is not 'already the same': the write accepts it")
+    void sameValueInAnOlderContestedRowIsNotAlreadyStored() {
+        long changedAt = System.currentTimeMillis();
+        Instant older = Instant.ofEpochMilli(changedAt - 60_000);
+        Instant newer = Instant.ofEpochMilli(changedAt + 60_000);
+        var owed = new Property("lang", "fr", Scope.longTerm);
+        var contested = new UserMemoryEntry("e", "user-1", "lang", "fr", "fact", Visibility.self, "agent-1", List.of(), "conv-b", true, 0,
+                older, older, UserMemoryEntry.Assessment.CONTESTED, null, List.of());
+        var newerContested = new UserMemoryEntry("e", "user-1", "lang", "fr", "fact", Visibility.self, "agent-1", List.of(), "conv-b", true,
+                0, newer, newer, UserMemoryEntry.Assessment.CONTESTED, null, List.of());
+
+        assertFalse(Conversation.isNewerElsewhere(List.of(contested), "lang", owed, Visibility.self, List.of(), "agent-1", changedAt),
+                "the owed write must still run, or the confirmed value stays contested");
+        assertTrue(Conversation.isNewerElsewhere(List.of(newerContested), "lang", owed, Visibility.self, List.of(), "agent-1", changedAt),
+                "a row updated after the change still wins by time");
+    }
+
+    @Test
     @DisplayName("F4 — an owed make-up write with nothing newer stored is still made")
     void makeUpWriteWithNothingNewerIsMade() throws Exception {
         long changedAt = System.currentTimeMillis() - 60_000;

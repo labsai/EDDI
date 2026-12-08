@@ -777,19 +777,34 @@ public class Conversation implements IConversation {
         if (!parsedAttachments.isEmpty()) {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
-                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn());
+                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
+                    propertiesHandler.getAttachmentPartResolver());
 
-            if (!extraction.errors().isEmpty()) {
+            // Supplied attachments replace a rerun's earlier ones, even when every one is
+            // refused: a refused replacement must not leave the previous run's file, or its
+            // notes, readable by this run's tasks. Overwritten by exact key, since
+            // removeData is a prefix match and would also drop attachments:shared etc.
+            boolean replacesEarlier = currentStep.getData(MemoryKeys.ATTACHMENTS.key()) != null
+                    || currentStep.getData(MemoryKeys.ATTACHMENT_ERRORS.key()) != null;
+            if (!extraction.errors().isEmpty() || replacesEarlier) {
                 extraction.errors().forEach(err -> LOGGER.warnv("Attachment issue in conversation {0}: {1}",
-                        conversationMemory.getConversationId(), err));
+                        conversationMemory.getConversationId(), sanitize(err)));
                 var errorData = new Data<>(MemoryKeys.ATTACHMENT_ERRORS.key(), extraction.errors());
                 errorData.setPublic(false);
                 currentStep.storeData(errorData);
             }
-            if (!extraction.attachments().isEmpty()) {
+            if (!extraction.attachments().isEmpty() || replacesEarlier) {
                 var data = new Data<>(MemoryKeys.ATTACHMENTS.key(), extraction.attachments());
                 data.setPublic(true);
                 currentStep.storeData(data);
+            }
+            // The text extracted from the earlier run's files goes with them: the history
+            // and the conversation log read it from this step, so a replacement whose files
+            // are refused (or yield no text) would otherwise still hand it to the model.
+            if (currentStep.getData(MemoryKeys.ATTACHMENT_EXTRACTS.key()) != null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of());
+                extracts.setPublic(false);
+                currentStep.storeData(extracts);
             }
         }
 
@@ -1170,7 +1185,8 @@ public class Conversation implements IConversation {
      * this value" means the same value with the same visibility (and, for a
      * {@code group} write, the same groups): a row with the right value that the
      * owed write would move from {@code self} to {@code group} is not yet written,
-     * since its intended readers still cannot see it.
+     * since its intended readers still cannot see it, and neither is a matching row
+     * that is not {@code ACCEPTED}, since the write would accept it.
      */
     static boolean isNewerElsewhere(List<UserMemoryEntry> stored, String key, Property property, Visibility visibility,
                                     List<String> groupIds, String agentId, Long changedAt) {
@@ -1189,7 +1205,10 @@ public class Conversation implements IConversation {
             boolean sameValue = container
                     ? Objects.equals(entry.value(), owedValue)
                     : String.valueOf(entry.value()).equals(String.valueOf(owedValue));
-            if (sameValue && sameDestination(entry, visibility, groupIds)) {
+            // The write would also leave the row ACCEPTED: a matching row that is still
+            // CONTESTED (or SUPERSEDED) is not yet what the write would store, so it is
+            // only skipped for being newer, like any other row.
+            if (sameValue && sameDestination(entry, visibility, groupIds) && entry.assessment() == UserMemoryEntry.Assessment.ACCEPTED) {
                 return true;
             }
             return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;
@@ -1321,7 +1340,7 @@ public class Conversation implements IConversation {
 
     /** Spend and usage records the secret-context scrub leaves alone. */
     private static final Set<String> ACCOUNTING_KEYS = Set.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_METERED_COST,
-            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
+            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
 
     private boolean isSecretContextKey(String dataKey) {
         return dataKey.startsWith(KEY_CONTEXT + ":") && secretContextKeys.contains(dataKey.substring(KEY_CONTEXT.length() + 1));
@@ -1548,7 +1567,10 @@ public class Conversation implements IConversation {
                     || MemoryKeys.PROPERTIES_EXTRACTED.key().equals(key)) {
                 writable.setResult(List.of());
                 writable.setPossibleResults(null);
-            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":")) {
+            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":") && !ACCOUNTING_KEYS.contains(key)) {
+                // Accounting records are numbers the engine wrote, not client text: a
+                // secret that happens to read "0.125" must not turn a recorded cost into
+                // a placeholder every spend reader then skips.
                 Object cleaned = scrubSecretInputFrom(datum.getResult(), needles, tokens);
                 if (cleaned != null) {
                     writable.setResult(cleaned);

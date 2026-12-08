@@ -2,9 +2,17 @@ import { useState, useEffect, useCallback, useRef, useId } from "react";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { parseChannelResourceUri, webhookEndpointUrl } from "@/lib/api/channels";
-import { getChannelCurrentVersion } from "@/lib/api/channels";
+import {
+  downloadTeamsAppPackage,
+  TEAMS_PACKAGE_VERSION,
+  TeamsAppPackageError,
+  getChannelCurrentVersion,
+  parseChannelResourceUri,
+  teamsMessagingEndpointUrl,
+  webhookEndpointUrl,
+} from "@/lib/api/channels";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
+import { TeamsPlatformFields } from "@/components/channels/teams-settings";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { useTranslation } from "react-i18next";
 import { ErrorState } from "@/components/shared/error-state";
@@ -25,9 +33,18 @@ import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useChannel, useUpdateChannel, useDeleteChannel } from "@/hooks/use-channels";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
-import { EmailPlatformFields, EmailSecurityNotes } from "@/components/channels/email-settings";
-import { emailConfigProblems, emailMode, withEmailFixedKeys } from "@/lib/email-channel";
-import { platformConfigForType } from "@/lib/channel-platform-config";
+import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
+import { EmailSenderListsEditor } from "@/components/channels/email-sender-lists";
+import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-sender-edits";
+import {
+  EMAIL_TARGET_RULE_FIELDS,
+  emailConfigProblems,
+  emailMode,
+  emailTargetProblems,
+  withEmailFixedKeys,
+  withoutEmailTargetRules,
+} from "@/lib/email-channel";
+import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import {
   CHANNEL_TYPES,
@@ -181,6 +198,14 @@ function TargetCard({
             )}
           </div>
 
+          {mailTriggers && (
+            <EmailTargetRules
+              target={target}
+              index={index}
+              onChange={(rules) => onUpdate({ ...withoutEmailTargetRules(target), ...rules })}
+            />
+          )}
+
           {/* Observe Mode — hidden until backend implements support */}
 
           <div className="flex items-center gap-2 pt-2 border-t border-border/30">
@@ -280,14 +305,48 @@ export function ChannelDetailPage() {
   // card handed its state to the card that slid into its place.
   const [targetKeys, setTargetKeys] = useState<string[]>([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // The Save that would empty the email sender allowlist, waiting for confirmation.
+  const [confirmOpenSave, setConfirmOpenSave] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [packageVersion, setPackageVersion] = useState("1.0.0");
+  const packageVersionValid = TEAMS_PACKAGE_VERSION.test(packageVersion.trim());
   // The stored configuration the draft was seeded from (or last saved as), as
   // JSON. The draft differing from it is what "unsaved changes" means here.
-  const [baseline, setBaseline] = useState<string | null>(null);
+  const [baseline, setBaselineState] = useState<string | null>(null);
+  // The same value, readable inside the seed effect without re-running it.
+  const baselineRef = useRef<string | null>(null);
+  const setBaseline = (json: string | null) => {
+    baselineRef.current = json;
+    setBaselineState(json);
+  };
+  // A sender-list change was stored and the page has not yet adopted the version
+  // it wrote: saving now would send the old lists with the new version.
+  // It belongs to that channel only: this page instance is reused across ids.
+  const [pendingSender, setPendingSender] = useState<{ id: string; version: number } | null>(null);
+  const pendingSenderVersion = pendingSender !== null && pendingSender.id === id ? pendingSender.version : null;
+  // Sender entries added or removed but not applied, per channel like the above.
+  // Held here because a save or a type switch unmounts their editor, and kept
+  // apart from `isDirty`, which disables that editor.
+  const [senderDraft, setSenderDraft] = useState<{ id: string; edits: SenderEdits } | null>(null);
+  const senderEdits = senderDraft !== null && senderDraft.id === id ? senderDraft.edits : NO_SENDER_EDITS;
+  const updateSenderEdits = (update: (edits: SenderEdits) => SenderEdits) => {
+    const shown = routeRef.current.startsWith(`${id}@`);
+    setSenderDraft((prev) => {
+      if (prev !== null && prev.id === id) return { id: id!, edits: update(prev.edits) };
+      // An Apply that finishes after the page moved on must not replace the other channel's entries.
+      return shown ? { id: id!, edits: update(NO_SENDER_EDITS) } : prev;
+    });
+  };
+  // Moving to another channel (past the unsaved-changes guard) abandons the
+  // previous channel's sender edits: coming back must not bring them back. A
+  // save or a version switch keeps the id, so it keeps them.
+  useEffect(() => {
+    setSenderDraft((prev) => (prev !== null && prev.id !== id ? null : prev));
+  }, [id]);
   const isDirty =
     draft !== null && baseline !== null && JSON.stringify(draft) !== baseline;
-  useUnsavedChangesGuard(isDirty);
+  useUnsavedChangesGuard(isDirty || hasSenderEdits(senderEdits));
 
   /*
    * Seed the draft once per channel version — not on every `config` object.
@@ -311,22 +370,43 @@ export function ChannelDetailPage() {
   useEffect(() => {
     const key = `${id}@${version}`;
     if (config && seededFor.current !== key) {
+      const sameChannel = seededFor.current?.startsWith(`${id}@`) ?? false;
       seededFor.current = key;
+      // A newer version than the one the sender change wrote contains that change too.
+      const adopts = pendingSenderVersion !== null && version >= pendingSenderVersion;
+      if (!sameChannel || adopts) setPendingSender(null);
+      // Either way the form is seeded again: a save sent before this must not touch it.
       seedGeneration.current += 1;
+      const previous = baselineRef.current;
+      if (sameChannel && adopts && previous !== null) {
+        // The version a sender-list change wrote: every field takes its stored value,
+        // except one the user edited on this page since it was seeded.
+        const base = JSON.parse(previous) as typeof config;
+        setDraft((prev) => prev ? adoptStoredVersion(prev, base, config) : { ...config });
+        setBaseline(JSON.stringify(config));
+        setTargetKeys(config.targets.map(() => nextTargetKey()));
+        return;
+      }
       setDraft({ ...config });
       setBaseline(JSON.stringify(config));
       setTargetKeys(config.targets.map(() => nextTargetKey()));
     }
-  }, [config, id, version]);
+  }, [config, id, version, pendingSenderVersion]);
 
   const isWebhook = draft?.channelType === "webhook";
   const isEmail = draft?.channelType === "email";
+  const isTeams = draft?.channelType === "teams";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
+    : isTeams
+    ? teamsMessagingEndpointUrl(window.location.origin)
     : `${window.location.origin}/integrations/slack/events`;
 
-  const handleSave = async () => {
-    if (!draft || !id) return;
+  // Which seeding of the form this render shows; a callback created now keeps it.
+  const renderedGeneration = seedGeneration.current;
+
+  const handleSave = async (confirmOpen = false) => {
+    if (!draft || !id || pendingSenderVersion !== null) return;
     // Bot token and signing secret are references only. A plaintext value is
     // returned verbatim by GET /channelstore/channels/{id} to anyone who can
     // read the channel and travels into every export; the backend only logs a
@@ -345,18 +425,28 @@ export function ChannelDetailPage() {
     // spares the round trip. Its fixed keys are written whatever was loaded.
     let toSave = draft;
     if (isEmail) {
-      const problems = emailConfigProblems(draft.platformConfig);
+      const problems = [...emailConfigProblems(draft.platformConfig), ...emailTargetProblems(draft.targets, draft.platformConfig)];
       if (problems.length > 0) {
         toast.error(emailProblemMessage(problems[0]!, t));
         return;
       }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
+      // Emptying a non-empty allowlist opens the integration to every sender: the
+      // backend refuses that save unless it is confirmed, so ask first.
+      if (!confirmOpen && emptiesSenderAllowlist(config?.platformConfig, toSave.platformConfig)) {
+        setConfirmOpenSave(true);
+        return;
+      }
+    } else if (draft.targets.some((target) => EMAIL_TARGET_RULE_FIELDS.some((field) => target[field] !== undefined))) {
+      // Email-only target rules left over from a switch of the channel type: the
+      // backend refuses them on any other type.
+      toSave = { ...draft, targets: draft.targets.map(withoutEmailTargetRules) };
     }
     const sentDraft = JSON.stringify(draft);
     const sentRoute = routeRef.current;
     const sentGeneration = seedGeneration.current;
     try {
-      const result = await updateMutation.mutateAsync({ id, version, config: toSave });
+      const result = await updateMutation.mutateAsync({ id, version, config: toSave, confirmOpen });
       // Navigated away while the PUT ran: the form and the URL show another
       // version now. Its draft is not an edit to what was sent, so neither the
       // version switch nor the baseline may follow this save.
@@ -555,7 +645,7 @@ export function ChannelDetailPage() {
         <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeleteOpen(true)} data-testid="delete-channel-btn">
           <Trash2 className="h-4 w-4 me-1" /> {t("common.delete")}
         </Button>
-        <Button size="sm" onClick={handleSave} disabled={updateMutation.isPending} data-testid="save-channel-btn">
+        <Button size="sm" onClick={() => void handleSave()} disabled={updateMutation.isPending || pendingSenderVersion !== null} data-testid="save-channel-btn">
           <Save className="h-4 w-4 me-1" /> {updateMutation.isPending ? t("common.saving") : t("common.save")}
         </Button>
       </div>
@@ -587,9 +677,35 @@ export function ChannelDetailPage() {
       <section className="rounded-xl border border-border/50 p-5 space-y-4">
         <h2 className="text-sm font-semibold flex items-center gap-2"><Hash className="h-4 w-4 text-primary" />{t("channelDetail.platformConfig", "Platform Configuration")}</h2>
         {isEmail ? (
-          <EmailPlatformFields advancedOpen platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
+          <EmailPlatformFields
+            advancedOpen
+            platformConfig={draft.platformConfig}
+            onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)}
+            senderLists={
+              id && config?.channelType === "email" ? (
+                // A sender-list change is a new version: moving the URL to it
+                // reseeds the draft, so a later save cannot write the old lists back.
+                <EmailSenderListsEditor
+                  key={id}
+                  integrationId={id}
+                  disabled={isDirty}
+                  pending={senderEdits}
+                  onPendingChange={updateSenderEdits}
+                  onChanged={(newVersion) => {
+                    // This closure is from when Apply was pressed; the page may show something else now.
+                    // The generation also catches a trip to another version and back.
+                    if (routeRef.current !== `${id}@${version}` || seedGeneration.current !== renderedGeneration) return;
+                    setPendingSender({ id, version: newVersion });
+                    setSearchParams({ version: String(newVersion) }, { replace: true });
+                  }}
+                />
+              ) : undefined
+            }
+          />
         ) : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
+        ) : isTeams ? (
+          <TeamsPlatformFields platformConfig={draft.platformConfig} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
         ) : (
         <div className="space-y-3">
           <div className="space-y-1">
@@ -653,7 +769,7 @@ export function ChannelDetailPage() {
       {!isEmail && (
       <section className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
         <h2 className="text-sm font-semibold flex items-center gap-2"><ExternalLink className="h-4 w-4 text-primary" />{t("channelDetail.webhookUrl", "Webhook URL")}</h2>
-        <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>
+        <p className="text-xs text-muted-foreground">{isWebhook ? t("webhook.endpointHint", "Send signed events to this URL with POST.") : isTeams ? t("teamsChannel.endpointHint", "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.") : t("channelDetail.webhookHint", "Paste this URL into your Slack App's Event Subscriptions → Request URL field.")}</p>
         <div className="flex items-center gap-2">
           <code className="flex-1 rounded-lg bg-background border border-border px-3 py-2 text-xs font-mono truncate">{webhookUrl}</code>
           <Button size="sm" variant="outline" className="gap-1 shrink-0" onClick={copyWebhookUrl}>
@@ -663,6 +779,47 @@ export function ChannelDetailPage() {
         </div>
         {isWebhook ? (
           <WebhookSigningInstructions scheme={draft.platformConfig.signatureScheme || "eddi-v1"} platformConfig={draft.platformConfig} />
+        ) : isTeams ? (
+          <div className="text-xs text-muted-foreground space-y-2">
+            <p>{t("teamsChannel.appPackageHint", "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.")}</p>
+            <div className="space-y-1">
+              <label htmlFor="teams-package-version" className="text-xs font-medium text-foreground">
+                {t("teamsChannel.packageVersion", "Package version")}
+              </label>
+              <Input
+                id="teams-package-version"
+                data-testid="teams-package-version"
+                className="h-8 w-32 font-mono text-xs"
+                value={packageVersion}
+                aria-invalid={!packageVersionValid}
+                onChange={(e) => setPackageVersion(e.target.value)}
+              />
+              <p>{t("teamsChannel.packageVersionHint", "Raise it for every update of an installed app: Teams refuses an update whose version did not increase. Three numbers, e.g. 1.0.1.")}</p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="teams-app-package-download"
+              disabled={!id || config?.channelType !== "teams" || !packageVersionValid}
+              onClick={() => {
+                if (!id) return;
+                downloadTeamsAppPackage(id, version, packageVersion.trim()).catch((err) =>
+                  toast.error(
+                    err instanceof TeamsAppPackageError
+                      ? t("teamsChannel.downloadFailed", "Could not download the app package (HTTP {{status}}).", { status: err.status })
+                      : getErrorMessage(err),
+                  ),
+                );
+              }}
+            >
+              {t("teamsChannel.downloadAppPackage", "Download app package")}
+            </Button>
+            {config?.channelType !== "teams" && (
+              <p data-testid="teams-app-package-save-first">
+                {t("teamsChannel.saveBeforeDownload", "Save the channel as a Teams integration to download its app package.")}
+              </p>
+            )}
+          </div>
         ) : (
         <div className="text-xs text-muted-foreground space-y-1">
           <p className="font-medium">{t("channelDetail.requiredScopes", "Required Bot Token Scopes:")}</p>
@@ -721,6 +878,24 @@ export function ChannelDetailPage() {
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         isPending={deleteMutation.isPending}
+      />
+
+      {/* Emptying the email sender allowlist */}
+      <AlertDialog
+        open={confirmOpenSave}
+        onOpenChange={setConfirmOpenSave}
+        title={t("channelDetail.confirmOpenTitle", "Remove the last allowed sender?")}
+        description={t(
+          "channelDetail.confirmOpenDesc",
+          "With an empty allowlist every sender can make the agent run, limited only by sender authentication, and only when it is enabled. The change is recorded in the audit log.",
+        )}
+        onConfirm={() => {
+          setConfirmOpenSave(false);
+          void handleSave(true);
+        }}
+        confirmLabel={t("channelDetail.confirmOpenConfirm", "Save and open")}
+        cancelLabel={t("common.cancel")}
+        isPending={updateMutation.isPending}
       />
     </div>
   );

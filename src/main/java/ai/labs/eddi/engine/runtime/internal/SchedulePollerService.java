@@ -5,12 +5,14 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -459,6 +461,12 @@ public class SchedulePollerService {
      * an earlier attempt had recorded, so the occurrence's key could not find the
      * turn that attempt committed and the input ran twice. The configuration the
      * caller already judged (owner, agent, message) stays as it read it.
+     * <p>
+     * The origin taint (email plan v3 §5.3) is taken from the claimed row as well,
+     * added to whatever the caller's copy carries: a schedule that gained
+     * {@code metadata.turnOrigin} after that copy was read — a tainted retry,
+     * enable or manual fire stamped it — fires tainted. It is only ever added,
+     * never removed.
      */
     static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
         if (claimed == schedule) {
@@ -475,25 +483,47 @@ public class SchedulePollerService {
         schedule.setPersistentConversationId(claimed.getPersistentConversationId());
         schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
         schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
+        schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata())));
     }
 
     /**
      * One fire handed to the executor: it releases its slot and its bookkeeping
      * exactly once, whether it ended normally or was cut off by the watchdog.
+     * <p>
+     * Whoever wins {@link #finished} owns the outcome. The worker wins it by ending
+     * ({@link #finish}); the watchdog wins it by timing the fire out
+     * ({@link #claimTimeout}), and then counts the timeout <em>before</em> it
+     * interrupts the worker and frees the slot. (It used to interrupt first and
+     * count afterwards, so the interrupted worker's own {@code finish()} could free
+     * the slot before the timeout was counted; and a fire that ended between an
+     * {@code isDone()} check and the cancel was counted as timed out.)
      */
     private final class InFlightFire {
         private final AtomicBoolean finished = new AtomicBoolean();
         private volatile ScheduledFuture<?> deadline;
 
+        /** The fire ended on its own; a no-op once the watchdog has claimed it. */
         void finish() {
             if (finished.compareAndSet(false, true)) {
-                ScheduledFuture<?> watch = deadline;
-                if (watch != null) {
-                    watch.cancel(false);
-                }
-                inFlight.remove(this);
-                fireSlots.release();
+                release();
             }
+        }
+
+        /**
+         * The watchdog's claim on the outcome: {@code true} only if the fire had not
+         * ended yet, in which case the caller must {@link #release} it.
+         */
+        boolean claimTimeout() {
+            return finished.compareAndSet(false, true);
+        }
+
+        void release() {
+            ScheduledFuture<?> watch = deadline;
+            if (watch != null) {
+                watch.cancel(false);
+            }
+            inFlight.remove(this);
+            fireSlots.release();
         }
     }
 
@@ -529,15 +559,17 @@ public class SchedulePollerService {
             // grace): ScheduleFireExecutor counts its give-up time from here.
             schedule.setDispatchedAt(Instant.now());
             fire.deadline = fireWatchdog.schedule(() -> {
-                if (!task.isDone()) {
-                    task.cancel(true);
+                if (fire.claimTimeout()) {
+                    // Counted before the slot is freed: whatever sees the slot back
+                    // sees the timeout too.
                     fireTimedOutCounter.increment();
+                    task.cancel(true);
                     LOGGER.errorf("[SCHEDULE] A fire exceeded eddi.schedule.fire-timeout (%s, plus %s grace) and was interrupted. "
                             + "If it honours the interrupt it is recorded FAILED and retried with backoff; if it ignores it, nothing "
                             + "is recorded until its %s lease expires, and the re-claim then counts it as a failed attempt. Raise "
                             + "eddi.schedule.fire-timeout for jobs that legitimately run longer (the lease follows it).", fireTimeout,
                             batchGrace, effectiveLeaseTimeout);
-                    fire.finish();
+                    fire.release();
                 }
             }, Math.max(deadline.toNanos(), 1_000_000L), TimeUnit.NANOSECONDS);
             fireWorkers.execute(task);
@@ -697,12 +729,24 @@ public class SchedulePollerService {
      * tight re-fire loop. Those fall through to {@link #onFireFailed}, which
      * retries them with backoff and eventually dead-letters: for a one-shot that is
      * the honest outcome, because the single delivery it existed for really never
-     * happened.
+     * happened. The exception is a self-continuation: its fire is skipped only when
+     * it was deferred behind a newer decision that is not armed yet
+     * ({@code ContinuationFireHandler}), and it is re-armed
+     * {@link ConversationContinuations#DEFER_INTERVAL} later, like a HITL timeout,
+     * without counting a failure. The handler bounds how long that goes on.
      */
     private void onFireSkipped(ScheduleConfiguration schedule) {
         try {
             Instant due = schedule.getNextFire();
             Instant nextFire = due != null && due.isAfter(Instant.now()) ? due : computeNextFire(schedule);
+            if (nextFire == null && ConversationContinuations.isContinuationSchedule(schedule.getMetadata())) {
+                Instant retryAt = Instant.now().plus(ConversationContinuations.DEFER_INTERVAL);
+                scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+                fireSkippedCounter.increment();
+                LOGGER.infof("[SCHEDULE] Continuation schedule '%s' (id=%s) deferred behind a newer decision; re-armed for %s",
+                        schedule.getName(), schedule.getId(), retryAt);
+                return;
+            }
             if (nextFire == null) {
                 onFireFailed(schedule);
                 return;

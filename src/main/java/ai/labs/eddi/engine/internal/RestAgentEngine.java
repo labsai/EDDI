@@ -238,6 +238,10 @@ public class RestAgentEngine implements IRestAgentEngine {
             if (AgentStartFailure.find(e) != null) {
                 return startTurnFailed(agentId, e);
             }
+            ConversationTooLargeException tooLarge = startTooLargeCause(e);
+            if (tooLarge != null) {
+                return startTooLarge(agentId, tooLarge);
+            }
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException("Failed to start conversation");
         } catch (RuntimeException e) {
@@ -315,6 +319,44 @@ public class RestAgentEngine implements IRestAgentEngine {
                 + "The cause is in the server log; repeating the request fails the same way until the agent's configuration changes.");
         body.put("retryable", false);
         return Response.status(UNPROCESSABLE_CONTENT).type(MediaType.APPLICATION_JSON).entity(body).build();
+    }
+
+    /**
+     * The {@code error} code of a conversation start whose first turn could not be
+     * stored because the document would exceed
+     * {@code eddi.conversations.max-document-bytes} ({@code 507}).
+     */
+    static final String CONVERSATION_TOO_LARGE = "conversation_too_large";
+
+    /** The size-guard refusal in a failed start's cause chain, or {@code null}. */
+    static ConversationTooLargeException startTooLargeCause(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 16; depth++) {
+            if (current instanceof ConversationTooLargeException tooLarge) {
+                return tooLarge;
+            }
+            Throwable cause = current.getCause();
+            current = cause == current ? null : cause;
+        }
+        return null;
+    }
+
+    /**
+     * {@code 507} for a conversation start whose {@code CONVERSATION_START} turn
+     * (the greeting) would make a document larger than
+     * {@code eddi.conversations.max-document-bytes}: the size guard refused the
+     * write, so no conversation was created. A server fault would be a 500; this is
+     * the configured limit, and the body says which one.
+     */
+    static Response startTooLarge(String agentId, ConversationTooLargeException failure) {
+        LOGGER.warnf("Conversation start of agent %s not stored: %s", sanitize(agentId), failure.getMessage());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", CONVERSATION_TOO_LARGE);
+        body.put("message", "The conversation's first turn would exceed the conversation size limit "
+                + "(eddi.conversations.max-document-bytes), so no conversation was created.");
+        body.put("limitBytes", failure.getLimitBytes());
+        body.put("retryable", false);
+        return Response.status(INSUFFICIENT_STORAGE).type(MediaType.APPLICATION_JSON).entity(body).build();
     }
 
     /** RFC 9110's 422; {@link Response.Status} has no constant for it. */

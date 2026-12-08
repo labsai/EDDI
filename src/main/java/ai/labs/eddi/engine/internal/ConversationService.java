@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.ConversationGroups;
@@ -29,6 +30,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
@@ -40,6 +42,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
@@ -71,6 +74,7 @@ import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.DeploymentFailure;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits.ExpressionLimitExceededException;
 import ai.labs.eddi.engine.model.TurnError;
@@ -87,6 +91,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
@@ -117,6 +122,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -277,6 +283,15 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     TurnCostMeter turnCostMeter;
+
+    /**
+     * Resolves the part of a stored PDF an incoming {@code attachment_N} names
+     * ({@code pages}, {@code unit}, {@code split}). Field-injected for the same
+     * reason as {@link #attachmentStore}; {@code null} (a directly constructed
+     * instance) refuses every part.
+     */
+    @Inject
+    DocumentStructureService documentStructureService;
 
     /**
      * Self-continuation ({@code CONTINUE_CONVERSATION}): decides before a turn is
@@ -743,6 +758,8 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         ProcessingTurn startTurn = null;
+        String registeredInFlight = null;
+        IConversationMemory registeredMemory = null;
         try {
             // GDPR Art. 18 — processing restriction check
             userId = conversationSetup.computeAnonymousUserIdIfEmpty(userId, context.get(USER_ID));
@@ -795,7 +812,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // CALLER_SUPPLIED connection failed closed on turn 0 with a message
             // blaming a "scheduled run".
             CallerIdentity startCaller = callerIdentityContext == null ? null : callerIdentityContext.captureOrCurrent();
-            ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller);
+            ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller, TurnOrigin.fromContext(context));
 
             IConversation conversation;
             // Bound around the call, not merely recorded after it: a behavior rule can
@@ -805,7 +822,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             CallerIdentity previousCaller = callerIdentityContext == null ? null : callerIdentityContext.current();
             bindResolutionPrincipal(resolutionPrincipal);
             bindCallerIdentity(startCaller);
-            try {
+            // The CONVERSATION_START turn runs on this thread, which can be an approved
+            // tool call of another conversation starting this one: bound as a turn of
+            // its own, so its requests never state that call's approval
+            // (ApprovedCallScope#approvesHere).
+            try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
                 conversation = latestAgent.startConversation(userId, context,
                         createPropertiesHandler(userId, latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled()), null);
             } finally {
@@ -818,6 +839,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             var conversationMemory = conversation.getConversationMemory();
             conversationMemory.setResolutionProvenance(resolutionPrincipal.provenance());
+            conversationMemory.setOrigin(resolutionPrincipal.origin());
             ConversationContinuations.recordBookingCaller(conversationMemory, startCaller);
             // Settle point of the CONVERSATION_START turn, which runs inline and never
             // reaches admitTurn's completion callback (an LLM greeting costs too).
@@ -832,10 +854,20 @@ public class ConversationService implements IConversationService, UserErasurePar
             // A CONVERSATION_START turn may ask to continue itself (a job that starts
             // with the conversation): decided before the store, armed once the
             // descriptor exists.
-            decideContinuation(conversationMemory);
+            decideContinuation(conversationMemory, environment);
             // Stored without its deferred long-term writes: those run once the
             // descriptor exists, since a failed descriptor discards the conversation.
             var conversationId = conversationStepRunner.storeOnly(conversationMemory, environment, true);
+            // In flight from the moment the conversation has an id until its continuation
+            // is armed, as every later turn is: a cancel (or an end, or an erasure) that
+            // reaches the conversation in between — its descriptor makes it listable —
+            // raises this turn's flag, and armIfDecided then arms nothing. Without it the
+            // cancel found no turn to signal, withdrew the stored decision and reported
+            // CANCELLED, and this arm inserted the schedule right after.
+            if (inFlightConversations.putIfAbsent(conversationId, conversationMemory) == null) {
+                registeredInFlight = conversationId;
+                registeredMemory = conversationMemory;
+            }
             cacheConversationState(conversationId, conversationMemory.getConversationState());
             if (conversationMemory.getConversationState() == ConversationState.AWAITING_HUMAN) {
                 counterHitlPause.increment();
@@ -845,7 +877,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             try {
                 createDescriptorOrDiscard(agentId, latestAgent, userId, conversationId, conversationUri,
-                        groupConversationIdOf(context));
+                        groupConversationIdOf(context), conversationMemory);
             } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
                 // Discarded: the greeting's long-term memories go with it.
                 conversationStepRunner.discardDeferredWork(conversationMemory);
@@ -872,6 +904,9 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new ResourceStoreException(e.getLocalizedMessage(), e);
         } finally {
+            if (registeredInFlight != null) {
+                inFlightConversations.remove(registeredInFlight, registeredMemory);
+            }
             releaseTurn(startTurn);
             recordMetrics(timerConversationStart, counterConversationStart, startTime);
         }
@@ -890,9 +925,17 @@ public class ConversationService implements IConversationService, UserErasurePar
      * to a conversation without one.
      */
     private void createDescriptorOrDiscard(String agentId, IAgent latestAgent, String userId, String conversationId, URI conversationUri,
-                                           String groupConversationId)
+                                           String groupConversationId, IConversationMemory memory)
             throws ResourceStoreException, ResourceNotFoundException {
         try {
+            if (conversationContinuations != null && conversationContinuations.descriptorWindowClosed(memory)) {
+                // The recovery sweep drops a decision whose descriptor has not appeared
+                // within DESCRIPTOR_WAIT_LIMIT. A start that stalled for half of that
+                // publishes nothing any more: published after the drop, and stopped before
+                // its own arm, it would leave a job nothing can recover. Discarded instead.
+                throw new ResourceStoreException("The start of conversation " + conversationId
+                        + " stalled too long before its descriptor was written; its continuation decision has expired");
+            }
             conversationSetup.createConversationDescriptor(agentId, latestAgent, userId, conversationId, conversationUri,
                     groupConversationId);
         } catch (ResourceStoreException | ResourceNotFoundException | RuntimeException e) {
@@ -1055,6 +1098,77 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * How long a cancel waits for a turn it signalled to finish storing its
+     * continuation decision ({@link #awaitContinuationCommit}). Below the cluster
+     * RPC timeout ({@code eddi.nats.request-timeout}, 2 s), since a cancel from
+     * another node waits on the turn's node.
+     */
+    static final long CONTINUATION_COMMIT_WAIT_MS = 1_000L;
+
+    /**
+     * What signalling a running turn for a cancel found: whether a turn was
+     * signalled, and whether it was then past the window between its continuation
+     * decision and its write ({@link #awaitContinuationCommit}).
+     */
+    record InFlightSignal(boolean signalled, boolean settled) {
+        /** Nothing runs there (or no node holds the conversation). */
+        static final InFlightSignal NONE = new InFlightSignal(false, true);
+        /**
+         * A node holds the conversation but did not answer: whether a turn runs there,
+         * and whether it is past its continuation write, is unknown.
+         */
+        static final InFlightSignal UNANSWERED = new InFlightSignal(false, false);
+    }
+
+    /**
+     * For a cancel that raised the flag of {@code memory}'s turn and is about to
+     * withdraw its continuation: waits until that turn is not between its
+     * continuation decision and the write that stores it — so the decision is
+     * either never taken (the turn sees the flag) or stored by the time the
+     * withdrawal looks for it. Without this, a cancel that landed in that window
+     * found nothing stored, answered {@code CANCELLED}, and the decision was stored
+     * right after: only the turn's own post-commit clear stood between it and the
+     * recovery sweep, and a clear that failed or a node that stopped first left it
+     * to be armed.
+     *
+     * @return whether the turn is past that window (or was never in it);
+     *         {@code false} when it did not get there within
+     *         {@link #CONTINUATION_COMMIT_WAIT_MS}, and the withdrawal may miss its
+     *         decision
+     */
+    static boolean awaitContinuationCommit(IConversationMemory memory) {
+        Lock lock = memory == null ? null : memory.continuationCommitLock();
+        if (lock == null) {
+            return true;
+        }
+        try {
+            if (!lock.tryLock(CONTINUATION_COMMIT_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        lock.unlock();
+        return true;
+    }
+
+    /**
+     * {@link #signalLocalInFlight(String)} for a cancel that withdraws the
+     * conversation's continuation afterwards: raises the flag, then waits for the
+     * turn's continuation write ({@link #awaitContinuationCommit}). The handler of
+     * another node's cancel.
+     */
+    InFlightSignal signalLocalInFlightForCancel(String conversationId) {
+        var inFlightMemory = conversationId == null ? null : inFlightConversations.get(conversationId);
+        if (inFlightMemory == null) {
+            return InFlightSignal.NONE;
+        }
+        inFlightMemory.setCancelled(true);
+        return new InFlightSignal(true, awaitContinuationCommit(inFlightMemory));
+    }
+
+    /**
      * {@link #signalLocalInFlight(String)} for one turn only: {@code turn} is the
      * memory the turn reported through {@code onTurnBound} (every turn loads its
      * own), so a later turn of the conversation is never signalled.
@@ -1081,19 +1195,39 @@ public class ConversationService implements IConversationService, UserErasurePar
      * @return true when the executing node confirmed it signalled a running turn
      */
     boolean signalRemoteInFlight(String conversationId) {
+        return signalRemoteInFlightForCancel(conversationId).signalled();
+    }
+
+    /**
+     * {@link #signalRemoteInFlight(String)}, telling whether the signalled turn was
+     * then past its continuation write ({@link #signalLocalInFlightForCancel} on
+     * that node). A node that does not say so (one from before the wait existed)
+     * counts as settled, as it did before.
+     */
+    InFlightSignal signalRemoteInFlightForCancel(String conversationId) {
         if (leaseManager == null || clusterRpc == null || !leaseManager.isClustered() || !clusterRpc.isClustered()) {
-            return false;
+            return InFlightSignal.NONE;
         }
         var holder = leaseManager.peek(conversationId);
         if (holder.isEmpty()) {
-            return false;
+            return InFlightSignal.NONE;
         }
         var reply = clusterRpc.call(holder.get().node(), IClusterRpc.CONVERSATION_CANCEL, Map.of("conversationId", conversationId));
-        boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
-        if (signalled) {
-            LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
+        if (reply.isEmpty()) {
+            // The node holding the conversation did not answer: a turn may be running
+            // there and about to store a continuation it decided. Neither signalled nor
+            // settled — the cancel does not confirm what it cannot see.
+            LOGGER.warnf("The node %s holding conversation %s did not answer the cancel signal", holder.get().node(),
+                    sanitize(conversationId));
+            return InFlightSignal.UNANSWERED;
         }
-        return signalled;
+        boolean signalled = reply.map(r -> Boolean.TRUE.equals(r.get("signalled"))).orElse(false);
+        if (!signalled) {
+            return InFlightSignal.NONE;
+        }
+        boolean settled = reply.map(r -> !Boolean.FALSE.equals(r.get("settled"))).orElse(true);
+        LOGGER.infof("Signalled the turn of conversation %s running on node %s", sanitize(conversationId), holder.get().node());
+        return new InFlightSignal(true, settled);
     }
 
     /**
@@ -1156,6 +1290,89 @@ public class ConversationService implements IConversationService, UserErasurePar
 
     @Override
     public void endConversation(String conversationId, String endedBy, String endReason) {
+        // Registered before the in-flight turn is signalled, closed once the end is
+        // over. A cancelled turn that settles in between, while the store does not say
+        // ENDED yet, hands its live memory to this end instead of tearing anything
+        // down itself (ConversationStepRunner.tearDownSubAgentsIfEnded): the end may
+        // still fail before ENDED is stored, and the conversation would then stay open
+        // without the sub-agents it created. Torn down here only once ENDED is stored.
+        EndUnderWay end = new EndUnderWay();
+        endingConversations.put(conversationId, end);
+        try {
+            endConversationMarked(conversationId, endedBy, endReason, end);
+        } finally {
+            endingConversations.remove(conversationId, end);
+            List<IConversationMemory> handedOver = end.close();
+            if (end.endedStored()) {
+                for (IConversationMemory memory : handedOver) {
+                    try {
+                        tearDownStandaloneSubAgents(conversationId, memory);
+                    } catch (RuntimeException e) {
+                        LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                                e.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * An end running on this node: the live memories of the turns it cancelled that
+     * settled before it stored {@code ENDED}, and whether it did.
+     */
+    static final class EndUnderWay {
+        private final List<IConversationMemory> handedOver = new ArrayList<>();
+        private boolean closed;
+        private volatile boolean endedStored;
+
+        /** @return {@code false} once the end is over: the caller decides itself */
+        synchronized boolean handOver(IConversationMemory memory) {
+            if (closed) {
+                return false;
+            }
+            handedOver.add(memory);
+            return true;
+        }
+
+        synchronized List<IConversationMemory> close() {
+            closed = true;
+            return List.copyOf(handedOver);
+        }
+
+        void markEndedStored() {
+            endedStored = true;
+        }
+
+        boolean endedStored() {
+            return endedStored;
+        }
+    }
+
+    /**
+     * The conversations this node is ending right now — see
+     * {@link #endConversation(String, String, String)}.
+     */
+    private final Map<String, EndUnderWay> endingConversations = new ConcurrentHashMap<>();
+
+    /** Whether this node is ending {@code conversationId} at this moment. */
+    boolean isEnding(String conversationId) {
+        return conversationId != null && endingConversations.containsKey(conversationId);
+    }
+
+    /**
+     * Hands a cancelled turn's live memory to the end this node is running for
+     * {@code conversationId}, which tears its sub-agents down once {@code ENDED} is
+     * stored — and not at all when the end fails before that.
+     *
+     * @return {@code false} when no end is under way here (or it is already over):
+     *         the turn reads the stored state itself
+     */
+    boolean handOverToEnd(String conversationId, IConversationMemory memory) {
+        EndUnderWay end = conversationId == null ? null : endingConversations.get(conversationId);
+        return end != null && end.handOver(memory);
+    }
+
+    private void endConversationMarked(String conversationId, String endedBy, String endReason, EndUnderWay end) {
         long startTime = System.nanoTime();
         // Signal any in-flight resume on this pod (mirrors cancelConversation): a
         // resume that already passed the AWAITING_HUMAN->IN_PROGRESS CAS would
@@ -1168,6 +1385,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.infof("Signalled in-flight resume to abort — conversation %s is being ended", conversationId);
         } else {
             // Cluster mode: the turn may be running on the node that holds the lease.
+            // Its sub-agents are not torn down there before ENDED is stored; this end's
+            // own cleanup below finds them by their dynamicOrigin.
             signalRemoteInFlight(conversationId);
         }
         // Ending a PAUSED conversation terminally resolves its pending approval:
@@ -1175,6 +1394,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         // leave a dead schedule row forever) and clear the persisted bookmark.
         ConversationState previousState = conversationMemoryStore.getConversationState(conversationId);
         setConversationState(conversationId, ConversationState.ENDED);
+        end.markEndedStored();
         if (endReason != null) {
             try {
                 conversationMemoryStore.setConversationEndReason(conversationId, endReason);
@@ -1209,7 +1429,154 @@ public class ConversationService implements IConversationService, UserErasurePar
             LOGGER.warnf("Conversation %s was ended by %s while awaiting human approval — the pending approval is terminated",
                     conversationId, endedBy);
         }
+        tearDownStandaloneSubAgents(conversationId);
         recordMetrics(timerConversationEnd, counterConversationEnd, startTime);
+    }
+
+    /** How often a conditional end retries a compare-and-set that lost a race. */
+    static final int CONDITIONAL_END_ATTEMPTS = 5;
+
+    @Override
+    public boolean endConversationUnlessAwaitingHuman(String conversationId, String endedBy, String endReason) {
+        long startTime = System.nanoTime();
+        for (int attempt = 0; attempt < CONDITIONAL_END_ATTEMPTS; attempt++) {
+            // From the primary, state and pause bookmark in one read: the write below is
+            // decided there, and a lagging secondary that still said READY while the
+            // primary held ERROR used to make a missed write look like a pending approval
+            // (the conversation was reported skipped and stayed open).
+            IConversationMemoryStore.StateAndPause observed = conversationMemoryStore.getStateAndPauseFromPrimary(conversationId);
+            ConversationState current = observed == null ? null : observed.state();
+            if (current == null || current == ConversationState.ENDED || current == ConversationState.AWAITING_HUMAN) {
+                return false;
+            }
+            if (observed.paused()) {
+                // A pause bookmark without AWAITING_HUMAN: a resume in flight, or one that
+                // crashed. The approval is still pending.
+                return false;
+            }
+            boolean ended;
+            try {
+                // The arbiter: lands only while the state is still the one just read and no
+                // pause bookmark is set, so a pause written in between makes it miss, and the
+                // next pass reads what changed.
+                ended = conversationMemoryStore.endIfStateAndNotPaused(conversationId, current);
+            } catch (ResourceStoreException e) {
+                throw new IllegalStateException("Could not end conversation " + conversationId, e);
+            }
+            if (!ended) {
+                continue;
+            }
+            cacheConversationState(conversationId, ConversationState.ENDED);
+            // Only now, once the end has won: signalling a turn that went on to pause
+            // would make it discard a pause that is the stored state.
+            var inFlightMemory = inFlightConversations.get(conversationId);
+            if (inFlightMemory != null) {
+                inFlightMemory.setCancelled(true);
+            } else {
+                signalRemoteInFlight(conversationId);
+            }
+            if (endReason != null) {
+                try {
+                    conversationMemoryStore.setConversationEndReason(conversationId, endReason);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Conversation %s ended, but its end reason '%s' could not be recorded: %s",
+                            sanitize(conversationId), sanitize(endReason), e.getMessage());
+                }
+            }
+            // As endConversation: a resume that flipped AWAITING_HUMAN to IN_PROGRESS
+            // before
+            // this end may have deferred its own timeout delete.
+            conversationHitlService.deleteHitlTimeoutSchedule(conversationId);
+            disarmContinuations(conversationId);
+            // As endConversation: once ENDED is stored, its standalone sub-agents go with
+            // it. A READY conversation has no turn whose completion would do it. Never on
+            // the paths above that leave the conversation open.
+            try {
+                tearDownStandaloneSubAgents(conversationId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
+            recordMetrics(timerConversationEnd, counterConversationEnd, startTime);
+            return true;
+        }
+        conversationStepRunner.refreshCachedState(conversationId);
+        throw new IllegalStateException("Conversation " + conversationId + " changed state " + CONDITIONAL_END_ATTEMPTS
+                + " times while being ended; not ended");
+    }
+
+    /**
+     * Sub-agents {@code create_sub_agent} deployed in this conversation outside a
+     * group discussion, and did not retain, are torn down once it ends — see
+     * {@link StandaloneDynamicAgents}. Optional, so a hand-built service has none.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
+
+    void tearDownStandaloneSubAgents(String conversationId) {
+        if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
+            standaloneDynamicAgents.get().cleanup(conversationId);
+        }
+    }
+
+    /**
+     * As {@link #tearDownStandaloneSubAgents(String)}, from the live memory of the
+     * turn that ended it.
+     */
+    void tearDownStandaloneSubAgents(String conversationId, IConversationMemory memory) {
+        if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
+            standaloneDynamicAgents.get().cleanup(conversationId, memory);
+        }
+    }
+
+    /**
+     * After a turn or a resumed turn has committed {@code ENDED}: tears down the
+     * standalone sub-agents its live memory names, then those found by their
+     * {@code dynamicOrigin} — an earlier turn that was cancelled and never stored
+     * may have created one that only its discarded memory named. Run after the
+     * caller has its answer, never for a write that failed, a cancelled resume or a
+     * re-pause. Failures are logged, not thrown: the end is already stored.
+     * <p>
+     * The turn's deadline does not skip the remaining agents: this runs in the
+     * completion callback the turn watchdog governs, and once the deadline passes
+     * the watchdog interrupts the thread, after which every sub-agent lease wait
+     * gives up at once. So a pending interrupt is cleared for the teardown and set
+     * again afterwards, and one that arrives during it costs one more pass by
+     * {@code dynamicOrigin}, which finds what the interrupted pass skipped. One
+     * interrupt is covered, as the watchdog sends one; a teardown that still fails
+     * leaves its agent deployed for the purge's cleanup, as any skipped one is.
+     */
+    void tearDownSubAgentsOfCommittedEnd(String conversationId, IConversationMemory memory) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            try {
+                tearDownStandaloneSubAgents(conversationId, memory);
+                tearDownStandaloneSubAgents(conversationId);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
+            if (Thread.interrupted()) {
+                interrupted = true;
+                try {
+                    tearDownStandaloneSubAgents(conversationId);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId), e.getMessage());
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Whether a standalone conversation is confirmed over for its sub-agents:
+     * stored {@code ENDED}, or gone (no state and no snapshot). {@code false} when
+     * the store cannot answer, and when there is no standalone cleanup at all.
+     */
+    boolean standaloneConversationEndedOrGone(String conversationId) {
+        return standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()
+                && standaloneDynamicAgents.get().isEndedOrGone(conversationId);
     }
 
     /**
@@ -1324,12 +1691,12 @@ public class ConversationService implements IConversationService, UserErasurePar
      * {@link ConversationContinuations#decide}). The outcome is written to the
      * step, so it is stored with the turn. Never throws.
      */
-    void decideContinuation(IConversationMemory memory) {
+    void decideContinuation(IConversationMemory memory, Environment environment) {
         if (conversationContinuations == null) {
             return;
         }
         try {
-            conversationContinuations.decide(memory);
+            conversationContinuations.decide(memory, environment);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not decide the continuation of conversation %s: %s", sanitize(memory.getConversationId()),
                     e.getMessage());
@@ -1369,6 +1736,18 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     int disarmContinuations(String conversationId) {
         return conversationContinuations != null ? conversationContinuations.disarm(conversationId) : 0;
+    }
+
+    /**
+     * Withdraws the continuation decision {@code memory} holds — the one its turn
+     * stored, or the one it was loaded with — and nothing else of the conversation
+     * ({@code ConversationContinuations#disarmDecision}).
+     */
+    int disarmOwnDecision(String conversationId, IConversationMemory memory) {
+        return conversationContinuations != null && memory != null
+                ? conversationContinuations.disarmDecision(conversationId, memory.getAgentId(), memory.getUserId(),
+                        memory.getPendingContinuation())
+                : 0;
     }
 
     /**
@@ -1488,7 +1867,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                     public void notStored(SimpleConversationMemorySnapshot snapshot) {
                         // The tokens cannot be taken back: the stream ends with an error that
                         // says the turn was not stored, not with a done event for it.
-                        streamingHandler.onError(new TurnNotStored.TurnNotStoredException(snapshot.getError()));
+                        streamingHandler.onError(new TurnNotStored.TurnNotStoredException(snapshot.getError(), snapshot));
                     }
 
                     @Override
@@ -1632,6 +2011,16 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
+            public boolean canRetractStreamedText() {
+                return streamingHandler.canRetractStreamedText();
+            }
+
+            @Override
+            public void onStreamRetracted(String reason, String taskId, int chars) {
+                streamingHandler.onStreamRetracted(reason, taskId, chars);
+            }
+
+            @Override
             public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
                 streamingHandler.onGuardrailTriggered(type, phase, action, taskId);
             }
@@ -1688,6 +2077,12 @@ public class ConversationService implements IConversationService, UserErasurePar
             throws Exception {
 
         long startTime = System.nanoTime();
+        // The origin taint (email plan v3 §5.3), read here on the submitting thread:
+        // a turn submitted from inside a tainted turn (a delegation continuing an
+        // existing conversation) or carrying the taint in its context taints the
+        // conversation it runs in, for good. The turn itself runs on another thread.
+        final String turnOrigin = TurnOrigin.combine(TurnOrigin.current(),
+                TurnOrigin.fromContext(inputData == null ? null : inputData.getContext()));
         // The request's arrival when the REST layer stamped it: time spent waiting
         // for a request thread counts against a turn deadline too.
         final long arrivalEpochMs = inputData != null && inputData.getRequestArrivalEpochMs() != null
@@ -1848,11 +2243,15 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // The same check for a continuation turn, on its own marker: it holds with
                 // the Idempotency-Key feature switched off and never expires, so two
                 // deliveries of one continuation that met in the coordinator run it once.
-                if (memory != conversationMemory && inputData != null && inputData.getContinuationNumber() != null
+                // On the first build too, as for a permanent key: the fire's own check reads
+                // the conversation before the turn is queued, so a delivery that loaded the
+                // conversation after another one's commit is caught only here.
+                if (inputData != null && inputData.getContinuationNumber() != null
                         && ConversationContinuations.ranIn(convertConversationMemory(memory), inputData.getContinuationNumber())) {
                     throw new TurnIdempotencyService.TurnAlreadyRecordedException(conversationId);
                 }
                 Integer storedVersion = memory == conversationMemory ? agentVersion : memory.getAgentVersion();
+                memory.setOrigin(turnOrigin);
                 adoptResolvedAgentVersion(memory, agent);
                 applyTurnDeadline(memory, agent, inputData, Clock.systemUTC(), arrivalEpochMs);
                 // A streamed turn reports its progress through the sink on memory, which
@@ -2687,11 +3086,17 @@ public class ConversationService implements IConversationService, UserErasurePar
             var sink = new TurnIdempotencyService.SnapshotSink() {
                 @Override
                 public void done(SimpleConversationMemorySnapshot answer) {
+                    if (endedAsNotStored(answer)) {
+                        return;
+                    }
                     streamingHandler.onComplete(answer);
                 }
 
                 @Override
                 public void done(SimpleConversationMemorySnapshot answer, boolean cancelRequested) {
+                    if (endedAsNotStored(answer)) {
+                        return;
+                    }
                     // The turn this request duplicates was cancelled: told before the
                     // snapshot, as the owner's stream is, so an interrupted turn reads as
                     // "cancelled", not as a retryable timeout.
@@ -2699,6 +3104,19 @@ public class ConversationService implements IConversationService, UserErasurePar
                         streamingHandler.onCancelRequested();
                     }
                     streamingHandler.onComplete(answer);
+                }
+
+                /**
+                 * The turn this request duplicates ran but was not stored: this stream ends as
+                 * the owner's did, with the not-stored error event and no {@code done},
+                 * whichever surface owned the key.
+                 */
+                private boolean endedAsNotStored(SimpleConversationMemorySnapshot answer) {
+                    if (answer == null || !TurnNotStored.isNotStored(answer.getError())) {
+                        return false;
+                    }
+                    streamingHandler.onError(new TurnNotStored.TurnNotStoredException(answer.getError(), answer));
+                    return true;
                 }
 
                 @Override
@@ -2775,6 +3193,16 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
 
         @Override
+        public boolean canRetractStreamedText() {
+            return delegate.canRetractStreamedText();
+        }
+
+        @Override
+        public void onStreamRetracted(String reason, String taskId, int chars) {
+            delegate.onStreamRetracted(reason, taskId, chars);
+        }
+
+        @Override
         public void onGuardrailTriggered(String type, String phase, String action, String taskId) {
             delegate.onGuardrailTriggered(type, phase, action, taskId);
         }
@@ -2815,9 +3243,19 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         @Override
         public void onError(Throwable error) {
-            // A no-op when onComplete already settled the key (the pipeline reports the
-            // failed turn's snapshot first, then the error).
-            idempotency.abandon(conversationId, key, error);
+            if (error instanceof TurnNotStored.TurnNotStoredException notStored && notStored.getSnapshot() != null) {
+                // The turn ran and its write failed — possibly after it was applied
+                // (store_failure, outcome_unknown). Abandoning the key would make every
+                // waiter run the input again as if this turn had been refused before it
+                // ran; they get the same not-stored answer instead, and read the
+                // conversation before retrying as this caller does. An ERROR snapshot is
+                // never kept for replay, so a later request with the key runs afresh.
+                idempotency.complete(conversationId, key, new TurnIdempotencyService.Outcome(notStored.getSnapshot(), false, cancelRequested));
+            } else {
+                // A no-op when onComplete already settled the key (the pipeline reports the
+                // failed turn's snapshot first, then the error).
+                idempotency.abandon(conversationId, key, error);
+            }
             delegate.onError(error);
         }
 
@@ -3161,6 +3599,19 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
+            public AttachmentContextExtractor.PartResolver getAttachmentPartResolver() {
+                // No task is known when a turn arrives: the receiving split is the one an
+                // agent gets without split settings - every agent's while no split.* key
+                // is available to designers.
+                // Resolved per part, so a turn without parts never reads the settings.
+                DocumentStructureService structure = documentStructureService;
+                return structure == null
+                        ? null
+                        : (storageRef, conversationId, unit, pages, split) -> structure.partResolver(structure.deploymentSplit())
+                                .resolve(storageRef, conversationId, unit, pages, split);
+            }
+
+            @Override
             public ConversationGroups.MembershipCheck getGroupMembershipCheck() {
                 return groupMembershipCheck();
             }
@@ -3203,17 +3654,21 @@ public class ConversationService implements IConversationService, UserErasurePar
      * since that surface authenticates a shared key rather than a person.</li>
      * </ul>
      */
-    private ResolutionPrincipal deriveResolutionPrincipal(String conversationUserId, CallerIdentity caller) {
+    private ResolutionPrincipal deriveResolutionPrincipal(String conversationUserId, CallerIdentity caller, String contextOrigin) {
         ResolutionPrincipal inherited = currentResolutionPrincipal();
+        // The origin taint, unlike the provenance, is inherited whatever the child's
+        // user id: it only restricts, and a delegate under another id is exactly the
+        // hop a mail-started turn would use to get around it (email plan v3 §5.3).
+        String origin = TurnOrigin.combine(TurnOrigin.current(), contextOrigin);
         if (inherited != null) {
             boolean sameSubject = conversationUserId != null && conversationUserId.equals(inherited.userId());
             return new ResolutionPrincipal(conversationUserId,
-                    sameSubject ? inherited.provenance() : ResolutionPrincipal.Provenance.SELF_ASSERTED);
+                    sameSubject ? inherited.provenance() : ResolutionPrincipal.Provenance.SELF_ASSERTED, origin);
         }
         boolean verified = caller != null && caller.userId() != null && !caller.userId().isBlank()
                 && caller.userId().equals(conversationUserId);
         return new ResolutionPrincipal(conversationUserId,
-                verified ? ResolutionPrincipal.Provenance.VERIFIED : ResolutionPrincipal.Provenance.SELF_ASSERTED);
+                verified ? ResolutionPrincipal.Provenance.VERIFIED : ResolutionPrincipal.Provenance.SELF_ASSERTED, origin);
     }
 
     private ResolutionPrincipal currentResolutionPrincipal() {
@@ -3252,12 +3707,18 @@ public class ConversationService implements IConversationService, UserErasurePar
      * triggered the turn. A request tells you who is driving; only the conversation
      * tells you whose credentials the turn may spend, and the two are different
      * people whenever somebody acts on another user's conversation.
+     * <p>
+     * The turn is also bound as this conversation's work
+     * ({@link ApprovedCallScope#asTurnOf}), so a turn that an approved tool call of
+     * another conversation runs inline never states that approval as its own.
      */
-    private Callable<Void> withResolutionPrincipal(IConversationMemory conversationMemory, Callable<Void> executeConversation) {
+    private Callable<Void> withResolutionPrincipal(IConversationMemory conversationMemory, Callable<Void> turn) {
+        Callable<Void> executeConversation = ApprovedCallScope.asTurnOf(conversationMemory.getConversationId(), turn);
         if (resolutionPrincipalContext == null) {
             return executeConversation;
         }
-        var principal = new ResolutionPrincipal(conversationMemory.getUserId(), conversationMemory.getResolutionProvenance());
+        var principal = new ResolutionPrincipal(conversationMemory.getUserId(), conversationMemory.getResolutionProvenance(),
+                conversationMemory.getOrigin());
         return resolutionPrincipalContext.withPrincipal(principal, executeConversation);
     }
 
@@ -3467,6 +3928,14 @@ public class ConversationService implements IConversationService, UserErasurePar
         turn.put("environment", environment == null ? null : environment.toString());
         turn.put("userId", memory.getUserId());
         turn.put("rerun", rerun);
+        // The email-origin taint this turn runs under, so a replay of it runs under the
+        // same one (email plan v3 section 5.3): the origin otherwise reaches the memory
+        // only when the turn builder runs, which a failed turn may never have reached.
+        String origin = TurnOrigin.combine(TurnOrigin.combine(TurnOrigin.current(),
+                TurnOrigin.fromContext(inputData == null ? null : inputData.getContext())), memory.getOrigin());
+        if (origin != null) {
+            turn.put("origin", origin);
+        }
         if (captureDeadLetterInput && inputData != null) {
             if (isSecretInput(inputData) || agent == null || agent.hasSecretPropertyInstructions()) {
                 // A turn the client flagged secretInput, or one addressed to an agent
@@ -3879,11 +4348,27 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         @Override
         public Void call() {
+            boolean done;
             try {
-                ended.complete(endIfIdle());
+                done = endIfIdle();
             } catch (Exception | Error e) {
                 LOGGER.warnf("Could not end conversation %s: %s", sanitize(conversationId), e.getMessage());
                 ended.complete(false);
+                return null;
+            }
+            // Answered before the teardown: the end is decided, and a slow teardown must
+            // not make the caller (a schedule rolling over, which waits a few seconds)
+            // report it as not ended.
+            ended.complete(done);
+            if (done) {
+                // Ended: its standalone sub-agents go with it, as on an explicit end. Only
+                // after ENDED was written, never when the conversation was not endable.
+                try {
+                    tearDownStandaloneSubAgents(conversationId);
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("Could not tear down the sub-agents of ended conversation %s: %s", sanitize(conversationId),
+                            e.getMessage());
+                }
             }
             return null;
         }

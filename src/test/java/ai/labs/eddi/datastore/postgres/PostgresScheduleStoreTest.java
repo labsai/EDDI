@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 
@@ -20,11 +21,13 @@ import javax.sql.DataSource;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -148,6 +151,92 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
             store.updateSchedule(id, body);
 
             assertTrue(store.readSchedule(id).isEnabled());
+        }
+
+        @Test
+        @DisplayName("update — a stored origin taint survives a clean write from a copy read before it was set")
+        void updateKeepsStoredTurnOrigin() throws Exception {
+            String id = store.createSchedule(createCronSchedule("Taint", "agent1", "t"));
+            var staleCopy = store.readSchedule(id);
+
+            // A tainted turn's edit lands (stored as a caller sent it: not canonical) ...
+            var tainted = store.readSchedule(id);
+            tainted.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, " Email ")));
+            store.updateSchedule(id, tainted);
+            // ... then a clean edit of the copy read before it.
+            staleCopy.setName("Edited");
+            staleCopy.setMetadata(new HashMap<>(Map.of("note", "clean")));
+            store.updateSchedule(id, staleCopy);
+
+            var found = store.readSchedule(id);
+            assertEquals("Edited", found.getName(), "the edit itself lands");
+            assertEquals("clean", found.getMetadata().get("note"));
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(found.getMetadata()), "the taint is sticky");
+
+            // A copy that carries no metadata at all keeps it too.
+            staleCopy.setMetadata(null);
+            store.updateSchedule(id, staleCopy);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+        }
+
+        @Test
+        @DisplayName("update — a clean schedule's clean write stays clean")
+        void updateOfCleanScheduleStaysClean() throws Exception {
+            String id = store.createSchedule(createCronSchedule("Taint", "agent1", "t"));
+            var body = store.readSchedule(id);
+            body.setMetadata(new HashMap<>(Map.of("note", "x")));
+            store.updateSchedule(id, body);
+
+            var found = store.readSchedule(id);
+            assertNull(TurnOrigin.fromMetadata(found.getMetadata()));
+            assertEquals("x", found.getMetadata().get("note"));
+        }
+
+        @Test
+        @DisplayName("setTurnOrigin — stamps the origin alone: an edit committed after the stamping path read the schedule survives")
+        void setTurnOriginKeepsAConcurrentEdit() throws Exception {
+            var created = createCronSchedule("Taint", "agent1", "t");
+            created.setMetadata(new HashMap<>(Map.of("note", "kept")));
+            String id = store.createSchedule(created);
+            // The retry/enable/dismiss path reads the schedule to decide whether to stamp
+            // ...
+            var readByStampingPath = store.readSchedule(id);
+            // ... a configuration edit lands in between ...
+            var edit = store.readSchedule(id);
+            edit.setName("Edited");
+            edit.setMessage("edited message");
+            edit.setCronExpression("0 30 * * * ?");
+            store.updateSchedule(id, edit);
+            // ... and the stamp follows.
+            assertNull(TurnOrigin.fromMetadata(readByStampingPath.getMetadata()));
+            store.setTurnOrigin(id, TurnOrigin.EMAIL);
+
+            var found = store.readSchedule(id);
+            assertEquals("Edited", found.getName(), "the edit is not reverted");
+            assertEquals("edited message", found.getMessage());
+            assertEquals("0 30 * * * ?", found.getCronExpression());
+            assertEquals("kept", found.getMetadata().get("note"), "other metadata stays");
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(found.getMetadata()));
+        }
+
+        @Test
+        @DisplayName("setTurnOrigin — a schedule stored without metadata gets one holding the origin; a null origin writes nothing")
+        void setTurnOriginWithoutMetadata() throws Exception {
+            var created = createCronSchedule("Taint", "agent1", "t");
+            created.setMetadata(null);
+            String id = store.createSchedule(created);
+
+            store.setTurnOrigin(id, null);
+            assertNull(TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+
+            store.setTurnOrigin(id, TurnOrigin.EMAIL);
+            assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(store.readSchedule(id).getMetadata()));
+        }
+
+        @Test
+        @DisplayName("setTurnOrigin non-existent — throws ResourceNotFoundException")
+        void setTurnOriginNotFound() {
+            assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.setTurnOrigin("ghost", TurnOrigin.EMAIL));
         }
 
         @Test
@@ -947,6 +1036,31 @@ class PostgresScheduleStoreTest extends PostgresTestBase {
                 assertEquals(kept, store.readSchedule(kept).getId());
             }
             assertEquals(0, store.deleteUsedUpOneShotsByName(NAME), "nothing used up is left");
+        }
+    }
+
+    @Test
+    @DisplayName("a long, poorly compressible name is stored and found by name, and the name index is a hash index")
+    void longIncompressibleNameIsStoredAndFound() throws Exception {
+        // repeated characters compress away and would hide a B-tree entry-size failure
+        var random = new Random(42);
+        var sb = new StringBuilder();
+        for (int i = 0; i < 6000; i++) {
+            sb.append((char) ('a' + random.nextInt(26))).append((char) ('0' + random.nextInt(10)));
+        }
+        String name = sb.toString();
+
+        String id = store.createSchedule(createCronSchedule(name, "agent1", "tenant1"));
+
+        assertEquals(id, store.readScheduleByName(name).orElseThrow().getId());
+        try (var c = ds.getConnection();
+                var s = c.createStatement();
+                var rs = s.executeQuery(
+                        "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'eddi_schedules' AND indexname LIKE 'idx_schedules_name%'")) {
+            assertTrue(rs.next(), "the name index exists");
+            assertEquals("idx_schedules_name_hash", rs.getString(1));
+            assertTrue(rs.getString(2).toLowerCase().contains("using hash"), rs.getString(2));
+            assertFalse(rs.next(), "the old B-tree index is gone");
         }
     }
 

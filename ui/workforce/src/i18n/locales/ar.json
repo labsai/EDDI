@@ -17,7 +17,8 @@
       "unparsedJudgment": "حكم غير مُحلَّل",
       "minorityReport": "رأي الأقلية",
       "finalAnswer": "الإجابة النهائية",
-      "phase": "مرحلة"
+      "phase": "مرحلة",
+      "roundResult": "نتيجة الجولة"
     }
   },
   "Workforce": {

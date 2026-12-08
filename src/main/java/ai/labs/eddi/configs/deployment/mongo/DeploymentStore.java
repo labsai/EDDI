@@ -71,6 +71,36 @@ public class DeploymentStore implements IDeploymentStore {
     @Override
     public void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         storage.setDeploymentInfo(environment, agentId, agentVersion, deploymentStatus);
+        afterWrite(environment, agentId, agentVersion, deploymentStatus);
+    }
+
+    /** Announced only when the record changed: a refused write decided nothing. */
+    @Override
+    public boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken) {
+        boolean applied = storage.setUndeployedIfDeployed(environment, agentId, agentVersion, writeToken);
+        if (applied) {
+            afterWrite(environment, agentId, agentVersion, DeploymentInfo.DeploymentStatus.undeployed);
+        }
+        return applied;
+    }
+
+    /** Announced only when the record changed: a refused write decided nothing. */
+    @Override
+    public boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken) {
+        boolean applied = storage.setDeployedIfUnchanged(environment, agentId, agentVersion, writeToken);
+        if (applied) {
+            afterWrite(environment, agentId, agentVersion, DeploymentInfo.DeploymentStatus.deployed);
+        }
+        return applied;
+    }
+
+    /** Not announced: no record changes status. */
+    @Override
+    public long clearWriteTokensOfUndeployed(String agentId) {
+        return storage.clearWriteTokensOfUndeployed(agentId);
+    }
+
+    private void afterWrite(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus) {
         if (deploymentStatus == DeploymentInfo.DeploymentStatus.undeployed && transientDeployments != null) {
             transientDeployments.markUndeployed(environment, agentId, agentVersion);
         }
@@ -105,6 +135,12 @@ public class DeploymentStore implements IDeploymentStore {
     @Override
     public List<DeploymentInfo> readDeploymentInfos(DeploymentInfo.DeploymentStatus deploymentStatus) throws IResourceStore.ResourceStoreException {
         return storage.readDeploymentInfos(deploymentStatus.toString());
+    }
+
+    @Override
+    public List<DeploymentInfo> readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus deploymentStatus)
+            throws IResourceStore.ResourceStoreException {
+        return storage.readDeploymentInfosFromPrimary(deploymentStatus.toString());
     }
 
     @Override

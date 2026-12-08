@@ -234,6 +234,21 @@ public final class TurnNotStored {
     }
 
     /**
+     * Whether {@code error} reports a turn that ran but whose write was never
+     * confirmed ({@link Reason#OUTCOME_UNKNOWN}, {@link Reason#STORE_FAILURE}): the
+     * conversation may have been stored as the turn left it — paused for approval
+     * included, which {@link #withoutAnswer} no longer shows in the snapshot's
+     * state.
+     */
+    public static boolean mayHaveBeenStored(TurnError error) {
+        if (!isNotStored(error)) {
+            return false;
+        }
+        Reason reason = reasonOf(error);
+        return reason == Reason.OUTCOME_UNKNOWN || reason == Reason.STORE_FAILURE;
+    }
+
+    /**
      * The reason of a not-stored error; {@link Reason#STORE_FAILURE} when it names
      * none this version knows.
      */
@@ -255,14 +270,31 @@ public final class TurnNotStored {
      */
     public static final class TurnNotStoredException extends RuntimeException {
         private final transient TurnError error;
+        private final transient SimpleConversationMemorySnapshot snapshot;
 
         public TurnNotStoredException(TurnError error) {
+            this(error, null);
+        }
+
+        /**
+         * @param snapshot
+         *            the answer-less snapshot of the turn ({@link #withoutAnswer}), so
+         *            requests waiting on the same idempotency key can be given the same
+         *            outcome; {@code null} if there is none
+         */
+        public TurnNotStoredException(TurnError error, SimpleConversationMemorySnapshot snapshot) {
             super(error != null ? error.message() : "The turn ran but was not stored");
             this.error = error;
+            this.snapshot = snapshot;
         }
 
         public TurnError getError() {
             return error;
+        }
+
+        /** The turn's answer-less snapshot, or {@code null}. */
+        public SimpleConversationMemorySnapshot getSnapshot() {
+            return snapshot;
         }
     }
 }

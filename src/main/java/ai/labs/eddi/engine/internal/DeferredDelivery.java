@@ -71,6 +71,21 @@ final class DeferredDelivery {
     private ConversationState storedState;
 
     /**
+     * Set once the turn's store call started ({@link #beginWrite}); guarded by
+     * {@link #claimLock}. From then on the write may land whatever anyone decides,
+     * so no not-stored answer may claim it was refused.
+     */
+    private boolean writeStarted;
+
+    /**
+     * Set when the turn was given up on before its store call started — the
+     * backstop answered it as not stored, or the watchdog marked it interrupted
+     * ({@link #refuseWriteUnlessStarted}); guarded by {@link #claimLock}. The store
+     * call is then never made, so that answer stays true.
+     */
+    private boolean writeRefused;
+
+    /**
      * Stores the delivery to run once the turn's outcome is persisted. Called from
      * the completion callback, on the turn's own thread, at most once per turn.
      *
@@ -146,6 +161,41 @@ final class DeferredDelivery {
         }
     }
 
+    /**
+     * Called right before the turn's store call. Refused when the turn was already
+     * given up on ({@link #refuseWriteUnlessStarted}, or a backstop not-stored
+     * answer): the caller must then not write, since its caller or the stored state
+     * already say the turn is not stored.
+     *
+     * @return whether the store call may start
+     */
+    boolean beginWrite() {
+        synchronized (claimLock) {
+            if (writeRefused) {
+                return false;
+            }
+            writeStarted = true;
+            return true;
+        }
+    }
+
+    /**
+     * The watchdog's side of {@link #beginWrite}: when no store call has started,
+     * none may start any more, and the caller may record the turn as interrupted.
+     *
+     * @return {@code false} when a store call already started — its outcome decides
+     *         the stored state, so it must not be overwritten
+     */
+    boolean refuseWriteUnlessStarted() {
+        synchronized (claimLock) {
+            if (writeStarted) {
+                return false;
+            }
+            writeRefused = true;
+            return true;
+        }
+    }
+
     /** Whether {@link #markStored} ran. */
     boolean isStored() {
         synchronized (claimLock) {
@@ -163,25 +213,48 @@ final class DeferredDelivery {
      * @return whether this call delivered a not-stored answer
      */
     boolean deliverUnlessStored(TurnError error) {
+        return deliverUnlessStored(error, error) != null;
+    }
+
+    /**
+     * {@link #deliverUnlessStored(TurnError)}, choosing the error by whether the
+     * turn's store call had started, under the same lock as the claim: a write that
+     * started may still land, so a definitive refusal ({@code fenced}) must not be
+     * answered for it. A turn whose store call had not started is refused one from
+     * now on ({@link #beginWrite}), so the definitive answer stays true.
+     *
+     * @param ifNoWrite
+     *            the error when no store call started
+     * @param ifWriteStarted
+     *            the error when one started and its outcome is not known
+     * @return the not-stored error delivered, or {@code null} when this call
+     *         delivered nothing or delivered the stored turn
+     */
+    TurnError deliverUnlessStored(TurnError ifNoWrite, TurnError ifWriteStarted) {
         Consumer<ConversationState> delivery;
         boolean wasStored;
         ConversationState state;
+        TurnError error;
         synchronized (claimLock) {
             delivery = pending.getAndSet(null);
             if (delivery == null) {
-                return false;
+                return null;
             }
             delivering = true;
             wasStored = stored;
             state = storedState;
+            error = writeStarted ? ifWriteStarted : ifNoWrite;
+            if (!wasStored && !writeStarted) {
+                writeRefused = true;
+            }
         }
         if (wasStored) {
             run(delivery, state);
-            return false;
+            return null;
         }
         this.notStored = error;
         run(delivery, ConversationState.ERROR);
-        return true;
+        return error;
     }
 
     private void run(Consumer<ConversationState> delivery, ConversationState effectiveState) {

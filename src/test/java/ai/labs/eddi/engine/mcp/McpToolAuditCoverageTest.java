@@ -47,7 +47,7 @@ class McpToolAuditCoverageTest {
             "read_audit_trail", "discover_agents",
             // administration
             "get_deployment_status", "list_workflows", "read_workflow", "read_resource", "list_agent_resources", "list_agent_triggers",
-            "list_schedules", "read_schedule", "list_channel_integrations", "read_channel_integration",
+            "list_schedules", "read_schedule", "list_channel_integrations", "read_channel_integration", "list_email_senders",
             // groups
             "describe_discussion_styles", "list_groups", "read_group", "read_group_conversation", "list_group_conversations", "list_team_backlog",
             "list_group_templates",
@@ -59,7 +59,10 @@ class McpToolAuditCoverageTest {
             "list_team_budgets", "list_alert_events", "list_conversation_ratings", "summarize_conversation_ratings",
             "count_ratings_needing_attention", "summarize_approvals", "list_autonomy_recommendations", "get_autonomy_state",
             "count_pending_audit_samples", "list_pending_approvals", "get_approval_status", "list_group_pending_approvals",
-            "list_all_group_pending_approvals", "get_group_approval_status", "get_agent_test_run", "list_agent_test_runs");
+            "list_all_group_pending_approvals", "get_group_approval_status", "get_agent_test_run", "list_agent_test_runs",
+            // agent health: GET-only IRestAgentHealth / IRestHealthPortfolio reads of the
+            // rollup
+            "read_agent_health", "list_agent_health", "compare_agent_versions_health");
 
     /**
      * Reads with a deterministic, system-driven write the caller does not direct:
@@ -86,7 +89,7 @@ class McpToolAuditCoverageTest {
      */
     private static final Set<String> REST_BACKED = Set.of("create_agent", "delete_agent", "update_resource", "create_resource",
             "delete_resource", "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "create_channel_integration",
-            "update_channel_integration", "delete_channel_integration", "run_email_self_test");
+            "update_channel_integration", "delete_channel_integration", "run_email_self_test", "update_email_senders");
 
     /**
      * The conversational data plane, audited per pipeline task like a chat message
