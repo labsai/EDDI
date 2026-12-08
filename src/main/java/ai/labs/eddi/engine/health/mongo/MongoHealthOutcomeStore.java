@@ -79,9 +79,8 @@ import static com.mongodb.client.model.Filters.ne;
  * {@code healthrollupstate} (the rollup's own state collection) as the one
  * document {@value #WATERMARK_ID}. Rating marks a shutdown could not store wait
  * in {@code healthpendingmarks}, one document per conversation ({@code _id} the
- * conversation id, {@code at} its time,
- * {@code revision} a random value each save sets; absent on a document an older
- * node wrote).
+ * conversation id, {@code at} its time, {@code revision} a random value each
+ * save sets; absent on a document an older node wrote).
  */
 @ApplicationScoped
 @DefaultBean
@@ -129,8 +128,9 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     /**
      * The store-internal revision ({@link IHealthOutcomeStore#upsert}); absent on a
      * document written before it existed, read as {@code 0}. The same field name
-     * holds a pending mark's revision ({@link IHealthOutcomeStore.PendingMark}), set
-     * anew by every save; absent (read as {@code null}) on one an older node wrote.
+     * holds a pending mark's revision ({@link IHealthOutcomeStore.PendingMark}),
+     * set anew by every save; absent (read as {@code null}) on one an older node
+     * wrote.
      */
     static final String FIELD_REVISION = "revision";
     static final String FIELD_AT = "at";

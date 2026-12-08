@@ -152,6 +152,8 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
      * conflicts with itself, so two trims run one after the other.
      */
     static final String LOCK_PENDING = "LOCK TABLE health_pending_marks IN SHARE ROW EXCLUSIVE MODE";
+    /** How long a trim waits for {@link #LOCK_PENDING}, this transaction only. */
+    static final String TRIM_LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'";
     /**
      * Removes every mark beyond the newest {@code ?} by (time, conversation), each
      * only while it is the row ranked — the same time and revision ({@code NULL}
@@ -659,6 +661,9 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             connection.setAutoCommit(false);
             try {
                 try (Statement lock = connection.createStatement()) {
+                    // Bounded: a trim that cannot get the lock soon fails (the next trim
+                    // tries again) rather than queueing saves and replay deletes behind it.
+                    lock.execute(TRIM_LOCK_TIMEOUT);
                     lock.execute(LOCK_PENDING);
                 }
                 long removed;
