@@ -535,6 +535,27 @@ class AuditCheckpointServiceTest {
         }
 
         /**
+         * A run keeps the signed leaves of only a few checkpoints at once. A look-back
+         * that reaches more checkpoints than that reads the dropped ones again: every
+         * entry still counts as covered and nothing is signed twice.
+         */
+        @Test
+        void aLookBackOverMoreCheckpointsThanTheCacheHolds_findsEverythingCovered() {
+            int checkpointCount = AuditCheckpointService.SIGNED_LEAVES_HELD + 3;
+            service = service(CheckpointTestSupport.settings(SETTLE, Duration.ofDays(1), 10_000), null);
+            // One entry and one checkpoint per run; every run looks back over all of them.
+            for (int i = 0; i < checkpointCount; i++) {
+                ledger.appendEntry(entry("conv-cache", i, clock.instant().minus(SETTLE).minusSeconds(30), "v5:key:cache-" + i, null));
+                assertEquals(1, service.run(null).checkpoints(), "run " + i);
+                clock.advance(Duration.ofMinutes(1));
+            }
+            clock.advance(Duration.ofMinutes(10));
+
+            assertEquals(Outcome.IDLE, service.run(null).outcome());
+            assertEquals(0, service.verify(0, 100).uncoveredEntries());
+        }
+
+        /**
          * Leaf rows that no longer hash to the signed root are not the signed leaves:
          * none of them covers anything, and a run whose look-back reaches the entries
          * signs them again.

@@ -35,6 +35,7 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -138,6 +139,15 @@ public class AuditCheckpointService {
     private final AtomicLong lastCreatedSeconds = new AtomicLong();
     private final AtomicBoolean running = new AtomicBoolean();
 
+    /**
+     * Checkpoints whose signed leaves one run or verification call keeps at once
+     * ({@link #signedLeaves}). The scans go forward in time, so the checkpoints
+     * they need come in order; a checkpoint dropped from the cache is read and
+     * checked again if it is needed again. The cap bounds the memory a run holds:
+     * at most this many checkpoints of {@code max-entries} leaves.
+     */
+    static final int SIGNED_LEAVES_HELD = 8;
+
     /** {@link #MAX_VERIFY_LEAVES}; a field so a test can lower it. */
     long verifyLeafBudget = MAX_VERIFY_LEAVES;
 
@@ -237,7 +247,7 @@ public class AuditCheckpointService {
         Optional<AuditCheckpoint> previous = checkpointStore.latest();
         // The leaves each checkpoint row signs, as far as this run had to find out
         // (see covered). Only those cover an entry.
-        Map<Long, Map<String, AuditCheckpointLeaf>> trusted = new HashMap<>();
+        Map<Long, Map<String, AuditCheckpointLeaf>> trusted = signedLeavesCache();
         if (previous.isPresent()) {
             requireTrustworthyHead(previous.get(), horizon);
             lastCreatedSeconds.set(previous.get().createdAt() / 1000);
@@ -426,6 +436,19 @@ public class AuditCheckpointService {
         Map<String, AuditCheckpointLeaf> leaves = checkpointStore.byNumber(number).map(this::readSignedLeaves).orElse(Map.of());
         trusted.put(number, leaves);
         return leaves;
+    }
+
+    /**
+     * An access-ordered cache of {@link #SIGNED_LEAVES_HELD} checkpoints' signed
+     * leaves.
+     */
+    private static Map<Long, Map<String, AuditCheckpointLeaf>> signedLeavesCache() {
+        return new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, Map<String, AuditCheckpointLeaf>> eldest) {
+                return size() > SIGNED_LEAVES_HELD;
+            }
+        };
     }
 
     private Map<String, AuditCheckpointLeaf> readSignedLeaves(AuditCheckpoint checkpoint) {
@@ -629,7 +652,7 @@ public class AuditCheckpointService {
         long leaves = 0;
         boolean truncated = false;
         long strayCheckpointRows = checkpointStore.countOutsideChain();
-        Map<Long, Map<String, AuditCheckpointLeaf>> trusted = new HashMap<>();
+        Map<Long, Map<String, AuditCheckpointLeaf>> trusted = signedLeavesCache();
         boolean allValid = strayCheckpointRows == 0;
         for (AuditCheckpoint checkpoint : range) {
             // Verifying loads every covered entry. One checkpoint is always verified,
