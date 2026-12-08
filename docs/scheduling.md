@@ -263,6 +263,14 @@ Two consequences worth knowing:
 
 - Editing a one-shot that has already fired (and so disabled itself) does not
   re-arm it. Save the new `oneTimeAt`, then `POST /{id}/enable`.
+- While a run is unresolved (the schedule is firing, retrying a failed attempt, or
+  dead-lettered), a `PUT` keeps its due time (`nextFire`): that time names the run
+  (see [Fire timeouts](#fire-timeouts) for its idempotency key), and moving it would give the run's
+  retries, the takeover of its claim and a `reset-conversation` check a key no turn was
+  sent with. The rest of the edit applies at once; the edited cron, interval or
+  `oneTimeAt` applies when the run completes, or once it is resolved with `/enable`,
+  `/retry` or `/dismiss`. The store decides this against the row's status at the
+  moment of the write.
 - An agent import with `strategy=merge` that updates an existing schedule keeps
   that schedule's `enabled` state on the target, as it keeps its owner.
 
@@ -337,13 +345,19 @@ say) and has stopped, whether it is still retrying (`FAILED`) or out of retries
 other reset, and leaves the user's chat as it is; the retry, a requeue and later fires go to a
 conversation of the check-back's own. A dead-lettered check-back gets the same check as a
 retrying one: while a turn of that run is still running in the chat, or already stored there,
-the reset answers `409`. A fire can move it off that conversation: when the booked chat has ended, or when a
+the reset answers `409` and says to delete the check-back instead. A fire can move it off that conversation: when the booked chat has ended, or when a
 rollover (`eddi.schedule.persistent-conversation-max-steps` above `0`) finds the chat idle at
 the step limit — the rollover **ends the user's chat**, as it ends any persistent conversation,
 and continues in a new one. From then on the check-back points at a conversation its own fire
 created, which a delete ends and `reset-conversation` resets like any other schedule's.
 A conversation counts as the user's only on proof the server wrote itself: the check-back
-marker and a booked `conversationId` equal to the conversation the schedule points at. A
+marker and a booked `conversationId` equal to the conversation the schedule points at.
+That proof holds for rows written since these protections exist. A row saved by an older
+build may not carry it either way: a create could then keep a forged marker, so a
+`conversationId` matching the conversation the schedule's own fire created reads as a
+booking, and an edit could drop a genuine booking's `conversationId` while the pointer
+stayed, so that chat lost its protection. Matching ids on such a row do not prove who
+created the conversation; check the conversation's history before deleting or resetting one. A
 check-back booked with target `agent` (metadata `followupTarget: agent`) records no booked
 `conversationId`, so it never points at the user's chat: should an edit switch it to
 `persistent`, the conversation its fire creates is its own, under the same rules.
@@ -724,7 +738,11 @@ stored step of the conversation when the turn is built, without the TTL):
   not; completing or skipping an occurrence clears the record). A failed manual fire of a
   schedule that is not due yet is retried only once it is due: if the manual turn committed
   after all, that retry completes without sending, so the due fire's message is the manual
-  one. The same run id scopes `window: "RUN"` tool quotas.
+  one. The same run id scopes `window: "RUN"` tool quotas. An edit does not change the key of
+  a run in flight, retrying or dead-lettered: a `PUT` keeps that run's due time (see
+  [Enabling and disabling](#enabling-and-disabling)). A `reset-conversation` looks for the
+  run's turn under its plain key and under the manual key recorded for that due time, since
+  both can hold one.
 - Every attempt of an occurrence sends its turn to the **same conversation**. For
   `persistent` that is the schedule's conversation. For `new`, the conversation the first
   attempt started is recorded on the schedule before its turn is sent, and each retry of

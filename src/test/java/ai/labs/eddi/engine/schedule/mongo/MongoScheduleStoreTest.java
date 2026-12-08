@@ -40,6 +40,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogCaptureSupport.assertNoForgedRecordBoundary;
 import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
@@ -287,8 +288,8 @@ class MongoScheduleStoreTest {
         store.updateSchedule("sched-1", config);
 
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        BsonDocument set = encodedSet(update.getValue());
+        verify(scheduleCollection, times(2)).updateOne(any(Bson.class), update.capture());
+        BsonDocument set = encodedSet(update.getAllValues().get(0));
         assertTrue(set.containsKey("triggerType"), "the field must still be $set, so the column is cleared: " + set.toJson());
         assertTrue(set.get("triggerType").isNull(),
                 "an absent trigger type must be written as BSON null, not as an invented default: " + set.toJson());
@@ -300,8 +301,8 @@ class MongoScheduleStoreTest {
         store.updateSchedule("sched-1", withType);
 
         ArgumentCaptor<Bson> typed = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), typed.capture());
-        BsonDocument typedSet = encodedSet(typed.getValue());
+        verify(scheduleCollection, times(2)).updateOne(any(Bson.class), typed.capture());
+        BsonDocument typedSet = encodedSet(typed.getAllValues().get(0));
         // Checked before reading the value: getString() on a null (or absent) field
         // throws BsonInvalidOperationException, and a regression that wrote null for
         // every trigger type would surface as that crash rather than as a stated
@@ -344,8 +345,8 @@ class MongoScheduleStoreTest {
         verify(scheduleCollection, never()).replaceOne(any(Bson.class), any(Document.class));
 
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
+        verify(scheduleCollection, times(2)).updateOne(any(Bson.class), update.capture());
+        String rendered = update.getAllValues().get(0).toString();
         assertTrue(rendered.contains("name"), "the editable fields must still be written");
         for (String forbidden : List.of("createdAt", "createdBy", "lastFired", "claimedBy", "claimedAt", "fireId",
                 "persistentConversationId")) {
@@ -372,8 +373,8 @@ class MongoScheduleStoreTest {
         store.updateSchedule("sched-1", config);
 
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
+        verify(scheduleCollection, times(2)).updateOne(any(Bson.class), update.capture());
+        String rendered = update.getAllValues().get(0).toString();
         assertFalse(rendered.contains("enabled"), "only /enable and /disable may change enabled: " + rendered);
     }
 
@@ -404,14 +405,50 @@ class MongoScheduleStoreTest {
         store.updateSchedule("sched-1", config);
 
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
-        String rendered = update.getValue().toString();
+        verify(scheduleCollection, times(2)).updateOne(any(Bson.class), update.capture());
+        String rendered = update.getAllValues().get(0).toString();
         assertFalse(rendered.contains("fireStatus"),
                 "writing fireStatus from a PUT un-claims a running fire: " + rendered);
         assertFalse(rendered.contains("failCount"),
                 "failCount is owned by markFailed/markCompleted, not by an edit: " + rendered);
-        assertTrue(rendered.contains("nextFire"),
-                "nextFire stays: an edited cron or interval legitimately re-arms the schedule");
+        assertFalse(rendered.contains("nextFire"), "nextFire has its own, conditional write: " + rendered);
+    }
+
+    /**
+     * nextFire is written on its own, and only to a row that is not on an
+     * unresolved run: a CLAIMED, FAILED or DEAD_LETTERED row's due time names its
+     * run, and moving it gave the run's retries, a takeover of its claim and the
+     * reset check another idempotency key. The condition is in the filter, so it is
+     * judged against the row's status when the write lands, not the one the caller
+     * read. Matching nothing there is not a 404: the first write found the row.
+     */
+    @Test
+    @DisplayName("updateSchedule — nextFire is written only to a row that is not on an unresolved run")
+    void updateScheduleWritesNextFireOnlyOutsideAnUnresolvedRun() throws Exception {
+        UpdateResult found = mock(UpdateResult.class);
+        when(found.getMatchedCount()).thenReturn(1L);
+        UpdateResult unresolved = mock(UpdateResult.class);
+        when(unresolved.getMatchedCount()).thenReturn(0L);
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(found, unresolved);
+
+        ScheduleConfiguration config = new ScheduleConfiguration();
+        config.setName("edited");
+        config.setNextFire(Instant.ofEpochMilli(7_000));
+        assertDoesNotThrow(() -> store.updateSchedule("sched-1", config));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection, times(2)).updateOne(filter.capture(), update.capture());
+        BsonDocument nextFireSet = encodedSet(update.getAllValues().get(1));
+        assertEquals(Set.of("nextFire"), nextFireSet.keySet(), "the second write sets nextFire alone: " + nextFireSet.toJson());
+        assertEquals(7_000L, nextFireSet.getInt64("nextFire").getValue());
+
+        BsonDocument condition = filter.getAllValues().get(1).toBsonDocument(Document.class,
+                MongoClientSettings.getDefaultCodecRegistry());
+        assertEquals("sched-1", condition.getArray("$and").get(0).asDocument().getString("_id").getValue());
+        BsonArray excluded = condition.getArray("$and").get(1).asDocument().getDocument("fireStatus").getArray("$nin");
+        assertEquals(List.of(new BsonString("CLAIMED"), new BsonString("FAILED"), new BsonString("DEAD_LETTERED")), excluded,
+                condition.toJson());
     }
 
     /**
@@ -445,10 +482,10 @@ class MongoScheduleStoreTest {
         store.updateSchedule("sched-1", config);
 
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
-        verify(scheduleCollection).updateOne(any(Bson.class), update.capture());
+        verify(scheduleCollection, times(2)).updateOne(any(Bson.class), update.capture());
 
         BsonDocument encoded = assertDoesNotThrow(
-                () -> update.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()),
+                () -> update.getAllValues().get(0).toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()),
                 "the update must encode with the driver's default registry — a plain Map needs MapCodecProvider");
         BsonDocument metadata = encoded.getDocument("$set").getDocument("metadata");
         assertEquals("hitl_timeout", metadata.getString("hitlType").getValue());

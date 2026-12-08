@@ -426,7 +426,13 @@ public class PostgresScheduleStore implements IScheduleStore {
         // poll fired it again into the same persistent conversation. Carrying the
         // values over in REST narrowed the window to milliseconds; taking the columns
         // out closes it, and covers non-REST callers too. next_fire STAYS, because an
-        // edited cron or interval legitimately re-arms the schedule.
+        // edited cron or interval legitimately re-arms the schedule - but only a row
+        // that is not on an unresolved run (FireStatus.holdsUnresolvedRun). A CLAIMED,
+        // FAILED or DEAD_LETTERED row's next_fire is the due time that names its run,
+        // and moving it gave that run's retries, a takeover of its claim and the reset
+        // check another run id and another idempotency key, so the input could run a
+        // second time. Decided in the same UPDATE, against the status the row has when
+        // it is written, not the one the caller read.
         //
         // enabled is out too: it is a runtime switch owned by setScheduleEnabled (and
         // markCompleted, which disables a finished one-shot). Writing it from the
@@ -437,7 +443,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         String sql = """
                 UPDATE eddi_schedules SET name=?, agent_id=?, tenant_id=?, user_id=?, trigger_type=?, cron_expression=?,
                     heartbeat_interval_seconds=?, conversation_strategy=?, max_cost_per_fire=?,
-                    next_fire=?, metadata=?::jsonb, updated_at=?,
+                    next_fire=CASE WHEN fire_status IN ('CLAIMED', 'FAILED', 'DEAD_LETTERED') THEN next_fire ELSE ? END,
+                    metadata=?::jsonb, updated_at=?,
                     message=?, one_time_at=?, time_zone=?, environment=?, agent_version=?, allow_self_scheduling=?
                 WHERE id=?
                 """;

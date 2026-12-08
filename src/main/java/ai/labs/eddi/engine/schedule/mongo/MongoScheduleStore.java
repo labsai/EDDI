@@ -276,7 +276,6 @@ public class MongoScheduleStore implements IScheduleStore {
             updates.add(set("conversationStrategy", schedule.getConversationStrategy()));
             updates.add(set("maxCostPerFire", schedule.getMaxCostPerFire()));
             updates.add(set("allowSelfScheduling", schedule.isAllowSelfScheduling()));
-            updates.add(set(NEXT_FIRE, schedule.getNextFire() == null ? null : epochMillis(schedule.getNextFire())));
             updates.add(set(METADATA, schedule.getMetadata()));
             updates.add(set(UPDATED_AT, epochMillis(now)));
 
@@ -284,6 +283,17 @@ public class MongoScheduleStore implements IScheduleStore {
             if (result.getMatchedCount() == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
             }
+            // nextFire on its own write, conditional on the row's status at that moment:
+            // an edited cron or interval re-arms the schedule, but a row on an
+            // unresolved run (FireStatus.holdsUnresolvedRun) keeps the due time that
+            // names that run. Moving it gave the run's retries, a takeover of its claim
+            // and the reset check another run id and another idempotency key, so the
+            // input could run a second time. Matching nothing here is not an error: the
+            // row exists (checked above) and is on such a run.
+            scheduleCollection.updateOne(
+                    and(eq(ID, scheduleId), nin(FIRE_STATUS, FireStatus.CLAIMED.name(), FireStatus.FAILED.name(),
+                            FireStatus.DEAD_LETTERED.name())),
+                    set(NEXT_FIRE, schedule.getNextFire() == null ? null : epochMillis(schedule.getNextFire())));
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw e;
         } catch (Exception e) {

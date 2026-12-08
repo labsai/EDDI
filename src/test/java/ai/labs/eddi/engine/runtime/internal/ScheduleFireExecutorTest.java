@@ -1403,6 +1403,62 @@ class ScheduleFireExecutorTest {
     }
 
     /**
+     * A dead-lettered row whose last attempt was a manual fire: that attempt
+     * recorded its own run id ({@code <run>#<fireId>}) on the row and committed its
+     * turn under that key after it timed out. The reset must find it there: runIdOf
+     * reads the record only for FAILED and CLAIMED rows (the fire path never sees a
+     * DEAD_LETTERED one), so a lookup under the plain key let the reset detach the
+     * check-back and a requeue run the input again in a new conversation.
+     */
+    @Test
+    void occurrenceMayStillLandIn_aDeadLetteredRowWhoseManualTurnCommitted() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-dlm", "persistent");
+        schedule.setNextFire(Instant.ofEpochMilli(5_000));
+        schedule.setPersistentConversationId("conv-dlm");
+        schedule.setFireStatus(FireStatus.DEAD_LETTERED);
+        schedule.setOccurrenceRunId("sched-dlm@5000#sched-dlm_manual");
+        storedConversation("conv-dlm", ConversationState.READY, 1);
+        when(conversationService.mayHaveLiveTurn("conv-dlm")).thenReturn(false);
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf("sched-dlm@5000#sched-dlm_manual"))))
+                .thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "the manual attempt's turn is stored under the click's key");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf("sched-dlm@5000")))).thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "an earlier polled attempt's turn under the plain key counts too");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "no turn of the run under either key: the reset may detach");
+    }
+
+    /**
+     * The keys a reset looks under: the due time's plain run id always, and the
+     * manual run id recorded for that due time while the row is still on that run.
+     */
+    @Test
+    void storedRunIdsOf_addsTheRecordedManualRunOnlyForAnUnresolvedRunOfThatDueTime() {
+        var s = makeCronSchedule("sched-k", "persistent");
+        s.setNextFire(Instant.ofEpochMilli(5_000));
+        s.setOccurrenceRunId("sched-k@5000#sched-k_manual");
+        for (FireStatus unresolved : List.of(FireStatus.CLAIMED, FireStatus.FAILED, FireStatus.DEAD_LETTERED)) {
+            s.setFireStatus(unresolved);
+            assertEquals(List.of("sched-k@5000", "sched-k@5000#sched-k_manual"), ScheduleFireExecutor.storedRunIdsOf(s),
+                    unresolved.name());
+        }
+        s.setFireStatus(FireStatus.PENDING); // a new occurrence at the same due time
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+        s.setFireStatus(FireStatus.DEAD_LETTERED);
+        s.setOccurrenceRunId("sched-k@9000#sched-k_other"); // another due time's record
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+        s.setOccurrenceRunId("sched-k@5000"); // an ordinary (strategy=new) record
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+    }
+
+    /**
      * $0.50 per fire, $0.40 spent by the startup of the conversation the first
      * attempt started: the retry that continues that conversation gets $0.10, not
      * the full $0.50 again.

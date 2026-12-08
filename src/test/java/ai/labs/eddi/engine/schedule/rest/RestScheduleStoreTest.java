@@ -34,6 +34,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -1616,6 +1617,61 @@ class RestScheduleStoreTest {
         assertEquals(0, written.getValue().getFailCount(), "failCount must not be carried over either");
     }
 
+    /**
+     * The due time of a run in flight, retrying or dead-lettered names that run
+     * ({@code ScheduleFireExecutor.runIdOf}). A PUT that re-armed it - a
+     * dead-lettered one-shot saved with the same past oneTimeAt was re-armed at
+     * "now" - gave the run's retries, the takeover of its claim and the reset check
+     * another run id and another idempotency key, so a turn already stored under
+     * the old one was not found and the input could run twice.
+     */
+    @ParameterizedTest
+    @EnumSource(value = FireStatus.class, names = {"CLAIMED", "FAILED", "DEAD_LETTERED"})
+    void update_keepsTheDueTimeOfAnUnresolvedRun(FireStatus status) throws Exception {
+        Instant due = Instant.parse("2026-01-01T09:00:00Z");
+        var stored = makeCronSchedule("u-run");
+        stored.setUserId("system:scheduler");
+        stored.setCronExpression(null);
+        stored.setOneTimeAt(due.toString());
+        stored.setNextFire(due);
+        stored.setFireStatus(status);
+        when(scheduleStore.readSchedule("u-run")).thenReturn(stored);
+
+        var body = makeCronSchedule("u-run");
+        body.setUserId("system:scheduler");
+        body.setCronExpression(null);
+        body.setOneTimeAt(due.toString()); // the same past instant: computeRearmNextFire says "now"
+        body.setMessage("edited");
+
+        assertEquals(200, rest.updateSchedule("u-run", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-run"), written.capture());
+        assertEquals(due, written.getValue().getNextFire(), "the run's due time must stay: it names the run");
+        assertEquals("edited", written.getValue().getMessage(), "the rest of the edit still applies");
+    }
+
+    @Test
+    void update_ofAPendingSchedule_stillReArmsItFromTheEditedTiming() throws Exception {
+        Instant old = Instant.parse("2026-01-01T09:00:00Z");
+        var stored = makeCronSchedule("u-pend");
+        stored.setUserId("system:scheduler");
+        stored.setNextFire(old);
+        stored.setFireStatus(FireStatus.PENDING);
+        when(scheduleStore.readSchedule("u-pend")).thenReturn(stored);
+
+        var body = makeCronSchedule("u-pend");
+        body.setUserId("system:scheduler");
+        body.setCronExpression("*/5 * * * *");
+
+        rest.updateSchedule("u-pend", body);
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-pend"), written.capture());
+        assertNotNull(written.getValue().getNextFire());
+        assertTrue(written.getValue().getNextFire().isAfter(old), "a PENDING schedule is re-armed from its edited cron");
+    }
+
     // --- Validation: client mistakes are 400, not 500 ---
 
     /**
@@ -2478,8 +2534,14 @@ class RestScheduleStoreTest {
         when(scheduleStore.readSchedule("r-cbdl")).thenReturn(stored);
         when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(true);
 
-        assertEquals(409, rest.resetPersistentConversation("r-cbdl").getStatus());
+        Response response = rest.resetPersistentConversation("r-cbdl");
 
+        assertEquals(409, response.getStatus());
+        // Its own message: the run is already over, so "wait until it failed for good"
+        // would send the operator to wait for a state the row is in.
+        String message = String.valueOf(response.getEntity());
+        assertTrue(message.contains("dead-lettered") && message.contains("Delete the check-back"), message);
+        assertFalse(message.contains("failed for good"), message);
         verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
         verify(fireExecutor, never()).endPersistentConversation(any());
     }

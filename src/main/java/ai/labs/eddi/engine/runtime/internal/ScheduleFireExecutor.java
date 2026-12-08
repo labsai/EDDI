@@ -1695,6 +1695,11 @@ public class ScheduleFireExecutor {
      * state of a conversation whose timed-out attempt is still running reads
      * {@code READY}. Once that turn has stopped and left no record of the
      * occurrence, the reset is allowed.
+     * <p>
+     * The record is looked up under every key the run's attempts can have used
+     * ({@link #storedRunIdsOf}), not only the one a polled retry would use next: a
+     * dead-lettered row whose last attempt was a manual fire committed that turn
+     * under the click's own key.
      */
     public boolean occurrenceMayStillLandIn(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
@@ -1706,8 +1711,18 @@ public class ScheduleFireExecutor {
                 return true;
             }
             ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
-            return existing != null && (existing.getConversationState() == ConversationState.IN_PROGRESS
-                    || occurrenceRecordedIn(existing, runIdOf(schedule)));
+            if (existing == null) {
+                return false;
+            }
+            if (existing.getConversationState() == ConversationState.IN_PROGRESS) {
+                return true;
+            }
+            for (String runId : storedRunIdsOf(schedule)) {
+                if (occurrenceRecordedIn(existing, runId)) {
+                    return true;
+                }
+            }
+            return false;
         } catch (Exception e) {
             LOGGER.warnf("[SCHEDULE] Could not read persistent conversation %s of schedule %s: %s", sanitize(conversationId),
                     sanitize(schedule.getId()), e.getMessage());
@@ -1911,6 +1926,30 @@ public class ScheduleFireExecutor {
             return recorded;
         }
         return run;
+    }
+
+    /**
+     * Every run id the attempts of a stored row's current run can have sent their
+     * turns under, for a check made outside a fire (the reset). A fire knows its
+     * one run id ({@link #runIdOf}); a row read later does not know which kind of
+     * attempt ran last. The run of its due time always counts. So does the run id a
+     * manual fire recorded on the row before sending its turn, when it belongs to
+     * that due time and the row is still on that run
+     * ({@link ScheduleConfiguration.FireStatus#holdsUnresolvedRun}) - including a
+     * {@code DEAD_LETTERED} row, which {@link #runIdOf} never sees (a requeue makes
+     * it {@code PENDING} first) and so never reads the record for. Both can hold a
+     * turn: a polled attempt under the plain id, then a "fire now" of the failed
+     * row under its own.
+     */
+    static List<String> storedRunIdsOf(ScheduleConfiguration schedule) {
+        Instant due = schedule.getNextFire();
+        String run = schedule.getId() + "@" + (due == null ? "none" : Long.toString(due.toEpochMilli()));
+        String recorded = schedule.getOccurrenceRunId();
+        ScheduleConfiguration.FireStatus status = schedule.getFireStatus();
+        if (status != null && status.holdsUnresolvedRun() && recorded != null && recorded.startsWith(run + "#")) {
+            return List.of(run, recorded);
+        }
+        return List.of(run);
     }
 
     /**

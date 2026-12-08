@@ -470,8 +470,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             // running. Carry them over from the stored row instead.
             carryOverNonEditableFields(stored, schedule);
 
-            // Recompute nextFire
+            // Recompute nextFire - except for a row on an unresolved run, whose due time
+            // names that run (FireStatus.holdsUnresolvedRun). The store's write enforces
+            // that against the row's status when it is written; this only keeps the body
+            // honest about what the row will hold.
             computeInitialNextFire(schedule);
+            if (stored != null && stored.getFireStatus() != null && stored.getFireStatus().holdsUnresolvedRun()) {
+                schedule.setNextFire(stored.getNextFire());
+            }
 
             scheduleStore.updateSchedule(scheduleId, schedule);
             return Response.ok().build();
@@ -1616,8 +1622,16 @@ public class RestScheduleStore implements IRestScheduleStore {
                 // A dead-lettered run gets the same check as a retrying one: its requeue
                 // would follow the detached pointer, so a turn still running in the chat,
                 // or one already stored there, must keep it.
+                // Its own refusal: the run is already over, so "reset it once that run has
+                // completed or failed for good" sends the operator to wait for a state the
+                // row is in. A stored turn never clears; a running one clears only if it stops
+                // without storing the run.
                 if (status == ScheduleConfiguration.FireStatus.DEAD_LETTERED && fireExecutor.occurrenceMayStillLandIn(stored)) {
-                    return resetRefused();
+                    return Response.status(Response.Status.CONFLICT)
+                            .entity("This check-back's last run was dead-lettered, but its turn is running or already stored in "
+                                    + "the conversation it was booked in, so it cannot be detached from it. Delete the "
+                                    + "check-back instead (or, if its turn is still running, try again once it has stopped).")
+                            .build();
                 }
             }
             // Detach first: the next fire must not meet the old conversation whatever

@@ -41,6 +41,13 @@ public interface IScheduleStore {
      * {@link #setScheduleEnabled} (and {@code markCompleted} for a finished
      * one-shot), so a caller holding a copy read before a concurrent disable cannot
      * re-enable the schedule by writing that copy back.
+     * <p>
+     * {@code nextFire} is written only while the row is not on an unresolved run
+     * ({@link ScheduleConfiguration.FireStatus#holdsUnresolvedRun}), judged on the
+     * row's status when it is written: a {@code CLAIMED}, {@code FAILED} or
+     * {@code DEAD_LETTERED} row keeps the due time that names its run, so the run's
+     * retries, a takeover of its claim and a reset's check keep its idempotency
+     * key. The edited timing applies once the run is resolved.
      */
     void updateSchedule(String scheduleId, ScheduleConfiguration schedule)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;

@@ -263,6 +263,10 @@ class PostgresScheduleStoreUnitTest {
                 "fail_count is owned by markFailed/markCompleted, not by an edit: " + sql.getValue());
         assertTrue(sql.getValue().contains("next_fire="),
                 "next_fire stays: an edited cron or interval legitimately re-arms the schedule");
+        // ...but not a row on an unresolved run, whose due time names that run: decided
+        // in the same UPDATE, against the status the row has when it is written.
+        assertTrue(sql.getValue().contains("next_fire=CASE WHEN fire_status IN ('CLAIMED', 'FAILED', 'DEAD_LETTERED') THEN next_fire ELSE ? END"),
+                "a CLAIMED, FAILED or DEAD_LETTERED row must keep its next_fire: " + sql.getValue());
     }
 
     // ─── schedule payload columns ───────────────────────────────
