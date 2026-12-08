@@ -24,6 +24,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Answers;
 
 import java.net.URI;
 import java.util.List;
@@ -56,7 +57,9 @@ class ServiceConnectionCredentialsTest {
     @BeforeEach
     void setUp() {
         registry = mock(ConnectionRegistry.class);
-        tokens = mock(AccessTokenSupplier.class);
+        // CALLS_REAL_METHODS: the resolver asks boundAccessToken, whose default
+        // delegates to the stubbed accessToken.
+        tokens = mock(AccessTokenSupplier.class, Answers.CALLS_REAL_METHODS);
         var resolver = new ConnectionResolver(registry,
                 new CredentialReferenceResolver(mock(SecretResolver.class), mock(GlobalVariableResolver.class)),
                 mock(CallerIdentityContext.class), new SimpleMeterRegistry(), tokens, true);
