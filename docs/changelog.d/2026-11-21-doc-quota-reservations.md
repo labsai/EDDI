@@ -30,3 +30,11 @@ New `QuotaReservationContract`, run on both databases by `GridFsAttachmentStoreI
 ### What's next
 
 WP-4.1b (streaming store) inserts against a reservation and converts in the same transaction; WP-5a.1 adds the library buckets and lets `USER` owners reserve.
+
+### Review fixes (2026-12-02)
+
+- **PostgreSQL `reserve` dates the expiry from `clock_timestamp()`**, as `convert` already did: `NOW()` is the transaction start, before the advisory-lock wait, so a reservation was shorter than asked under contention and could come back already expired.
+- **MongoDB `convert` refuses when the reservation is gone by the time it is deleted.** Release, the sweep and erasure take no bucket lock, so the delete count, not the earlier liveness check, says whether there was still a reservation to convert; a delete that removed nothing was reported as success.
+- **PostgreSQL `deleteByConversation` also sweeps expired reservations**, so rows naming a user do not wait for the next `reserve` on the deployment.
+- These three run only against real databases (`QuotaReservationContract`); they were compiled here, not run, and no race test was added.
+- **Left for the owner:** `convert` ignores the reservation's `count`, so a bytes-only reservation (count 0, the documented case of a job's output) converts into a root the file limit never admitted, and a multi-file reservation is used up by its first blob. The options are to refuse `convert` when count < 1 (which breaks the documented bytes-only use if that output becomes a root), to decrement count and bytes on each convert instead of deleting, or to restrict `reserve` to count ≤ 1 until partial conversion exists.
