@@ -131,6 +131,11 @@ most three digits each, without leading zeros.
      The release is best effort: in cluster mode, if the shared cache cannot be reached at that moment, the key stays
      until its entry expires (10 minutes), and a redelivery within that time is dropped as a duplicate, so the user has
      to send the message again.
+   - **503**, too, in cluster mode when NATS cannot be reached and `eddi.cluster.degraded.nonces` is `reject` (the
+     default): the de-duplication cannot be checked across nodes, and checking it on one node only would let a
+     redelivery that another node already took run as a second agent turn. The activity is refused unacknowledged
+     and counted as `eddi_teams_activities_total{outcome="dedup_unavailable"}`. With `local` the node checks its own
+     cache only and accepts that risk.
    - **200**: the activity was accepted. If processing then fails, Teams does not redeliver it; the user gets an error
      notice where one can still be posted, and has to send the message again.
 3. **Tenant.** The activity's tenant must be `tenantId` or one of `allowedTenantIds`. A single-tenant bot gets no
@@ -147,7 +152,9 @@ most three digits each, without leading zeros.
 6. **The answer** is posted in the same conversation if it arrives within `eddi.teams.request-timeout-seconds`. After
    that the user gets a "still working" notice instead, and the answer is **not** posted when the turn finishes later
    (it is in the conversation's history). A message still queued behind another turn at that moment is dropped without
-   running. Otherwise the answer is posted as a reply to the message, with `textFormat: extendedmarkdown`.
+   running. Otherwise the answer is posted as a reply to the message, with `textFormat: extendedmarkdown`. An answer
+   whose text renders empty is replaced by a short "finished without a text reply" notice, so the user is not left
+   waiting.
    Text longer than 20,000 characters is split, so each message stays under the 80 KB Teams guarantees to deliver. Sends are paced to Teams' per-conversation limits (7 a second, 8 in 2 seconds, 60 in
    30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff. The token comes from the connection
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
@@ -165,8 +172,8 @@ sent later. A personal chat's record names its user and is removed with that use
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `eddi.teams.max-body-bytes` | `262144` | Largest activity accepted (413 above). |
-| `eddi.teams.request-timeout-seconds` | `60` | How long a message waits for the agent before a "still working" notice. An answer that finishes later is not posted, and a turn still queued at that moment does not run. |
-| `eddi.teams.max-in-flight` | `200` | Most activities a node processes at once, from acceptance until the answer is posted. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed (unless, in cluster mode, the shared cache could not be reached to release the key; see [How a message is handled](#how-a-message-is-handled)). |
+| `eddi.teams.request-timeout-seconds` | `60` | How long a message waits for the agent before a "still working" notice. One budget per message: when its conversation turns out to have ended, the replacement conversation answers within what is left of it. An answer that finishes later is not posted, and a turn still queued at that moment does not run. |
+| `eddi.teams.max-in-flight` | `200` | Most activities a node processes at once: a slot is held from acceptance until the handler is done, i.e. the answer or the timeout notice is posted. An agent turn that runs on after the timeout no longer holds one, so this does not cap the agent turns a node runs; `eddi.conversation.max-in-flight-turns` is that ceiling. Beyond it the endpoint answers 503 without acknowledging the activity, so a redelivery is processed (unless, in cluster mode, the shared cache could not be reached to release the key; see [How a message is handled](#how-a-message-is-handled)). |
 
 The endpoint is public at the HTTP layer (`quarkus.http.auth.permission.teams`, POST only). Its bearer token is not an
 OIDC token, so a dedicated authentication mechanism keeps the OIDC mechanism from rejecting it first; the endpoint then

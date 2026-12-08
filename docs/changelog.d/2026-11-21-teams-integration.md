@@ -198,6 +198,25 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 - Tests: the app-id fixture has hex letters, so the upper-cased input really tests normalization; the bot's own
   message is checked to write no conversation reference.
 
+### Fixes from the fourth PR review round (#1588, after merging `main` with #1402 and #1623)
+
+- **The Teams activity claim fails closed when NATS is unreachable.** `CacheFactory` now treats
+  `teams-activity-dedup` like the webhook de-duplication: under `eddi.cluster.degraded.nonces=reject` (the default)
+  a claim that cannot be checked cluster-wide throws, and `RestTeamsWebhook` refuses the activity with a retryable
+  503, counted as `eddi_teams_activities_total{outcome="dedup_unavailable"}`. Before, the node fell back to its own
+  cache, so a redelivery that another node had already accepted ran as a second agent turn. A claim that cannot be
+  released after a refused hand-off stays until it expires, as documented.
+- **One deadline per activity.** `converse` computes the deadline once; a conversation found ended is replaced
+  within what is left of it and is not replaced at all once it is spent (the user gets the timeout notice). Before,
+  the replacement got a fresh budget, so an answer could be posted after the timeout. The handler's clock is
+  injectable (`clock`), and the deadline tests run on a controlled clock instead of `Thread.sleep`.
+- **A blank answer gets a notice.** A text template that renders empty used to post nothing (the connector sends no
+  activity for blank text); a non-paused turn now posts "The agent finished without a text reply." The approval
+  notice of a paused turn is unchanged.
+- Docs: `eddi.teams.max-in-flight` holds a slot until the handler is done (answer or timeout notice), so it does
+  not cap agent turns that run on after a timeout; `eddi.conversation.max-in-flight-turns` is that ceiling. Same
+  row in the configuration reference, plus the Teams claim under `eddi.cluster.degraded.nonces`.
+
 ### Design decisions
 
 - **Routing keys follow the Phase 0 default** (`conversationId`, else the app key), not "both": indexing both would
@@ -214,9 +233,8 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 ### What's next
 
 - Test against a real Azure Bot through a tunnel (not done here).
-- Review round two left three cluster and concurrency races answered on the PR, not fixed here: a duplicate that
-  arrives while the original's hand-off is still pending is acknowledged; a rollback of the shared de-duplication
-  claim while NATS is unreachable may clear only the local copy; two first messages in a new group chat can each
+- Review round two left cluster and concurrency races answered on the PR, not fixed here: a duplicate that
+  arrives while the original's hand-off is still pending is acknowledged; two first messages in a new group chat can each
   choose a target. Each needs a pending/claimed state in a shared store.
 - Teams HITL approval cards (`hitlApprovalConversationId`, `hitlApproverAadObjectIds`) and group-discussion targets.
 - Move `SlackEventHandler` onto `ChatThreadConversations`; extract `ChatHitlNotices` (0.7); the Teams handler borrows

@@ -140,9 +140,11 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // and
             // generic-hmac schemes — a node-local fallback let a captured delivery be
             // replayed
-            // against another node while NATS was down.
-            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name))
-                    && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
+            // against another node while NATS was down. The Teams activity claim too: a
+            // Bot Connector redelivery reaching a node that could check only its own
+            // cache would run the same activity as a second agent turn.
+            boolean failClosed = ("nonce-replay-protection".equals(name) || WEBHOOK_DEDUP.equals(name)
+                    || TEAMS_ACTIVITY_DEDUP.equals(name)) && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
             return (ICache<K, V>) sharedWrappers.computeIfAbsent(localKey,
                     k -> new SharedKvCache<>(local, natsSharedState.get().bucket(new SharedBucket(bucket, bucketTtl, -1)), failClosed));
         }

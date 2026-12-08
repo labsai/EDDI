@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.teams.rest;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
@@ -44,14 +45,16 @@ class RestTeamsWebhookTest {
 
     private TeamsTokenVerifier verifier;
     private TeamsActivityHandler handler;
+    private ICacheFactory cacheFactory;
+    private ICache<String, Boolean> cache;
     private RestTeamsWebhook webhook;
 
     @BeforeEach
     void setUp() {
         verifier = mock(TeamsTokenVerifier.class);
         handler = mock(TeamsActivityHandler.class);
-        ICacheFactory cacheFactory = mock(ICacheFactory.class);
-        ICache<String, Boolean> cache = mock(ICache.class);
+        cacheFactory = mock(ICacheFactory.class);
+        cache = mock(ICache.class);
         Map<String, Boolean> seen = new ConcurrentHashMap<>();
         when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> seen.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
         when(cache.remove(any(), any())).thenAnswer(inv -> seen.remove(inv.getArgument(0), inv.getArgument(1)));
@@ -115,5 +118,28 @@ class RestTeamsWebhookTest {
         assertEquals(503, webhook.messages("Bearer x", BODY).getStatus());
         assertEquals(200, webhook.messages("Bearer x", BODY).getStatus());
         verify(handler, times(2)).handleAsync(eq(APP), any());
+    }
+
+    @Test
+    @DisplayName("cluster mode, NATS unreachable: the claim cannot be checked, so the activity is refused retryably and not run")
+    void claimUncheckableIsRefusedRetryably() {
+        TeamsMetrics metrics = mock(TeamsMetrics.class);
+        webhook = new RestTeamsWebhook(verifier, handler, new ObjectMapper(), cacheFactory, metrics, 1024);
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        doThrow(new ClusterUnavailableException("NATS down")).when(cache).putIfAbsent(any(), any());
+
+        assertEquals(503, webhook.messages("Bearer x", BODY).getStatus());
+        verify(handler, never()).handleAsync(any(), any());
+        verify(metrics).activity(TeamsMetrics.DEDUP_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("a claim that cannot be released after a refused hand-off still answers 503")
+    void unreleasableClaimStillAnswers503() {
+        when(verifier.verify(any(), any(), any(), any())).thenReturn(new Verification(Outcome.VALID, APP));
+        doThrow(new RejectedExecutionException("busy")).when(handler).handleAsync(any(), any());
+        doThrow(new ClusterUnavailableException("NATS down")).when(cache).remove(any(), any());
+
+        assertEquals(503, webhook.messages("Bearer x", BODY).getStatus());
     }
 }

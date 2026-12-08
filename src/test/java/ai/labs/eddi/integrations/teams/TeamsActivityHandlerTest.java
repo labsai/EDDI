@@ -42,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -252,20 +253,27 @@ class TeamsActivityHandlerTest {
     @Test
     @DisplayName("the wait ends at the stamped deadline, even when say() itself took part of it")
     void waitEndsAtTheStampedDeadline() throws Exception {
-        handler = new TeamsActivityHandler(router, new TeamsChannelType(), credentials, threads, conversationService, connector, references,
-                TeamsMetrics.none(), 1, 200);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        handler.clock = now::get;
         integration("dm", APP, null, "agent-dm");
+        CountDownLatch noticePosted = new CountDownLatch(1);
         doAnswer(inv -> {
-            // say() takes 0.9 s of the 1 s budget; the turn then finishes at 1.3 s.
-            Thread.sleep(900);
+            noticePosted.countDown();
+            return null;
+        }).when(connector).sendText(any(), any(), any(), any(), contains("took longer"));
+        doAnswer(inv -> {
+            // say() itself uses up the whole 5 s budget on the controlled clock. The answer
+            // comes only after the timeout notice was posted (or after 2 s of real time,
+            // which a wait measured afresh instead of from the deadline would still catch).
+            now.addAndGet(5_001);
             var responseHandler = inv.getArgument(6, IConversationService.ConversationResponseHandler.class);
             var late = new Thread(() -> {
                 try {
-                    Thread.sleep(400);
+                    noticePosted.await(2, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                responseHandler.onComplete(new SimpleConversationMemorySnapshot());
+                responseHandler.onComplete(answer("too late"));
             });
             late.setDaemon(true);
             late.start();
@@ -273,6 +281,74 @@ class TeamsActivityHandlerTest {
         }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
         handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
         verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq("too late"));
+    }
+
+    @Test
+    @DisplayName("an ended conversation is replaced within the first budget, under the same deadline")
+    void replacementSharesTheFirstDeadline() throws Exception {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        handler.clock = now::get;
+        integration("dm", APP, null, "agent-dm");
+        when(threads.replaceEnded(anyString(), anyString(), anyString(), eq("conv-1"), any()))
+                .thenReturn(new ChatThreadConversations.ThreadConversation("conv-2", true, null));
+        List<Long> deadlines = new ArrayList<>();
+        doAnswer(inv -> {
+            deadlines.add(inv.getArgument(4, InputData.class).getCallerGivesUpAtEpochMs());
+            now.addAndGet(1_000);
+            var responseHandler = inv.getArgument(6, IConversationService.ConversationResponseHandler.class);
+            if ("conv-1".equals(inv.getArgument(0))) {
+                var ended = new SimpleConversationMemorySnapshot();
+                ended.setConversationState(ConversationState.ENDED);
+                responseHandler.onSkipped(ended);
+            } else {
+                responseHandler.onComplete(answer("fresh answer"));
+            }
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq("fresh answer"));
+        assertEquals(List.of(1_005_000L, 1_005_000L), deadlines, "the replacement must not get a fresh budget");
+    }
+
+    @Test
+    @DisplayName("an ended conversation found after the budget ran out is not replaced: the user gets the timeout notice")
+    void noReplacementOnceTheBudgetIsSpent() throws Exception {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        handler.clock = now::get;
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            now.addAndGet(5_000);
+            var ended = new SimpleConversationMemorySnapshot();
+            ended.setConversationState(ConversationState.ENDED);
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onSkipped(ended);
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), contains("took longer"));
+        verify(threads, never()).replaceEnded(anyString(), anyString(), anyString(), anyString(), any());
+        verify(conversationService, times(1)).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("an answer whose text renders blank is replaced by a short notice, not posted as nothing")
+    void blankAnswerGetsANotice() throws Exception {
+        integration("dm", APP, null, "agent-dm");
+        doAnswer(inv -> {
+            inv.getArgument(6, IConversationService.ConversationResponseHandler.class).onComplete(answer("   "));
+            return null;
+        }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.handle(APP, message("a:personal-1", "personal", TENANT, "hello"));
+        verify(connector).sendText(any(), eq(SERVICE_URL), eq("a:personal-1"), eq("act-1"), eq(TeamsActivityHandler.NO_TEXT_REPLY));
+        verify(connector, never()).sendText(any(), any(), any(), any(), eq("   "));
+    }
+
+    private static SimpleConversationMemorySnapshot answer(String text) {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        var output = new ConversationOutput();
+        output.put("output", List.of(text));
+        snapshot.setConversationOutputs(List.of(output));
+        return snapshot;
     }
 
     @Test

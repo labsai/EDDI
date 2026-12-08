@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.teams.rest;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
@@ -146,7 +147,24 @@ public class RestTeamsWebhook {
         String key = null;
         if (activityId != null && conversationId != null) {
             key = verification.appId() + "|" + conversationId + "|" + activityId;
-            if (dedup.putIfAbsent(key, Boolean.TRUE) != null) {
+            Boolean claimed;
+            try {
+                claimed = dedup.putIfAbsent(key, Boolean.TRUE);
+            } catch (ClusterUnavailableException e) {
+                // Cluster mode, NATS unreachable, eddi.cluster.degraded.nonces=reject: the
+                // claim cannot be checked cluster-wide, and a claim on this node only would
+                // let a redelivery that another node already took run a second time.
+                // Refused retryably; the Bot Connector delivers it again.
+                if (refusalWarningDue()) {
+                    LOGGER.warnf("Teams activity refused: de-duplication unavailable (NATS unreachable). Further refusals in the "
+                            + "next minute are counted in eddi_teams_activities_total{outcome=\"dedup_unavailable\"} and logged at DEBUG.");
+                } else {
+                    LOGGER.debugf("Teams activity %s refused: de-duplication unavailable", sanitize(activityId));
+                }
+                metrics.activity(TeamsMetrics.DEDUP_UNAVAILABLE);
+                return Response.status(503).build();
+            }
+            if (claimed != null) {
                 LOGGER.debugf("Duplicate Teams activity %s — skipping", sanitize(activityId));
                 metrics.activity(TeamsMetrics.DUPLICATE);
                 return Response.ok().build();
@@ -159,7 +177,13 @@ public class RestTeamsWebhook {
             // shutting down): release the key so a redelivery, perhaps on another
             // node, is handled, not dropped as a duplicate.
             if (key != null) {
-                dedup.remove(key, Boolean.TRUE);
+                try {
+                    dedup.remove(key, Boolean.TRUE);
+                } catch (ClusterUnavailableException unavailable) {
+                    // NATS went away after the claim: the shared claim stays until it
+                    // expires, so a redelivery inside the window is answered as a duplicate.
+                    LOGGER.debugf("Teams activity %s: claim not released, NATS unreachable", sanitize(activityId));
+                }
             }
             if (e instanceof RejectedExecutionException) {
                 // Busy: counted as such; one WARN per request would flood the log under load.

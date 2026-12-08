@@ -41,6 +41,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -79,6 +80,11 @@ public class TeamsActivityHandler {
     static final String GROUP_NOT_SUPPORTED = "Group discussions are not available in Teams yet.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again, or ask for a shorter reply.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
+    /**
+     * Posted when a finished turn's only text renders blank, so the user is not
+     * left in silence.
+     */
+    static final String NO_TEXT_REPLY = "ℹ️ The agent finished without a text reply.";
     static final String AWAITING_NOTICE = "⏸️ This conversation is waiting for a reviewer's approval before it can continue.";
 
     private static final SimpleConversationMemorySnapshot SKIPPED_STILL_AWAITING = new SimpleConversationMemorySnapshot();
@@ -96,6 +102,10 @@ public class TeamsActivityHandler {
     private final TeamsMetrics metrics;
     private final ExecutorService executor;
     private final Semaphore inFlight;
+    /**
+     * The wall clock every turn deadline is measured on. Package-private for tests.
+     */
+    LongSupplier clock = System::currentTimeMillis;
 
     @Inject
     public TeamsActivityHandler(ChannelTargetRouter router, TeamsChannelType channelType, ChannelConnectionCredentials credentials,
@@ -408,14 +418,21 @@ public class TeamsActivityHandler {
                           String message)
             throws Exception {
         String intent = "channel:teams:" + appId + ":" + activity.conversationId() + ":" + agentId;
+        // One budget for the whole activity: a conversation that turns out to have
+        // ended is replaced within it, not given a fresh one, so an answer can never
+        // arrive later than eddi.teams.request-timeout-seconds after the start.
+        long givesUpAt = clock.getAsLong() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
         try {
             ThreadConversation thread = threads.open(agentId, userId, intent);
             try {
-                deliver(integration, activity, sendAndWait(thread.conversationId(), message));
+                deliver(integration, activity, sendAndWait(thread.conversationId(), message, givesUpAt));
             } catch (IConversationService.ConversationEndedException e) {
+                if (clock.getAsLong() >= givesUpAt) {
+                    throw new TimeoutException("The budget ran out before the ended conversation could be replaced");
+                }
                 ThreadConversation fresh = threads.replaceEnded(agentId, userId, intent, thread.conversationId(),
                         threads.endReasonOf(thread.conversationId()));
-                deliver(integration, activity, sendAndWait(fresh.conversationId(), message));
+                deliver(integration, activity, sendAndWait(fresh.conversationId(), message, givesUpAt));
             }
         } catch (IConversationService.ConversationAwaitingApprovalException e) {
             reply(integration, activity, AWAITING_NOTICE);
@@ -453,7 +470,12 @@ public class TeamsActivityHandler {
         }
         String response = SlackHitlSupport.extractSlackResponseText(snapshot);
         boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
-        if (!paused || (response != null && !response.startsWith("_"))) {
+        boolean hasText = response != null && !response.isBlank();
+        if (!paused) {
+            // A text template that rendered empty: the connector posts nothing for blank
+            // text, so say that the turn finished rather than leave the user waiting.
+            reply(integration, activity, hasText ? response : NO_TEXT_REPLY);
+        } else if (hasText && !response.startsWith("_")) {
             reply(integration, activity, response);
         }
         if (paused) {
@@ -461,13 +483,13 @@ public class TeamsActivityHandler {
         }
     }
 
-    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message) throws Exception {
+    private SimpleConversationMemorySnapshot sendAndWait(String conversationId, String message, long givesUpAt) throws Exception {
         var inputData = new InputData();
         inputData.setInput(message);
         inputData.setContext(Map.of("teams", new Context(Context.ContextType.string, "true")));
-        // The wait below gives up at this moment; a turn still queued then is
+        // The wait below gives up at the activity's deadline; a turn still queued then
+        // is
         // dropped by the engine instead of running unseen later.
-        long givesUpAt = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(requestTimeoutSeconds);
         inputData.setCallerGivesUpAtEpochMs(givesUpAt);
         var future = new CompletableFuture<SimpleConversationMemorySnapshot>();
         conversationService.say(conversationId, false, true, Collections.emptyList(), inputData, false,
@@ -499,7 +521,7 @@ public class TeamsActivityHandler {
         try {
             // Only the time left until the stamped deadline: say() itself can take a
             // while, and a turn that finishes after the deadline is not posted.
-            return future.get(Math.max(0, givesUpAt - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+            return future.get(Math.max(0, givesUpAt - clock.getAsLong()), TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
             // A turn dropped at the deadline completes the future with a timeout; it
             // must reach the caller as one, not as a generic failure.

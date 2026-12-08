@@ -22,7 +22,9 @@ import java.util.Locale;
  * {@code tenant_refused}, {@code identity_mismatch},
  * {@code identity_unverified} (the token endpoint could not be reached to prove
  * the connection), {@code targeted_ignored}, {@code bot_removed}, {@code busy}
- * (refused with 503 because every processing slot was taken)).</li>
+ * (refused with 503 because every processing slot was taken),
+ * {@code dedup_unavailable} (refused with 503 because the cluster-wide
+ * de-duplication could not be checked)).</li>
  * </ul>
  * Both tags take a fixed set of values, so a request cannot grow the number of
  * series.
@@ -42,6 +44,11 @@ public class TeamsMetrics {
     public static final String BOT_REMOVED = "bot_removed";
     /** Refused with 503: every processing slot was taken. */
     public static final String BUSY = "busy";
+    /**
+     * Refused with 503: cluster mode with NATS unreachable, so the activity's claim
+     * could not be checked cluster-wide.
+     */
+    public static final String DEDUP_UNAVAILABLE = "dedup_unavailable";
 
     private final MeterRegistry meterRegistry;
 
