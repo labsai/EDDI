@@ -62,7 +62,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -92,7 +94,8 @@ class RagSourceTypeChangeCleanupTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        stateStore = new InMemoryIngestionStateStore();
+        // A spy, so a test can make forgetting the content fail.
+        stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
         embeddingStore = new HookedStore(chunks);
         var storeFactory = mock(EmbeddingStoreFactory.class);
@@ -311,6 +314,24 @@ class RagSourceTypeChangeCleanupTest {
         assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is released");
         assertEquals(Optional.of(report.runId()), stateStore.listRuns(key(), 5).stream().findFirst().map(IngestionRun::runId),
                 "the new run's history is kept");
+    }
+
+    @Test
+    @DisplayName("when the content cannot be forgotten after the new type's run, the old run's chunks are kept")
+    void failedInvalidationAfterTheNewRunKeepsTheOldRunsChunks() {
+        String oldRun = oldRunOutlivesTheSave();
+        IngestionReport report = runNewType(
+                context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome());
+        doThrow(new IllegalStateException("state store unavailable")).when(stateStore).invalidateContent(anyString());
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+
+        // Removed under a row that still calls it unchanged, the late document would
+        // never be embedded again.
+        assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "kept while its row vouches for it");
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is still released");
     }
 
     @Test

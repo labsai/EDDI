@@ -44,6 +44,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -374,6 +375,12 @@ class IngestionCitationRefreshTest {
         assertEquals(1, next.documentsIngested(), "the pending row vouches for nothing, citation or not");
         assertEquals(0, next.documentsUnchanged());
         assertEquals(2, connector.fetched.size(), "fetched on the first run and again now");
+        assertNotEquals(IngestionPipeline.CITATION_PENDING, stateStore.lookup(key(), "f1").orElseThrow().citationHash(),
+                "the re-embedding settles the pending mark");
+
+        IngestionReport after = run();
+        assertEquals(1, after.documentsUnchanged(), "and then the document rests");
+        assertEquals(2, connector.fetched.size());
     }
 
     @Test

@@ -1511,7 +1511,7 @@ in an id or a service account that is not a member fails at once with that expla
   the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
 - **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
   it ends it lists the old scope, and what it publishes is retrievable. `timeBudgetMinutes` is not a
-  hard stop here: the run checks its deadline between steps (documents, listing pages), so a Drive request or an embedding
+  hard stop here: the run checks its deadline between steps, so a Drive request or an embedding
   call already under way when the budget runs out finishes first, and the old scope stays active a
   little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
   source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
@@ -1530,7 +1530,7 @@ in an id or a service account that is not a member fails at once with that expla
 - **A schedule left behind by a failed save.** A save stores the new version before it replaces the
   source's schedule, so a schedule that could not be replaced keeps naming the version it was made
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
-  disabled the source, cleared its `cron` or removed it, the fire is skipped and the fire log says
+  disabled the source, cleared its `cron` or removed it, the fire is skipped and the server log says
   why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
   version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
