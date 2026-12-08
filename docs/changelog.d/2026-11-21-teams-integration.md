@@ -227,6 +227,9 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
 - `ChannelConnectionCredentials.checkRequiredIdentity` reads `SECRET_CHANGING` as `UNVERIFIED` (counted as
   `identity_unverified`, the proof retried within minutes), not as a mismatch: a rotation during the proof says nothing about the connection being the wrong identity.
 - Operator revision 96 (main shipped 95); the prompt lineage is the union of both sides' lines.
+- Merging `main` again (#1499 took operator revision 96, #1633): operator revision 97. The Full Metrics dashboard's
+  "Teams requests and activities" panel moved from id 480, which main's "Agent Health rollup backlog" also took,
+  to 488; the Kubernetes copies were regenerated with `scripts/sync-monitoring-assets.py`.
 
 ### Design decisions
 

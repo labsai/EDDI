@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -459,6 +460,12 @@ public class SchedulePollerService {
      * an earlier attempt had recorded, so the occurrence's key could not find the
      * turn that attempt committed and the input ran twice. The configuration the
      * caller already judged (owner, agent, message) stays as it read it.
+     * <p>
+     * The origin taint (email plan v3 §5.3) is taken from the claimed row as well,
+     * added to whatever the caller's copy carries: a schedule that gained
+     * {@code metadata.turnOrigin} after that copy was read — a tainted retry,
+     * enable or manual fire stamped it — fires tainted. It is only ever added,
+     * never removed.
      */
     static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
         if (claimed == schedule) {
@@ -475,6 +482,7 @@ public class SchedulePollerService {
         schedule.setPersistentConversationId(claimed.getPersistentConversationId());
         schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
         schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
+        schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata())));
     }
 
     /**

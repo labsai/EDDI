@@ -44,7 +44,7 @@ import {
   withEmailFixedKeys,
   withoutEmailTargetRules,
 } from "@/lib/email-channel";
-import { platformConfigForType, adoptStoredVersion } from "@/lib/channel-platform-config";
+import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import {
   CHANNEL_TYPES,
@@ -305,6 +305,8 @@ export function ChannelDetailPage() {
   // card handed its state to the card that slid into its place.
   const [targetKeys, setTargetKeys] = useState<string[]>([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // The Save that would empty the email sender allowlist, waiting for confirmation.
+  const [confirmOpenSave, setConfirmOpenSave] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [packageVersion, setPackageVersion] = useState("1.0.0");
@@ -403,7 +405,7 @@ export function ChannelDetailPage() {
   // Which seeding of the form this render shows; a callback created now keeps it.
   const renderedGeneration = seedGeneration.current;
 
-  const handleSave = async () => {
+  const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
     // Bot token and signing secret are references only. A plaintext value is
     // returned verbatim by GET /channelstore/channels/{id} to anyone who can
@@ -429,6 +431,12 @@ export function ChannelDetailPage() {
         return;
       }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
+      // Emptying a non-empty allowlist opens the integration to every sender: the
+      // backend refuses that save unless it is confirmed, so ask first.
+      if (!confirmOpen && emptiesSenderAllowlist(config?.platformConfig, toSave.platformConfig)) {
+        setConfirmOpenSave(true);
+        return;
+      }
     } else if (draft.targets.some((target) => EMAIL_TARGET_RULE_FIELDS.some((field) => target[field] !== undefined))) {
       // Email-only target rules left over from a switch of the channel type: the
       // backend refuses them on any other type.
@@ -438,7 +446,7 @@ export function ChannelDetailPage() {
     const sentRoute = routeRef.current;
     const sentGeneration = seedGeneration.current;
     try {
-      const result = await updateMutation.mutateAsync({ id, version, config: toSave });
+      const result = await updateMutation.mutateAsync({ id, version, config: toSave, confirmOpen });
       // Navigated away while the PUT ran: the form and the URL show another
       // version now. Its draft is not an edit to what was sent, so neither the
       // version switch nor the baseline may follow this save.
@@ -637,7 +645,7 @@ export function ChannelDetailPage() {
         <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeleteOpen(true)} data-testid="delete-channel-btn">
           <Trash2 className="h-4 w-4 me-1" /> {t("common.delete")}
         </Button>
-        <Button size="sm" onClick={handleSave} disabled={updateMutation.isPending || pendingSenderVersion !== null} data-testid="save-channel-btn">
+        <Button size="sm" onClick={() => void handleSave()} disabled={updateMutation.isPending || pendingSenderVersion !== null} data-testid="save-channel-btn">
           <Save className="h-4 w-4 me-1" /> {updateMutation.isPending ? t("common.saving") : t("common.save")}
         </Button>
       </div>
@@ -870,6 +878,24 @@ export function ChannelDetailPage() {
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         isPending={deleteMutation.isPending}
+      />
+
+      {/* Emptying the email sender allowlist */}
+      <AlertDialog
+        open={confirmOpenSave}
+        onOpenChange={setConfirmOpenSave}
+        title={t("channelDetail.confirmOpenTitle", "Remove the last allowed sender?")}
+        description={t(
+          "channelDetail.confirmOpenDesc",
+          "With an empty allowlist every sender can make the agent run, limited only by sender authentication, and only when it is enabled. The change is recorded in the audit log.",
+        )}
+        onConfirm={() => {
+          setConfirmOpenSave(false);
+          void handleSave(true);
+        }}
+        confirmLabel={t("channelDetail.confirmOpenConfirm", "Save and open")}
+        cancelLabel={t("common.cancel")}
+        isPending={updateMutation.isPending}
       />
     </div>
   );
