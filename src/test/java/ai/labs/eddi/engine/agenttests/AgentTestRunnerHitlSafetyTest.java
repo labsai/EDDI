@@ -224,8 +224,8 @@ class AgentTestRunnerHitlSafetyTest {
         assertEquals("ABORT", approval.timeoutPolicy());
         assertEquals("EXECUTION_INTERRUPTED", approval.stateAfter());
         assertNull(approval.error());
-        // The handler binds its cancel to the pause it was scheduled for, and the fixture
-        // only applies a cancel bound to the pause the conversation is on.
+        // The handler binds its cancel to the pause it was scheduled for; the
+        // fixture applies only a cancel bound to the pause the conversation is on.
         assertEquals(1, engine.cancelledPauseIds.size());
         assertNotEquals("null", engine.cancelledPauseIds.getFirst(), "the ABORT cancel is bound to its pause");
     }
