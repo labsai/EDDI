@@ -81,8 +81,26 @@ class AttachmentContextExtractorPartsTest {
         }
 
         @Test
-        void nonStringPartFields_areIgnored() {
+        void nonStringPartFields_areKeptMarked_soThePartIsRefused_neverSentWhole() throws Exception {
             Attachment a = parse(ref("pages", 7, "unit", List.of("u1")));
+
+            assertTrue(AttachmentContextExtractor.hasPart(a), "a part was asked for");
+            assertFalse(AttachmentSelector.fromAttachment(a).isWholeFile());
+            assertEquals("7…", a.getMetadata().get(AttachmentSelector.META_PAGES));
+            assertEquals("[u1]…", a.getMetadata().get(AttachmentSelector.META_UNIT));
+
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq(REF), eq(CONV))).thenReturn(new IAttachmentStore.Attachment(REF, "report.pdf", "application/pdf", 10, CONV));
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(a), store, CONV, 5);
+            assertTrue(result.attachments().isEmpty(), "never a whole-file fallback");
+            assertEquals(1, result.errors().size());
+        }
+
+        @Test
+        void nullPartFields_areAbsent() {
+            Map<String, Object> value = new LinkedHashMap<>(ref());
+            value.put("pages", null);
+            Attachment a = parse(value);
             assertTrue(AttachmentSelector.fromAttachment(a).isWholeFile());
         }
 

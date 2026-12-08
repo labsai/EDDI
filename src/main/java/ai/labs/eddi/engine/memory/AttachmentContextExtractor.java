@@ -208,11 +208,22 @@ public final class AttachmentContextExtractor {
     }
 
     private static void copyPartField(Map<String, Object> map, String field, Attachment attachment, String metadataKey) {
-        String value = getStringField(map, field);
-        if (value == null || value.isBlank()) {
+        Object raw = map.get(field);
+        String stripped;
+        if (raw == null) {
             return;
+        } else if (raw instanceof String value) {
+            if (value.isBlank()) {
+                return;
+            }
+            stripped = value.strip();
+        } else {
+            // A part was asked for, but not as a string (e.g. "pages": 4). Kept and
+            // marked like an overlong value so it can never parse: the part is refused,
+            // never widened to the whole file by being ignored.
+            String shown = String.valueOf(raw).strip();
+            stripped = shown.substring(0, Math.min(shown.length(), MAX_PART_FIELD_CHARS - 1)) + "…";
         }
-        String stripped = value.strip();
         if (stripped.length() > MAX_PART_FIELD_CHARS) {
             // Too long to be a page range, unit or split. Kept, cut and marked so it can
             // never parse, so the part is refused rather than silently widened to the
