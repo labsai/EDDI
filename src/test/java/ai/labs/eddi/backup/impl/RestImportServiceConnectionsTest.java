@@ -13,6 +13,8 @@ import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.Reliance;
+import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
 import ai.labs.eddi.configs.connections.names.InMemoryConnectionNameClaimStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
+import java.time.Duration;
 import java.io.File;
 import java.io.InputStream;
 import java.net.URI;
@@ -479,6 +482,10 @@ class RestImportServiceConnectionsTest {
     void skipOverAnUnrecordedCreateIsAConflict() throws Exception {
         claims.seed("default", "jira", "other-import", null);
         when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        // This import's own create then arbitrates, and is refused: the other create
+        // is still in flight.
+        when(restConnectionStore.createConnection(any()))
+                .thenThrow(new ClientErrorException("Another create of a connection named 'jira' is in progress", Response.Status.CONFLICT));
 
         WebApplicationException thrown;
         try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
@@ -488,7 +495,7 @@ class RestImportServiceConnectionsTest {
         }
 
         assertEquals(409, thrown.getResponse().getStatus());
-        verify(restConnectionStore, never()).createConnection(any());
+        assertTrue(thrown.getMessage().contains("still in progress"), thrown.getMessage());
         verify(agentStore, never()).create(any());
         // Once the create records its connection, its rollback can still withdraw it:
         // nothing relied on it.
@@ -516,6 +523,64 @@ class RestImportServiceConnectionsTest {
         assertEquals(201, response.getStatus());
         assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
         assertFalse(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+    }
+
+    @Test
+    @DisplayName("a create that records its connection between a refused mark and the claim re-read is marked, never skipped unmarked")
+    void skipMarksACreateRecordedBetweenMarkAndReread() throws Exception {
+        claims = new InMemoryConnectionNameClaimStore() {
+            private boolean first = true;
+
+            @Override
+            public synchronized Reliance markReliedOn(String tenantId, String name, String connectionId) {
+                Reliance reliance = super.markReliedOn(tenantId, name, connectionId);
+                if (first) {
+                    first = false;
+                    // Refused (no connection recorded yet); the create records it right after.
+                    assertEquals(Reliance.OTHER_HOLDER, reliance);
+                    recordConnection(tenantId, name, "other-import", connectionId);
+                }
+                return reliance;
+            }
+        };
+        claims.seed("default", "jira", "other-import", null);
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+
+        Response response;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+        }
+
+        assertEquals(201, response.getStatus());
+        assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
+        assertFalse(claims.withdraw("default", "jira", EXISTING_CONNECTION_ID));
+    }
+
+    @Test
+    @DisplayName("a claim left unrecorded by a create that crashed is taken over by this import's own create, which hands it to the "
+            + "existing document; the import then relies on that document with a mark")
+    void anUnrecordedClaimOfACrashedCreateIsRepairedAndMarked() throws Exception {
+        claims.seed("default", "jira", "crashed-create", null);
+        claims.markStale("default", "jira");
+        when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
+        // RestConnectionStore: takes the stale claim over, finds the document that
+        // predates its claim, backfills the claim to it and answers 409.
+        when(restConnectionStore.createConnection(any())).thenAnswer(invocation -> {
+            NameClaim stale = claims.find("default", "jira").orElseThrow();
+            assertTrue(claims.takeOver(stale, "this-import", Duration.ZERO));
+            assertTrue(claims.recordConnection("default", "jira", "this-import", EXISTING_CONNECTION_ID));
+            throw new ClientErrorException("A connection named 'jira' already exists", Response.Status.CONFLICT);
+        });
+
+        Response response;
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            response = importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null);
+        }
+
+        assertEquals(201, response.getStatus());
+        assertTrue(claims.find("default", "jira").orElseThrow().reliedOn());
     }
 
     @Test

@@ -2537,8 +2537,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * retry.</li>
      * <li><b>A claim that names no connection yet</b>: a create wrote the document
      * but has not recorded it on the claim, and its import may still roll it back.
-     * Not a skip: decided again after a short pause; when it stays that way, the
-     * import fails with 409.</li>
+     * Not a skip: decided again after a short pause; when it stays that way, this
+     * import's own create arbitrates ({@link #relyOnConcurrentCreate}): it takes
+     * over the claim of a create that crashed and relies on the document, or fails
+     * with 409 while that create is still in flight.</li>
      * <li><b>No claim, or a claim on another connection</b>: the name is looked up
      * again. Gone: a withdrawal just finished (it removes the descriptor before it
      * releases the claim), so the name is free. Still the same connection: one that
@@ -2573,12 +2575,27 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             + "rollback of the import that created it, so this import cannot reference it. Nothing was imported; retry, and "
                             + "this import creates the connection from the archive.");
                 default :
-                    if (reliance == Reliance.OTHER_HOLDER && createStillRecording(tenant, name, nameClaims)) {
-                        // The claim names no connection yet: its create has written the
-                        // document but not recorded it, and that create's import could still
-                        // roll it back. Not a connection that predates claims - wait for it.
-                        pauseBeforeDecidingAgain(attempt);
-                        continue;
+                    if (reliance == Reliance.OTHER_HOLDER) {
+                        String claimed = claimedConnection(tenant, name, nameClaims);
+                        if (claimed == null) {
+                            // The claim names no connection yet: its create has written the
+                            // document but not recorded it, and that create's import could
+                            // still roll it back. Not a connection that predates claims - wait.
+                            if (attempt == RELIANCE_ATTEMPTS - 1) {
+                                // Still unrecorded: let this import's create arbitrate. It takes
+                                // over a claim whose create crashed (and hands it to the existing
+                                // document, which is then marked like any concurrent create), or
+                                // is refused while that create is still in flight - a 409 either
+                                // way, never a second connection and never an unmarked skip.
+                                return false;
+                            }
+                            pauseBeforeDecidingAgain(attempt);
+                            continue;
+                        }
+                        if (claimed.equals(holder)) {
+                            // Recorded since the mark was refused: mark it now.
+                            continue;
+                        }
                     }
                     if (holder.equals(connectionStore.idOfName(tenant, name))) {
                         return true;
@@ -2632,20 +2649,24 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     }
 
     /**
-     * Whether the name's claim is held by a create that has not yet recorded its
-     * connection (connection id still null) - the window between a create writing
-     * the document and the claim naming it.
+     * The connection id the name's claim records: {@code null} while the claim is
+     * held by a create that has not yet recorded its connection (the window between
+     * a create writing the document and the claim naming it); {@link #NO_CLAIM}
+     * when there is no claim at all.
      */
-    private static boolean createStillRecording(String tenant, String name, IConnectionNameClaimStore nameClaims) {
+    private static String claimedConnection(String tenant, String name, IConnectionNameClaimStore nameClaims) {
         try {
             Optional<NameClaim> claim = nameClaims.find(tenant, name);
-            return claim.isPresent() && claim.get().connectionId() == null;
+            return claim.isPresent() ? claim.get().connectionId() : NO_CLAIM;
         } catch (RuntimeException e) {
             throw new ConnectionImportFailure("Connection '" + name + "' already exists, but this import could not read its name claim ("
                     + e.getClass().getSimpleName() + "), so it cannot tell whether the import that created it could still remove it. The "
                     + "import is rolled back; retry once the configuration store is reachable.", e);
         }
     }
+
+    /** What {@link #claimedConnection} answers when the name has no claim. */
+    private static final String NO_CLAIM = "";
 
     /** A short, growing pause before {@link #relyOnExisting} decides again. */
     private static void pauseBeforeDecidingAgain(int attempt) {
@@ -2662,7 +2683,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     static final long RELIANCE_PAUSE_MS = 100;
 
     /** How often {@link #relyOnExisting} decides again on a name that changed. */
-    private static final int RELIANCE_ATTEMPTS = 3;
+    private static final int RELIANCE_ATTEMPTS = 5;
 
     /**
      * Records a connection this import created — so a later failure rolls it back —
