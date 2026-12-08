@@ -55,7 +55,7 @@ class RestGroupConversationExtendedTest {
     private Sse sse;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         groupService = mock(IGroupConversationService.class);
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         jsonSerialization = mock(IJsonSerialization.class);
@@ -87,7 +87,7 @@ class RestGroupConversationExtendedTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         // Each test builds a fresh RestGroupConversation whose virtual-thread executor
         // is otherwise only closed by the CDI @PreDestroy — never invoked in a plain
         // unit test. Shut it down here so a full suite run does not accumulate
@@ -214,49 +214,49 @@ class RestGroupConversationExtendedTest {
 
         @Test
         @DisplayName("onGroupStart sends group_start event")
-        void onGroupStart() {
+        void onGroupStart() throws Exception {
             capturedListener.onGroupStart(groupStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onPhaseStart sends phase_start event")
-        void onPhaseStart() {
+        void onPhaseStart() throws Exception {
             capturedListener.onPhaseStart(phaseStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onSpeakerStart sends speaker_start event")
-        void onSpeakerStart() {
+        void onSpeakerStart() throws Exception {
             capturedListener.onSpeakerStart(speakerStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onSpeakerComplete sends speaker_complete event")
-        void onSpeakerComplete() {
+        void onSpeakerComplete() throws Exception {
             capturedListener.onSpeakerComplete(speakerCompleteEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onPhaseComplete sends phase_complete event")
-        void onPhaseComplete() {
+        void onPhaseComplete() throws Exception {
             capturedListener.onPhaseComplete(phaseCompleteEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onSynthesisStart sends synthesis_start event")
-        void onSynthesisStart() {
+        void onSynthesisStart() throws Exception {
             capturedListener.onSynthesisStart(synthesisStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onGroupComplete sends group_complete event and closes sink")
-        void onGroupComplete() {
+        void onGroupComplete() throws Exception {
             capturedListener.onGroupComplete(groupCompleteEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
             verify(eventSink).close();
@@ -264,7 +264,7 @@ class RestGroupConversationExtendedTest {
 
         @Test
         @DisplayName("onGroupError sends group_error event and closes sink")
-        void onGroupError() {
+        void onGroupError() throws Exception {
             capturedListener.onGroupError(groupErrorEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
             verify(eventSink).close();

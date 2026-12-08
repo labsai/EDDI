@@ -37,7 +37,7 @@ class RestLogAdminTest {
     private RestLogAdmin restLogAdmin;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         boundedLogStore = mock(BoundedLogStore.class);
         databaseLogs = mock(IDatabaseLogs.class);
         instanceIdProducer = mock(InstanceIdProducer.class);
@@ -50,7 +50,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("should delegate to bounded log store")
-        void delegatesToStore() {
+        void delegatesToStore() throws Exception {
             var entry = new LogEntry(System.currentTimeMillis(), "INFO", "test.Logger", "message",
                     null, "agent-1", null, "conv-1", null, null);
             when(boundedLogStore.getEntries("agent-1", null, "INFO", 50))
@@ -64,7 +64,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("should return empty when no matching entries")
-        void empty() {
+        void empty() throws Exception {
             when(boundedLogStore.getEntries(any(), any(), any(), anyInt()))
                     .thenReturn(List.of());
 
@@ -80,7 +80,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("should delegate to database logs")
-        void delegatesToDbLogs() {
+        void delegatesToDbLogs() throws Exception {
             when(databaseLogs.getLogs(any(), anyString(), anyInt(), any(), any(), any(), anyInt(), anyInt()))
                     .thenReturn(List.of());
 
@@ -95,7 +95,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("a non-positive limit reads the default page, never the store's unlimited query")
-        void nonPositiveLimitReadsTheDefaultPage() {
+        void nonPositiveLimitReadsTheDefaultPage() throws Exception {
             restLogAdmin.getHistoryLogs(Deployment.Environment.production, null, null, null, null, null, 0, 0);
             restLogAdmin.getHistoryLogs(Deployment.Environment.production, null, null, null, null, null, 0, -5);
             restLogAdmin.getHistoryLogs(Deployment.Environment.production, null, null, null, null, null, 0, null);
@@ -106,7 +106,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("L10: a limit above the page ceiling, or a negative skip, is refused before the store is read")
-        void boundsAreEnforced() {
+        void boundsAreEnforced() throws Exception {
             assertThrows(BadRequestException.class, () -> restLogAdmin.getHistoryLogs(
                     Deployment.Environment.production, null, null, null, null, null, 0, PageBounds.maxLimit() + 1));
             assertThrows(BadRequestException.class, () -> restLogAdmin.getHistoryLogs(
@@ -125,7 +125,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("should return instance info with ID from producer")
-        void returnsInstanceInfo() {
+        void returnsInstanceInfo() throws Exception {
             when(instanceIdProducer.getInstanceId()).thenReturn("instance-abc-123");
 
             var result = restLogAdmin.getInstanceId();
@@ -140,7 +140,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("should send initial batch and register listener")
-        void sendsInitialBatchAndRegistersListener() {
+        void sendsInitialBatchAndRegistersListener() throws Exception {
             var entry = new LogEntry(System.currentTimeMillis(), "INFO", "test.Logger", "msg",
                     null, "agent-1", null, "conv-1", null, null);
             when(boundedLogStore.getEntries("agent-1", null, "INFO", 50))
@@ -177,7 +177,7 @@ class RestLogAdminTest {
 
         @Test
         @DisplayName("should handle empty initial batch")
-        void emptyInitialBatch() {
+        void emptyInitialBatch() throws Exception {
             when(boundedLogStore.getEntries(any(), any(), any(), anyInt())).thenReturn(List.of());
             when(boundedLogStore.addListener(any())).thenReturn("listener-2");
 
