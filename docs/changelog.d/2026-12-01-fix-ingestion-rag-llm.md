@@ -21,9 +21,10 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
 - **Moving a knowledge base to another server clears its ingestion state.**
   `KnowledgeBaseStorage.locationKey` now includes the server parameters (host, port, database,
   connection string, server URL, tenant), resolved with the factory's defaults and with a URL's
-  user and password left out. In the per-id layout the table name does not change with the server,
-  so a move to another database kept the state and every run reported each document unchanged
-  against an empty store. Both users of the key, the save and the after-run clean-up, follow.
+  user and password left out and a port read as a number, as the vector-space location reads it.
+  In the per-id layout the table name does not change with the server, so a move to another
+  database kept the state and every run reported each document unchanged against an empty store.
+  Both users of the key, the save and the after-run clean-up, follow.
 - **A stored hub page that cannot be read makes the crawl incomplete.** A page that fails without
   saying anything about its content (transport error, 5xx, 408, 429, 401, 403, empty body) adds no
   links, so the pages only reachable through it were reported missing and removed after two runs.
@@ -36,15 +37,19 @@ and the model task. One High and fifteen Medium findings; each fix has a test th
   that no longer happens, a page that defers to its canonical) - that needs a stored record of
   requested URLs per source.
 - **The hidden-content filter reads more of CSS as a browser does.** `HiddenContentFilter.declarations`
-  removes comments before splitting, decodes CSS escapes, and drops `!important` in any case and
-  with whitespace or a comment after the `!`. `display:none !IMPORTANT`, `display:/**/none`,
-  `display:n\6fne` and the same forms of every other hiding property were let through to the model.
-  A later declaration a browser drops (`display:none;display:bogus`) no longer replaces an earlier
-  hiding one (`HiddenContentFilter.plausible` checks the value of every property the hiding checks
-  read: display, visibility, opacity, font-size, sizes and offsets, colours, overflow, position,
-  clip, transform, mso-hide), an `!important` declaration wins over a later normal one, and a
-  brace, quote or comment opener inside a CSS string (`.x{content:"{"} .a{display:none}`) no longer
-  swallows the style rules after it (`HiddenStylesheetRules.skipBlock`, `readRule`).
+  removes comments before splitting and decodes CSS escapes, so `display:/**/none`, a comment
+  after the `!` of `!important`, and `display:n\6fne` no longer let hidden text through to the
+  model. (#1489 already made `!important` case- and space-insensitive, let an important declaration
+  win over a later normal one, and dropped invalid `display` and `visibility` values; merged with
+  it, an invalid value still neither sets the property nor claims its priority.) A later
+  declaration a browser drops (`opacity:0;opacity:bogus`, `color:transparent;color:x`) no longer
+  replaces an earlier hiding one for any property the hiding checks read: `HiddenContentFilter.validValue`
+  now also judges opacity, font-size, sizes and offsets, colours (every CSS colour keyword is
+  known, so a valid named colour is not dropped), overflow, position, clip, transform and
+  mso-hide; a `var()` colour or opacity, which only the browser computes, is "cannot tell" and
+  claims no priority. A brace, quote or comment opener inside a CSS string
+  (`.x{content:"{"} .a{display:none}`) no longer swallows the style rules after it
+  (`HiddenStylesheetRules.skipBlock`, `readRule`).
   Declarations are split by a scan that honours strings, escapes, parentheses, brackets and braces
   (`display:none;content:';display:block'` is not display:block), at-rule preludes skip strings
   (`@import "{"`), and rule bodies skip parenthesised parts (`url({)`).
