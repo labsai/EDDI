@@ -206,8 +206,41 @@ class PostgresAttachmentStoreTest {
 
     // ─── deleteByConversation() ─────────────────────────────────
 
+    /**
+     * The erasure takes the conversation's advisory lock first: give it a statement
+     * and result of its own, so the shared result set answers only the statements a
+     * test is about.
+     */
+    private void givenTheAdvisoryLockHasItsOwnStatement() throws Exception {
+        PreparedStatement lock = mock(PreparedStatement.class);
+        ResultSet locked = mock(ResultSet.class);
+        when(locked.next()).thenReturn(true);
+        when(lock.executeQuery()).thenReturn(locked);
+        when(connection.prepareStatement(contains("pg_advisory_xact_lock"))).thenReturn(lock);
+    }
+
+    @Test
+    void deleteByConversation_takesTheConversationLockBeforeItDeletesTheReservations() throws Exception {
+        PreparedStatement lock = mock(PreparedStatement.class);
+        ResultSet locked = mock(ResultSet.class);
+        when(locked.next()).thenReturn(true);
+        when(lock.executeQuery()).thenReturn(locked);
+        PreparedStatement reservations = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("pg_advisory_xact_lock"))).thenReturn(lock);
+        when(connection.prepareStatement(contains("DELETE FROM attachment_reservations WHERE conversation_id = ?"))).thenReturn(reservations);
+        when(resultSet.next()).thenReturn(false);
+
+        sut.deleteByConversation("conv-1");
+
+        InOrder order = inOrder(lock, reservations);
+        order.verify(lock).setString(1, "eddi-attachments-quota:conversation:conv-1");
+        order.verify(lock).executeQuery();
+        order.verify(reservations).executeUpdate();
+    }
+
     @Test
     void deleteByConversation_returnsTheBlobCountNotTheGrantRows() throws Exception {
+        givenTheAdvisoryLockHasItsOwnStatement();
         // given — three blobs come back from DELETE ... RETURNING; the grant deletes
         // report rows of their own, which are not blobs
         when(resultSet.next()).thenReturn(true, true, true, false);
@@ -225,6 +258,7 @@ class PostgresAttachmentStoreTest {
 
     @Test
     void deleteByConversation_locksTheRootsBeforeTheBulkDeleteTouchesAView() throws Exception {
+        givenTheAdvisoryLockHasItsOwnStatement();
         // Statements of their own, so the order checked is the order they ran in, not
         // the order they were prepared in.
         PreparedStatement lock = mock(PreparedStatement.class);
@@ -251,6 +285,7 @@ class PostgresAttachmentStoreTest {
 
     @Test
     void deleteByConversation_announcesTheDeletedRootsEvenWhenTheLegacyPruneFails() throws Exception {
+        givenTheAdvisoryLockHasItsOwnStatement();
         // The roots are gone once the deletion committed; a retry would find nothing
         // to announce, so a failing prune after it must not swallow the events.
         when(resultSet.next()).thenReturn(true, false);
