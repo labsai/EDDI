@@ -5,9 +5,14 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.mail.SmimeTestCertificates;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
@@ -16,12 +21,14 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 import static ai.labs.eddi.utils.LogCaptureSupport.captureRecordsOf;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -47,6 +54,7 @@ class EmailChannelSupportTest {
 
     private SafeSocketConnector connector;
     private ConnectionResolver resolver;
+    private EmailIntegrationDirectory directory;
     private EmailChannelSupport support;
     private IEmailSuppressionStore suppressions;
 
@@ -58,7 +66,7 @@ class EmailChannelSupportTest {
         Instance<ConnectionResolver> resolvers = mock(Instance.class);
         when(resolvers.isResolvable()).thenReturn(true);
         when(resolvers.get()).thenReturn(resolver);
-        EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+        directory = mock(EmailIntegrationDirectory.class);
         when(directory.scan()).thenReturn(List.of());
         support = new EmailChannelSupport(connector, resolvers, directory, mock(EmailPollScheduler.class), mock(EmailAgentToolsInspector.class));
         suppressions = mock(IEmailSuppressionStore.class);
@@ -113,6 +121,121 @@ class EmailChannelSupportTest {
         verify(resolver, never()).requireMailLoginTarget(anyString(), eq(URI.create("smtp://null:587")));
     }
 
+    private static EmailIntegrationDirectory.EmailIntegration other(Map<String, String> platformConfig) {
+        var configuration = EmailInboundProcessorTest.integration(platformConfig);
+        return new EmailIntegrationDirectory.EmailIntegration("ffffffffffffffffffffffff", configuration,
+                EmailChannelSettings.from(configuration.getPlatformConfig()));
+    }
+
+    @Test
+    @DisplayName("an alias that is another integration's address or alias, or an address that is another's alias, refuses the save")
+    void aliasClash() {
+        when(directory.scan()).thenReturn(List.of(other(Map.of("address", "orders@contoso.com", "aliases", "sales@contoso.com"))));
+
+        for (String aliases : List.of("orders@contoso.com", "Sales@contoso.com")) {
+            var error = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", aliases)), null));
+            assertTrue(error.getMessage().contains("already the address or an alias of another email integration"), error.getMessage());
+        }
+        var ownIsAlias = assertThrows(BadRequestException.class,
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("address", "sales@contoso.com")), null));
+        assertTrue(ownIsAlias.getMessage().contains("already the address or an alias"), ownIsAlias.getMessage());
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", "ap@contoso.com")), null));
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", "sales@contoso.com")),
+                "ffffffffffffffffffffffff"), "an integration never clashes with itself");
+    }
+
+    @Test
+    @DisplayName("an alias that is a plus-address of another integration's address, or the reverse, refuses the save")
+    void aliasPlusAddressClash() {
+        when(directory.scan()).thenReturn(List.of(other(Map.of("address", "orders@contoso.com", "aliases", "sales+eu@contoso.com"))));
+
+        var aliasIsOthersPlus = assertThrows(BadRequestException.class,
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", "Orders+Urgent@contoso.com")), null));
+        assertTrue(aliasIsOthersPlus.getMessage().contains("already the address or an alias of another email integration"),
+                aliasIsOthersPlus.getMessage());
+        var othersAliasIsOurPlus = assertThrows(BadRequestException.class,
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("address", "sales@contoso.com")), null));
+        assertTrue(othersAliasIsOurPlus.getMessage().contains("already the address or an alias"), othersAliasIsOurPlus.getMessage());
+        assertDoesNotThrow(
+                () -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("aliases", "orders-eu@contoso.com")), null),
+                "a different local part is not a plus-address");
+    }
+
+    @Nested
+    @DisplayName("emailControl.smime against the deployment")
+    class Smime {
+
+        @SuppressWarnings("unchecked")
+        void certificate(String issuedTo) throws Exception {
+            String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(issuedTo)));
+            when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+            Instance<EmailSmimeSigning> signing = mock(Instance.class);
+            when(signing.isResolvable()).thenReturn(true);
+            EmailSmimeSigning real = new EmailSmimeSigning(mockResolvers());
+            when(signing.get()).thenReturn(real);
+            support.smimeSigning = signing;
+        }
+
+        @SuppressWarnings("unchecked")
+        Instance<ConnectionResolver> mockResolvers() {
+            Instance<ConnectionResolver> resolvers = mock(Instance.class);
+            when(resolvers.isResolvable()).thenReturn(true);
+            when(resolvers.get()).thenReturn(resolver);
+            return resolvers;
+        }
+
+        ChannelIntegrationConfiguration signed(EmailControl.SignMode sign) {
+            var configuration = conversation();
+            configuration.setEmailControl(new EmailControl(new EmailControl.Smime(sign, "cert")));
+            return configuration;
+        }
+
+        @Test
+        @DisplayName("under 'required' a certificate for another address refuses the save (SAN mismatch)")
+        void requiredMismatchRefused() throws Exception {
+            certificate("ceo@contoso.com");
+            var error = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), null));
+            assertTrue(error.getMessage().contains("issued to ceo@contoso.com"), error.getMessage());
+        }
+
+        @Test
+        @DisplayName("under 'true' the same certificate saves with a warning")
+        void onMismatchWarns() throws Exception {
+            certificate("ceo@contoso.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(signed(EmailControl.SignMode.TRUE), null));
+            assertTrue(support.warnings(signed(EmailControl.SignMode.TRUE)).contains(EmailChannelSettings.WARNING_SMIME_CERTIFICATE_UNUSABLE));
+        }
+
+        @Test
+        @DisplayName("a certificate for the mailbox saves under 'required'; its private CA is reported as untrusted")
+        void requiredMatchSaves() throws Exception {
+            certificate("invoices@contoso.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), null));
+            var warnings = support.warnings(signed(EmailControl.SignMode.REQUIRED));
+            assertTrue(warnings.contains(EmailChannelSettings.WARNING_SMIME_UNTRUSTED_CHAIN), warnings.toString());
+            assertFalse(warnings.contains(EmailChannelSettings.WARNING_SMIME_CERTIFICATE_UNUSABLE), warnings.toString());
+        }
+
+        @Test
+        @DisplayName("a connection that is not SMIME_SIGNING, or does not allow the relay, refuses the save")
+        void wrongConnection() {
+            doThrow(new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT, "Connection 'cert' is BASIC, not SMIME_SIGNING"))
+                    .when(resolver).requireSmimeSigningTarget(eq("${connection:cert}"), any());
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.TRUE), null));
+            assertTrue(error.getMessage().contains("emailControl.smime.connection"), error.getMessage());
+        }
+
+        @Test
+        @DisplayName("a trigger-mode integration with an smtpHost checks the relay for its self-test")
+        void triggerModeWithRelay() throws Exception {
+            support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of("smtpHost", "smtp.contoso.com")), null);
+            verify(connector).resolve("smtp.contoso.com", 587, SafeSocketConnector.Protocol.SMTP);
+            verify(resolver).requireMailLoginTarget("${connection:mailbox}", URI.create("smtp://smtp.contoso.com:587"));
+        }
+    }
+
     @Test
     @DisplayName("clearing a suppression takes a plain address; deleting the integration drops its list")
     void suppressions() {
@@ -123,6 +246,41 @@ class EmailChannelSupportTest {
         assertThrows(BadRequestException.class, () -> support.clearSuppression("int-1", "not an address"));
         support.afterDelete("int-1");
         verify(suppressions).removeAll("int-1");
+    }
+
+    @SuppressWarnings("unchecked")
+    private MailboxGrants mailboxGrants() {
+        MailboxGrants grants = mock(MailboxGrants.class);
+        Instance<MailboxGrants> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(grants);
+        support.mailboxGrants = instance;
+        return grants;
+    }
+
+    @Test
+    @DisplayName("a MAILBOX connection whose mailbox is not linked saves with email.mailbox-not-linked")
+    void mailboxNotLinkedWarning() {
+        MailboxGrants grants = mailboxGrants();
+        when(resolver.bindingOf("${connection:mailbox}")).thenReturn(Optional.of(Binding.MAILBOX));
+        when(grants.isLinked("mailbox", "invoices@contoso.com")).thenReturn(false);
+
+        assertTrue(support.warnings(EmailInboundProcessorTest.integration(Map.of())).contains(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED));
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(EmailInboundProcessorTest.integration(Map.of()), null),
+                "an unlinked mailbox is a warning, never a refused save");
+    }
+
+    @Test
+    @DisplayName("a linked mailbox, or a connection of any other binding, gets no such warning")
+    void noWarningWhenLinkedOrNotMailbox() {
+        MailboxGrants grants = mailboxGrants();
+        when(resolver.bindingOf("${connection:mailbox}")).thenReturn(Optional.of(Binding.MAILBOX));
+        when(grants.isLinked("mailbox", "invoices@contoso.com")).thenReturn(true);
+        assertFalse(support.warnings(EmailInboundProcessorTest.integration(Map.of())).contains(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED));
+
+        when(resolver.bindingOf("${connection:mailbox}")).thenReturn(Optional.of(Binding.SERVICE));
+        assertFalse(support.warnings(EmailInboundProcessorTest.integration(Map.of())).contains(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED));
+        verify(grants, never()).isLinked("other", "invoices@contoso.com");
     }
 
     @Test

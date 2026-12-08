@@ -61,7 +61,7 @@ public class PostgresScheduleStore implements IScheduleStore {
     private static final String CREATE_SCHEDULES_TABLE = """
             CREATE TABLE IF NOT EXISTS eddi_schedules (
                 id VARCHAR(64) PRIMARY KEY,
-                name VARCHAR(512),
+                name TEXT,
                 agent_id VARCHAR(255),
                 agent_version INTEGER,
                 environment VARCHAR(64),
@@ -154,7 +154,12 @@ public class PostgresScheduleStore implements IScheduleStore {
             // creator's access snapshot a fire re-checks USE against.
             "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS disabled_reason VARCHAR(64)",
             "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS creator_teams TEXT",
-            "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS creator_admin BOOLEAN NOT NULL DEFAULT false"};
+            "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS creator_admin BOOLEAN NOT NULL DEFAULT false",
+            // The conversation the first attempt of an occurrence started
+            // (conversationStrategy=new), so its retries continue it. NULL on older rows
+            // means "none" — see IScheduleStore#recordOccurrenceConversation.
+            "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS occurrence_run_id VARCHAR(512)",
+            "ALTER TABLE eddi_schedules ADD COLUMN IF NOT EXISTS occurrence_conversation_id VARCHAR(255)"};
 
     /**
      * Bulk delete by user, overriding the portable scan-and-delete default.
@@ -206,24 +211,40 @@ public class PostgresScheduleStore implements IScheduleStore {
             """;
 
     /**
-     * Every statement is {@code IF NOT EXISTS}, so this doubles as the idempotent
-     * schema upgrade for indexes added later — {@code idx_fire_logs_started_at} is
-     * one such addition. It backs the retention sweep
-     * ({@code deleteFireLogsOlderThan}), which filters on {@code started_at} alone:
-     * neither compound fire-log index can serve that, because PostgreSQL cannot use
-     * a compound index without its leading column, so the hourly prune was a full
-     * scan of exactly the table it exists to keep bounded.
+     * Every statement is {@code IF NOT EXISTS} or {@code IF EXISTS}, so this
+     * doubles as the idempotent schema upgrade for indexes added later —
+     * {@code idx_fire_logs_started_at} is one such addition. It backs the retention
+     * sweep ({@code deleteFireLogsOlderThan}), which filters on {@code started_at}
+     * alone: neither compound fire-log index can serve that, because PostgreSQL
+     * cannot use a compound index without its leading column, so the hourly prune
+     * was a full scan of exactly the table it exists to keep bounded.
+     * <p>
+     * {@code name} is looked up by equality only, and a caller chooses it: a B-tree
+     * entry is capped near 2.7 KB after compression, so a long, poorly compressible
+     * name failed {@code createSchedule} on the old B-tree index, which is dropped
+     * here and replaced by a hash index that holds a hash of the value.
      */
     private static final String CREATE_INDEXES = """
             CREATE INDEX IF NOT EXISTS idx_schedules_due ON eddi_schedules (enabled, next_fire, fire_status);
+            CREATE INDEX IF NOT EXISTS idx_schedules_due_live ON eddi_schedules (next_fire, id) WHERE enabled = true AND fire_status <> 'DEAD_LETTERED';
             CREATE INDEX IF NOT EXISTS idx_schedules_agent ON eddi_schedules (agent_id);
             CREATE INDEX IF NOT EXISTS idx_schedules_tenant ON eddi_schedules (tenant_id);
             CREATE INDEX IF NOT EXISTS idx_schedules_user ON eddi_schedules (user_id);
-            CREATE INDEX IF NOT EXISTS idx_schedules_name ON eddi_schedules (name);
+            DROP INDEX IF EXISTS idx_schedules_name;
+            CREATE INDEX IF NOT EXISTS idx_schedules_name_hash ON eddi_schedules USING HASH (name);
             CREATE INDEX IF NOT EXISTS idx_fire_logs_schedule ON eddi_schedule_fire_logs (schedule_id, started_at DESC);
             CREATE INDEX IF NOT EXISTS idx_fire_logs_status ON eddi_schedule_fire_logs (status, started_at DESC);
             CREATE INDEX IF NOT EXISTS idx_fire_logs_started_at ON eddi_schedule_fire_logs (started_at);
             """;
+
+    /** The columns of {@code eddi_schedules} added after its first release. */
+    private static final List<String> SCHEDULE_COLUMNS = scheduleColumns();
+
+    private static List<String> scheduleColumns() {
+        List<String> statements = new ArrayList<>(List.of(ADD_METADATA_COLUMN, ADD_USER_ID_COLUMN));
+        statements.addAll(List.of(ADD_PAYLOAD_COLUMNS));
+        return List.copyOf(PostgresSchema.addedColumns(statements.toArray(String[]::new)));
+    }
 
     private final Instance<DataSource> dataSourceInstance;
     private final IJsonSerialization jsonSerialization;
@@ -237,7 +258,7 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Inject
     public PostgresScheduleStore(Instance<DataSource> dataSourceInstance, IJsonSerialization jsonSerialization,
             @ConfigProperty(name = "eddi.schedule.poll-batch-size", defaultValue = "100") int pollBatchSize) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
         this.jsonSerialization = jsonSerialization;
         this.pollBatchSize = pollBatchSize > 0 ? pollBatchSize : 100;
     }
@@ -271,25 +292,35 @@ public class PostgresScheduleStore implements IScheduleStore {
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_SCHEDULES_TABLE);
-            stmt.execute(ADD_METADATA_COLUMN); // idempotent upgrade for pre-existing tables
-            stmt.execute(ADD_USER_ID_COLUMN); // idempotent upgrade for pre-existing tables (GDPR erasure)
-            for (String addColumn : ADD_PAYLOAD_COLUMNS) {
-                stmt.execute(addColumn); // idempotent upgrade for pre-existing tables (schedule payload)
-            }
-            warnAboutUnattributableSchedules(stmt);
-            stmt.execute(CREATE_FIRE_LOGS_TABLE);
-            for (String idx : CREATE_INDEXES.split(";")) {
-                String trimmed = idx.trim();
-                if (!trimmed.isEmpty()) {
-                    stmt.execute(trimmed);
-                }
-            }
+        try {
+            // A runtime role that may read and write the provisioned tables but not run
+            // DDL keeps working, as it did before the schema step was shared: the step's
+            // failure is fatal only when a table or a column the statements need is
+            // missing.
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresScheduleStore", Map.of("eddi_schedules", SCHEDULE_COLUMNS,
+                    "eddi_schedule_fire_logs", List.of()), stmt -> {
+                        stmt.execute(CREATE_SCHEDULES_TABLE);
+                        // the name is whatever the caller chose; a 600-character one answered 500 here
+                        // and 201 on MongoDB
+                        PostgresSchema.widenToText(stmt, "eddi_schedules", "name");
+                        stmt.execute(ADD_METADATA_COLUMN); // idempotent upgrade for pre-existing tables
+                        stmt.execute(ADD_USER_ID_COLUMN); // idempotent upgrade for pre-existing tables (GDPR erasure)
+                        for (String addColumn : ADD_PAYLOAD_COLUMNS) {
+                            stmt.execute(addColumn); // idempotent upgrade for pre-existing tables (schedule payload)
+                        }
+                        warnAboutUnattributableSchedules(stmt);
+                        stmt.execute(CREATE_FIRE_LOGS_TABLE);
+                        for (String idx : CREATE_INDEXES.split(";")) {
+                            String trimmed = idx.trim();
+                            if (!trimmed.isEmpty()) {
+                                stmt.execute(trimmed);
+                            }
+                        }
+                    });
             schemaInitialized = true;
             LOGGER.info("PostgresScheduleStore schema initialized");
         } catch (SQLException e) {
-            LOGGER.error("Failed to initialize schedule tables", e);
+            throw new IllegalStateException("Failed to initialize schedule tables", e);
         }
     }
 
@@ -456,6 +487,79 @@ public class PostgresScheduleStore implements IScheduleStore {
         }
     }
 
+    /**
+     * One column, fenced to the attempt's claim — see
+     * {@link IScheduleStore#recordPersistentConversation}.
+     */
+    @Override
+    public boolean recordPersistentConversation(String scheduleId, String conversationId, String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE eddi_schedules SET persistent_conversation_id=?, updated_at=? WHERE id=?" + fenceOn(expectedFireId))) {
+            ps.setString(1, conversationId);
+            ps.setLong(2, Instant.now().toEpochMilli());
+            ps.setString(3, scheduleId);
+            bindFence(ps, 4, expectedFireId);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
+     * Conditional one-column clear — see
+     * {@link IScheduleStore#clearPersistentConversation}.
+     */
+    @Override
+    public boolean clearPersistentConversation(String scheduleId, String expectedConversationId, FireStatus expectedFireStatus,
+                                               String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("UPDATE eddi_schedules SET persistent_conversation_id=NULL, updated_at=? "
+                        + "WHERE id=? AND persistent_conversation_id=? AND fire_status IS NOT DISTINCT FROM ? "
+                        + "AND fire_id IS NOT DISTINCT FROM ?")) {
+            ps.setLong(1, Instant.now().toEpochMilli());
+            ps.setString(2, scheduleId);
+            ps.setString(3, expectedConversationId);
+            ps.setString(4, expectedFireStatus == null ? null : expectedFireStatus.name());
+            ps.setString(5, expectedFireId);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to clear the persistent conversation of " + scheduleId, e);
+        }
+    }
+
+    /**
+     * Two columns, conditional in the WHERE clause — see
+     * {@link IScheduleStore#recordOccurrenceConversation}. {@code IS DISTINCT FROM}
+     * treats a NULL column (a row written before it existed) as "not this run".
+     */
+    @Override
+    public boolean recordOccurrenceConversation(String scheduleId, String runId, String conversationId, String replacedConversationId,
+                                                String expectedFireId)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("""
+                        UPDATE eddi_schedules SET occurrence_run_id=?, occurrence_conversation_id=?, updated_at=?
+                        WHERE id=? AND (occurrence_run_id IS DISTINCT FROM ? OR occurrence_conversation_id IS NOT DISTINCT FROM ?)"""
+                        + fenceOn(expectedFireId))) {
+            ps.setString(1, runId);
+            ps.setString(2, conversationId);
+            ps.setLong(3, Instant.now().toEpochMilli());
+            ps.setString(4, scheduleId);
+            ps.setString(5, runId);
+            ps.setString(6, replacedConversationId);
+            bindFence(ps, 7, expectedFireId);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to record the occurrence conversation of " + scheduleId, e);
+        }
+    }
+
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
@@ -465,8 +569,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         // DEAD_LETTERED with a non-zero failCount, so it could never be claimed again.
         String sql = enabled
                 ? (nextFire != null
-                        ? "UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, updated_at=? WHERE id=?"
-                        : "UPDATE eddi_schedules SET enabled=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, updated_at=? WHERE id=?")
+                        ? "UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?"
+                        : "UPDATE eddi_schedules SET enabled=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?")
                 : "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             long now = Instant.now().toEpochMilli();
@@ -611,6 +715,24 @@ public class PostgresScheduleStore implements IScheduleStore {
             }
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to count pending schedules by name: " + name, e);
+        }
+    }
+
+    @Override
+    public int countEnabledSchedulesCreatedBy(String createdBy) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        String sql = createdBy != null
+                ? "SELECT COUNT(*) FROM eddi_schedules WHERE enabled = true AND created_by = ?"
+                : "SELECT COUNT(*) FROM eddi_schedules WHERE enabled = true AND created_by IS NOT NULL";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (createdBy != null) {
+                ps.setString(1, createdBy);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to count enabled schedules", e);
         }
     }
 
@@ -948,7 +1070,7 @@ public class PostgresScheduleStore implements IScheduleStore {
 
         String sql = """
                 SELECT * FROM eddi_schedules
-                WHERE enabled = true AND next_fire <= ?
+                WHERE enabled = true AND fire_status <> 'DEAD_LETTERED' AND next_fire <= ?
                 AND (
                     fire_status = 'PENDING'
                     OR (fire_status = 'CLAIMED' AND claimed_at <= %s - ?)
@@ -971,21 +1093,36 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public boolean tryClaim(String scheduleId, String instanceId, Instant now, Duration lease) throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, true);
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, true, null);
     }
 
     @Override
-    public boolean tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+    public Optional<ScheduleConfiguration> tryClaim(String scheduleId, String instanceId, Instant now, Duration lease, Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
-        return claim(scheduleId, instanceId, now, lease, false);
+        return claim(scheduleId, instanceId, now, lease, true, expectedNextFire);
+    }
+
+    @Override
+    public Optional<ScheduleConfiguration> tryClaimAnyTime(String scheduleId, String instanceId, Instant now, Duration lease)
+            throws IResourceStore.ResourceStoreException {
+        return claim(scheduleId, instanceId, now, lease, false, null);
     }
 
     /**
      * The CAS claim behind {@link #tryClaim} ({@code dueOnly}) and
-     * {@link #tryClaimAnyTime}.
+     * {@link #tryClaimAnyTime}, returning the claimed row as it stood before the
+     * claim (see {@link IScheduleStore#tryClaim}).
+     * <p>
+     * {@code RETURNING} sees the updated row, so the four claim columns the update
+     * overwrites are read by the {@code pre} sub-select, which locks the row
+     * ({@code FOR UPDATE}) so that what it reads is the version the update then
+     * matches. No other column is written by the claim, so the rest comes back as
+     * it was.
      */
-    private boolean claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly)
+    private Optional<ScheduleConfiguration> claim(String scheduleId, String instanceId, Instant now, Duration lease, boolean dueOnly,
+                                                  Instant expectedNextFire)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = now.toEpochMilli();
@@ -996,12 +1133,18 @@ public class PostgresScheduleStore implements IScheduleStore {
         // every poll but never re-fired. The due term re-checks what the poll read:
         // a row another instance fired and re-armed since then must not fire again.
         String sql = """
-                UPDATE eddi_schedules
+                UPDATE eddi_schedules s
                 SET fire_status = 'CLAIMED', claimed_by = ?, claimed_at = %1$s, fire_id = ?, updated_at = ?
-                WHERE id = ? AND enabled = TRUE AND (fire_status = 'PENDING'
-                    OR (fire_status = 'FAILED' AND next_retry_at <= ?)
-                    OR (fire_status = 'CLAIMED' AND claimed_at <= %1$s - ?))
-                """.formatted(DB_NOW_MS) + (dueOnly ? " AND next_fire <= ?" : "");
+                FROM (SELECT id AS before_id, fire_status AS before_fire_status, claimed_by AS before_claimed_by,
+                             claimed_at AS before_claimed_at, fire_id AS before_fire_id
+                      FROM eddi_schedules WHERE id = ? FOR UPDATE) pre
+                WHERE s.id = pre.before_id AND s.enabled = TRUE AND (s.fire_status = 'PENDING'
+                    OR (s.fire_status = 'FAILED' AND s.next_retry_at <= ?)
+                    OR (s.fire_status = 'CLAIMED' AND s.claimed_at <= %1$s - ?))
+                """.formatted(DB_NOW_MS) + (dueOnly ? " AND s.next_fire <= ?" : "")
+        // The due time the caller read, which the fire's run id derives from.
+                + (expectedNextFire != null ? " AND s.next_fire = ?" : "")
+                + " RETURNING s.*, pre.before_fire_status, pre.before_claimed_by, pre.before_claimed_at, pre.before_fire_id";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, instanceId);
             ps.setString(2, fireId);
@@ -1009,16 +1152,27 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setString(4, scheduleId);
             ps.setLong(5, nowMs);
             ps.setLong(6, lease.toMillis());
+            int index = 7;
             if (dueOnly) {
-                ps.setLong(7, nowMs);
+                ps.setLong(index++, nowMs);
             }
-            int rows = ps.executeUpdate();
-            if (rows > 0) {
+            if (expectedNextFire != null) {
+                ps.setLong(index, expectedNextFire.toEpochMilli());
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                ScheduleConfiguration before = fromResultSet(rs);
+                String beforeStatus = rs.getString("before_fire_status");
+                before.setFireStatus(beforeStatus != null ? FireStatus.valueOf(beforeStatus) : null);
+                before.setClaimedBy(rs.getString("before_claimed_by"));
+                before.setClaimedAt(instantFromEpoch(rs, "before_claimed_at"));
+                before.setFireId(rs.getString("before_fire_id"));
                 LOGGER.debugf("Claimed schedule %s on instance %s", scheduleId, instanceId);
-                return true;
+                return Optional.of(before);
             }
-            return false;
-        } catch (SQLException e) {
+        } catch (SQLException | IllegalArgumentException e) {
             throw new IResourceStore.ResourceStoreException("Failed to claim schedule " + scheduleId, e);
         }
     }
@@ -1047,16 +1201,23 @@ public class PostgresScheduleStore implements IScheduleStore {
     }
 
     @Override
-    public void markCompleted(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException {
+    public void markCompleted(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = Instant.now().toEpochMilli();
+        // A disable reason goes into the same fenced statement (see
+        // IScheduleStore#markCompleted), never into a second write by id.
+        boolean withReason = nextFire == null && disabledReason != null;
         String sql = (nextFire != null ? """
                 UPDATE eddi_schedules SET fire_status='PENDING', last_fired=?, fail_count=0,
                     claimed_by=NULL, claimed_at=NULL, fire_id=NULL, next_retry_at=NULL,
+                    occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     next_fire=?, updated_at=? WHERE id=?""" : """
                 UPDATE eddi_schedules SET fire_status='PENDING', last_fired=?, fail_count=0,
                     claimed_by=NULL, claimed_at=NULL, fire_id=NULL, next_retry_at=NULL,
-                    enabled=false, next_fire=NULL, updated_at=? WHERE id=?""") + fenceOn(expectedFireId);
+                    occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    enabled=false, next_fire=NULL, %supdated_at=? WHERE id=?""".formatted(withReason ? "disabled_reason=?, " : ""))
+                + fenceOn(expectedFireId);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nowMs);
             if (nextFire != null) {
@@ -1065,9 +1226,13 @@ public class PostgresScheduleStore implements IScheduleStore {
                 ps.setString(4, scheduleId);
                 bindFence(ps, 5, expectedFireId);
             } else {
-                ps.setLong(2, nowMs);
-                ps.setString(3, scheduleId);
-                bindFence(ps, 4, expectedFireId);
+                int index = 2;
+                if (withReason) {
+                    ps.setString(index++, disabledReason);
+                }
+                ps.setLong(index++, nowMs);
+                ps.setString(index++, scheduleId);
+                bindFence(ps, index, expectedFireId);
             }
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -1087,7 +1252,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         long nowMs = Instant.now().toEpochMilli();
         String sql = """
                 UPDATE eddi_schedules SET fire_status='PENDING', claimed_by=NULL, claimed_at=NULL,
-                    fire_id=NULL, next_fire=?, updated_at=? WHERE id=?""" + fenceOn(expectedFireId);
+                    fire_id=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    next_fire=?, updated_at=? WHERE id=?""" + fenceOn(expectedFireId);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, nextFire.toEpochMilli());
             ps.setLong(2, nowMs);
@@ -1143,7 +1309,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         long nowMs = Instant.now().toEpochMilli();
         String sql = """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, next_retry_at=NULL,
-                    claimed_by=NULL, claimed_at=NULL, next_fire=?, updated_at=?
+                    claimed_by=NULL, claimed_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    next_fire=?, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1170,11 +1337,13 @@ public class PostgresScheduleStore implements IScheduleStore {
         // Conditional on DEAD_LETTERED — see IScheduleStore#dismissDeadLetter.
         String sql = nextFire != null ? """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, claimed_by=NULL, claimed_at=NULL,
-                    fire_id=NULL, next_retry_at=NULL, next_fire=?, updated_at=?
+                    fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    next_fire=?, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'
                 """ : """
                 UPDATE eddi_schedules SET fire_status='PENDING', fail_count=0, claimed_by=NULL, claimed_at=NULL,
-                    fire_id=NULL, next_retry_at=NULL, enabled=false, next_fire=NULL, updated_at=?
+                    fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
+                    enabled=false, next_fire=NULL, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -1405,6 +1574,8 @@ public class PostgresScheduleStore implements IScheduleStore {
         config.setAgentVersion(rs.getInt("agent_version"));
         config.setConversationStrategy(rs.getString("conversation_strategy"));
         config.setPersistentConversationId(rs.getString("persistent_conversation_id"));
+        config.setOccurrenceRunId(rs.getString("occurrence_run_id"));
+        config.setOccurrenceConversationId(rs.getString("occurrence_conversation_id"));
         config.setCreatedBy(rs.getString("created_by"));
         config.setDisabledReason(rs.getString("disabled_reason"));
         config.setCreatorTeams(deserializeTeams(rs.getString("creator_teams")));

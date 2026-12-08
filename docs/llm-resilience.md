@@ -140,7 +140,7 @@ Two rules hold at every step:
 | Header | Meaning |
 | --- | --- |
 | `X-EDDI-Turn-Deadline-Ms` | How long the caller will wait. With an agent `turnDeadlineMs` it can only **shorten** it; with none it enables a deadline by itself (capped at 10 minutes). A malformed or non-positive value is ignored |
-| `Idempotency-Key` (or `X-EDDI-Request-Id`; the former wins) | Makes a retried `say` safe: the same key while the turn runs waits for it, after it completed within `eddi.turns.idempotency.ttl-seconds` (default `600`, `0` = off) returns the stored answer. Keys are per conversation, 1 to 128 printable ASCII characters, else `400`. A failed turn is not remembered |
+| `Idempotency-Key` (or `X-EDDI-Request-Id`; the former wins) | Makes a retried `say` safe: the same key while the turn runs waits for it, after it completed within `eddi.turns.idempotency.ttl-seconds` (default `600`, `0` = off) returns the stored answer. Keys are per conversation, 1 to 128 printable ASCII characters, else `400` (as is a key starting with `schedule:`, reserved for the scheduler). A failed turn is not remembered |
 
 Both headers are read on `say`, the managed-conversation message and the streaming `say`; the deadline header
 also on the OpenAI-compatible `/v1` chat endpoint. A failed turn answers with a structured `error`
@@ -325,7 +325,7 @@ All counters are Micrometer meters on `/q/metrics` (names below as Prometheus re
 | `eddi_llm_recovery_total` | `action`, `outcome`, `trigger` | One count per recovery action. `action` is `repair`, `wrap`, `retry`, `escalate`, `circuit_skip` or `fallback` (`wrap` with outcome `not_wrappable` counts a reply `onInvalidJson: "wrap"` could not rescue) |
 | `eddi_llm_output_total` | `outcome` | `convertToObject` replies by parse outcome (`valid`, `repaired`, `wrapped`, `invalid`, `empty`, `schema_mismatch`) |
 | `eddi_llm_turn_deadline_exceeded_total` | `stage` | A layer stopped because the turn deadline left no room (`attempt`, `sleep`, `attempt_timeout`, `cascade`, `tool`, `httpcall`, `httpcall_retry`, `httpcall_foreach`) |
-| `eddi_llm_answer_tool_total` | `outcome` | `answerMode: "tool"` decisions: `reply`, `text` (answered in text, handed to `onInvalidJson`), `duplicate`, `discarded_by_pause`, `no_reply` (iteration budget spent), `collision_dropped` |
+| `eddi_llm_answer_tool_total` | `outcome` | `answerMode: "tool"` decisions: `reply`, `text` (answered in text, handed to `onInvalidJson`), `duplicate`, `discarded_by_pause`, `no_reply` (iteration budget spent), `collision_dropped`, `choice_downgraded` (once per run: Gemini was sent `auto` because the tool surface was over `toolChoiceGrammarBudget`), `choice_downgrade_retry` (Gemini refused a forced call with "too many states" and the request was resent with `auto`) |
 | `eddi_llm_cancelled_total` | `scope` | An attempt or cascade step abandoned on timeout |
 | `eddi_llm_circuit_total`, `eddi_llm_circuit_skipped_total`, `eddi_llm_circuit_open` | | Circuit breaker transitions, skipped turns and the gauge of open circuits |
 
@@ -366,8 +366,13 @@ rejection then applies as under `SKIP`. See [Revise with the reviewer's note](hi
 
 ## Known limits
 
-- Streaming (SSE) calls keep their own timeout and are not bounded by the turn deadline, and their retry loop
-  uses the plain backoff, not the provider's delay. A task that may re-ask is buffered rather than streamed.
+- Streaming (SSE) calls retry like every other call (same classifier, `Retry-After`, turn deadline and default
+  of three attempts), but only until the first token reached the client: a failure after that fails the turn,
+  `onError: fallback` included, because streamed text cannot be taken back — unless a task without tools sets
+  `streaming.onFailureAfterText: "keepPartial"`, which keeps the text sent so far as the answer (or the
+  timed-out partial reaches an active `responseValidation.onStreamingTimeout`) — see
+  [The streaming contract](langchain.md#the-streaming-contract). A task that may re-ask, or whose
+  `responseValidation` can replace the answer with the fallback, is buffered rather than streamed. A cascade's live final step gets one attempt, like every cascade step.
 - An HTTP `Retry-After` header is not available to the engine: only the provider's error body is read.
 - Circuit breaker state is per node.
 - A duplicate request that lands on another node (NATS coordinator) while a turn runs still meets `409` until

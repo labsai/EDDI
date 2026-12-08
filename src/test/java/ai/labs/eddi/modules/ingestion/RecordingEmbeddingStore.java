@@ -45,6 +45,12 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    /** The backend recovered: deletes work again. */
+    public RecordingEmbeddingStore withWorkingRemoval() {
+        this.removalFails = false;
+        return this;
+    }
+
     public List<TextSegment> segments() {
         return segments;
     }

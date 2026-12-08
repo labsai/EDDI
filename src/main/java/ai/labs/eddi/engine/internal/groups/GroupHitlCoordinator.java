@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.HitlPauseType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
@@ -24,6 +25,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupPauseMismatchExcep
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupPlanMismatchException;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.HitlPauseIdPolicy;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
@@ -297,6 +299,11 @@ public class GroupHitlCoordinator {
         // MAJOR-2: Schedule group timeout if configured
         scheduleGroupHitlTimeout(gc);
         counterGroupHitlPause.increment();
+        // Durable now: tell asynchronous observers (Slack cards for discussions no
+        // Slack thread started). Never throws.
+        if (groupConversationService != null) {
+            groupConversationService.firePauseCommitted(gc.getId(), gc.getPausedAt());
+        }
 
         if (listener != null) {
             // The plan hash travels to listeners (Slack puts it in its buttons) but not
@@ -705,6 +712,11 @@ public class GroupHitlCoordinator {
         if (request.getDecision() != null && !request.getDecision().appliesToPause(gc.getPausedAt())) {
             throw new GroupPauseMismatchException("The pending approval changed since this decision was made — "
                     + "review the current pause and decide again");
+        }
+        // eddi.hitl.require-pause-id: a person's decision must name the pause it was
+        // made for, or it would approve whatever the discussion is paused on now.
+        if (HitlPauseIdPolicy.refuses(request.getDecision(), HitlPauseIdPolicy.requiredDeploymentWide())) {
+            throw new IllegalArgumentException(HitlPauseIdPolicy.message());
         }
 
         // The pause as it was, for the decision's audit entry — captured before the
@@ -1590,8 +1602,7 @@ public class GroupHitlCoordinator {
                 tieBreakPauses.onTimeout(gc, pending, gc.getPauseId());
                 return;
             }
-            String reason = "No response from " + pending.displayName()
-                    + (gc.getHitlApprovalTimeout() != null ? " within " + gc.getHitlApprovalTimeout() : "");
+            String reason = HumanTurnSkipReasons.timedOut(pending.displayName(), gc.getHitlApprovalTimeout());
             // Bound to the pause the timeout read (and just checked against
             // expectedPauseId): the write conflicts if the turn was answered and the
             // discussion paused on a new one in between.

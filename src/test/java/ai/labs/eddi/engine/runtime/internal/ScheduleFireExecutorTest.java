@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.alerts.AlertMaintenanceService;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -13,6 +14,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
@@ -20,6 +22,11 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
+import ai.labs.eddi.engine.internal.TurnIdempotencyService;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.configs.properties.model.Property;
@@ -37,15 +44,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
 
+import java.util.concurrent.CompletableFuture;
 import java.time.Duration;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,9 +81,15 @@ class ScheduleFireExecutorTest {
     private ScheduleFireExecutor executor;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         scheduleStore = mock(IScheduleStore.class);
+        // A conversationStrategy=new fire records its conversation before it sends the
+        // turn; by default the record succeeds.
+        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any(), any())).thenReturn(true);
+        // ...and a persistent fire that starts a conversation records it, fenced to its
+        // claim; by default the row still holds that claim.
+        when(scheduleStore.recordPersistentConversation(any(), any(), any())).thenReturn(true);
         hitlTimeoutHandler = mock(HitlTimeoutHandler.class);
         dreamService = mock(DreamService.class);
         teamCadenceService = mock(TeamCadenceService.class);
@@ -203,6 +222,34 @@ class ScheduleFireExecutorTest {
         assertEquals(0.3, (double) input.getValue().getContext().get(ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE).getValue(), 1e-9);
     }
 
+    /**
+     * Email plan v3 §5.3: a check-back a mail-started turn booked fires into a
+     * conversation that is just as tainted, the new one included.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void fire_taintedCheckBack_carriesTheOriginIntoTheStartAndTheTurn() throws Exception {
+        var schedule = makeCronSchedule("sched-taint", "new");
+        schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-taint", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(startContext.getValue()));
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(input.getValue().getContext()));
+    }
+
     @Test
     void startupSpend_unreadableAccountingCountsAsEverythingSpent_notAsNothing() throws Exception {
         when(conversationMemoryStore.loadConversationMemorySnapshot("conv-x")).thenThrow(new IllegalStateException("store down"));
@@ -268,7 +315,10 @@ class ScheduleFireExecutorTest {
      */
     @Test
     void fire_turnSkippedBecauseTheConversationWasBusy_isRecordedSkipped() throws Exception {
-        var schedule = makeCronSchedule("sched-skip", "new");
+        // persistent: a conversation shared with people, where busy is someone else's
+        // turn. (In a conversation of its own occurrence busy means an earlier attempt
+        // — see fire_newStrategy_busyWithAnEarlierAttempt_isFailedAndRetried.)
+        var schedule = makeCronSchedule("sched-skip", "persistent");
         when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
                 .thenReturn(new IConversationService.ConversationResult("conv-skip", null));
 
@@ -445,6 +495,25 @@ class ScheduleFireExecutorTest {
      * The next poll then claimed it again and pushed a second concurrent turn into
      * this very same persistent conversation.
      */
+    /**
+     * A new persistent conversation the row does not name could not be found by a
+     * retry, which would start yet another one and run the message again there: a
+     * failed write fails the attempt before its turn is sent.
+     */
+    @Test
+    void fire_persistentStrategy_aConversationIdThatCannotBeRecorded_sendsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-persist-fail", "persistent");
+        schedule.setPersistentConversationId(null);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-unrecorded", null));
+        when(scheduleStore.recordPersistentConversation(any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        sayCompletes("conv-unrecorded");
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
     @Test
     void fire_persistentStrategy_recordsConversationWithoutRewritingTheWholeSchedule() throws Exception {
         var schedule = makeCronSchedule("sched-persist", "persistent");
@@ -458,7 +527,7 @@ class ScheduleFireExecutorTest {
 
         executor.fire(schedule, "instance-1", 1);
 
-        verify(scheduleStore).setPersistentConversationId("sched-persist", "conv-new");
+        verify(scheduleStore).recordPersistentConversation(eq("sched-persist"), eq("conv-new"), any());
         verify(scheduleStore, never()).updateSchedule(anyString(), any());
     }
 
@@ -517,6 +586,882 @@ class ScheduleFireExecutorTest {
         assertNotNull(result.errorMessage());
         assertTrue(result.errorMessage().contains("PT0.05S"),
                 "the configured bound must be the one enforced, and the message must name it: " + result.errorMessage());
+    }
+
+    /**
+     * A turn that outlives the fire timeout is recorded FAILED and retried after 15
+     * s while it still runs. The fire now cancels it through the conversation
+     * layer, and every turn of one due fire carries the same Idempotency-Key, so a
+     * retry queued behind a first turn that committed anyway is not run again.
+     */
+    @Test
+    @Timeout(30)
+    void fire_timeout_cancelsTheRunningTurn_andRetriesCarryTheSameIdempotencyKey() throws Exception {
+        var schedule = makeCronSchedule("sched-slow", "new");
+        setField(executor, "fireTimeout", Duration.ofMillis(50));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-slow", null));
+        var keys = new ArrayList<String>();
+        doAnswer(inv -> {
+            keys.add(((InputData) inv.getArgument(6)).getIdempotencyKey());
+            return null; // the handler is never called: the turn outlives the timeout
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        // Only this fire's turn is signalled, on the new strategy too: a
+        // conversation-wide
+        // cancel could turn a pause that committed just before the timeout into
+        // EXECUTION_INTERRUPTED.
+        verify(conversationService, times(2)).cancelInFlightTurn(eq("conv-slow"), eq(ScheduleConfiguration.CONTEXT_FIRE_ID), anyString());
+        verify(conversationService, never()).cancelConversation(any(), any(), any());
+        assertEquals(2, keys.size());
+        assertNotNull(keys.get(0));
+        assertTrue(keys.get(0).startsWith("schedule:sched-slow@"), keys.get(0));
+        assertEquals(keys.get(0), keys.get(1), "the retries of one due fire must share one key");
+    }
+
+    /**
+     * A persistent conversation is shared with humans, other channels and
+     * continuations: the cancel names only the turn carrying this fire's run id,
+     * and never runs the conversation-wide cancel (AWAITING_HUMAN CAS, continuation
+     * disarm, approval audit).
+     */
+    @Test
+    @Timeout(30)
+    void fire_timeout_persistent_signalsOnlyThisFiresTurn_neverTheConversationWideCancel() throws Exception {
+        var schedule = makeCronSchedule("sched-p", "persistent");
+        setField(executor, "fireTimeout", Duration.ofMillis(50));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-p", null));
+        var sent = new ArrayList<InputData>();
+        doAnswer(inv -> {
+            sent.add(inv.getArgument(6));
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        long before = System.currentTimeMillis();
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        verify(conversationService).cancelInFlightTurn("conv-p", ScheduleConfiguration.CONTEXT_FIRE_ID, runId);
+        verify(conversationService, never()).cancelConversation(any(), any(), any());
+        verify(conversationService, never()).cancelPausedConversation(any(), any());
+        // the turn is stamped with the run id the cancel looks for, and, if it is still
+        // queued behind another turn, with a give-up time that drops it
+        assertEquals(runId, sent.get(0).getContext().get(ScheduleConfiguration.CONTEXT_FIRE_ID).getValue());
+        assertNotNull(sent.get(0).getCallerGivesUpAtEpochMs());
+        assertTrue(sent.get(0).getCallerGivesUpAtEpochMs() >= before, "a queued fire turn must be droppable once the fire gave up");
+    }
+
+    /**
+     * The poller's watchdog interrupt is a give-up too; a shutdown drain is not.
+     */
+    @Test
+    @Timeout(30)
+    void fire_interruptedAfterDispatch_cancelsItsTurn_butNotDuringShutdownDrain() throws Exception {
+        for (boolean draining : new boolean[]{false, true}) {
+            reset(conversationService);
+            var schedule = makeCronSchedule("sched-i" + draining, "persistent");
+            when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                    .thenReturn(new IConversationService.ConversationResult("conv-i", null));
+            var dispatched = new CountDownLatch(1);
+            doAnswer(_ -> {
+                dispatched.countDown();
+                return null;
+            }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+            if (draining) {
+                executor.beginShutdown();
+            }
+            var result = new AtomicReference<ScheduleFireLog>();
+            var thread = new Thread(() -> result.set(executor.fire(schedule, "instance-1", 1)));
+            thread.start();
+            assertTrue(dispatched.await(10, TimeUnit.SECONDS));
+            thread.interrupt();
+            thread.join(10_000);
+
+            assertEquals(FireStatus.FAILED.name(), result.get().status());
+            verify(conversationService, draining ? never() : times(1)).cancelInFlightTurn(eq("conv-i"), any(), any());
+        }
+    }
+
+    /**
+     * An occurrence whose first attempt timed out but committed late: the retry is
+     * answered "skipped" by the idempotency check, and that finishes the
+     * occurrence. The next regular occurrence has a different key and runs.
+     */
+    @Test
+    @Timeout(30)
+    void fire_skippedBecauseTheTurnAlreadyCommitted_completesTheOccurrence_andTheNextOneRuns() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-late", "persistent");
+        schedule.setPersistentConversationId("conv-late");
+        storedConversation("conv-late", ConversationState.READY, 3);
+        // nothing stored when the retry resolves its conversation; the first attempt's
+        // turn commits while the retry is queued, and the skip then finds it
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false, true);
+        var keys = new ArrayList<String>();
+        doAnswer(inv -> {
+            keys.add(((InputData) inv.getArgument(6)).getIdempotencyKey());
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onSkipped(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status(),
+                "the message was delivered by the first attempt: the retry's skip completes the occurrence");
+
+        // the poller advanced nextFire (markCompleted): the next regular fire is a new
+        // occurrence
+        schedule.setNextFire(schedule.getNextFire().plusSeconds(86_400));
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        assertEquals(FireStatus.SKIPPED.name(), executor.fire(schedule, "instance-1", 1).status(),
+                "a genuine skip (busy conversation) stays SKIPPED");
+        assertEquals(2, keys.size());
+        assertNotEquals(keys.get(0), keys.get(1), "two consecutive occurrences must not share a key");
+    }
+
+    @Test
+    void runId_isStableAcrossRetriesOfOneOccurrence_differsPerOccurrence_andPerManualFire() {
+        var s = makeCronSchedule("sched-r", "new");
+        s.setNextFire(Instant.ofEpochMilli(5_000));
+        s.setFireId("sched-r_1");
+        String firstAttempt = ScheduleFireExecutor.runIdOf(s);
+        s.setFireId("sched-r_2"); // a retry claims again, nextFire unchanged
+        assertEquals(firstAttempt, ScheduleFireExecutor.runIdOf(s));
+        s.setNextFire(Instant.ofEpochMilli(9_000)); // completed or skipped: re-armed
+        assertNotEquals(firstAttempt, ScheduleFireExecutor.runIdOf(s));
+
+        s.setManualFire(true);
+        s.setFireId("sched-r_10");
+        String click1 = ScheduleFireExecutor.runIdOf(s);
+        s.setFireId("sched-r_11");
+        assertNotEquals(click1, ScheduleFireExecutor.runIdOf(s));
+    }
+
+    /**
+     * A polled retry of a failed manual fire is that click's run: it keeps the run
+     * id the manual attempt recorded, so it finds that attempt's key. A takeover of
+     * the manual fire's expired claim does too. A fresh occurrence does not, even
+     * at the same due time, and neither does a record of another due time.
+     */
+    @Test
+    void runId_ofAPolledRetryOfAManualFire_isTheManualRun() {
+        var s = makeCronSchedule("sched-m", "persistent");
+        s.setNextFire(Instant.ofEpochMilli(5_000));
+        s.setManualFire(true);
+        s.setFireId("sched-m_manual");
+        String manualRun = ScheduleFireExecutor.runIdOf(s);
+        String ordinary = "sched-m@5000";
+        assertNotEquals(ordinary, manualRun);
+
+        // the row as the poller reads it for the retry: FAILED, with the manual record
+        var retry = makeCronSchedule("sched-m", "persistent");
+        retry.setNextFire(Instant.ofEpochMilli(5_000));
+        retry.setFireId("sched-m_retry");
+        retry.setOccurrenceRunId(manualRun);
+        retry.setFireStatus(FireStatus.FAILED);
+        assertEquals(manualRun, ScheduleFireExecutor.runIdOf(retry));
+        retry.setFireStatus(FireStatus.CLAIMED); // its expired claim taken over
+        assertEquals(manualRun, ScheduleFireExecutor.runIdOf(retry));
+
+        retry.setFireStatus(FireStatus.PENDING); // a new occurrence at the same due time
+        assertEquals(ordinary, ScheduleFireExecutor.runIdOf(retry));
+        retry.setFireStatus(FireStatus.FAILED);
+        retry.setNextFire(Instant.ofEpochMilli(9_000)); // another occurrence
+        assertEquals("sched-m@9000", ScheduleFireExecutor.runIdOf(retry));
+        retry.setNextFire(Instant.ofEpochMilli(5_000));
+        retry.setOccurrenceRunId(ordinary); // an ordinary retry stays ordinary
+        assertEquals(ordinary, ScheduleFireExecutor.runIdOf(retry));
+    }
+
+    /**
+     * A manual fire records its run on the row, fenced to its claim, before its
+     * turn is sent — also on a persistent conversation, which has no occurrence
+     * record of its own. A record that cannot be written sends nothing.
+     */
+    @Test
+    void fire_manualFire_recordsItsRunBeforeSendingTheTurn() throws Exception {
+        var schedule = makeCronSchedule("sched-mrec", "persistent");
+        schedule.setPersistentConversationId("conv-m");
+        storedConversation("conv-m", ConversationState.READY, 1);
+        schedule.setManualFire(true);
+        schedule.setFireId("sched-mrec_click");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        sayCompletes("conv-m");
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 1).status());
+        var order = inOrder(scheduleStore, conversationService);
+        order.verify(scheduleStore).recordOccurrenceConversation("sched-mrec", runId, "conv-m", null, "sched-mrec_click");
+        order.verify(conversationService).say(any(), any(), eq("conv-m"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        reset(conversationService);
+        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any(), any())).thenReturn(false);
+        when(scheduleStore.readSchedule("sched-mrec")).thenReturn(makeCronSchedule("sched-mrec", "persistent"));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * The occurrence's key expires from admission after
+     * eddi.turns.idempotency.ttl-seconds, and a retry can come later than that. A
+     * turn of the occurrence that is stored in its conversation still completes the
+     * retry, without sending the input again.
+     */
+    @Test
+    void fire_retryAfterTheIdempotencyTtl_doesNotRunAStoredTurnAgain() throws Exception {
+        setField(executor, "turnIdempotency", new TurnIdempotencyService(600, 60, null));
+        var schedule = makeCronSchedule("sched-ttl", "persistent");
+        schedule.setPersistentConversationId("conv-ttl");
+        String key = ScheduleFireExecutor.idempotencyKeyOf(ScheduleFireExecutor.runIdOf(schedule));
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationId("conv-ttl");
+        snapshot.setAgentId("agent-1");
+        snapshot.setConversationState(ConversationState.READY);
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        // committed an hour ago: long past the 600 s TTL
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(TurnIdempotencyService.STEP_KEY, key, null,
+                new Date(System.currentTimeMillis() - 3_600_000L), null, false));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        when(conversationMemoryStore.loadConversationMemorySnapshot("conv-ttl")).thenReturn(snapshot);
+        sayCompletes("conv-ttl");
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
+
+        assertEquals(FireStatus.COMPLETED.name(), result.status());
+        assertEquals("conv-ttl", result.conversationId());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * A stored turn that paused on an approval: the retry sends nothing and, as for
+     * the paused turn itself, announces no completed run.
+     */
+    @Test
+    void fire_retryWhoseStoredTurnIsAwaitingApproval_announcesNothing() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var publisher = mock(UserEventPublisher.class);
+        setField(executor, "userEventPublisher", publisher);
+        when(publisher.conversationOwner(any())).thenReturn(new UserEventPublisher.ConversationOwner("owner-1", "agent-1"));
+        var schedule = makeCronSchedule("sched-paused-ran", "persistent");
+        schedule.setPersistentConversationId("conv-paused-ran");
+        storedConversation("conv-paused-ran", ConversationState.AWAITING_HUMAN, 2);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(true);
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(publisher, never()).publish(any(), any());
+    }
+
+    /**
+     * A retry continues the conversation an earlier attempt recorded without ever
+     * starting one, so the reserved-user check that guards a new conversation is
+     * not on its path: it is refused before the record is even looked at.
+     */
+    @Test
+    void fire_newStrategy_aReservedUserIdIsRefusedBeforeTheRecordedConversationIsReused() throws Exception {
+        var schedule = makeCronSchedule("sched-reserved", "new");
+        schedule.setUserId(AgentTestConversations.USER_ID_PREFIX + "run-1");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        schedule.setOccurrenceRunId(runId);
+        schedule.setOccurrenceConversationId("conv-recorded");
+        storedConversation("conv-recorded", ConversationState.READY, 1);
+        sayCompletes("conv-recorded");
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(conversationMemoryStore, never()).loadConversationMemorySnapshot("conv-recorded");
+    }
+
+    // ---- conversationStrategy=new: one conversation per occurrence, across
+    // retries ----
+
+    /**
+     * Each retry used to start ANOTHER conversation, and the occurrence's
+     * idempotency key is scoped to one conversation — so a first turn that
+     * committed late (its cancel came too late) could not be found and the message
+     * ran twice. The first attempt now records its conversation before sending the
+     * turn, and the retry of the same occurrence continues it, with the same key,
+     * even though a new start would have returned a different conversation.
+     */
+    @Test
+    @Timeout(30)
+    void fire_newStrategy_retryContinuesTheConversationTheFirstAttemptRecorded() throws Exception {
+        var schedule = makeCronSchedule("sched-occ", "new");
+        setField(executor, "fireTimeout", Duration.ofMillis(50));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-first", null),
+                        new IConversationService.ConversationResult("conv-second", null));
+        var sentTo = new ArrayList<String>();
+        var keys = new ArrayList<String>();
+        doAnswer(inv -> {
+            sentTo.add(inv.getArgument(2));
+            keys.add(((InputData) inv.getArgument(6)).getIdempotencyKey());
+            return null; // attempt 1: the turn outlives the fire
+        }).doAnswer(inv -> {
+            sentTo.add(inv.getArgument(2));
+            keys.add(((InputData) inv.getArgument(6)).getIdempotencyKey());
+            var done = new SimpleConversationMemorySnapshot();
+            done.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        verify(scheduleStore).recordOccurrenceConversation("sched-occ", runId, "conv-first", null, null);
+
+        // The retry reads the row again: it carries the record of attempt 1.
+        schedule.setOccurrenceRunId(runId);
+        schedule.setOccurrenceConversationId("conv-first");
+        storedConversation("conv-first", ConversationState.EXECUTION_INTERRUPTED, 1);
+        setField(executor, "fireTimeout", Duration.ofSeconds(5));
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        verify(conversationService, times(1)).startConversation(any(), any(), any(), any());
+        assertEquals(List.of("conv-first", "conv-first"), sentTo, "both attempts of one occurrence go to one conversation");
+        assertEquals(keys.get(0), keys.get(1));
+    }
+
+    /** A record of an EARLIER occurrence is not this one's: a new conversation. */
+    @Test
+    void fire_newStrategy_aRecordOfAnotherOccurrenceIsNotContinued() throws Exception {
+        var schedule = makeCronSchedule("sched-next", "new");
+        schedule.setOccurrenceRunId("sched-next@1000");
+        schedule.setOccurrenceConversationId("conv-yesterday");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-today", null));
+        sayCompletes("conv-today");
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(scheduleStore).recordOccurrenceConversation("sched-next", ScheduleFireExecutor.runIdOf(schedule), "conv-today", null, null);
+        verify(conversationMemoryStore, never()).loadConversationMemorySnapshot("conv-yesterday");
+    }
+
+    /**
+     * The recorded conversation ended without storing this occurrence's turn (or is
+     * gone): it cannot take the turn, so a new one replaces it in the record.
+     */
+    @Test
+    void fire_newStrategy_aRecordedConversationThatEndedWithoutTheTurn_isReplaced() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-ended", "new");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        schedule.setOccurrenceRunId(runId);
+        schedule.setOccurrenceConversationId("conv-ended");
+        storedConversation("conv-ended", ConversationState.ENDED, 1);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-fresh", null));
+        sayCompletes("conv-fresh");
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+
+        verify(scheduleStore).recordOccurrenceConversation("sched-ended", runId, "conv-fresh", "conv-ended", null);
+    }
+
+    /**
+     * Ended AFTER storing the turn (the agent ended the conversation in that very
+     * turn): the occurrence ran, so the retry completes it without sending the turn
+     * again.
+     */
+    @Test
+    void fire_newStrategy_aRecordedConversationThatEndedAfterStoringTheTurn_isContinued() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-ended2", "new");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        schedule.setOccurrenceRunId(runId);
+        schedule.setOccurrenceConversationId("conv-done");
+        storedConversation("conv-done", ConversationState.ENDED, 2);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf(runId)))).thenReturn(true);
+        sayCompletes("conv-done");
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
+
+        assertEquals(FireStatus.COMPLETED.name(), result.status());
+        assertEquals("conv-done", result.conversationId());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(scheduleStore, never()).recordOccurrenceConversation(any(), any(), any(), any(), any());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * Two attempts of one occurrence racing (a stolen lease): the one whose record
+     * lost adopts the winner's conversation instead of running the turn in its own.
+     */
+    @Test
+    void fire_newStrategy_losingTheRecordRace_adoptsTheWinnersConversation() throws Exception {
+        var schedule = makeCronSchedule("sched-race", "new");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-loser", null));
+        when(scheduleStore.recordOccurrenceConversation("sched-race", runId, "conv-loser", null, null)).thenReturn(false);
+        var stored = makeCronSchedule("sched-race", "new");
+        stored.setOccurrenceRunId(runId);
+        stored.setOccurrenceConversationId("conv-winner");
+        when(scheduleStore.readSchedule("sched-race")).thenReturn(stored);
+        sayCompletes("conv-winner");
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(conversationService, never()).say(any(), any(), eq("conv-loser"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * The record is fenced to the attempt's claim. An attempt whose claim was taken
+     * over, and whose row now records another run, fails without sending its turn.
+     */
+    @Test
+    void fire_newStrategy_aRecordRefusedBecauseTheClaimMovedOn_sendsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-fenced", "new");
+        schedule.setFireId("sched-fenced_stale");
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-stale", null));
+        when(scheduleStore.recordOccurrenceConversation("sched-fenced", runId, "conv-stale", null, "sched-fenced_stale")).thenReturn(false);
+        var stored = makeCronSchedule("sched-fenced", "new");
+        stored.setOccurrenceRunId("sched-fenced@999999");
+        stored.setOccurrenceConversationId("conv-later");
+        when(scheduleStore.readSchedule("sched-fenced")).thenReturn(stored);
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(scheduleStore).recordOccurrenceConversation("sched-fenced", runId, "conv-stale", null, "sched-fenced_stale");
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * A conversation a retry could not find again must not receive the turn: when
+     * the record cannot be written, the attempt fails before sending anything.
+     */
+    @Test
+    void fire_newStrategy_aRecordThatCannotBeWritten_sendsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-norecord", "new");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-x", null));
+        when(scheduleStore.recordOccurrenceConversation(any(), any(), any(), any(), any()))
+                .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * Busy in a conversation of its own occurrence means an earlier attempt's turn
+     * is still running there. SKIPPED would re-arm the next cadence and lose this
+     * occurrence if that turn then failed; it is FAILED, so it is retried.
+     */
+    @Test
+    void fire_newStrategy_busyWithAnEarlierAttempt_isFailedAndRetried() throws Exception {
+        var schedule = makeCronSchedule("sched-busy-own", "new");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-own", null));
+        sayIsSkipped("conv-own", ConversationState.IN_PROGRESS);
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
+
+        assertEquals(FireStatus.FAILED.name(), result.status());
+        assertTrue(result.errorMessage().contains("conv-own"), result.errorMessage());
+    }
+
+    // ---- the give-up time counts from the poller's dispatch ----
+
+    /**
+     * The watchdog interrupts at dispatch + fire timeout + grace. The turn's
+     * give-up time counted from a later origin (after startup) could fall after the
+     * interrupt, and a turn still queued then ran after its fire had been recorded
+     * FAILED. It is counted from the dispatch now.
+     */
+    @Test
+    void fire_givesUpAtDispatchPlusFireTimeout_notAtStartupPlusFireTimeout() throws Exception {
+        var schedule = makeCronSchedule("sched-origin", "persistent");
+        setField(executor, "fireTimeout", Duration.ofMinutes(5));
+        Instant dispatchedAt = Instant.now().minusSeconds(120); // startup took two minutes
+        schedule.setDispatchedAt(dispatchedAt);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-origin", null));
+        var sent = new AtomicReference<InputData>();
+        doAnswer(inv -> {
+            sent.set(inv.getArgument(6));
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(null);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(dispatchedAt.toEpochMilli() + Duration.ofMinutes(5).toMillis(), sent.get().getCallerGivesUpAtEpochMs());
+    }
+
+    /**
+     * The fire stops waiting at that same moment: a fire whose budget the startup
+     * already spent gives up at once instead of waiting a full fire timeout more.
+     */
+    @Test
+    @Timeout(30)
+    void fire_whoseBudgetStartupAlreadySpent_givesUpAtOnce() throws Exception {
+        var schedule = makeCronSchedule("sched-spent", "persistent");
+        setField(executor, "fireTimeout", Duration.ofMinutes(5));
+        schedule.setDispatchedAt(Instant.now().minus(Duration.ofMinutes(6)));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-spent", null));
+        doNothing().when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        verify(conversationService).cancelInFlightTurn(eq("conv-spent"), any(), any());
+    }
+
+    @Test
+    void giveUpOrigin_isTheDispatch_orTheStartWhenNoneWasStamped() {
+        var schedule = makeCronSchedule("sched-o", "new");
+        Instant started = Instant.parse("2026-11-18T10:00:30Z");
+        assertEquals(started, ScheduleFireExecutor.giveUpOrigin(schedule, started));
+        schedule.setDispatchedAt(Instant.parse("2026-11-18T10:00:00Z"));
+        assertEquals(Instant.parse("2026-11-18T10:00:00Z"), ScheduleFireExecutor.giveUpOrigin(schedule, started));
+    }
+
+    @Test
+    void fire_timeout_aFailingCancelDoesNotChangeTheOutcome() throws Exception {
+        var schedule = makeCronSchedule("sched-slow2", "new");
+        setField(executor, "fireTimeout", Duration.ofMillis(20));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-slow2", null));
+        when(conversationService.cancelInFlightTurn(any(), any(), any())).thenThrow(new IllegalStateException("store down"));
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        // The throwing cancel did run: the outcome is FAILED despite it, not because
+        // the
+        // cancel was never attempted.
+        verify(conversationService).cancelInFlightTurn("conv-slow2", ScheduleConfiguration.CONTEXT_FIRE_ID, ScheduleFireExecutor.runIdOf(schedule));
+    }
+
+    /**
+     * A shutdown drain leaves a timed-out fire's turn alone on the latch-timeout
+     * path as well as on the interrupt path: which of the two timeouts comes first
+     * must not decide whether the turn is cancelled.
+     */
+    @Test
+    @Timeout(30)
+    void fire_latchTimeoutDuringShutdownDrain_cancelsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-drain", "new");
+        setField(executor, "fireTimeout", Duration.ofMillis(20));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-drain", null));
+        executor.beginShutdown();
+
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "instance-1", 1).status());
+        verify(conversationService).say(any(), any(), eq("conv-drain"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).cancelInFlightTurn(any(), any(), any());
+        verify(conversationService, never()).cancelConversation(any(), any(), any());
+    }
+
+    /**
+     * The conversation layer refuses a scheduled turn whose occurrence key a stored
+     * step already holds (checked when it builds the turn, whatever the idempotency
+     * TTL): the earlier attempt's turn ran, so the occurrence is completed, not
+     * failed and retried.
+     */
+    @Test
+    void fire_aTurnRefusedAsAlreadyRecorded_completesTheOccurrence() throws Exception {
+        var schedule = makeCronSchedule("sched-dup", "new");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-dup", null));
+        var sent = new AtomicReference<InputData>();
+        doAnswer(inv -> {
+            sent.set(inv.getArgument(6));
+            throw new TurnIdempotencyService.TurnAlreadyRecordedException("conv-dup");
+        }).when(conversationService).say(any(), any(), eq("conv-dup"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+        assertTrue(sent.get().isIdempotencyKeyPermanent(), "the occurrence key must be checked without the admission TTL");
+    }
+
+    /**
+     * The persistent pointer is written fenced to the attempt's claim; a write that
+     * matches no row (the schedule was deleted while the conversation started, or
+     * the lease was taken over) sends nothing.
+     */
+    @Test
+    void fire_persistentStrategy_aPointerWriteThatMatchesNoClaim_sendsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-gone", "persistent");
+        schedule.setPersistentConversationId(null);
+        schedule.setFireId("sched-gone_claim");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-orphan", null));
+        when(scheduleStore.recordPersistentConversation("sched-gone", "conv-orphan", "sched-gone_claim")).thenReturn(false);
+        sayCompletes("conv-orphan");
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status());
+        verify(scheduleStore).recordPersistentConversation("sched-gone", "conv-orphan", "sched-gone_claim");
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    // ---- a retry keeps the startup deduction of its occurrence's conversation
+    // ----
+
+    /**
+     * A first step that ran the startup of an attempt of {@code fireId} and cost
+     * {@code spent}.
+     */
+    private static ConversationMemorySnapshot.ConversationStepSnapshot startupStep(String fireId, double spent) {
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("context:" + ScheduleConfiguration.CONTEXT_FIRE_ID,
+                new Context(Context.ContextType.string, fireId), null, null, null, false));
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(MemoryKeys.AUDIT_COST, spent, null, null, null, false));
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        step.getWorkflows().add(workflow);
+        return step;
+    }
+
+    private void storedConversationStartedBy(String conversationId, ConversationState state, String fireId, double spent) throws Exception {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationId(conversationId);
+        snapshot.setAgentId("agent-1");
+        snapshot.setConversationState(state);
+        snapshot.getConversationSteps().add(startupStep(fireId, spent));
+        when(conversationMemoryStore.loadConversationMemorySnapshot(conversationId)).thenReturn(snapshot);
+    }
+
+    private double allowanceSentTo(String conversationId) throws Exception {
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), eq(conversationId), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(),
+                any());
+        return ((Number) input.getValue().getContext().get(ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE).getValue()).doubleValue();
+    }
+
+    /**
+     * The startup step as the engine stores it: a context datum and the step's cost
+     * on a real memory step, converted to the stored snapshot shape.
+     */
+    @Test
+    void occurrenceStartupSpend_readsTheStartupStepAsTheEngineStoresIt() {
+        var memory = new ConversationMemory("conv-rt", "agent-1", 1, "user-1");
+        memory.getCurrentStep().storeData(new Data<>("context:" + ScheduleConfiguration.CONTEXT_FIRE_ID,
+                new Context(Context.ContextType.string, "sched-rt@1000")));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.4));
+        var snapshot = ConversationMemoryUtilities.convertConversationMemory(memory);
+
+        assertEquals(0.4, ScheduleFireExecutor.occurrenceStartupSpend(snapshot, "sched-rt@1000"), 1e-9);
+        assertEquals(0.0, ScheduleFireExecutor.occurrenceStartupSpend(snapshot, "sched-rt@2000"), 1e-9);
+    }
+
+    /**
+     * A plain say keeps IN_PROGRESS in memory only: the stored state of a
+     * conversation whose timed-out attempt is still running reads READY. The live
+     * turn must still refuse the reset, and stop refusing it once it has stopped.
+     */
+    @Test
+    void occurrenceMayStillLandIn_aLiveTurnTheStoreDoesNotShow() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-live", "persistent");
+        schedule.setFireStatus(FireStatus.FAILED);
+        schedule.setPersistentConversationId("conv-live");
+        storedConversation("conv-live", ConversationState.READY, 1);
+
+        when(conversationService.mayHaveLiveTurn("conv-live")).thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "a turn running on some node may still commit");
+
+        when(conversationService.mayHaveLiveTurn("conv-live")).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "stopped, and left no record of the occurrence");
+    }
+
+    /**
+     * The end is decided between the conversation's turns, not by a check here
+     * followed by a CAS (which a turn admitted in between could slip past, and
+     * which could only be undone at the risk of reverting an explicit end). The
+     * executor hands it to the conversation layer and reports its outcome.
+     */
+    @Test
+    void endPersistentConversation_endsInTheConversationsTurnOrder() throws Exception {
+        var schedule = makeCronSchedule("sched-end", "persistent");
+        schedule.setPersistentConversationId("conv-end");
+        storedConversation("conv-end", ConversationState.READY, 1);
+
+        when(conversationService.endInTurnOrder(eq("conv-end"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        assertTrue(executor.endPersistentConversation(schedule));
+        when(conversationService.endInTurnOrder(eq("conv-end"), any())).thenReturn(CompletableFuture.completedFuture(false));
+        assertFalse(executor.endPersistentConversation(schedule), "not idle when its turn came");
+
+        verify(conversationService, times(2)).endInTurnOrder(eq("conv-end"),
+                argThat(states -> states.contains(ConversationState.READY) && !states.contains(ConversationState.AWAITING_HUMAN)
+                        && !states.contains(ConversationState.IN_PROGRESS)));
+        verify(conversationService, never()).resetConversationState(any(), any(), any());
+    }
+
+    /**
+     * A queued turn dropped because its fire had already given up (still queued at
+     * the give-up time) never ran: a retryable failure like the latch timeout, not
+     * a skip that moves a recurring schedule on to its next occurrence.
+     */
+    @Test
+    void fire_turnDroppedBecauseTheFireGaveUp_isFailedAndRetried_notSkipped() throws Exception {
+        setField(executor, "turnIdempotency", new TurnIdempotencyService(600, 60, null));
+        var schedule = makeCronSchedule("sched-gone", "persistent");
+        schedule.setPersistentConversationId("conv-gone");
+        storedConversation("conv-gone", ConversationState.READY, 1);
+        doAnswer(inv -> {
+            var ready = new SimpleConversationMemorySnapshot();
+            ready.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onCallerGone(ready);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.FAILED.name(), result.status(), "the occurrence must be retried, not dropped");
+        verify(conversationService, never()).cancelInFlightTurn(any(), any(), any());
+    }
+
+    /**
+     * The same drop, when the earlier attempt's committed turn paused on an
+     * approval: done for the schedule, but no completed run is announced while the
+     * approval is pending.
+     */
+    @Test
+    void fire_turnDroppedBecauseTheFireGaveUp_afterAnEarlierAttemptPaused_announcesNothing() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var publisher = mock(UserEventPublisher.class);
+        setField(executor, "userEventPublisher", publisher);
+        when(publisher.conversationOwner(any())).thenReturn(new UserEventPublisher.ConversationOwner("owner-1", "agent-1"));
+        var schedule = makeCronSchedule("sched-gone3", "persistent");
+        schedule.setPersistentConversationId("conv-gone3");
+        storedConversation("conv-gone3", ConversationState.READY, 1);
+        when(conversationMemoryStore.getConversationState("conv-gone3")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false, true);
+        doAnswer(inv -> {
+            var ready = new SimpleConversationMemorySnapshot();
+            ready.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onCallerGone(ready);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+        verify(publisher, never()).publish(any(), any());
+    }
+
+    /**
+     * The same drop, when an earlier attempt's turn of the occurrence did commit.
+     */
+    @Test
+    void fire_turnDroppedBecauseTheFireGaveUp_afterAnEarlierAttemptCommitted_isCompleted() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-gone2", "persistent");
+        schedule.setPersistentConversationId("conv-gone2");
+        storedConversation("conv-gone2", ConversationState.READY, 1);
+        // Not there when the attempt starts; there once its own turn was dropped.
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false, true);
+        doAnswer(inv -> {
+            var ready = new SimpleConversationMemorySnapshot();
+            ready.setConversationState(ConversationState.READY);
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onCallerGone(ready);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "instance-1", 2).status());
+        verify(conversationService).say(any(), any(), eq("conv-gone2"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void occurrenceMayStillLandIn_aBusyConversationOrOneHoldingTheTurn() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-land", "persistent");
+        schedule.setFireStatus(FireStatus.FAILED);
+        schedule.setPersistentConversationId("conv-land");
+
+        storedConversation("conv-land", ConversationState.IN_PROGRESS, 1);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "a running turn may still commit");
+
+        storedConversation("conv-land", ConversationState.READY, 1);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf(ScheduleFireExecutor.runIdOf(schedule)))))
+                .thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "the run's turn is stored there");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "an idle conversation without the run's turn");
+
+        when(conversationMemoryStore.loadConversationMemorySnapshot("conv-land")).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "unreadable: refuse the reset rather than risk the retry");
+    }
+
+    /**
+     * $0.50 per fire, $0.40 spent by the startup of the conversation the first
+     * attempt started: the retry that continues that conversation gets $0.10, not
+     * the full $0.50 again.
+     */
+    @Test
+    void fire_newStrategy_retryInItsOccurrencesConversation_keepsTheStartupDeduction() throws Exception {
+        var schedule = makeCronSchedule("sched-cost-retry", "new");
+        schedule.setMaxCostPerFire(0.5);
+        String runId = ScheduleFireExecutor.runIdOf(schedule);
+        schedule.setOccurrenceRunId(runId);
+        schedule.setOccurrenceConversationId("conv-cost");
+        storedConversationStartedBy("conv-cost", ConversationState.READY, runId, 0.4);
+        sayCompletes("conv-cost");
+
+        executor.fire(schedule, "instance-1", 2);
+
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        assertEquals(0.1, allowanceSentTo("conv-cost"), 1e-9);
+    }
+
+    /**
+     * The same on the persistent strategy, when the first attempt of this
+     * occurrence started the persistent conversation.
+     */
+    @Test
+    void fire_persistentStrategy_retryInTheConversationItsOccurrenceStarted_keepsTheStartupDeduction() throws Exception {
+        var schedule = makeCronSchedule("sched-cost-pretry", "persistent");
+        schedule.setMaxCostPerFire(0.5);
+        schedule.setPersistentConversationId("conv-pcost");
+        storedConversationStartedBy("conv-pcost", ConversationState.READY, ScheduleFireExecutor.runIdOf(schedule), 0.4);
+        sayCompletes("conv-pcost");
+
+        executor.fire(schedule, "instance-1", 2);
+
+        assertEquals(0.1, allowanceSentTo("conv-pcost"), 1e-9);
+    }
+
+    /**
+     * A persistent conversation an EARLIER occurrence started is shared history:
+     * its startup is not deducted from this occurrence's allowance.
+     */
+    @Test
+    void fire_persistentStrategy_conversationOfAnEarlierOccurrence_deductsNothing() throws Exception {
+        var schedule = makeCronSchedule("sched-cost-old", "persistent");
+        schedule.setMaxCostPerFire(0.5);
+        schedule.setPersistentConversationId("conv-old");
+        storedConversationStartedBy("conv-old", ConversationState.READY, "sched-cost-old@1", 0.4);
+        sayCompletes("conv-old");
+
+        executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(0.5, allowanceSentTo("conv-old"), 1e-9);
+    }
+
+    @Test
+    void idempotencyKeyOf_staysWithinTheKeyLimit() {
+        assertEquals("schedule:abc@first", ScheduleFireExecutor.idempotencyKeyOf("abc@first"));
+        String key = ScheduleFireExecutor.idempotencyKeyOf("x".repeat(300));
+        assertTrue(key.length() <= TurnIdempotencyService.MAX_KEY_LENGTH, key);
+        assertEquals(key, ScheduleFireExecutor.idempotencyKeyOf("x".repeat(300)), "the hashed key must be deterministic");
     }
 
     /**
@@ -625,7 +1570,7 @@ class ScheduleFireExecutorTest {
 
         assertEquals("fresh-conv", result.conversationId());
         verify(conversationService).endConversation("full-conv", "system:scheduler");
-        verify(scheduleStore).setPersistentConversationId("hb-roll", "fresh-conv");
+        verify(scheduleStore).recordPersistentConversation(eq("hb-roll"), eq("fresh-conv"), any());
         ArgumentCaptor<ConversationMemorySnapshot> stored = ArgumentCaptor.forClass(ConversationMemorySnapshot.class);
         verify(conversationMemoryStore).storeConversationMemorySnapshot(stored.capture());
         var properties = stored.getValue().getConversationProperties();
@@ -687,7 +1632,7 @@ class ScheduleFireExecutorTest {
                 any());
         verify(conversationService, never()).endConversation(any(), any());
         verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
-        verify(scheduleStore).setPersistentConversationId("hb-foreign", "own-conv");
+        verify(scheduleStore).recordPersistentConversation(eq("hb-foreign"), eq("own-conv"), any());
     }
 
     @Test
@@ -718,7 +1663,7 @@ class ScheduleFireExecutorTest {
 
         assertEquals("endfail-conv", result.conversationId());
         verify(conversationService, never()).startConversation(any(), any(), any(), any());
-        verify(scheduleStore, never()).setPersistentConversationId(any(), any());
+        verify(scheduleStore, never()).recordPersistentConversation(any(), any(), any());
     }
 
     @Test
@@ -732,7 +1677,7 @@ class ScheduleFireExecutorTest {
 
         assertEquals(FireStatus.FAILED.name(), result.status());
         verify(conversationService, never()).startConversation(any(), any(), any(), any());
-        verify(scheduleStore, never()).setPersistentConversationId(any(), any());
+        verify(scheduleStore, never()).recordPersistentConversation(any(), any(), any());
     }
 
     @Test
@@ -748,7 +1693,7 @@ class ScheduleFireExecutorTest {
         ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
 
         assertEquals("gone-fresh", result.conversationId());
-        verify(scheduleStore).setPersistentConversationId("hb-gone", "gone-fresh");
+        verify(scheduleStore).recordPersistentConversation(eq("hb-gone"), eq("gone-fresh"), any());
     }
 
     @Test
@@ -812,6 +1757,52 @@ class ScheduleFireExecutorTest {
         assertEquals("fresh-conv", result.conversationId(), "every fire into an ended conversation was refused, forever");
         verify(conversationService, never()).endConversation(any(), any());
         verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+    }
+
+    /**
+     * A timed-out attempt committed its keyed turn and that turn ended the
+     * conversation: the retry stays in it (admission answers with the stored turn)
+     * rather than running the input again in a new one.
+     */
+    @Test
+    void fire_persistentStrategy_keepsAnEndedConversationThatHoldsTheOccurrencesTurn() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeHeartbeatSchedule("hb-ended-keyed", "persistent");
+        schedule.setPersistentConversationId("ended-keyed");
+        storedConversation("ended-keyed", ConversationState.ENDED, 2);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(true);
+        sayCompletes("ended-keyed");
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
+
+        assertEquals("ended-keyed", result.conversationId());
+        assertEquals(FireStatus.COMPLETED.name(), result.status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+    }
+
+    /**
+     * The same when the committed turn took the conversation to the rollover limit.
+     */
+    @Test
+    void fire_persistentStrategy_doesNotRollOverForARetryWhoseTurnIsStored() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeHeartbeatSchedule("hb-full-keyed", "persistent");
+        schedule.setPersistentConversationId("full-keyed");
+        setField(executor, "persistentConversationMaxSteps", 3);
+        storedConversation("full-keyed", ConversationState.READY, 5);
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(true);
+        sayCompletes("full-keyed");
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 2);
+
+        assertEquals("full-keyed", result.conversationId());
+        assertEquals(FireStatus.COMPLETED.name(), result.status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).endConversation(any(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
     }
 
     @Test

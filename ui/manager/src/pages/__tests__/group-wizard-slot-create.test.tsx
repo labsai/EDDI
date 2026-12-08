@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { GroupWizardPage } from "@/pages/group-wizard";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 /**
  * "Create Agent" on a member card provisions and deploys that agent on its own,
@@ -113,6 +114,35 @@ describe("GroupWizardPage - Create Agent on a member card", () => {
   afterEach(() => {
     // Nothing may stay held past the test.
     for (const respond of pending) respond(true);
+  });
+
+  it("an editor cannot provision a new member or moderator: the create buttons are disabled", async () => {
+    // The setup endpoint is admin-only. The mode selectors were gated, but slots
+    // start in "new" mode and their own create buttons stayed live: an editor's
+    // click was a setup request that could only fail with 403.
+    const user = userEvent.setup();
+    renderWithProviders(
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-editor"] }}>
+        <GroupWizardPage />
+      </AuthContext.Provider>,
+      { initialRoute: "/manage/groups/wizard" },
+    );
+    await user.click(screen.getByTestId("template-blank"));
+    await user.type(screen.getByTestId("gw-name"), "Slot Group");
+    await user.click(screen.getByTestId("group-wizard-next"));
+    await user.click(screen.getByTestId("gw-add-member"));
+    await user.type(await screen.findByTestId("member-name-0"), "Alice");
+    await user.click(screen.getByTestId("gw-add-moderator"));
+    await user.type(await screen.findByTestId("gw-bulk-apikey-input"), "sk-test-key");
+    await user.click(screen.getByTestId("gw-bulk-apply"));
+
+    const createMember = screen.getByTestId("gw-create-agent-0");
+    const createModerator = screen.getByTestId("gw-create-moderator");
+    expect(createMember).toBeDisabled();
+    expect(createModerator).toBeDisabled();
+    await user.click(createMember);
+    await user.click(createModerator);
+    expect(setupCount).toBe(0);
   });
 
   it("two cards created at once both keep their agent, and the final Create provisions no third", async () => {
