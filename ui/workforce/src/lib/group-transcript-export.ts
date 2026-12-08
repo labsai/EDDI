@@ -1,7 +1,8 @@
 import type { GroupConversation, TranscriptEntry } from "@eddi/app-kit/lib/api/groups";
 import { entryTypeInfo } from "@eddi/app-kit/lib/api/groups";
 import { hasDisplayableDecision } from "@eddi/app-kit/lib/group-config";
-import { describeDecision } from "@eddi/conversation/team";
+import { describeDecision, outcomeReasonText, turnOutcomeLabel, verdictTitle } from "@eddi/conversation/team";
+import { discussionVerdict, entryTurnOutcome, hasAnsweredRound, isUnansweredEntry } from "@eddi/core/groups";
 import {
   entryBodyToMarkdown,
   interpolateFallback,
@@ -68,6 +69,15 @@ export function generateMarkdown(
   lines.push(
     `**${t("groups.export.status", "Status")}:** ${t(`groups.state.${conversation.state}`, conversation.state)}`,
   );
+  // A COMPLETED discussion is not necessarily an answered one: say how the
+  // latest round ended when it did not simply answer.
+  const verdict = discussionVerdict(conversation.outcome, conversation.outcomeReason);
+  if (verdict && verdict.kind !== "answered" && conversation.state !== "REJECTED") {
+    const title = verdictTitle(t, verdict, hasAnsweredRound(conversation.answeredRounds, conversation.state));
+    const reason = outcomeReasonText(t, verdict.reason);
+    // Its own label: "Outcome" is the decision card's headline further down.
+    lines.push(`**${t("groups.export.roundResult", "Round result")}:** ${[title, reason].filter(Boolean).join(" — ")}`);
+  }
   if (conversation.originalQuestion) {
     lines.push(``);
     lines.push(`> **${t("groups.export.question", "Question")}:** ${conversation.originalQuestion}`);
@@ -93,18 +103,23 @@ export function generateMarkdown(
     if (entry.type === "QUESTION") {
       lines.push(`> **${t("groups.export.question", "Question")}:** ${readable(entry.content)}`);
       lines.push(``);
-    } else if (entry.type === "SYNTHESIS") {
+    } else if (entry.type === "SYNTHESIS" && !isUnansweredEntry(entry)) {
+      // A synthesis that failed or timed out falls through to the notice below:
+      // an empty "Synthesis" heading would read as an answer with no text.
       lines.push(`## ${t("groups.export.synthesis", "Synthesis")}`);
       lines.push(``);
       lines.push(entryMarkdown(entry, t, conversation.memberDisplayNames));
       lines.push(``);
-    } else if (entry.type === "ERROR") {
-      const body = entryMarkdown(entry, t, conversation.memberDisplayNames);
-      lines.push(`### ⚠️ ${entry.speakerDisplayName} (${t("groups.export.error", "Error")})`);
-      if (entry.errorReason) lines.push(`> ${entry.errorReason}`);
-      if (body) lines.push(body);
-      lines.push(``);
-    } else if (entry.type !== "SKIPPED") {
+    } else if (isUnansweredEntry(entry)) {
+      // A turn that did not answer said nothing: how it ended and why, no body.
+      const outcome = entryTurnOutcome(entry);
+      if (outcome !== "SKIPPED") {
+        const label = turnOutcomeLabel(t, outcome) ?? t("groups.export.error", "Error");
+        lines.push(`### ⚠️ ${entry.speakerDisplayName} (${label})`);
+        if (entry.errorReason) lines.push(`> ${entry.errorReason}`);
+        lines.push(``);
+      }
+    } else {
       // The entry type as its label, not the wire enum — the same reasoning as
       // the state above.
       const typeLabel = t(`groups.entryType.${entry.type}`, entryTypeInfo(entry.type).label);
