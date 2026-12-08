@@ -129,9 +129,9 @@ public final class KnowledgeBaseStorage {
 
     /**
      * The server parameters of {@link #SERVER_PARAMETERS} as the factory resolves
-     * them - present, or else its default - in a fixed order, so that an omitted
-     * parameter and its spelled-out default give the same text. Empty for a store
-     * type without any ({@code in-memory}).
+     * them - present, or else its default, and a port as the number it is - in a
+     * fixed order, so that an omitted parameter and its spelled-out default give
+     * the same text. Empty for a store type without any ({@code in-memory}).
      * <p>
      * A password inside a URL is left out: rotating a credential does not move the
      * vectors, and reading it as a move would embed every document again.
@@ -144,7 +144,9 @@ public final class KnowledgeBaseStorage {
         Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
         StringBuilder key = new StringBuilder();
         for (String name : defaults.keySet().stream().sorted().toList()) {
-            String value = given.getOrDefault(name, defaults.get(name));
+            // As vectorSpaceLocation reads it: blank is the default, a port is a number.
+            String value = given.get(name);
+            value = normalizedServerValue(name, value == null || value.isBlank() ? defaults.get(name) : value.trim());
             key.append('|').append(name).append('=').append(withoutUserInfo(value));
         }
         return key.toString();

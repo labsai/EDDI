@@ -7,7 +7,10 @@ package ai.labs.eddi.configs.rag.model;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * A URL's user and password are not part of a knowledge base's location: a
@@ -26,5 +29,24 @@ class KnowledgeBaseStorageServerKeyTest {
         assertEquals("http://es:9200?u=a@b", KnowledgeBaseStorage.withoutUserInfo("http://es:9200?u=a@b"));
         assertEquals("${vault:atlas}", KnowledgeBaseStorage.withoutUserInfo("${vault:atlas}"));
         assertEquals("localhost", KnowledgeBaseStorage.withoutUserInfo("localhost"));
+    }
+
+    @Test
+    @DisplayName("the server is part of the location, read as the factory reads it: an omitted, blank or zero-padded port is the same server")
+    void serverIsPartOfTheLocation() {
+        String omitted = KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("host", "db1")));
+        assertEquals(omitted, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("host", " db1 ", "port", "5432"))));
+        assertEquals(omitted, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("host", "db1", "port", "05432"))));
+        assertEquals(omitted, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("host", "db1", "port", ""))));
+        assertNotEquals(omitted, KnowledgeBaseStorage.locationKey("0123456789abcdef01234567", pgvector(Map.of("host", "db2"))));
+    }
+
+    private static RagConfiguration pgvector(Map<String, String> parameters) {
+        RagConfiguration config = new RagConfiguration();
+        config.setName("kb");
+        config.setStoreType("pgvector");
+        config.setStoreNamespace("id");
+        config.setStoreParameters(parameters);
+        return config;
     }
 }
