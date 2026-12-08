@@ -637,6 +637,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             // conversation. A refused claim is a conflict, not a server error — but
             // WHY it was refused matters to the operator, so say which state blocked
             // it (see manualFireRefusalReason).
+            //
+            // A manual fire from a tainted turn taints the schedule itself first (email
+            // plan v3 §5.3), as its retry or enable would: the fire binds the request's
+            // taint on this attempt, but a retry of the same occurrence after a failure
+            // or an expired lease runs on the poller, which knows only what is stored.
+            // After every check that can refuse, so only a lost claim race can leave the
+            // stamp without the fire — and a stamp only ever restricts.
+            stampTurnOrigin(scheduleId);
             if (!pollerService.claimForManualFire(schedule)) {
                 LOGGER.warnf("Refused manual fire of schedule %s — could not claim it (fireStatus=%s)",
                         sanitize(scheduleId), schedule.getFireStatus());
@@ -806,8 +814,17 @@ public class RestScheduleStore implements IRestScheduleStore {
                 return guard;
             }
             // The retry fires later, on the poller: a tainted turn's retry taints the
-            // schedule itself (email plan v3 §5.3), as an edit from it would.
-            stampTurnOrigin(scheduleId);
+            // schedule itself (email plan v3 §5.3), as an edit from it would — once the
+            // retry is known to be possible, so a refused retry changes nothing. The
+            // requeue stays conditional on DEAD_LETTERED for a state that moves in
+            // between.
+            if (TurnOrigin.current() != null) {
+                ScheduleConfiguration deadLettered = scheduleStore.readSchedule(scheduleId);
+                if (deadLettered == null || deadLettered.getFireStatus() != FireStatus.DEAD_LETTERED) {
+                    throw new IResourceStore.ResourceNotFoundException("Schedule not dead-lettered: " + scheduleId);
+                }
+                stampTurnOrigin(scheduleId);
+            }
             scheduleStore.requeueDeadLetter(scheduleId);
             return Response.ok().build();
         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -1727,10 +1744,6 @@ public class RestScheduleStore implements IRestScheduleStore {
         try {
             Instant nextFire = null;
             if (enabled) {
-                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
-                // (email plan v3 §5.3), as its edit or retry would — before the switch, so
-                // a stamp that fails leaves the schedule disabled.
-                stampTurnOrigin(scheduleId);
                 // Need to read schedule to compute nextFire
                 ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
                 if (!schedule.isEnabled() && schedule.getCreatedBy() != null) {
@@ -1740,6 +1753,11 @@ public class RestScheduleStore implements IRestScheduleStore {
                     }
                 }
                 nextFire = computeRearmNextFire(schedule);
+                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
+                // (email plan v3 §5.3), as its edit or retry would — after the checks that
+                // can refuse the enable, so a refused one changes nothing, and before the
+                // switch, so a stamp that fails leaves the schedule disabled.
+                stampTurnOrigin(scheduleId);
             }
             scheduleStore.setScheduleEnabled(scheduleId, enabled, nextFire);
             return Response.ok().build();

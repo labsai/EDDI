@@ -40,6 +40,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
@@ -3548,8 +3549,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      * triggered the turn. A request tells you who is driving; only the conversation
      * tells you whose credentials the turn may spend, and the two are different
      * people whenever somebody acts on another user's conversation.
+     * <p>
+     * The turn is also bound as this conversation's work
+     * ({@link ApprovedCallScope#asTurnOf}), so a turn that an approved tool call of
+     * another conversation runs inline never states that approval as its own.
      */
-    private Callable<Void> withResolutionPrincipal(IConversationMemory conversationMemory, Callable<Void> executeConversation) {
+    private Callable<Void> withResolutionPrincipal(IConversationMemory conversationMemory, Callable<Void> turn) {
+        Callable<Void> executeConversation = ApprovedCallScope.asTurnOf(conversationMemory.getConversationId(), turn);
         if (resolutionPrincipalContext == null) {
             return executeConversation;
         }

@@ -264,3 +264,69 @@ of `9c4826effc`: two inline findings and one in the review body.
 - The operator prompt keeps the base's shorter email paragraph, extended by the `EMAIL_ORIGIN` boundary and the
   `?confirmOpen=true` rule; operator revision 86. `operator-prompt-lineage.json` was regenerated through revision 86
   and merged with the hashes it already held, since this checkout's history rendered fewer commits.
+
+## 🔒 fix(email): #1499 on `main` — nested turns bind their own conversation, schedule taint from the claimed row (2026-12-08)
+
+**Repo:** EDDI (`fix/email-guard-start-paths`, now targeting `main`). The base branch `feat/email-sender-lists`
+landed on `main` as #1498 (squash).
+
+### Merging `main`
+
+- Merged with the last merged head of `feat/email-sender-lists` (`71fde1b`) as the merge base, so `main`'s version of
+  the sender-lists code (and the later fixes to it) is kept and only this branch's own changes apply on top. The
+  #1498 changelog fragment is `main`'s, unedited.
+- Unions where both sides changed the same lines: `AgentCallMarker` (the caller-origin and caller-token marking, plus
+  the note on the taint header), `LoopbackCallerAuthFilter` (change-context forwarding, plus the taint and approval
+  headers), `ApiCallExecutor` (the caller-token marker, plus `applyTurnOrigin`), `McpToolProviderManager` (the
+  agent-call marker inside the taint header, so the taint is still set last), `RestChannelIntegrationStore` (the
+  stored-version target check and the sender-list 409 on a replaced version, plus `confirmOpen` on every save),
+  `channel-detail.tsx`, and the email and HITL oversight docs (the A2A paragraph from `main` stays; the "known limit"
+  this branch closes goes).
+- The `emailSenders.hint` text is `main`'s. Operator revision 95 (`main` is at 94); the prompt keeps `main`'s shorter
+  email paragraph plus the `?confirmOpen=true` rule and the `EMAIL_ORIGIN` boundary. The lineage list is the union of
+  both sides' hashes.
+- Two tests followed `main`: `McpConversationToolsExtendedTest` passes the new attachments argument of
+  `chatWithAgent`, and `RestChannelIntegrationStoreEmailTest.updateEmail` no longer expects a `null` stored version
+  (it stubs one, which the save now hands to `validateAgainstDeployment`).
+
+### What changed and why (CodeRabbit's review of `f102a20`)
+
+- **A nested turn no longer states the outer call's approval (minor, security).** `ApprovedCallScope.approvesHere`
+  compared the approval with the conversation bound by `ToolExecutionService`, which binds only around a tool call. A
+  conversation an approved call ran inline kept the outer conversation as the executing one for its non-tool requests
+  (a pipeline httpcall, say), so `OutboundHttp` sent `X-Eddi-Approved-Call: true` for them. The new
+  `ApprovedCallScope.asTurnOf` binds the conversation for the whole turn; `ConversationService` and the HITL resume in
+  `ConversationHitlService` wrap every turn they run with it (before, and independent of, the principal binding). A
+  tool call still binds its own conversation, and the outer call states its approval again once the nested turn
+  returns. `inToolCall()` is now also true for a whole turn, which `LoopbackCallerAuthFilter` already treated as "in a
+  turn" through the principal.
+- **A fire takes the taint of the row it claimed (minor).** `SchedulePollerService.adoptClaimedState` adds the claimed
+  row's `metadata.turnOrigin` to the caller's copy, so a schedule that was stamped after the poll or the manual fire
+  read it fires tainted. It only adds, never removes.
+- **A tainted manual fire taints the schedule (minor).** `RestScheduleStore.fireNow` stamps `metadata.turnOrigin`
+  before the claim, after every check that can refuse, so a retry of the same occurrence after a failure or an expired
+  lease, which the poller runs from the stored row, runs tainted too.
+- **A refused retry or enable stamps nothing (minor).** A tainted dead-letter retry now checks `DEAD_LETTERED` before
+  the stamp (the requeue stays conditional on it), and an enable stamps after the schedule-cap check, still before
+  the switch so a failed stamp leaves the schedule disabled.
+
+### Tests
+
+- `ApprovedCallScopeTest.aNestedTurnDoesNotStateTheOuterApproval`: a nested turn's non-tool request and tool call
+  give `false`, the outer call gives `true` again afterwards, and the approved call inside its own resumed turn
+  gives `true`.
+- `SchedulePollerServiceTurnOriginTest`: the claimed row's taint is adopted and the caller's metadata kept; a
+  claimed row without a taint never removes one.
+- `RestScheduleStoreTurnOriginTest`: a tainted manual fire stamps before the claim; a tainted retry of a schedule that
+  is not dead-lettered is refused with nothing written; a tainted enable refused by the cap stamps nothing.
+
+### Not covered
+
+- The lesson-consolidation reschedule race CodeRabbit raised again (`RestGroupLessons.schedule()`): a clean
+  reschedule can read an older origin, delete a concurrent tainted replacement by name, and create a clean one.
+  Closing it needs an atomic replace in the schedule store; the job is a group's lesson consolidation, which runs no
+  tool-enabled conversation. Left as a known limit.
+- A stamp that the manual fire wrote stays when the claim then loses a race (the only refusal after it); a stamp only
+  restricts.
+- `ConversationService` and `ConversationHitlService` are not exercised end to end with a real nested turn; the
+  binding is tested on `ApprovedCallScope`.
