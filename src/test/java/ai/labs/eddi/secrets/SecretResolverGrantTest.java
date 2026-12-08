@@ -706,4 +706,20 @@ class SecretResolverGrantTest {
             assertDoesNotThrow(() -> resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_B), "x"));
         }
     }
+
+    @Test
+    @DisplayName("a cache-miss read the record's grant refuses publishes that grant, so a later cached check refuses too")
+    void refusedCacheMissPublishesTheObservedGrant() throws Exception {
+        // The grant cache holds [A]; no value is cached.
+        resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_A), "test");
+        // The record no longer admits A, and this node has not been told.
+        grant(List.of(AGENT_B));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> resolver.resolveValue(REF, SecretAccess.agent(AGENT_A)));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class,
+                () -> resolver.requireGranted(List.of(REF), SecretAccess.agent(AGENT_A), "test"),
+                "a cached check must not admit what the record just refused");
+        verify(provider, never()).resolve(KEY);
+    }
 }

@@ -11,20 +11,22 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A grant store that models what the database guarantees, and nothing more.
  * <p>
- * The point of this double is the three conditional writes. Both real stores
- * make {@code claimRefresh}, {@code completeRefresh} and
- * {@code updateSealedTokens} atomic — Mongo with a single {@code updateOne}
- * under a document lock, Postgres with a single {@code UPDATE … WHERE} under a
- * row lock — so this one holds the map's monitor for the whole
- * read-decide-write, which is the same guarantee expressed in the only way a
- * map can express it. A double that merely reads and then writes would let the
- * concurrency tests pass while the property under test was absent.
+ * The point of this double is the conditional writes. Both real stores make
+ * {@code claimRefresh}, {@code storeRefreshedHoldingClaim},
+ * {@code completeRefresh} and {@code updateSealedTokens} atomic — Mongo with a
+ * single {@code updateOne} under a document lock, Postgres with a single
+ * {@code UPDATE … WHERE} under a row lock — so this one holds the map's monitor
+ * for the whole read-decide-write, which is the same guarantee expressed in the
+ * only way a map can express it. A double that merely reads and then writes
+ * would let the concurrency tests pass while the property under test was
+ * absent.
  * <p>
  * Everything else here is deliberately naive: this is not a persistence test.
  */
@@ -106,6 +108,8 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
         }
         grant.setRefreshInProgress(claimantId);
         grant.setRefreshLeaseExpiresAt(now.plus(lease));
+        // The claim generation, as both real stores advance it.
+        grant.setVersion(grant.getVersion() + 1);
         return true;
     }
 
@@ -115,41 +119,41 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
         if (lease.isNegative() || lease.isZero()) {
             throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
         }
-        return writeRefreshed(grant, expectedVersion, claimantId, lease);
+        checkNotNull(claimantId, "claimantId");
+        ConnectionGrant existing = grants.get(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()));
+        if (existing == null || existing.getVersion() != expectedVersion || !claimantId.equals(existing.getRefreshInProgress())) {
+            return false;
+        }
+        write(grant, existing, claimantId, Instant.now().plus(lease));
+        return true;
     }
 
     @Override
-    public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId) {
-        return writeRefreshed(grant, expectedVersion, claimantId, null);
+    public synchronized boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv, String claimantId) {
+        checkNotNull(claimantId, "claimantId");
+        ConnectionGrant existing = grants.get(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()));
+        if (existing == null || existing.getVersion() != expectedVersion || !claimantId.equals(existing.getRefreshInProgress())
+                || existing.getRefreshLeaseExpiresAt() == null || !existing.getRefreshLeaseExpiresAt().isAfter(Instant.now())
+                || !Objects.equals(expectedAccessTokenIv, existing.getAccessTokenIv())) {
+            return false;
+        }
+        write(grant, existing, null, null);
+        return true;
     }
 
     /**
-     * Both real stores' write: the tokens guarded by the version, the lease touched
-     * only while the claim is {@code claimantId}'s (renewed for {@code holdFor}, or
-     * released when it is {@code null}).
+     * Both real stores' write, once its guard held: the tokens, the next version,
+     * and the claim as given (kept with a renewed lease, or released).
      */
-    private boolean writeRefreshed(ConnectionGrant grant, long expectedVersion, String claimantId, Duration holdFor) {
-        checkNotNull(claimantId, "claimantId");
-        String mapKey = key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal());
-        ConnectionGrant existing = grants.get(mapKey);
-        if (existing == null || existing.getVersion() != expectedVersion) {
-            return false;
-        }
-        boolean ours = claimantId.equals(existing.getRefreshInProgress());
+    private void write(ConnectionGrant grant, ConnectionGrant existing, String claim, Instant leaseExpiresAt) {
         ConnectionGrant stored = copy(grant);
-        stored.setVersion(expectedVersion + 1);
+        stored.setVersion(existing.getVersion() + 1);
         stored.setCreatedAt(existing.getCreatedAt());
         stored.setUpdatedAt(Instant.now());
         stored.setLastRefreshAt(Instant.now());
-        if (ours && holdFor == null) {
-            stored.setRefreshInProgress(null);
-            stored.setRefreshLeaseExpiresAt(null);
-        } else {
-            stored.setRefreshInProgress(existing.getRefreshInProgress());
-            stored.setRefreshLeaseExpiresAt(ours ? Instant.now().plus(holdFor) : existing.getRefreshLeaseExpiresAt());
-        }
-        grants.put(mapKey, stored);
-        return true;
+        stored.setRefreshInProgress(claim);
+        stored.setRefreshLeaseExpiresAt(leaseExpiresAt);
+        grants.put(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()), stored);
     }
 
     @Override
@@ -268,12 +272,21 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
 
     /**
      * Test seam: what a successor's claim looks like once the current claimant's
-     * lease has expired and been taken over, without waiting the lease out. Leaves
-     * the version alone, as a claim does.
+     * lease has expired and been taken over, without waiting the lease out.
+     * Advances the version, as a claim does.
      */
     public synchronized void takeOverClaim(String tenantId, String connectionName, String principal, String claimantId, Duration lease) {
         ConnectionGrant grant = grants.get(key(tenantId, connectionName, principal));
         grant.setRefreshInProgress(claimantId);
         grant.setRefreshLeaseExpiresAt(Instant.now().plus(lease));
+        grant.setVersion(grant.getVersion() + 1);
+    }
+
+    /**
+     * Test seam: expires the current claim's lease without anybody claiming, as if
+     * the claimant had stalled for a whole lease.
+     */
+    public synchronized void expireLease(String tenantId, String connectionName, String principal) {
+        grants.get(key(tenantId, connectionName, principal)).setRefreshLeaseExpiresAt(Instant.now().minusMillis(1));
     }
 }

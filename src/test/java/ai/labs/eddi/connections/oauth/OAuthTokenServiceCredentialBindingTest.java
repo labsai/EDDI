@@ -366,15 +366,38 @@ class OAuthTokenServiceCredentialBindingTest {
                 "a claimant that stalls here must leave its successor the refresh token the provider rotated to");
         assertNull(held.boundFingerprint(), "unbound until the credential is confirmed");
         assertTrue(held.getRefreshInProgress() != null, "the claim is held, so waiters keep waiting rather than refresh again");
-        assertEquals(read + 1, held.getVersion());
+        assertEquals(read + 2, held.getVersion(), "one for the claim (the claim generation), one for the answer");
         ConnectionGrant after = stored();
         assertEquals("binding-A", after.boundFingerprint());
         assertNull(after.getRefreshInProgress(), "the bind releases the claim");
-        assertEquals(read + 2, after.getVersion());
+        assertEquals(read + 3, after.getVersion());
     }
 
     @Test
-    @DisplayName("a claimant whose lease is taken over while it re-reads the credential keeps its tokens but leaves the successor's claim")
+    @DisplayName("a claimant whose lease ran out while it re-read the credential binds nothing; the kept pair stays unbound and the claim is released")
+    void claimantStalledPastItsLeaseBindsNothing() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        var calls = new AtomicInteger();
+        when(secretResolver.credentialBinding(eq(CLIENT_SECRET), anyBoolean())).thenAnswer(i -> {
+            if (calls.incrementAndGet() == 2) {
+                // The re-read stalls for a whole lease; nobody claims meanwhile.
+                grantStore.expireLease(TENANT, CONNECTION, PRINCIPAL);
+            }
+            return "binding-A";
+        });
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenReturn(token("new-access", "rotated-refresh"));
+
+        assertEquals("new-access", service.accessToken(connection, PRINCIPAL));
+
+        ConnectionGrant after = stored();
+        assertEquals("sealed#rotated-refresh", after.getEncryptedRefreshToken(), "the answer kept before the stall stays");
+        assertNull(after.boundFingerprint(), "a successor may claim the moment a lease expires, so the bind does not land");
+        assertNull(after.getRefreshInProgress(), "the claimant still releases its own claim, so the next request renews at once");
+    }
+
+    @Test
+    @DisplayName("a claimant whose lease is taken over while it re-reads the credential writes nothing over the successor's refresh")
     void lateClaimantLeavesTheSuccessorsClaim() {
         var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
         seedUsableGrant("old-access", "old-refresh", null);
@@ -392,6 +415,7 @@ class OAuthTokenServiceCredentialBindingTest {
 
         ConnectionGrant after = stored();
         assertEquals("sealed#rotated-refresh", after.getEncryptedRefreshToken(), "the successor reads the live refresh token");
+        assertNull(after.boundFingerprint(), "the former claimant's bind did not land: it would move the version from under the successor");
         assertEquals("successor", after.getRefreshInProgress(), "neither the bind nor the release clears the successor's claim");
     }
 
@@ -405,6 +429,8 @@ class OAuthTokenServiceCredentialBindingTest {
         repointed.getOauth().setClientSecret(otherSecret);
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var joining = new CountDownLatch(1);
+        service.onJoinForTests(joining::countDown);
         var mints = new AtomicInteger();
         when(tokenClient.clientCredentials(any(), anyString())).thenAnswer(i -> {
             if (mints.incrementAndGet() == 1) {
@@ -420,7 +446,9 @@ class OAuthTokenServiceCredentialBindingTest {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             // Joins the flight under way: same grant, another credential.
             Future<AccessTokenSupplier.BoundAccessToken> joiner = executor.submit(() -> service.boundAccessToken(repointed, PRINCIPAL));
-            Thread.sleep(300);
+            // The owner stays blocked until the joiner has selected its flight, so the
+            // joiner cannot instead start a flight of its own after the owner finished.
+            assertTrue(joining.await(5, TimeUnit.SECONDS), "the second caller must join the owner's flight");
             release.countDown();
 
             assertEquals("token-A", owner.get(5, TimeUnit.SECONDS).value());

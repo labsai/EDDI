@@ -968,6 +968,9 @@ the first and a user who did nothing wrong is silently logged out.
 The fix is a claim taken **before** the network call:
 
 1. **Claim** — one atomic conditional update on the grant row. Cross-replica gate.
+   It also advances the row's version, which therefore doubles as the claim
+   generation: the claimant reads the row after claiming, and every later write
+   of its refresh is guarded by the version it read.
 2. The claimant refreshes; non-claimants poll for its result rather than
    refreshing blind.
 3. **Keep** the provider's answer at once — the new refresh token, unbound — guarded
@@ -976,17 +979,29 @@ The fix is a claim taken **before** the network call:
    checks that still follow (the client credential's fingerprint, a mailbox's
    account) run with the live token already stored: a claimant that stalls or dies
    there leaves its successor that token rather than a dead one.
-4. **Bind and release** — a second CAS write binds the grant to the confirmed
-   credential and clears the lease.
+4. **Bind and release** — a second write binds the grant to the confirmed
+   credential and clears the lease. It lands only while the claim is still this
+   claimant's with its lease unexpired (by the database's clock), the version is the
+   one the keep left, and the stored access token is still the one kept; a DEK
+   re-seal in between does not advance the version, and the bind must not write the
+   pre-re-seal ciphertext back. A bind that misses writes nothing: the kept pair
+   stays unbound and is renewed on its next use.
 
 Every write and the release are **fenced by the claim's own id** (each claim gets a
-fresh one, so two claims of the same replica are told apart too). A claimant whose
-lease expired and was taken over still writes its tokens if the version holds (they
-are the newest the provider issued), but it never clears or renews the successor's
-claim; clearing it would let a third replica refresh while the successor is in
-flight. A successor whose refresh is then rejected because the row moved on under it
-does not mark the grant `REFRESH_FAILED`: the rejected token was the one replaced,
-and the failure is reported as transient.
+fresh one, so two claims of the same replica are told apart too) **and by the version
+read after the claim**. Once a successor has claimed, a former claimant writes
+nothing: not its answer, not a binding, not a `REFRESH_FAILED` mark, and its release
+leaves the successor's claim alone. The successor read the row at its own claim's
+version, so its keep cannot lose to a late write of the claimant it replaced. A keep
+whose lease merely ran out with nobody claiming still lands, and renews the lease.
+
+One case is left to the provider. A claimant that stalls for a whole lease **between
+the provider's answer and its keep** loses that answer to the successor that claimed
+meanwhile. If the provider rotates refresh tokens, it has already retired the one the
+successor presents, so the successor's refresh is rejected and the grant is marked
+`REFRESH_FAILED`: the user reconnects. Letting the stalled answer land instead would
+make the successor's own answer the one that is dropped whenever the provider
+answered both, so one writer per claim is the rule.
 
 The ordering is the design. A version CAS alone is checked at *write* time, by
 which point both replicas have already called the endpoint and the provider has
@@ -1054,7 +1069,12 @@ credential changed while the request was in flight, the token is not handed out
 (`503`, `SECRET_CHANGING`; retry): a service token is discarded, and a refreshed
 grant stays unbound (its new tokens were stored, unbound, as soon as the provider
 answered; see [Refresh](#refresh-and-what-happens-when-it-fails)), so the refresh
-token a provider may have rotated is not lost and the next use renews it again. A
+token a provider may have rotated is not lost and the next use renews it again. The
+one exception is a refresh whose claim was taken over before it could store the
+answer (it stalled for a whole lease): it stored nothing, the grant is the
+successor's, and if that successor's refresh was rejected because the provider had
+rotated the token for the stalled one, the next request finds the grant
+`REFRESH_FAILED` and the user reconnects. A
 refreshed grant whose fingerprint cannot be read after the provider answered (the
 vault briefly unavailable) stays unbound the same way and the request fails with
 `503`. A request that joins a token acquisition already under way on its node takes

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -84,10 +85,12 @@ public interface ConnectionGrantCredentialBindingContract {
     default void completeRefreshWritesTheBinding() {
         grants().upsert(grant("a", "v1:binding-a"));
 
-        assertTrue(grants().completeRefresh(grant("b", "v1:binding-b"), stored().getVersion(), "claim-1"));
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
+        assertTrue(grants().completeRefresh(grant("b", "v1:binding-b"), stored().getVersion(), "iv-a", "claim-1"));
         assertEquals("v1:binding-b", stored().getCredentialBinding());
 
-        assertTrue(grants().completeRefresh(grant("c", null), stored().getVersion(), "claim-1"));
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-2", LEASE));
+        assertTrue(grants().completeRefresh(grant("c", null), stored().getVersion(), "iv-b", "claim-2"));
         assertNull(stored().getCredentialBinding());
     }
 
@@ -117,8 +120,9 @@ public interface ConnectionGrantCredentialBindingContract {
         // What a node of an earlier version writes on a refresh: new tokens, and the
         // binding it never knew about carried over unchanged.
         ConnectionGrant olderWriter = grant("b", stored().getCredentialBinding());
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
 
-        assertTrue(grants().completeRefresh(olderWriter, stored().getVersion(), "claim-1"));
+        assertTrue(grants().completeRefresh(olderWriter, stored().getVersion(), "iv-a", "claim-1"));
 
         assertNull(stored().boundFingerprint(), "a binding written with other tokens must not vouch for these");
     }
@@ -138,46 +142,54 @@ public interface ConnectionGrantCredentialBindingContract {
         }
     }
 
+    /** Keeps an answer with a lease that has expired by the time this returns. */
+    private void keepAndLetExpire(ConnectionGrant answer, long version, String claimId) {
+        assertTrue(grants().storeRefreshedHoldingClaim(answer, version, claimId, Duration.ofMillis(1)));
+        try {
+            Thread.sleep(50);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Every field a refresh write can change, for comparing a row before and after.
+     */
+    private static List<Object> refreshState(ConnectionGrant grant) {
+        return Arrays.asList(grant.getVersion(), grant.getAccessTokenIv(), grant.getEncryptedRefreshToken(), grant.getDekId(),
+                grant.getCredentialBinding(), grant.statusName(), grant.getRefreshInProgress(), grant.getRefreshLeaseExpiresAt());
+    }
+
+    @Test
+    @DisplayName("taking the claim advances the version: it is the claim generation")
+    default void claimAdvancesTheVersion() {
+        grants().upsert(grant("a", null));
+        long before = stored().getVersion();
+
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
+
+        assertEquals(before + 1, stored().getVersion());
+    }
+
     @Test
     @DisplayName("completing a refresh releases the completing claim")
     default void completionReleasesItsOwnClaim() {
         grants().upsert(grant("a", null));
         assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
 
-        assertTrue(grants().completeRefresh(grant("b", "v1:binding-b"), stored().getVersion(), "claim-1"));
+        assertTrue(grants().completeRefresh(grant("b", "v1:binding-b"), stored().getVersion(), "iv-a", "claim-1"));
 
         assertNull(stored().getRefreshInProgress());
         assertNull(stored().getRefreshLeaseExpiresAt());
     }
 
     @Test
-    @DisplayName("a claimant whose lease expired completes late: its tokens land, the successor's claim stays")
-    default void lateCompletionLeavesTheSuccessorsClaim() {
-        grants().upsert(grant("a", null));
-        long read = stored().getVersion();
-        claimAndLetExpire("claim-late");
-        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-successor", LEASE), "the expired lease is taken over");
-        Instant successorLease = stored().getRefreshLeaseExpiresAt();
-
-        assertTrue(grants().completeRefresh(grant("late", null), read, "claim-late"),
-                "the newest tokens the provider issued are kept: the stored refresh token may already be retired");
-
-        ConnectionGrant after = stored();
-        assertEquals("iv-late", after.getAccessTokenIv());
-        assertEquals("claim-successor", after.getRefreshInProgress(), "a late completion must not clear the successor's claim");
-        assertEquals(successorLease, after.getRefreshLeaseExpiresAt());
-        assertFalse(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-third", LEASE),
-                "so no third claimant refreshes while the successor is in flight");
-        grants().releaseRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-late");
-        assertEquals("claim-successor", stored().getRefreshInProgress(), "nor does its release");
-    }
-
-    @Test
     @DisplayName("the provider's answer is stored at once, holding the claim and renewing its lease; the bind then releases it")
     default void answerIsStoredHoldingTheClaim() {
         grants().upsert(grant("a", "v1:binding-a"));
-        long read = stored().getVersion();
         assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", Duration.ofSeconds(2)));
+        long read = stored().getVersion();
         Instant firstLease = stored().getRefreshLeaseExpiresAt();
 
         assertTrue(grants().storeRefreshedHoldingClaim(grant("b", null), read, "claim-1", LEASE));
@@ -192,38 +204,123 @@ public interface ConnectionGrantCredentialBindingContract {
 
         ConnectionGrant bound = grant("b", null);
         bound.bindTo("v1:binding-b");
-        assertTrue(grants().completeRefresh(bound, read + 1, "claim-1"));
+        assertTrue(grants().completeRefresh(bound, read + 1, "iv-b", "claim-1"));
         assertEquals("v1:binding-b", stored().boundFingerprint());
         assertNull(stored().getRefreshInProgress());
     }
 
     @Test
-    @DisplayName("an answer stored after the lease was taken over keeps the successor's claim and lease as they are")
-    default void answerStoredUnderASuccessorsClaimLeavesIt() {
+    @DisplayName("a keep whose lease ran out with nobody claiming still lands, and renews the lease")
+    default void keepWithAnExpiredLeaseNobodyTookLands() {
         grants().upsert(grant("a", null));
+        claimAndLetExpire("claim-1");
         long read = stored().getVersion();
+
+        assertTrue(grants().storeRefreshedHoldingClaim(grant("b", null), read, "claim-1", LEASE));
+
+        assertEquals("iv-b", stored().getAccessTokenIv());
+        assertEquals("claim-1", stored().getRefreshInProgress());
+        assertTrue(stored().getRefreshLeaseExpiresAt().isAfter(Instant.now().plusSeconds(30)), "the lease was renewed");
+    }
+
+    @Test
+    @DisplayName("a bind whose lease ran out writes nothing, even with nobody else claiming")
+    default void completionWithAnExpiredLeaseWritesNothing() {
+        grants().upsert(grant("a", null));
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
+        long read = stored().getVersion();
+        keepAndLetExpire(grant("b", null), read, "claim-1");
+        List<Object> before = refreshState(stored());
+        ConnectionGrant bound = grant("b", null);
+        bound.bindTo("v1:binding-b");
+
+        assertFalse(grants().completeRefresh(bound, read + 1, "iv-b", "claim-1"));
+
+        assertEquals(before, refreshState(stored()), "the kept pair stays unbound and the claim's lease is not touched");
+    }
+
+    @Test
+    @DisplayName("a former claimant's bind after a successor claimed writes nothing, and the successor's answer lands over the kept pair")
+    default void formerClaimantsBindCannotDisplaceTheSuccessorsAnswer() {
+        // The interleaving the claim generation exists for: A keeps the provider's
+        // answer, stalls past its lease, B claims and starts refreshing the pair A
+        // kept, A's bind comes in, and then B's answer.
+        grants().upsert(grant("a", null));
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-A", LEASE));
+        long readA = stored().getVersion();
+        keepAndLetExpire(grant("kept-by-A", null), readA, "claim-A");
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-B", LEASE), "the expired lease is taken over");
+        ConnectionGrant readB = stored();
+        assertEquals("iv-kept-by-A", readB.getAccessTokenIv(), "B refreshes with the refresh token A kept");
+        List<Object> afterBsClaim = refreshState(readB);
+        ConnectionGrant boundByA = grant("kept-by-A", null);
+        boundByA.bindTo("v1:binding-a");
+
+        assertFalse(grants().completeRefresh(boundByA, readA + 1, "iv-kept-by-A", "claim-A"),
+                "A no longer holds the claim: its bind must not land");
+        assertEquals(afterBsClaim, refreshState(stored()), "nothing of the row moved, the version and B's lease included");
+
+        assertTrue(grants().storeRefreshedHoldingClaim(grant("rotated-for-B", null), readB.getVersion(), "claim-B", LEASE),
+                "B's answer, the token the provider rotated to, is stored");
+        assertEquals("iv-rotated-for-B", stored().getAccessTokenIv());
+        ConnectionGrant boundByB = grant("rotated-for-B", null);
+        boundByB.bindTo("v1:binding-b");
+        assertTrue(grants().completeRefresh(boundByB, readB.getVersion() + 1, "iv-rotated-for-B", "claim-B"));
+        assertEquals("v1:binding-b", stored().boundFingerprint());
+        assertNull(stored().getRefreshInProgress());
+    }
+
+    @Test
+    @DisplayName("a former claimant's answer, its REFRESH_FAILED mark and its release after a successor claimed all leave the row alone")
+    default void formerClaimantWritesNothingAfterTakeover() {
+        grants().upsert(grant("a", null));
         claimAndLetExpire("claim-late");
-        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-successor", LEASE));
-        Instant successorLease = stored().getRefreshLeaseExpiresAt();
+        ConnectionGrant readLate = stored();
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-successor", LEASE), "the expired lease is taken over");
+        List<Object> afterTakeover = refreshState(stored());
 
-        assertTrue(grants().storeRefreshedHoldingClaim(grant("late", null), read, "claim-late", LEASE));
+        assertFalse(grants().storeRefreshedHoldingClaim(grant("late", null), readLate.getVersion(), "claim-late", LEASE));
+        ConnectionGrant mark = stored();
+        mark.setStatus(ConnectionGrant.Status.REFRESH_FAILED);
+        assertFalse(grants().completeRefresh(mark, mark.getVersion(), mark.getAccessTokenIv(), "claim-late"),
+                "not even at the successor's version: the claim is not the late claimant's");
+        grants().releaseRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-late");
 
-        assertEquals("iv-late", stored().getAccessTokenIv());
-        assertEquals("claim-successor", stored().getRefreshInProgress());
-        assertEquals(successorLease, stored().getRefreshLeaseExpiresAt(), "only the claim's own lease is renewed");
+        assertEquals(afterTakeover, refreshState(stored()));
+        assertFalse(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-third", LEASE),
+                "so no third claimant refreshes while the successor is in flight");
+    }
+
+    @Test
+    @DisplayName("a bind after a DEK re-seal writes nothing: it would put the pre-re-seal ciphertext back")
+    default void completionAfterAResealWritesNothing() {
+        grants().upsert(grant("a", null));
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
+        long read = stored().getVersion();
+        assertTrue(grants().storeRefreshedHoldingClaim(grant("b", null), read, "claim-1", LEASE));
+        ConnectionGrant resealed = grant("b-resealed", null);
+        resealed.setDekId("dek-2");
+        assertTrue(grants().updateSealedTokens(resealed, read + 1), "the sweep moves the kept pair to the new DEK");
+        ConnectionGrant bound = grant("b", null);
+        bound.bindTo("v1:binding-b");
+
+        assertFalse(grants().completeRefresh(bound, read + 1, "iv-b", "claim-1"));
+
+        assertEquals("dek-2", stored().getDekId());
+        assertEquals("iv-b-resealed", stored().getAccessTokenIv());
     }
 
     @Test
     @DisplayName("an answer is not stored over a row that moved on since it was read")
     default void answerIsVersionGuarded() {
         grants().upsert(grant("a", null));
-        long read = stored().getVersion();
         assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-1", LEASE));
-        assertTrue(grants().completeRefresh(grant("other", null), read, "claim-other"));
+        long read = stored().getVersion();
+        // The account linked again meanwhile: a new row, and no claim.
+        grants().upsert(grant("relinked", null));
 
         assertFalse(grants().storeRefreshedHoldingClaim(grant("b", null), read, "claim-1", LEASE));
-        assertFalse(grants().completeRefresh(grant("b", null), read, "claim-1"));
-        assertEquals("iv-other", stored().getAccessTokenIv());
-        assertEquals("claim-1", stored().getRefreshInProgress(), "a write by another claim id left this claim alone");
+        assertFalse(grants().completeRefresh(grant("b", null), read, "iv-a", "claim-1"));
+        assertEquals("iv-relinked", stored().getAccessTokenIv());
     }
 }

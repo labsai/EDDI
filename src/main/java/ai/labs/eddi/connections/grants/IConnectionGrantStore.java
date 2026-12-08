@@ -16,6 +16,14 @@ import java.util.Optional;
  * {@link #claimRefresh}, {@link #storeRefreshedHoldingClaim},
  * {@link #completeRefresh} and {@link #updateSealedTokens}. Read their comments
  * before changing any of them.
+ * <p>
+ * <b>The version is the claim generation.</b> Every write that replaces a
+ * grant's tokens or lifecycle fields advances {@code version}, and so does
+ * taking the refresh claim. A claimant re-reads the row after its claim landed,
+ * so the version it holds names its own claim: once a successor has claimed,
+ * every version-guarded write of the former claimant misses. The writes a
+ * refresh makes are fenced by the claim id as well, which also covers a node of
+ * an earlier version that claims without advancing the version.
  */
 public interface IConnectionGrantStore {
 
@@ -60,15 +68,17 @@ public interface IConnectionGrantStore {
      *            names this one claim, not only the replica taking it: the write
      *            that completes it and the release are fenced by it, so a claim
      *            taken again later, by the same replica as well, is another claim
-     * @return true if this caller now owns the refresh
+     * @return true if this caller now owns the refresh. The claim advanced the
+     *         row's version (the claim generation, see the type's comment), so the
+     *         claimant reads the row again before it writes
      */
     boolean claimRefresh(String tenantId, String connectionName, String principal, String claimantId, Duration lease);
 
     /**
      * Writes the tokens a token request just returned, at once, and keeps the
-     * claim: guarded by the version the claimant read, like
-     * {@link #completeRefresh}, and while the claim is still {@code claimantId}'s
-     * its lease is renewed to {@code lease} from now (the store's clock).
+     * claim: only while the row is still at the version the claimant read after its
+     * claim and the claim is still {@code claimantId}'s, and the lease is then
+     * renewed to {@code lease} from now (the store's clock).
      * <p>
      * For the claimant between the provider's answer and its final write. A
      * provider with rotating refresh tokens has retired the one stored by the time
@@ -80,9 +90,16 @@ public interface IConnectionGrantStore {
      * a successor that finds them renews them. The claim stays, so the replicas
      * waiting for it keep waiting rather than refresh again.
      * <p>
-     * A claim that is no longer {@code claimantId}'s (its lease expired and another
-     * claimant took it) is left exactly as it is; the tokens are still written when
-     * the version holds, since they are the newest the provider issued.
+     * A lease that expired without anybody else claiming is still this claimant's
+     * claim, and the write lands (and renews it). Once a successor has claimed,
+     * nothing lands: the successor read the row at its own claim's version and is
+     * refreshing it, and an earlier claimant's write would move the version from
+     * under the successor's, so the answer the provider gave the successor would be
+     * refused in favour of an older one. A former claimant whose provider had
+     * already rotated the stored refresh token loses that answer; the successor
+     * then presents a retired token and the grant needs reconnecting. That is the
+     * price of one writer per claim, and it takes a claimant stalled for a whole
+     * lease between the provider's answer and this write.
      *
      * @return true if the write landed; the row's version is then
      *         {@code expectedVersion + 1}
@@ -90,25 +107,35 @@ public interface IConnectionGrantStore {
     boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease);
 
     /**
-     * Writes a refreshed grant, guarded by the version the claimant read, and
-     * releases the claim if it is still {@code claimantId}'s.
+     * Writes a refreshed (or failed) grant and releases the claim, in one
+     * conditional write that lands only while all of these hold on the row:
+     * <ul>
+     * <li>the version is {@code expectedVersion}: nobody claimed or wrote since the
+     * caller's read or its own last write;</li>
+     * <li>the claim is {@code claimantId}'s and its lease has not expired, judged
+     * by the store's clock: once a lease expired a successor may claim at any
+     * moment, and a write landing just before it would move the version from under
+     * the successor's first read;</li>
+     * <li>the stored access token is still the one sealed with
+     * {@code expectedAccessTokenIv}: a DEK re-seal does not advance the version
+     * ({@link #updateSealedTokens}), and writing back tokens sealed before it would
+     * put the grant back on the generation the sweep just moved it off.</li>
+     * </ul>
+     * A miss writes nothing, the lease included.
      * <p>
      * The claim is the gate; this is the final write guard. Both exist because they
      * fail differently: the claim stops a second token request from being made, and
-     * the CAS stops a stale write from landing if a lease expired mid-flight and
-     * somebody else finished first.
-     * <p>
-     * The release is fenced by the claim: a claimant whose lease expired and was
-     * claimed by a successor writes its tokens (when the version still holds) but
-     * leaves the successor's claim in place. Clearing it would let a third caller
-     * claim and refresh while the successor is still in flight.
+     * this guard stops the write of a claimant that lost its claim.
      *
      * @param expectedVersion
-     *            the version observed when the claim was taken, or the one
+     *            the version read after the claim was taken, or the one
      *            {@link #storeRefreshedHoldingClaim} left
+     * @param expectedAccessTokenIv
+     *            the IV of the access token the row holds as the caller last read
+     *            or wrote it; {@code null} matches a row without one
      * @return true if the write landed
      */
-    boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId);
+    boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv, String claimantId);
 
     /**
      * Releases a lease without writing a new token — the claimant failed and the
@@ -190,7 +217,10 @@ public interface IConnectionGrantStore {
      * and must not change what any concurrent refresh sees except the bytes it is
      * about to rewrite anyway. It deliberately does <b>not</b> bump {@code version}
      * either — a re-seal is invisible to anyone holding a version, and invalidating
-     * their CAS would fail a refresh that has nothing wrong with it.
+     * their CAS would fail a refresh that has nothing wrong with it. The one write
+     * that could undo a re-seal, a refresh's {@link #completeRefresh} writing back
+     * tokens it read or stored before it, is guarded by the access token's IV for
+     * that reason.
      *
      * @param expectedVersion
      *            the version the row was read at. A refresh that landed in between

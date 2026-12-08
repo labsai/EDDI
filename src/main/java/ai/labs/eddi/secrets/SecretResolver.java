@@ -810,6 +810,9 @@ public class SecretResolver {
         // What the check throws is its verdict and leaves unchanged; anything else
         // thrown out of the provider is a read that failed.
         AtomicReference<RuntimeException> refusal = new AtomicReference<>();
+        cacheMissCounter.increment();
+        long generationBefore = invalidations.get();
+        long publishesBefore = grantPublishes.get();
         Consumer<SecretMetadata> check = metadata -> {
             recordSeen.set(true);
             if (!checksGrant) {
@@ -818,13 +821,15 @@ public class SecretResolver {
             try {
                 admitOrRefuse(ref, access, metadata);
             } catch (RuntimeException e) {
+                // The record's grant is this node's newest view of it whether or not it
+                // admits the caller: published before the refusal propagates (and so
+                // before anything is decrypted), or a grant cached from before would
+                // keep admitting on hits what this record just refused.
+                publishGrant(ref, metadata, publishesBefore, generationBefore);
                 refusal.set(e);
                 throw e;
             }
         };
-        cacheMissCounter.increment();
-        long generationBefore = invalidations.get();
-        long publishesBefore = grantPublishes.get();
         Timer.Sample sample = Timer.start(meterRegistry);
         ISecretProvider.ResolvedSecret read;
         try {

@@ -339,7 +339,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertThrows(IllegalArgumentException.class, () -> store.upsert(grant));
         assertTrue(store.find(TENANT, CONNECTION, lossy).isEmpty());
         assertFalse(store.claimRefresh(TENANT, CONNECTION, lossy, CLAIMANT, LEASE));
-        assertFalse(store.completeRefresh(grant, 1L, CLAIMANT));
+        assertFalse(store.completeRefresh(grant, 1L, "iv-kept", CLAIMANT));
         assertDoesNotThrow(() -> store.releaseRefresh(TENANT, CONNECTION, lossy, CLAIMANT));
         assertFalse(store.delete(TENANT, CONNECTION, lossy));
         assertFalse(store.deleteIfSealedWith(TENANT, CONNECTION, lossy, "iv-access"));
@@ -562,6 +562,8 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(5, PRINCIPAL);
         assertTrue(capturedSql().contains("refresh_in_progress IS NULL OR refresh_lease_expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"),
                 "the free-lease predicate is what makes the claim atomic; a read-then-write lets two replicas both win");
+        assertTrue(capturedSql().contains("version = version + 1"),
+                "the claim advances the version, the claim generation, so a former claimant's version-guarded writes miss");
     }
 
     @Test
@@ -640,7 +642,7 @@ class PostgresConnectionGrantStoreUnitTest {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         store.upsert(grant());
-        store.completeRefresh(grant(), 7L, CLAIMANT);
+        store.completeRefresh(grant(), 7L, "iv-kept", CLAIMANT);
         store.claimRefresh(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, LEASE);
 
         verify(preparedStatement, never()).setTimestamp(anyInt(), any());
@@ -670,7 +672,7 @@ class PostgresConnectionGrantStoreUnitTest {
         var grant = grant();
         grant.setStatus(null);
 
-        assertTrue(store.completeRefresh(grant, 7L, CLAIMANT));
+        assertTrue(store.completeRefresh(grant, 7L, "iv-kept", CLAIMANT));
 
         verify(preparedStatement).setString(8, "ACTIVE");
     }
@@ -680,7 +682,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void completeRefreshReturnsTrueWhenTheGuardHeld() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(store.completeRefresh(grant(), 7L, CLAIMANT));
+        assertTrue(store.completeRefresh(grant(), 7L, "iv-kept", CLAIMANT));
 
         verify(preparedStatement).setString(1, "cipher-access");
         verify(preparedStatement).setString(2, "iv-access");
@@ -691,36 +693,51 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(7, "[\"read\",\"write\"]");
         verify(preparedStatement).setString(8, "ACTIVE");
         verify(preparedStatement).setString(9, BINDING);
-        verify(preparedStatement).setString(10, CLAIMANT);
-        verify(preparedStatement).setString(11, CLAIMANT);
-        verify(preparedStatement).setString(12, TENANT);
-        verify(preparedStatement).setString(13, CONNECTION);
-        verify(preparedStatement).setString(14, PRINCIPAL);
-        verify(preparedStatement).setLong(15, 7L);
+        verify(preparedStatement).setString(10, TENANT);
+        verify(preparedStatement).setString(11, CONNECTION);
+        verify(preparedStatement).setString(12, PRINCIPAL);
+        verify(preparedStatement).setLong(13, 7L);
+        verify(preparedStatement).setString(14, CLAIMANT);
+        verify(preparedStatement).setString(15, "iv-kept");
 
         String sql = capturedSql();
-        assertTrue(sql.contains("refresh_in_progress = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_in_progress END"),
-                "finishing a refresh releases its own lease, and only its own: a successor's claim stays");
-        assertTrue(sql.contains("refresh_lease_expires_at = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_lease_expires_at END"));
+        assertTrue(sql.contains("refresh_in_progress = NULL, refresh_lease_expires_at = NULL"),
+                "finishing a refresh releases the claim the WHERE clause proved is its own: " + sql);
         assertTrue(sql.contains("version = version + 1"), "a refresh that leaves the version alone lets a stale writer win afterwards");
         assertTrue(sql.contains("AND version = ?"));
     }
 
     @Test
-    @DisplayName("storeRefreshedHoldingClaim keeps the claim and renews only its own lease, from the database clock")
+    @DisplayName("completeRefresh lands only under this claim, with its lease unexpired by the database clock, on the access token kept")
+    void completeRefreshIsFencedByTheLiveClaimAndTheKeptToken() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        store.completeRefresh(grant(), 7L, "iv-kept", CLAIMANT);
+
+        String sql = capturedSql();
+        assertTrue(sql.contains("AND refresh_in_progress = ?"), "a former claimant's bind must not land once a successor claimed: " + sql);
+        assertTrue(sql.contains("AND refresh_lease_expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"),
+                "nor once its lease ran out, judged by the clock that wrote it: " + sql);
+        assertTrue(sql.contains("AND access_token_iv IS NOT DISTINCT FROM ?"),
+                "a DEK re-seal does not advance the version; the bind must not write the ciphertext it replaced back: " + sql);
+        assertFalse(sql.contains("CASE"), "a miss writes nothing, so nothing is conditional inside the SET: " + sql);
+    }
+
+    @Test
+    @DisplayName("storeRefreshedHoldingClaim lands only under its own claim, keeps it and renews its lease from the database clock")
     void storeRefreshedHoldingClaimRenewsOnlyItsOwnLease() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         assertTrue(store.storeRefreshedHoldingClaim(grant(), 7L, CLAIMANT, LEASE));
 
-        verify(preparedStatement).setString(10, CLAIMANT);
-        verify(preparedStatement).setLong(11, LEASE.toMillis());
-        verify(preparedStatement).setLong(15, 7L);
+        verify(preparedStatement).setLong(10, LEASE.toMillis());
+        verify(preparedStatement).setLong(14, 7L);
+        verify(preparedStatement).setString(15, CLAIMANT);
         String sql = capturedSql();
-        assertFalse(sql.contains("refresh_in_progress = CASE"), "the claim is held, not released");
-        assertTrue(sql.contains("refresh_lease_expires_at = CASE WHEN refresh_in_progress = ?"), sql);
-        assertTrue(sql.contains("ELSE refresh_lease_expires_at END"), "another claimant's lease is left as it is");
-        assertTrue(sql.contains("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')"), sql);
+        assertFalse(sql.contains("refresh_in_progress = NULL"), "the claim is held, not released");
+        assertTrue(sql.contains("refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')"), sql);
+        assertTrue(sql.contains("AND refresh_in_progress = ?"),
+                "only the claim's holder: a former claimant whose lease was taken over writes nothing: " + sql);
     }
 
     @Test
@@ -729,7 +746,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(grant(), 7L, CLAIMANT, null));
         assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(grant(), 7L, CLAIMANT, Duration.ZERO));
         assertThrows(IllegalArgumentException.class, () -> store.storeRefreshedHoldingClaim(grant(), 7L, null, LEASE));
-        assertThrows(IllegalArgumentException.class, () -> store.completeRefresh(grant(), 7L, null));
+        assertThrows(IllegalArgumentException.class, () -> store.completeRefresh(grant(), 7L, "iv-kept", null));
 
         verify(preparedStatement, never()).executeUpdate();
     }
@@ -739,7 +756,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void completeRefreshReturnsFalseWhenTheGuardWasLost() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(0);
 
-        assertFalse(store.completeRefresh(grant(), 7L, CLAIMANT),
+        assertFalse(store.completeRefresh(grant(), 7L, "iv-kept", CLAIMANT),
                 "a lost guard means somebody else already finished; claiming otherwise would report a token that never landed");
     }
 
@@ -749,7 +766,7 @@ class PostgresConnectionGrantStoreUnitTest {
         var boom = new SQLException("could not serialize access");
         when(preparedStatement.executeUpdate()).thenThrow(boom);
 
-        assertWraps("Failed to complete a refresh", boom, () -> store.completeRefresh(grant(), 7L, CLAIMANT));
+        assertWraps("Failed to complete a refresh", boom, () -> store.completeRefresh(grant(), 7L, "iv-kept", CLAIMANT));
     }
 
     @Test

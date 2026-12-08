@@ -465,7 +465,9 @@ class SecretResolverCredentialBindingTest {
         when(provider.getMetadata(KEY)).thenAnswer(inv -> {
             if (paused.compareAndSet(true, false)) {
                 entered.countDown();
-                release.await(5, TimeUnit.SECONDS);
+                // A wait that timed out fails the worker, and with it the test, rather
+                // than letting the reads run in an order the test did not arrange.
+                assertTrue(release.await(5, TimeUnit.SECONDS), "the paused read was never released");
                 return r1;
             }
             return records.get(KEY);
@@ -514,12 +516,12 @@ class SecretResolverCredentialBindingTest {
             int call = calls.incrementAndGet();
             if (call == 1) {
                 earlierEntered.countDown();
-                laterEntered.await(5, TimeUnit.SECONDS);
+                assertTrue(laterEntered.await(5, TimeUnit.SECONDS), "the later read never started");
                 return r2;
             }
             if (call == 2) {
                 laterEntered.countDown();
-                earlierPublished.await(5, TimeUnit.SECONDS);
+                assertTrue(earlierPublished.await(5, TimeUnit.SECONDS), "the earlier read never published");
                 return r1;
             }
             return records.get(KEY);
@@ -558,7 +560,9 @@ class SecretResolverCredentialBindingTest {
         when(provider.getMetadata(KEY)).thenAnswer(inv -> {
             if (paused.compareAndSet(true, false)) {
                 entered.countDown();
-                release.await(5, TimeUnit.SECONDS);
+                // A wait that timed out fails the worker, and with it the test, rather
+                // than letting the reads run in an order the test did not arrange.
+                assertTrue(release.await(5, TimeUnit.SECONDS), "the paused read was never released");
             }
             return r1;
         });

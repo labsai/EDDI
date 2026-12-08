@@ -249,10 +249,15 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         // `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`, a UTC wall clock no session setting
         // can move, and toGrant reads the column back as UTC — as it does every other
         // timestamp column of the table.
+        //
+        // The version advances: it is the claim generation (see
+        // IConnectionGrantStore), so a former claimant's writes, guarded by the
+        // version it read, miss from here on.
         String sql = """
                 UPDATE connection_grants
                    SET refresh_in_progress = ?,
-                       refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')
+                       refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond'),
+                       version = version + 1
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ?
                    AND (refresh_in_progress IS NULL OR refresh_lease_expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
                 """;
@@ -274,36 +279,58 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         if (lease.isNegative() || lease.isZero()) {
             throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
         }
-        return writeRefreshed(grant, expectedVersion, claimantId, lease);
+        // Only the claim's own holder, at the version it read after claiming: a
+        // claimant whose lease was taken over writes nothing (see the interface). An
+        // expired lease nobody else took is still this claim, and is renewed from the
+        // database's clock.
+        return writeRefreshed(grant, """
+                refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')""", """
+                AND refresh_in_progress = ?""", (statement, i) -> {
+            statement.setLong(i, lease.toMillis());
+            return i + 1;
+        }, (statement, i) -> {
+            statement.setLong(i++, expectedVersion);
+            statement.setString(i++, claimantId);
+            return i;
+        }, claimantId);
     }
 
     @Override
-    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String claimantId) {
-        return writeRefreshed(grant, expectedVersion, claimantId, null);
+    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv, String claimantId) {
+        // Every condition in the one WHERE clause, so the claim, its lease, the
+        // version and the sealed token are judged on the row the write lands on. The
+        // lease is compared with the clock the claim wrote it with. IS NOT DISTINCT
+        // FROM, so a null expected IV names a row without an access token rather than
+        // matching nothing.
+        return writeRefreshed(grant, """
+                refresh_in_progress = NULL, refresh_lease_expires_at = NULL""", """
+                AND refresh_in_progress = ? AND refresh_lease_expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                AND access_token_iv IS NOT DISTINCT FROM ?""", (statement, i) -> i, (statement, i) -> {
+            statement.setLong(i++, expectedVersion);
+            statement.setString(i++, claimantId);
+            statement.setString(i++, expectedAccessTokenIv);
+            return i;
+        }, claimantId);
+    }
+
+    /** Binds statement parameters from {@code index}, returning the next index. */
+    @FunctionalInterface
+    private interface Binder {
+        int bind(PreparedStatement statement, int index) throws SQLException;
     }
 
     /**
-     * The write behind {@link #storeRefreshedHoldingClaim} ({@code holdFor} set)
-     * and {@link #completeRefresh} ({@code null}): the tokens, guarded by the
-     * version, and the lease touched only while the claim is {@code claimantId}'s
-     * (renewed from the database's clock, or released). One statement, so the claim
-     * is judged on the row the write lands on: every expression of a {@code SET}
-     * reads the row as it was before the update.
+     * The write behind {@link #storeRefreshedHoldingClaim} and
+     * {@link #completeRefresh}: the tokens, and the lease as {@code leaseSet} says,
+     * where the key matches, the version is the one bound first by
+     * {@code bindGuard}, and {@code guard} holds.
      */
-    private boolean writeRefreshed(ConnectionGrant grant, long expectedVersion, String claimantId, Duration holdFor) {
+    private boolean writeRefreshed(ConnectionGrant grant, String leaseSet, String guard, Binder bindLease, Binder bindGuard, String claimantId) {
         checkNotNull(claimantId, "claimantId");
         if (!storable(grant.getPrincipal())) {
             return false;
         }
         createSchema();
-        String lease = holdFor == null
-                ? """
-                        refresh_in_progress = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_in_progress END,
-                               refresh_lease_expires_at = CASE WHEN refresh_in_progress = ? THEN NULL ELSE refresh_lease_expires_at END"""
-                : """
-                        refresh_lease_expires_at = CASE WHEN refresh_in_progress = ?
-                                   THEN (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')
-                                   ELSE refresh_lease_expires_at END""";
         String sql = """
                 UPDATE connection_grants
                    SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, refresh_token_iv = ?,
@@ -311,7 +338,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                        last_refresh_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), version = version + 1, credential_binding = ?,
                        %s
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ?
-                """.formatted(lease);
+                       %s
+                """.formatted(leaseSet.strip(), guard.strip());
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             int i = 1;
             statement.setString(i++, grant.getEncryptedAccessToken());
@@ -323,16 +351,11 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             statement.setString(i++, writeScopes(grant.getScopes()));
             statement.setString(i++, grant.statusName());
             statement.setString(i++, grant.getCredentialBinding());
-            statement.setString(i++, claimantId);
-            if (holdFor == null) {
-                statement.setString(i++, claimantId);
-            } else {
-                statement.setLong(i++, holdFor.toMillis());
-            }
+            i = bindLease.bind(statement, i);
             statement.setString(i++, grant.getTenantId());
             statement.setString(i++, grant.getConnectionName());
             statement.setString(i++, grant.getPrincipal());
-            statement.setLong(i, expectedVersion);
+            bindGuard.bind(statement, i);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to complete a refresh", e);
