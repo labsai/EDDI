@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -235,6 +236,13 @@ class PostgresHealthTurnStoreTest {
         verify(discard).setLong(5, written.toEpochMilli());
         store.markDiscarded(turn(), List.of("old"));
         verify(discard).setLong(5, turn().updatedAt().toEpochMilli());
+
+        // Every write is bounded, lock waits included, so a row cannot commit after the
+        // self-heal has scanned past its time.
+        verify(upsert, times(2)).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
+        verify(insert).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
+        verify(discard, times(2)).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
+        assertTrue(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS < 30, "well inside half the one-minute self-heal grace");
 
         Instant since = Instant.parse("2026-11-10T11:00:00Z");
         Instant until = Instant.parse("2026-11-10T11:10:00Z");

@@ -182,6 +182,21 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     static final String DELETE_USER_RETURNING = "DELETE FROM health_turns WHERE user_id = ? RETURNING agent_id, day";
     static final String DELETE_OLDER = "DELETE FROM health_turns WHERE day < ? OR (day IS NULL AND discarded_at_ms < ?)";
 
+    /**
+     * The longest a turn-row write (and a discard batch) may run, lock waits
+     * included, before PostgreSQL cancels it — and with it the uncommitted row. The
+     * rollup's self-heal scans for rows by their capture or write time, one minute
+     * ({@code HealthRollupService.SELF_HEAL_GRACE}) behind the clock; the recorder
+     * treats a row more than half that old as late and stamps it with the time its
+     * write starts. A write that waited on a row lock for longer than the rest of
+     * the grace would commit a row whose time the self-heal had already scanned
+     * past, and if the node then stopped before its dirty mark was flushed, the
+     * day's counts would stay stale. Bounded here, such a write fails instead
+     * (counted in {@code eddi_health_dropped_total}), so a row is either visible in
+     * time or not stored at all.
+     */
+    static final int WRITE_TIMEOUT_SECONDS = 15;
+
     /** Rows fetched per round trip while a rollup streams an agent-day. */
     static final int STREAM_FETCH_SIZE = 500;
 
@@ -226,6 +241,7 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     private void write(String sql, HealthTurn turn, Instant lateWrittenAt) {
         ensureSchema();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
             bind(connection, statement, turn);
             setLong(statement, WRITTEN.size() + 1, millis(lateWrittenAt));
             statement.executeUpdate();
@@ -311,6 +327,7 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         long at = (lateWrittenAt != null ? lateWrittenAt : replacing.updatedAt() != null ? replacing.updatedAt() : Instant.now()).toEpochMilli();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(MARK_DISCARDED)) {
+            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
             Set<String> ids = new LinkedHashSet<>(executionIds);
             for (String executionId : ids) {
                 statement.setString(1, replacing.conversationId());

@@ -8,6 +8,8 @@ import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.health.model.HealthFailure;
 import ai.labs.eddi.engine.health.model.HealthTurn;
+import ai.labs.eddi.engine.health.model.HealthUsagePoint;
+import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
 import com.mongodb.ReadConcern;
@@ -32,6 +34,7 @@ import org.mockito.ArgumentCaptor;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -267,6 +270,90 @@ class MongoHealthTurnStoreTest {
         assertEquals(2L, deleted.deleted());
         assertFalse(deleted.daysKnown());
         assertFalse(store.deleteByUserIdReturningDays("user").daysKnown());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void readsDays(Document... rounds) {
+        AggregateIterable<Document> aggregate = mock(AggregateIterable.class);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(collection.aggregate(anyList())).thenReturn(aggregate);
+        when(aggregate.allowDiskUse(anyBoolean())).thenReturn(aggregate);
+        when(aggregate.iterator()).thenReturn(cursor);
+        List<Boolean> hasNext = new ArrayList<>();
+        for (int i = 0; i < rounds.length; i++) {
+            hasNext.add(true);
+            hasNext.add(false);
+        }
+        when(cursor.hasNext()).thenReturn(hasNext.get(0), hasNext.subList(1, hasNext.size()).toArray(new Boolean[0]));
+        when(cursor.next()).thenReturn(rounds[0], Arrays.copyOfRange(rounds, 1, rounds.length));
+    }
+
+    private static Document pair(String agent, String day) {
+        return new Document("_id", new Document("a", agent).append("d", day));
+    }
+
+    @Test
+    @DisplayName("a returning delete removes only rows on the days it read; a row written meanwhile on another day waits for the next round")
+    void deleteOnlyWhatWasRead() {
+        readsDays(pair("agent", "2026-11-10"), pair("agent", "2026-11-11"));
+        when(collection.deleteMany(any(Bson.class))).thenReturn(DeleteResult.acknowledged(3), DeleteResult.acknowledged(1));
+        // A row on the 11th arrived after the first read; none remain after the second
+        // round.
+        when(collection.countDocuments(any(Bson.class))).thenReturn(1L, 0L);
+
+        HealthDeletedRows deleted = store.deleteConversationReturningDays("conv");
+
+        assertEquals(4L, deleted.deleted());
+        assertEquals(Map.of("agent", Set.of(LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 11))), deleted.agentDays());
+        ArgumentCaptor<Bson> filters = ArgumentCaptor.forClass(Bson.class);
+        verify(collection, times(2)).deleteMany(filters.capture());
+        String first = render(filters.getAllValues().get(0)).toJson();
+        assertTrue(first.contains("2026-11-10"), first);
+        assertFalse(first.contains("2026-11-11"), "the first round must not delete a day it did not read: " + first);
+        assertTrue(first.contains("\"conversationId\": \"conv\""), first);
+    }
+
+    @Test
+    @DisplayName("a delete that fails part-way throws with the days read, so the caller can still have them recomputed")
+    void partialDeleteKeepsTheDays() {
+        readsDays(pair("agent", "2026-11-10"));
+        when(collection.deleteMany(any(Bson.class))).thenThrow(new MongoException("interrupted"));
+
+        HealthStoreException e = assertThrows(HealthStoreException.class, () -> store.deleteByUserIdReturningDays("user"));
+        assertEquals(Map.of("agent", Set.of(LocalDate.of(2026, 11, 10))), e.mayHaveDeleted().agentDays());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("daily distinct users are counted by grouping on (day, group, user), never by collecting every session's users")
+    void dailyDistinctUsers() {
+        AggregateIterable<Document> sessions = mock(AggregateIterable.class);
+        AggregateIterable<Document> users = mock(AggregateIterable.class);
+        MongoCursor<Document> sessionRows = mock(MongoCursor.class);
+        MongoCursor<Document> userRows = mock(MongoCursor.class);
+        when(collection.aggregate(anyList())).thenReturn(sessions, users);
+        when(sessions.allowDiskUse(anyBoolean())).thenReturn(sessions);
+        when(users.allowDiskUse(anyBoolean())).thenReturn(users);
+        when(sessions.iterator()).thenReturn(sessionRows);
+        when(users.iterator()).thenReturn(userRows);
+        when(sessionRows.hasNext()).thenReturn(true, false);
+        when(sessionRows.next()).thenReturn(new Document("_id", new Document("d", "2026-11-10").append("g", 8)).append("sessions", 3)
+                .append("engaged", 1).append("turns", 5));
+        when(userRows.hasNext()).thenReturn(true, false);
+        when(userRows.next()).thenReturn(new Document("_id", new Document("d", "2026-11-10").append("g", 8)).append("users", 2));
+
+        HealthUsageQuery query = new HealthUsageQuery("agent", LocalDate.of(2026, 11, 8), LocalDate.of(2026, 11, 10), null, List.of("api"));
+        List<HealthUsagePoint> points = store.dailyUsage(query, "version");
+
+        assertEquals(List.of(new HealthUsagePoint(LocalDate.of(2026, 11, 10), "8", 3, 1, 5, 2)), points);
+        ArgumentCaptor<List<Document>> pipelines = ArgumentCaptor.forClass(List.class);
+        verify(collection, times(2)).aggregate(pipelines.capture());
+        for (List<Document> pipeline : pipelines.getAllValues()) {
+            String json = new Document("p", pipeline.subList(1, pipeline.size())).toJson();
+            assertFalse(json.contains("$push") || json.contains("$reduce") || json.contains("$addToSet"), json);
+        }
+        String userPipeline = new Document("p", pipelines.getAllValues().get(1).subList(1, 3)).toJson();
+        assertTrue(userPipeline.contains("\"u\": \"$userId\""), userPipeline);
     }
 
     @Test

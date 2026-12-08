@@ -18,9 +18,11 @@ import ai.labs.eddi.engine.health.model.HealthUsagePoint;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import ai.labs.eddi.engine.health.report.HealthReports.AgentHealth;
 import ai.labs.eddi.engine.health.report.HealthReports.Check;
+import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
 import ai.labs.eddi.engine.health.report.HealthReports.HealthCompare;
 import ai.labs.eddi.engine.health.report.HealthReports.HealthSeries;
 import ai.labs.eddi.engine.health.report.HealthReports.Marker;
+import ai.labs.eddi.engine.health.report.HealthReports.Measure;
 import ai.labs.eddi.engine.health.report.HealthReports.Section;
 import ai.labs.eddi.engine.health.report.HealthReports.Series;
 import ai.labs.eddi.engine.health.report.HealthReports.SeriesPoint;
@@ -38,9 +40,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -190,6 +196,41 @@ class HealthReportServiceTest {
         assertNull(none.at());
     }
 
+    @Test
+    @DisplayName("golden suite: runs are filtered before the page limit — 50 newer runs of another version do not hide the deployed one's")
+    void goldenSuitePagesPastOtherVersions() throws Exception {
+        DeploymentInfo info = new DeploymentInfo();
+        info.setAgentId("agent");
+        info.setAgentVersion(8);
+        info.setEnvironment(Deployment.Environment.production);
+        when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+        long recent = NOW.minusSeconds(3600).toEpochMilli();
+        List<AgentTestRun> newer = new ArrayList<>();
+        for (int i = 0; i < HealthReportService.TEST_RUNS_SCANNED; i++) {
+            newer.add(run(9, AgentTestRun.Status.PASSED, recent));
+        }
+        when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(newer);
+        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+                .thenReturn(List.of(run(8, AgentTestRun.Status.FAILED, recent - 1000)));
+
+        Check check = service.goldenSuite("agent");
+        assertEquals("FAIL", check.state());
+        assertEquals(8, check.version());
+    }
+
+    @Test
+    @DisplayName("golden suite: a failed deployment lookup is UNKNOWN, never a pass of whatever version ran last")
+    void goldenSuiteDeploymentLookupFails() throws Exception {
+        when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenThrow(new IllegalStateException("store down"));
+        when(testRuns.listByAgent(eq("agent"), anyInt(), anyInt()))
+                .thenReturn(List.of(run(9, AgentTestRun.Status.PASSED, NOW.minusSeconds(60).toEpochMilli())));
+
+        Check check = service.goldenSuite("agent");
+        assertEquals("UNKNOWN", check.state());
+        assertNull(check.version());
+        verify(testRuns, never()).listByAgent(any(), anyInt(), anyInt());
+    }
+
     private static AgentTestRun run(int version, AgentTestRun.Status status, long finishedAt) {
         return new AgentTestRun("r", "s", 1, "suite", "agent", version, status, "u", finishedAt - 1000, finishedAt, 1000L, 0.0, null, false,
                 List.of(), 1, 1, 0, List.of(), false, null, null, null);
@@ -304,5 +345,73 @@ class HealthReportServiceTest {
         when(daily.firstDayByVersion(eq("agent"), any())).thenReturn(Map.of());
         HealthCompare unknown = service.compare("agent", 3, 4, 14, null, false);
         assertEquals(TODAY.toString(), unknown.to().window().from());
+    }
+
+    @Test
+    @DisplayName("compare: the side of a version without turns is all null — no zero sessions, no -100 % delta — the other keeps its values")
+    void compareVersionWithoutTurns() {
+        when(daily.firstDayByVersion(eq("agent"), any())).thenReturn(Map.of(7, TODAY.minusDays(60)));
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(row(TODAY.minusDays(3), 7, "api", 100)));
+        when(turns.usage(argThat(q -> q != null && Integer.valueOf(8).equals(q.version())), any())).thenReturn(HealthUsage.EMPTY);
+
+        HealthCompare compare = service.compare("agent", 7, 8, 14, null, false);
+
+        Measure v8Sessions = measureOf(compare.to().sections(), "sessions");
+        assertNull(v8Sessions.value());
+        assertEquals(HealthMeasures.HINT_NO_TURNS, v8Sessions.hint());
+        assertNull(measureOf(compare.to().sections(), "agentFailureRate").value());
+        assertEquals(10.0, measureOf(compare.from().sections(), "sessions").value());
+        assertTrue(compare.deltas().isEmpty(), "no delta against a side without values");
+    }
+
+    private static Measure measureOf(Map<String, Object> sections, String id) {
+        for (Object section : sections.values()) {
+            List<Measure> measures = section instanceof Section s
+                    ? s.measures()
+                    : section instanceof EffectivenessSection e ? e.measures() : List.of();
+            for (Measure m : measures) {
+                if (m.id().equals(id)) {
+                    return m;
+                }
+            }
+        }
+        throw new AssertionError("no measure " + id);
+    }
+
+    @Test
+    @DisplayName("portfolio: each agent's entry is published before the shared read is released, so a request in that gap reads nothing again")
+    void sharedBatchPublishesBeforeRelease() throws Exception {
+        CountDownLatch lookingUp = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Map<String, HealthPortfolioSessions> slow = new HashMap<>(Map.of("a", new HealthPortfolioSessions(5, 6, 0, 0))) {
+            @Override
+            public HealthPortfolioSessions getOrDefault(Object key, HealthPortfolioSessions defaultValue) {
+                lookingUp.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.getOrDefault(key, defaultValue);
+            }
+        };
+        when(turns.portfolioSessions(any(), any(), any(), any(), any(), any())).thenReturn(slow);
+
+        Thread first = new Thread(() -> service.portfolioSessions(List.of("a"), last(7)));
+        first.start();
+        assertTrue(lookingUp.await(5, TimeUnit.SECONDS));
+        Thread second = new Thread(() -> service.portfolioSessions(List.of("a"), last(7)));
+        second.start();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (second.getState() != Thread.State.WAITING && second.getState() != Thread.State.TIMED_WAITING
+                && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
+        }
+        release.countDown();
+        first.join(5_000);
+        second.join(5_000);
+
+        verify(turns, times(1)).portfolioSessions(any(), any(), any(), any(), any(), any());
+        assertEquals(5L, service.portfolioSessions(List.of("a"), last(7)).get("a").interactiveNow());
     }
 }
