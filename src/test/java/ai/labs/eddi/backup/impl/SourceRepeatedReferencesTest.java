@@ -22,11 +22,13 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -182,6 +184,58 @@ class SourceRepeatedReferencesTest {
             assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_TOTAL_RESPONSE_BYTES_PROPERTY), failure.getMessage());
             int sent = requestsByPath.values().stream().mapToInt(Integer::intValue).sum();
             assertTrue(sent < distinct, "the sync stopped reading at the budget, after " + sent + " requests");
+        }
+
+        @Test
+        @DisplayName("a source that answers slowly fails the sync at its deadline: no request is sent once the time is up")
+        void deadlineEndsTheSync() {
+            int distinct = 50;
+            bodyByPath.put("/agentstore/agents/" + AGENT_ID, workflowRefs(1));
+            bodyByPath.put("/workflowstore/workflows/" + WORKFLOW_ID, IntStream.range(0, distinct)
+                    .mapToObj(i -> "{\"type\":\"eddi://ai.labs.llm\",\"config\":{\"uri\":\"eddi://ai.labs.llm/llmstore/llms/"
+                            + String.format("%024x", i) + "?version=1\"}}")
+                    .collect(Collectors.joining(",", "{\"workflowSteps\":[", "]}")));
+            bodyByPath.put("/llmstore/llms/", "{\"tasks\":[]}");
+            // Every look at the clock is 25 seconds after the last one: a source that
+            // answers each read just under the 30-second request timeout.
+            AtomicLong nanos = new AtomicLong();
+            var source = source().withMaxDuration(Duration.ofSeconds(100), () -> nanos.getAndAdd(Duration.ofSeconds(25).toNanos()));
+
+            var failure = assertThrows(RemoteApiResourceSource.RemoteReadException.class, source::readWorkflows);
+
+            assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_DURATION_PROPERTY), failure.getMessage());
+            int sent = requestsByPath.values().stream().mapToInt(Integer::intValue).sum();
+            assertEquals(3, sent, "requests at 25, 50 and 75 seconds; none at 100");
+        }
+
+        @Test
+        @DisplayName("a request's timeout is what is left until the deadline when that is less than the request timeout")
+        void requestTimeoutIsHeldToTheDeadline() {
+            AtomicLong nanos = new AtomicLong();
+            var budget = new RemoteApiResourceSource.ResponseBudget(1_000, Duration.ofSeconds(40), nanos::get);
+
+            assertEquals(Duration.ofSeconds(30), budget.timeoutFor(Duration.ofSeconds(30), "source"));
+            nanos.set(Duration.ofSeconds(25).toNanos());
+            assertEquals(Duration.ofSeconds(15), budget.timeoutFor(Duration.ofSeconds(30), "source"));
+            nanos.set(Duration.ofSeconds(40).toNanos());
+            var failure = assertThrows(RemoteApiResourceSource.RemoteReadException.class,
+                    () -> budget.timeoutFor(Duration.ofSeconds(30), "source"));
+            assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_DURATION_PROPERTY), failure.getMessage());
+        }
+
+        @Test
+        @DisplayName("unset, the total response budget follows the heap: 256 MiB at most, a thirty-second of the heap, never under one response")
+        void defaultTotalBudgetFollowsTheHeap() {
+            long mib = 1024L * 1024;
+            assertEquals(256 * mib, RemoteApiResourceSource.defaultMaxTotalResponseBytes(16 * 1024 * mib));
+            assertEquals(256 * mib, RemoteApiResourceSource.defaultMaxTotalResponseBytes(8 * 1024 * mib));
+            assertEquals(64 * mib, RemoteApiResourceSource.defaultMaxTotalResponseBytes(2 * 1024 * mib));
+            assertEquals(RemoteApiResourceSource.DEFAULT_MAX_RESPONSE_BYTES, RemoteApiResourceSource.defaultMaxTotalResponseBytes(256 * mib),
+                    "a document that may be read at all can still be read");
+            assertEquals(256 * mib, RemoteApiResourceSource.defaultMaxTotalResponseBytes(Long.MAX_VALUE), "no limit reported");
+            // Four operations at once take an eighth of the heap in response bytes.
+            long heap = Runtime.getRuntime().maxMemory();
+            assertTrue(heap == Long.MAX_VALUE || RemoteApiResourceSource.maxTotalResponseBytes() <= Math.max(heap / 32, 16 * mib));
         }
 
         @Test
