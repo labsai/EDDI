@@ -536,7 +536,7 @@ final class OpenApiRefBundler {
             throw new IllegalArgumentException("OpenAPI spec $ref chain is deeper than " + MAX_REF_DEPTH + " levels at "
                     + OpenApiSpecFetcher.forMessage(target) + "; refused");
         }
-        Doc referenced = load(docUrl, target);
+        Doc referenced = load(docUrl, target, doc);
         JsonNode node = pointAt(referenced.tree(), fragment, target);
         if (checkedTargets.add(key + " " + targetContext)) {
             // The downloaded-document checks, over the part that is inlined and in the
@@ -1077,7 +1077,7 @@ final class OpenApiRefBundler {
         return target;
     }
 
-    private Doc load(String docUrl, URI target) {
+    private Doc load(String docUrl, URI target, Doc referrer) {
         Doc cached = documents.get(docUrl);
         if (cached != null) {
             return cached;
@@ -1088,7 +1088,17 @@ final class OpenApiRefBundler {
         }
         OpenApiSpecFetcher.FetchedSpec fetched;
         try {
+            // A document's publisher names its $ref hosts, not the editor: a target on
+            // another origin must be public (or allow-listed) whatever the SSRF switch.
+            String referrerUrl = referrer == null ? null : referrer.url();
+            fetcher.requireReferenceAllowed(docUrl, referrerUrl);
             fetched = fetcher.fetchSpec(docUrl);
+            // And again for where it was finally read from: a public reference that
+            // redirects to a loopback or private address would otherwise have its
+            // content inlined all the same.
+            if (!docUrl.equals(fetched.location())) {
+                fetcher.requireReferenceAllowed(fetched.location(), referrerUrl);
+            }
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "OpenAPI spec $ref " + OpenApiSpecFetcher.forMessage(target) + " refused: " + e.getMessage(), e);

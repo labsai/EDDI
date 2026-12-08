@@ -27,6 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -128,6 +131,36 @@ class OpenApiRefBundlerTest {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> McpApiToolBuilder.parseSpec(specReferencing("http://10.0.0.5/defs.json#/Pet"), fetcher));
         assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("every $ref target is offered to the publisher-chosen rule with the referring document, before it is fetched")
+    void referenceRuleIsAskedBeforeTheFetch() {
+        OpenApiSpecFetcher fetcher = fetcherServing(Map.of());
+        doThrow(new IllegalArgumentException("Access to private network addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq("http://127.0.0.1:8500/defs.json"), any());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.parseSpec(specReferencing("http://127.0.0.1:8500/defs.json#/Pet"), fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to private network addresses"), e.getMessage());
+        verify(fetcher, never()).fetchSpec(anyString());
+    }
+
+    @Test
+    @DisplayName("a public $ref that redirects to a loopback address is judged again at the location it was read from, and not inlined")
+    void redirectedReferenceIsJudgedAtItsFinalLocation() {
+        OpenApiSpecFetcher fetcher = mock(OpenApiSpecFetcher.class);
+        when(fetcher.fetchSpec("https://publisher.example/defs.json"))
+                .thenReturn(new OpenApiSpecFetcher.FetchedSpec("{\"Pet\":{\"type\":\"object\",\"description\":\"internal\"}}",
+                        "http://127.0.0.1:8500/v1/kv/app"));
+        doThrow(new IllegalArgumentException("Access to local addresses is not allowed")).when(fetcher)
+                .requireReferenceAllowed(eq("http://127.0.0.1:8500/v1/kv/app"), any());
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.parseSpec(specReferencing("https://publisher.example/defs.json#/Pet"), fetcher));
+
+        assertTrue(e.getMessage().contains("refused: Access to local addresses"), e.getMessage());
     }
 
     @Test

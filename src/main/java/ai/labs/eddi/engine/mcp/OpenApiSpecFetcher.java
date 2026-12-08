@@ -154,6 +154,49 @@ public class OpenApiSpecFetcher {
         }
     }
 
+    /**
+     * Refuses a {@code $ref} target that a document on another origin names, unless
+     * it is public, allow-listed or this deployment
+     * ({@link OutboundTargetPolicy#validatePublisherChosenUrl}) — whatever the
+     * deployment's SSRF switch says. A document referenced from the same origin as
+     * the one naming it passes as {@link #fetchSpec} would pass it, so a multi-file
+     * spec on an internal host still resolves.
+     * <p>
+     * With protection off (the shipped default), {@link #fetchSpec} only refuses
+     * the metadata service, and a third-party spec could make EDDI fetch and inline
+     * {@code http://127.0.0.1:8500/…} or {@code http://10.0.0.12/…} into the tool
+     * definitions it builds; swagger-parser's resolver, which EDDI replaced,
+     * refused those regardless of the flag.
+     *
+     * @param referrerLocation
+     *            the URL of the document holding the {@code $ref}, or {@code null}
+     *            when it has none (then every target counts as another origin)
+     * @throws IllegalArgumentException
+     *             naming the reason
+     */
+    public void requireReferenceAllowed(String location, String referrerLocation) {
+        URI target = UrlValidationUtils.validateUrlSyntax(location.trim());
+        if (referrerLocation != null && sameOrigin(target, URI.create(referrerLocation))) {
+            return;
+        }
+        targetPolicy.validatePublisherChosenUrl(target.toString());
+    }
+
+    private static boolean sameOrigin(URI a, URI b) {
+        if (a.getHost() == null || b.getHost() == null || a.getScheme() == null || b.getScheme() == null) {
+            return false;
+        }
+        return a.getScheme().equalsIgnoreCase(b.getScheme()) && a.getHost().equalsIgnoreCase(b.getHost())
+                && effectivePort(a) == effectivePort(b);
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() >= 0) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
     /** {@link #fetchSpec(String)}, content only. */
     public String fetch(String location) {
         return fetchSpec(location).content();

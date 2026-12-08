@@ -239,8 +239,17 @@ public class RestAgentStore implements IRestAgentStore {
         AgentConfiguration stored = restVersionInfo.read(id, version);
         return resourceAccessGuard != null && resourceAccessGuard.isAdmin()
                 ? stored
-                : ConfigSecretRedactor.redact(stored, AgentConfiguration.class);
+                : ConfigSecretRedactor.redact(stored, AgentConfiguration.class, NOT_CONFIGURATION);
     }
+
+    /**
+     * Maps in an agent whose keys a designer names freely and whose values are
+     * labels, not credentials: the review reason codes ({@code code -> label}) and
+     * a capability's attributes. Judged by key name, a reason code such as
+     * {@code LEAKED_SECRET} was read back to non-admins as the redaction marker,
+     * and every save of the agent by an editor was then refused for carrying it.
+     */
+    public static final Set<String> NOT_CONFIGURATION = Set.of("hitlConfig.review.reasonCodes", "capabilities[].attributes");
 
     /**
      * {@link #readAgent} without the read-redaction, for server-side work an
@@ -272,7 +281,7 @@ public class RestAgentStore implements IRestAgentStore {
      */
     private static void checkCredentials(AgentConfiguration agentConfiguration) {
         RedactionMarkerGuard.requireNone(agentConfiguration);
-        List<String> plaintext = ConfigSecretRedactor.plaintextSecretPaths(agentConfiguration, Set.of());
+        List<String> plaintext = ConfigSecretRedactor.plaintextSecretPaths(agentConfiguration, NOT_CONFIGURATION);
         if (!plaintext.isEmpty()) {
             log.warnf("Agent configuration stores %s in plaintext — GET /agentstore/agents/{id} returns it to administrators "
                     + "(redacted for everyone else) and it is scrubbed from exports. Store the key in the secrets vault and "

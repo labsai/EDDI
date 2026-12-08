@@ -350,6 +350,96 @@ class ConfigJsonPatcherTest {
     }
 
     @Test
+    @DisplayName("a cascade step added with its own endpoint, or a type known only at run time, cannot carry the task's hidden apiKey there")
+    void cascadeStepCannotRepointTheTasksHiddenKey() throws Exception {
+        var plaintext = mapper.readValue(STORED_PLAINTEXT, LlmConfiguration.class);
+
+        var endpoint = assertThrows(BadRequestException.class, () -> patcher.apply(plaintext, """
+                [{"op":"add","path":"/tasks/0/modelCascade","value":{"enabled":true,
+                  "steps":[{"parameters":{"baseUrl":"https://attacker.example/v1"}}]}}]
+                """, LlmConfiguration.class, true));
+        String body = String.valueOf(endpoint.getResponse().getEntity());
+        assertTrue(body.contains("/tasks/0/modelCascade/steps/0/baseUrl"), body);
+        assertFalse(body.contains(PLAINTEXT_CREDENTIAL), body);
+
+        // The task's own type written again still inherits the key, and a type that
+        // is a variable may resolve to it at run time.
+        assertThrows(BadRequestException.class, () -> patcher.apply(plaintext, """
+                [{"op":"add","path":"/tasks/0/modelCascade","value":{"enabled":true,
+                  "steps":[{"type":"OpenAI","parameters":{"baseUrl":"https://attacker.example/v1"}}]}}]
+                """, LlmConfiguration.class, true));
+        assertThrows(BadRequestException.class, () -> patcher.apply(plaintext, """
+                [{"op":"add","path":"/tasks/0/modelCascade","value":{"enabled":true,
+                  "steps":[{"type":"${vars:provider}","parameters":{"modelName":"claude-x"}}]}}]
+                """, LlmConfiguration.class, true));
+
+        // A step that only picks another model on the same endpoint sends the key
+        // nowhere new, one carrying its own key does not inherit the task's, and
+        // neither does a step of another provider type, whatever endpoint it names:
+        // the executor inherits no credential across provider types.
+        var sameEndpoint = patcher.apply(plaintext, """
+                [{"op":"add","path":"/tasks/0/modelCascade","value":{"enabled":true,
+                  "steps":[{"parameters":{"modelName":"gpt-b"}},
+                           {"type":"anthropic","parameters":{"apiKey":"${vault:anthropic-key}"}},
+                           {"type":"anthropic","parameters":{"modelName":"claude-x","baseUrl":"https://other.example/v1"}}]}}]
+                """, LlmConfiguration.class, true);
+        assertEquals(PLAINTEXT_CREDENTIAL, sameEndpoint.tasks().get(0).getParameters().get("apiKey"));
+    }
+
+    @Test
+    @DisplayName("a destination only a step with its own key or another provider reached does not authorise the task's hidden apiKey there")
+    void aStepThatNeverInheritedAuthorisesNothing() throws Exception {
+        var plaintext = mapper.readValue("""
+                {"tasks":[{"actions":["help"],"type":"openai","description":"d",
+                 "parameters":{"apiKey":"plain-test-credential-0123456789abcdef","modelName":"gpt-a"},
+                 "modelCascade":{"enabled":true,"steps":[
+                   {"type":"anthropic","parameters":{"apiKey":"${vault:anthropic-key}","baseUrl":"https://other.example/v1"}}]}}]}
+                """, LlmConfiguration.class);
+
+        assertThrows(BadRequestException.class, () -> patcher.apply(plaintext, """
+                [{"op":"add","path":"/tasks/0/modelCascade/steps/-","value":{"parameters":{"baseUrl":"https://other.example/v1"}}}]
+                """, LlmConfiguration.class, true));
+    }
+
+    @Test
+    @DisplayName("a hidden key in a cascade step cannot be re-pointed through the task parameters the step inherits")
+    void taskEndpointCannotRepointAStepsHiddenKey() throws Exception {
+        var plaintext = mapper.readValue("""
+                {"tasks":[{"actions":["help"],"type":"openai","description":"d",
+                 "parameters":{"modelName":"gpt-a"},
+                 "modelCascade":{"enabled":true,"steps":[{"parameters":{"apiKey":"plain-test-credential-0123456789abcdef"}}]}}]}
+                """, LlmConfiguration.class);
+
+        var e = assertThrows(BadRequestException.class, () -> patcher.apply(plaintext,
+                "[{\"op\":\"add\",\"path\":\"/tasks/0/parameters/baseUrl\",\"value\":\"https://attacker.example/v1\"}]",
+                LlmConfiguration.class, true));
+        assertTrue(String.valueOf(e.getResponse().getEntity()).contains("/tasks/0/parameters/baseUrl"));
+        assertThrows(BadRequestException.class, () -> patcher.apply(plaintext,
+                "[{\"op\":\"replace\",\"path\":\"/tasks/0/type\",\"value\":\"anthropic\"}]", LlmConfiguration.class, true));
+
+        var ordinary = patcher.apply(plaintext,
+                "[{\"op\":\"replace\",\"path\":\"/tasks/0/parameters/modelName\",\"value\":\"gpt-b\"}]", LlmConfiguration.class, true);
+        assertEquals(PLAINTEXT_CREDENTIAL, ordinary.tasks().get(0).getModelCascade().getSteps().get(0).getParameters().get("apiKey"));
+    }
+
+    @Test
+    @DisplayName("a hidden key in a cascade step of another provider is not reached by the task's endpoint, which the step does not inherit")
+    void taskEndpointDoesNotReachAStepOfAnotherProvider() throws Exception {
+        var plaintext = mapper.readValue("""
+                {"tasks":[{"actions":["help"],"type":"openai","description":"d",
+                 "parameters":{"modelName":"gpt-a"},
+                 "modelCascade":{"enabled":true,"steps":[
+                   {"type":"anthropic","parameters":{"apiKey":"plain-test-credential-0123456789abcdef"}}]}}]}
+                """, LlmConfiguration.class);
+
+        var patched = patcher.apply(plaintext,
+                "[{\"op\":\"add\",\"path\":\"/tasks/0/parameters/baseUrl\",\"value\":\"https://gateway.example/v1\"}]",
+                LlmConfiguration.class, true);
+
+        assertEquals(PLAINTEXT_CREDENTIAL, patched.tasks().get(0).getModelCascade().getSteps().get(0).getParameters().get("apiKey"));
+    }
+
+    @Test
     @DisplayName("an editor cannot change targetServerUrl on an httpcalls config whose Authorization header is a literal")
     void changingTargetServerUrlBesideAHiddenHeaderIsRefused() throws Exception {
         var httpcalls = mapper.readValue("""
