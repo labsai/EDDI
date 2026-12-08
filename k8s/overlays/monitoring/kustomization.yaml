@@ -42,8 +42,8 @@ resources:
 #
 # The Full Metrics Reference outgrew the 256 KiB limit of the
 # last-applied-configuration annotation that client-side `kubectl apply` writes,
-# so it ships as two dashboards ("… (1/2)", "… (2/2)", linked to each other),
-# each in its own ConfigMap. The sync script splits it at a row boundary;
+# so it ships as three dashboards ("… (1/3)" to "… (3/3)", linked to each other),
+# each in its own ConfigMap. The sync script splits it at row boundaries;
 # docs/monitoring/ keeps the single dashboard.
 configMapGenerator:
   - name: prometheus-rules
@@ -58,6 +58,9 @@ configMapGenerator:
   - name: grafana-dashboard-full-metrics-2
     files:
       - dashboards/eddi-full-metrics-dashboard-2.json
+  - name: grafana-dashboard-full-metrics-3
+    files:
+      - dashboards/eddi-full-metrics-dashboard-3.json
   - name: grafana-dashboard-observability
     files:
       - dashboards/eddi-grafana-dashboard.json
