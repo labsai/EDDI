@@ -100,7 +100,7 @@ class OpenAiCompatibleConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("a cascade step is checked with the task's parameters underneath, and the judge on its own")
+    @DisplayName("a cascade step of the task's own type is checked with the task's parameters underneath; one of another type is not, and the judge is on its own")
     void cascade() {
         var step = new CascadeStep();
         step.setType("openai-compatible");
@@ -108,14 +108,57 @@ class OpenAiCompatibleConfigValidatorTest {
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);
         cascade.setSteps(List.of(step));
-        var task = task("openai", new HashMap<>(Map.of("apiKey", "k", "baseUrl", "http://vllm:8000/v1")));
+        var task = task("openai-compatible", new HashMap<>(Map.of("apiKey", "k", "baseUrl", "http://vllm:8000/v1", "modelName", "task-model")));
         task.setModelCascade(cascade);
 
         String message = failure(new LlmConfiguration(List.of(task)));
         assertTrue(message.contains("cascade step 0") && message.contains("'vision'"), message);
-        assertTrue(!message.contains("'baseUrl'"), "the task's baseUrl is merged under the step: " + message);
+        assertTrue(!message.contains("'baseUrl'"), "the task's baseUrl is merged under a step of the same type: " + message);
+
+        // A step of ANOTHER type never inherits the task's endpoint: it needs its own.
+        var crossTask = task("openai", new HashMap<>(Map.of("apiKey", "k", "baseUrl", "http://vllm:8000/v1")));
+        var crossStep = new CascadeStep();
+        crossStep.setType("openai-compatible");
+        crossStep.setParameters(Map.of("modelName", "step-model"));
+        var crossCascade = new ModelCascadeConfig();
+        crossCascade.setEnabled(true);
+        crossCascade.setSteps(List.of(crossStep));
+        crossTask.setModelCascade(crossCascade);
+        String crossMessage = failure(new LlmConfiguration(List.of(crossTask)));
+        assertTrue(crossMessage.contains("cascade step 0") && crossMessage.contains("'baseUrl'"), crossMessage);
 
         step.setParameters(Map.of("modelName", "step-model"));
+        var judge = new JudgeModelConfig();
+        judge.setType("openai-compatible");
+        judge.setParameters(Map.of("modelName", "judge"));
+        cascade.setJudgeModel(judge);
+        String judgeMessage = failure(new LlmConfiguration(List.of(task)));
+        assertTrue(judgeMessage.contains("cascade judge") && judgeMessage.contains("'baseUrl'"), judgeMessage);
+    }
+
+    @Test
+    @DisplayName("a task type still holding a template: its openai-compatible step is checked as one of the task's provider, not refused for the baseUrl it inherits")
+    void templatedTaskTypeDefersTheSteps() {
+        // ${vars:provider} may resolve to openai-compatible, and then the step inherits
+        // the task's baseUrl; compared raw it would look like another provider.
+        var step = new CascadeStep();
+        step.setType("openai-compatible");
+        step.setParameters(Map.of("modelName", "step-model"));
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setSteps(List.of(step));
+        var task = task("${vars:provider}", new HashMap<>(Map.of("baseUrl", "http://vllm:8000/v1", "modelName", "task-model")));
+        task.setModelCascade(cascade);
+
+        assertDoesNotThrow(() -> OpenAiCompatibleConfigValidator.validate(new LlmConfiguration(List.of(task))));
+
+        // the step's own literal flags are still judged at deploy
+        step.setParameters(Map.of("modelName", "step-model", "vision", "maybe"));
+        String flagMessage = failure(new LlmConfiguration(List.of(task)));
+        assertTrue(flagMessage.contains("cascade step 0") && flagMessage.contains("'vision'"), flagMessage);
+        step.setParameters(Map.of("modelName", "step-model"));
+
+        // the judge has no task parameters underneath, so it is still checked
         var judge = new JudgeModelConfig();
         judge.setType("openai-compatible");
         judge.setParameters(Map.of("modelName", "judge"));

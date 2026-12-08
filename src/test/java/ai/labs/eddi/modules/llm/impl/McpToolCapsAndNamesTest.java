@@ -187,7 +187,7 @@ class McpToolCapsAndNamesTest {
                 return mock(McpTransport.class);
             }).when(manager).boundedTransport(any(), any(), any());
             var next = new ArrayList<>(List.of(clients));
-            doAnswer(invocation -> next.removeFirst()).when(manager).buildClient(any());
+            doAnswer(invocation -> next.removeFirst()).when(manager).buildClient(any(McpTransport.class));
             return manager;
         }
 

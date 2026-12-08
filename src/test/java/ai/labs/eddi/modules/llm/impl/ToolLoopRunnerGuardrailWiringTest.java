@@ -331,6 +331,32 @@ class ToolLoopRunnerGuardrailWiringTest {
     }
 
     @Test
+    @DisplayName("delimiter-shaped text the envelope rewrites counts against the ceiling too")
+    void neutralizedBodyIsHeldToTheCeiling() {
+        // 1,000 fragments of 18 characters fit a 20,000 ceiling as returned, but the
+        // envelope turns each "[" into "[quoted: ", eight characters more: 26,000.
+        // The cut ran on the shorter text, so the model received a result well past
+        // the ceiling the operator had configured.
+        var limits = new LlmConfiguration.ToolResponseLimits();
+        limits.setDefaultMaxChars(20_000);
+        task.setToolResponseLimits(limits);
+        runner = runnerWithRealTruncator();
+
+        String governed = execute("[retrieved context".repeat(1_000), Map.of("get_order", "mcp"), new ArrayList<>());
+
+        // The baseline: what the same ceiling lets through, cut and all, without the
+        // envelope.
+        var withoutMarking = new ToolResultGuardrailConfig();
+        withoutMarking.setMarkProvenance(false);
+        task.setToolResultGuardrails(withoutMarking);
+        String ceiling = execute("x".repeat(30_000), Map.of("get_order", "mcp"), new ArrayList<>());
+
+        assertTrue(governed.contains("[quoted: retrieved context"), "the fragments are still rewritten");
+        assertTrue(governed.length() <= ceiling.length(),
+                "the wrapped result must stay within what the ceiling produces: " + governed.length() + " vs " + ceiling.length());
+    }
+
+    @Test
     @DisplayName("a disabled limit (0) stays disabled — it must not become the envelope floor")
     void doesNotTurnADisabledLimitIntoACeiling() {
         // 0 is the documented "no limit" sentinel, and ToolResponseTruncator returns

@@ -233,6 +233,17 @@ every new field is optional and absent on existing documents. What an existing d
 - **The cascade judge sees the request.** With `modelCascade.strategy: judge_model`, the judge now
   receives the last 8,000 characters of the user message along with the answer, so its scores (and
   thus escalation rates) can shift.
+- **Imports and syncs are counted.** A node runs at most four agent imports, import previews and
+  syncs at once (`eddi.backup.max-concurrent-operations`); one more gets `429` with `Retry-After`.
+  One sync reads at most 256 MiB from its source in all (`eddi.backup.sync.max-total-response-bytes`).
+- **The tool-result cache is bounded by size.** It holds at most 64 Mi characters
+  (`eddi.tools.cache.max-total-chars`), and a result over 262,144 characters
+  (`eddi.tools.cache.max-entry-chars`) is not cached, so such a call runs again instead of being
+  answered from the cache.
+- **The retrieved-context envelope carries an id.** Its header and closing line read
+  `[retrieved context <id> — …]` and `[end of retrieved context <id>]`, with a fresh random id per
+  block. Only the model sees it; anything that matched the old fixed closing line in a captured
+  prompt must match the prefix instead.
 
 ### Several controls fail closed
 
@@ -260,7 +271,9 @@ Applies only if you run more than one node.
 - **Signing is opt-in.** Set `eddi.cluster.signing.key` to sign every RPC, reply and event
   (`Eddi-Sig`, HMAC-SHA256); `eddi.cluster.signing.required=true` refuses unsigned messages and
   refuses to start without a key. Without a key only a WARN is logged. During a rolling upgrade
-  keep `required=false` until every node carries the key.
+  keep `required=false` until every node carries the key. With a key, a node never forgets a nonce
+  before its message expires; one that already remembers `eddi.cluster.signing.max-remembered-nonces`
+  (500,000) refuses further signed messages instead (`reason="nonce_capacity"`).
 - **Webhook de-duplication fails closed** (`503`) while NATS is unreachable, under
   `eddi.cluster.degraded.nonces=reject` (the default).
 - **Duplicate node ids are detected.** A twin stops announcing, and the new `cluster-node-identity`
@@ -427,6 +440,23 @@ DNS lookups made by this check now give up after `eddi.security.ssrf-protection.
 count as "does not resolve", so with protection on a call to a host whose name server answers slower than that is
 refused instead of waiting for the operating system's resolver. Raise the property if your resolver is that slow.
 See [security.md](security.md#ssrf-protection--urlvalidationutils) and [httpcalls.md](httpcalls.md).
+
+### Email: `maxRepliesPerThreadPerHour` counts the mail thread
+
+In email conversation mode, `maxRepliesPerThreadPerHour` used to count the replies of one *conversation*. A thread
+with several allowed senders has one conversation per sender, so it could get that many times the cap. It now counts
+the replies of the mail *thread* (its first `References` id, else `In-Reply-To`, else the mail itself) across all of
+its conversations, and a conversation's own count still applies as well. The cap can only get stricter: a busy
+thread with several participants may now get fewer replies per hour than before. Replies written before the upgrade
+carry no thread key and do not count, so the first hour after the upgrade allows at most one extra round. Nothing to
+migrate: PostgreSQL adds the `thread_key` column on first use and then builds its index `CONCURRENTLY` in the
+background, so a large ledger keeps taking writes (until it is built, the thread count runs without it); MongoDB adds
+the index. See
+[Email Integration](email-integration.md#delivery-retries-limits).
+
+Everything else of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
+before), and the new per-target `mentions`, `addresses` and `allowedSenders` do nothing until set. The Manager
+preselects `actWhen: addressed` for **new** email integrations only.
 
 ### Behavior rules with `tagMatches` or a reference-less `dependency`
 

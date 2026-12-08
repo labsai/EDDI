@@ -42,7 +42,7 @@ interface EmailMessageLedgerContract {
     /** Every field a row may store — and no body, subject or MIME. */
     Set<String> ALLOWED_FIELDS = Set.of("id", "integrationid", "kind", "direction", "messageid", "conversationid", "sourceref",
             "idempotencykey", "recipient", "state", "attempts", "nextattemptat", "claimtoken", "providerid", "lasterror", "createdat",
-            "updatedat", "expiresat");
+            "updatedat", "expiresat", "threadkey", "signed");
 
     IEmailMessageLedger ledger();
 
@@ -66,6 +66,55 @@ interface EmailMessageLedgerContract {
         return new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY, Direction.OUT,
                 "<eddi." + UUID.randomUUID() + "@example.com>", "conv-1", "pause-1", idempotencyKey, recipient, State.PENDING, 0, nextAttemptAt, null,
                 null, null, NOW, NOW, NOW.plus(Duration.ofDays(30)));
+    }
+
+    @Test
+    @DisplayName("whether an OUT row left S/MIME-signed is stored with its completion and read back (v3 C2)")
+    default void signedFlag() {
+        assertTrue(ledger().insertIfAbsent(entry("signed-1", NOW, "a@example.com")));
+        assertTrue(ledger().insertIfAbsent(entry("signed-2", NOW, "b@example.com")));
+        for (LedgerEntry row : ledger().claimDue(Kind.NOTIFY, NOW, NOW.plusSeconds(60), 10)) {
+            boolean signed = "signed-1".equals(row.idempotencyKey());
+            assertTrue(ledger().complete(row.id(), row.claimToken(), State.SENT, "250 ok", null, signed, NOW));
+        }
+        assertEquals(Boolean.TRUE, ledger().findByIdempotencyKey("signed-1").orElseThrow().signed());
+        assertEquals(Boolean.FALSE, ledger().findByIdempotencyKey("signed-2").orElseThrow().signed());
+
+        assertTrue(ledger().insertIfAbsent(entry("signed-3", NOW, "c@example.com")));
+        assertNull(ledger().findByIdempotencyKey("signed-3").orElseThrow().signed(), "not known until sent");
+    }
+
+    @Test
+    @DisplayName("a held row waits without spending an attempt, and is claimable again when its hold ends (v3 C2)")
+    default void holdKeepsAttempts() {
+        assertTrue(ledger().insertIfAbsent(entry("held-1", NOW, "a@example.com")));
+        LedgerEntry claimed = ledger().claimDue(Kind.NOTIFY, NOW, NOW.plusSeconds(60), 10).get(0);
+        assertEquals(1, claimed.attempts());
+        assertTrue(ledger().hold(claimed.id(), claimed.claimToken(), NOW.plusSeconds(3600), "smime_unavailable: expired", NOW));
+        LedgerEntry held = ledger().findById(claimed.id()).orElseThrow();
+        assertEquals(State.PENDING, held.state());
+        assertEquals(0, held.attempts());
+        assertEquals("smime_unavailable: expired", held.lastError());
+        assertTrue(ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(60), NOW.plusSeconds(120), 10).isEmpty(), "held for an hour");
+        assertEquals(1, ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(3601), NOW.plusSeconds(3700), 10).size());
+        assertFalse(ledger().hold(claimed.id(), "stale-token", NOW.plusSeconds(10), "x", NOW), "only the claim holds");
+    }
+
+    @Test
+    @DisplayName("a self-test slot row — terminal, no recipient, no next attempt — is a claim: its key is taken once")
+    default void selfTestSlotRow() {
+        LedgerEntry slot = new LedgerEntry(UUID.randomUUID().toString(), "integration-1", Kind.SELF_TEST, Direction.OUT,
+                "<self-test-slot.1.0@eddi.invalid>", null, "slot", "self-test-slot:integration-1:1:0", null, State.DONE, 0, null, null, null, null,
+                NOW, NOW, NOW.plus(Duration.ofHours(2)));
+        assertTrue(ledger().insertIfAbsent(slot));
+        LedgerEntry again = new LedgerEntry(UUID.randomUUID().toString(), "integration-1", Kind.SELF_TEST, Direction.OUT,
+                "<self-test-slot.1.0.b@eddi.invalid>", null, "slot", "self-test-slot:integration-1:1:0", null, State.DONE, 0, null, null, null,
+                null, NOW, NOW, NOW.plus(Duration.ofHours(2)));
+        assertFalse(ledger().insertIfAbsent(again), "the slot is taken");
+        LedgerEntry stored = ledger().findByIdempotencyKey("self-test-slot:integration-1:1:0").orElseThrow();
+        assertNull(stored.recipient());
+        assertEquals(State.DONE, stored.state());
+        assertEquals(0, ledger().countPending(), "a slot is not pending");
     }
 
     @Test
@@ -429,6 +478,40 @@ interface EmailMessageLedgerContract {
         return new LedgerEntry(UUID.randomUUID().toString(), integrationId, Kind.REPLY, Direction.OUT, "<eddi." + UUID.randomUUID() + "@contoso.com>",
                 conversationId, "row-1|1|reply", key, recipient, state, 1, createdAt, null, null, null, createdAt, createdAt,
                 createdAt.plus(Duration.ofDays(30)));
+    }
+
+    static LedgerEntry threadReply(String integrationId, String conversationId, String threadKey, State state, Instant createdAt) {
+        return new LedgerEntry(UUID.randomUUID().toString(), integrationId, Kind.REPLY, Direction.OUT, "<eddi." + UUID.randomUUID() + "@contoso.com>",
+                conversationId, "row-1|1|reply", UUID.randomUUID().toString(), "alice@example.com", state, 1, createdAt, null, null, null, createdAt,
+                createdAt, createdAt.plus(Duration.ofDays(30)), threadKey);
+    }
+
+    @Test
+    @DisplayName("replies: the thread key is stored, survives transitions, and counts a thread's replies across its conversations")
+    default void threadKeyCount() {
+        Instant since = NOW.minus(Duration.ofHours(1));
+        LedgerEntry first = threadReply("int-1", "conv-a", "t-1", State.SENT, NOW.minusSeconds(30));
+        LedgerEntry second = threadReply("int-1", "conv-b", "t-1", State.PENDING, NOW.minusSeconds(20));
+        LedgerEntry suppressed = threadReply("int-1", "conv-c", "t-1", State.SUPPRESSED, NOW.minusSeconds(10));
+        LedgerEntry old = threadReply("int-1", "conv-a", "t-1", State.SENT, NOW.minus(Duration.ofHours(2)));
+        LedgerEntry otherThread = threadReply("int-1", "conv-a", "t-2", State.SENT, NOW);
+        LedgerEntry otherIntegration = threadReply("int-2", "conv-z", "t-1", State.SENT, NOW);
+        LedgerEntry legacy = threadReply("int-1", "conv-a", null, State.SENT, NOW);
+        for (LedgerEntry row : List.of(first, second, suppressed, old, otherThread, otherIntegration, legacy)) {
+            assertTrue(ledger().insertIfAbsent(row));
+        }
+
+        assertEquals("t-1", ledger().findById(first.id()).orElseThrow().threadKey());
+        assertNull(ledger().findById(legacy.id()).orElseThrow().threadKey(), "rows written before the key existed have none");
+        assertEquals(2, ledger().countByThreadSince("int-1", "t-1", Kind.REPLY, since), "two conversations, one thread");
+        assertEquals(0, ledger().countByThreadSince("int-1", "t-1", Kind.NOTIFY, since));
+        assertEquals(1, ledger().countByThreadSince("int-2", "t-1", Kind.REPLY, since), "the key is per integration");
+        assertEquals(0, ledger().countByThreadSince("int-1", null, Kind.REPLY, since), "no key, no count");
+
+        assertTrue(ledger().transition(first.id(), State.SENT, State.FAILED, null, null, "BOUNCED", false, NOW));
+        assertEquals("t-1", ledger().findById(first.id()).orElseThrow().threadKey(), "a transition keeps the key");
+        List<LedgerEntry> claimed = ledger().claimDue(Kind.REPLY, NOW, NOW.plusSeconds(300), 10);
+        assertTrue(claimed.stream().anyMatch(r -> r.id().equals(second.id()) && "t-1".equals(r.threadKey())), "a claim returns the key");
     }
 
     @Test

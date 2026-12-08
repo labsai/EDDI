@@ -4,12 +4,16 @@
  */
 package ai.labs.eddi.connections.grants;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchemaTestSupport;
+
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -43,10 +47,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -263,19 +269,93 @@ class PostgresConnectionGrantStoreUnitTest {
     }
 
     @Test
-    @DisplayName("a failed schema creation is logged, not thrown, and is retried on the next call")
+    @DisplayName("a failed schema creation surfaces to the caller and is retried on the next call")
     void schemaFailureDoesNotAbortTheOperation() throws Exception {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
-        when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL),
-                "a login without DDL rights still has the table; refusing every read and write there would be a self-inflicted outage");
-        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
+        // not swallowed any more: carrying on only moved the failure to a later, less
+        // explicit "relation does not exist"
+        assertThrows(IllegalStateException.class, () -> store.delete(TENANT, CONNECTION, PRINCIPAL));
+        PostgresSchemaTestSupport.reset(); // the back-off between two calls is covered by PostgresSchemaTest
+        assertThrows(IllegalStateException.class, () -> store.delete(TENANT, CONNECTION, PRINCIPAL));
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
         verify(statement, times(2)).execute(ddl.capture());
         assertTrue(ddl.getAllValues().stream().allMatch(sql -> sql.contains("CREATE TABLE")),
                 "both attempts must start at the CREATE TABLE, proving a failed create was not recorded as done");
+    }
+
+    @Test
+    @DisplayName("a role without DDL rights still uses the provisioned table: the failed CREATE is not fatal when the table exists")
+    void schemaFailureWithTheTablePresentProceeds() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        ResultSet found = mock(ResultSet.class);
+        // an answer set at creation: stubbing with when(probe.executeQuery()) is itself
+        // an unclosed ResultSet to static analysis
+        PreparedStatement probe = mock(PreparedStatement.class,
+                invocation -> "executeQuery".equals(invocation.getMethod().getName()) ? found : RETURNS_DEFAULTS.answer(invocation));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass")))).thenReturn(probe);
+        when(found.next()).thenReturn(true);
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
+        assertTrue(store.delete(TENANT, CONNECTION, PRINCIPAL));
+
+        verify(probe).setString(1, "connection_grants");
+        verify(statement, times(1)).execute(anyString());
+        verify(found).close();
+        verify(probe).close();
+    }
+
+    @Test
+    @DisplayName("a failed schema creation still surfaces when the catalogue check itself fails")
+    void schemaFailureWithAFailedTableCheckThrows() throws Exception {
+        when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
+        when(connection.prepareStatement(argThat(sql -> sql != null && sql.contains("to_regclass"))))
+                .thenThrow(new SQLException("connection lost"));
+
+        assertThrows(IllegalStateException.class, () -> store.delete(TENANT, CONNECTION, PRINCIPAL));
+        verify(preparedStatement, never()).executeUpdate();
+        // the probe's connection is closed although preparing its statement failed
+        verify(connection, times(2)).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"alice\u0000", "alice\uD800", "alice\uDC00"})
+    @DisplayName("a principal PostgreSQL cannot store as given is refused, never folded onto the U+FFFD principal's row")
+    void principalThatWouldBeNormalisedNeverReachesTheDatabase(String lossy) throws Exception {
+        var grant = grant();
+        grant.setPrincipal(lossy);
+
+        assertThrows(IllegalArgumentException.class, () -> store.upsert(grant));
+        assertTrue(store.find(TENANT, CONNECTION, lossy).isEmpty());
+        assertFalse(store.claimRefresh(TENANT, CONNECTION, lossy, CLAIMANT, LEASE));
+        assertFalse(store.completeRefresh(grant, 1L));
+        assertDoesNotThrow(() -> store.releaseRefresh(TENANT, CONNECTION, lossy, CLAIMANT));
+        assertFalse(store.delete(TENANT, CONNECTION, lossy));
+        assertFalse(store.deleteIfSealedWith(TENANT, CONNECTION, lossy, "iv-access"));
+        assertTrue(store.findByPrincipal(TENANT, lossy).isEmpty());
+        assertTrue(store.findAllByPrincipal(lossy).isEmpty());
+        assertEquals(0, store.deleteAllByPrincipal(lossy));
+        assertFalse(store.updateSealedTokens(grant, 1L));
+
+        // the sanitising data source would have bound "alice" + U+FFFD - another
+        // principal's key - for every one of these
+        verify(connection, never()).prepareStatement(anyString());
+    }
+
+    @Test
+    @DisplayName("a principal that already contains U+FFFD is stored and found as it is")
+    void principalWithALiteralReplacementCharacterIsUsedAsGiven() throws Exception {
+        String literal = "alice\uFFFD";
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        var grant = grant();
+        grant.setPrincipal(literal);
+
+        store.upsert(grant);
+        assertTrue(store.delete(TENANT, CONNECTION, literal));
+
+        verify(preparedStatement, times(2)).setString(3, literal);
     }
 
     @Test

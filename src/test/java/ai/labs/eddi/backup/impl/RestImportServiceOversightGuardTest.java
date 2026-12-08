@@ -62,6 +62,7 @@ import static org.mockito.Mockito.when;
  * workflows have landed.
  */
 @DisplayName("RestImportService — an agent-originated merge cannot change oversight")
+@SharedWorkingDirTmp
 class RestImportServiceOversightGuardTest {
 
     private static final String AGENT_ORIGIN_ID = "aaaa11112222333344445555";

@@ -209,6 +209,26 @@ test.describe("Platform Operator activation against a real backend", () => {
     expect(text).toContain("OPERATOR_E2E_TOOL_OK");
     await expect(page.getByTestId("operator-chat-error")).toHaveCount(0);
 
+    // ── The stacked (below lg) layout keeps the chat usable ──
+    // Below lg the chat and the status card stack. The page used to stay locked
+    // to the viewport height there, so the two shared one screen: the transcript
+    // shrank to a sliver and the composer slid over the status card.
+    const desktopViewport = page.viewportSize();
+    await page.setViewportSize({ width: 660, height: 900 });
+    await expect
+      .poll(async () => (await transcript.boundingBox())?.height ?? 0, {
+        message: "below lg the transcript was squeezed instead of keeping its own height",
+      })
+      .toBeGreaterThanOrEqual(250);
+    const composerBox = await page.getByTestId("operator-input").boundingBox();
+    const statusBox = await page.getByTestId("operator-status-card").boundingBox();
+    expect(composerBox && statusBox, "the composer or the status card is not rendered below lg").toBeTruthy();
+    expect(
+      composerBox!.y + composerBox!.height,
+      "below lg the composer overlaps the status card instead of stacking above it",
+    ).toBeLessThanOrEqual(statusBox!.y);
+    if (desktopViewport) await page.setViewportSize(desktopViewport);
+
     // ── What the model was offered ──
     const offeredRes = await request.get(`${STUB_URL}/__e2e/tools`);
     expect(offeredRes.ok(), `the model stub's inspection endpoint (${STUB_URL}) did not answer`).toBe(true);
@@ -347,6 +367,15 @@ test.describe("Platform Operator activation against a real backend", () => {
       (window as unknown as { __operatorUpgradeSeen: Set<string> }).__operatorUpgradeSeen = seen;
     });
 
+    // The upgraded operator's probes run in the background; their traffic is what says they are done.
+    let probeEnds = 0;
+    let canaryReports = 0;
+    page.on("request", (req) => {
+      if (req.method() !== "POST") return;
+      if (req.url().endsWith("/endConversation")) probeEnds++;
+      if (req.url().endsWith("/administration/operator/canary-result")) canaryReports++;
+    });
+
     await page.getByTestId("operator-upgrade-start").click();
     // (a) A body that only removes lines is replaced, and the dialog says why.
     await expect(page.getByTestId("operator-upgrade-use-default")).toBeChecked();
@@ -375,8 +404,13 @@ test.describe("Platform Operator activation against a real backend", () => {
     expect(after.provisionedRevision).toBe(OPERATOR_REVISION);
     expect(after.promptBodyIsDefault, "the trimmed instructions were kept instead of replaced").toBe(true);
 
-    // Let the background probes and any late refetch run before reading the record.
-    await page.waitForTimeout(3_000);
+    // Both probes and the write canary must have finished before the record counts.
+    await expect
+      .poll(() => canaryReports, { message: "the upgraded operator's write canary never reported", timeout: ACTIVATION_TIMEOUT })
+      .toBeGreaterThanOrEqual(1);
+    await expect
+      .poll(() => probeEnds, { message: "the upgraded operator's probes did not finish", timeout: 60_000 })
+      .toBeGreaterThanOrEqual(2);
     const seen = await page.evaluate(() =>
       [...(window as unknown as { __operatorUpgradeSeen: Set<string> }).__operatorUpgradeSeen],
     );

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.KvKeys;
@@ -13,17 +14,25 @@ import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.ResolvedCredentials;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.DocumentSplitter;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.document.splitter.DocumentSplitters;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.store.embedding.IngestionResult;
+import dev.langchain4j.store.embedding.filter.Filter;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,7 +43,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -108,6 +120,26 @@ public class RagIngestionService {
     static final String METADATA_KB_ID = KnowledgeBaseStorage.METADATA_KB_ID;
     /** Chunk metadata: the ingestion that wrote the chunk. */
     static final String METADATA_INGESTION_ID = "ingestionId";
+
+    /**
+     * Refuses a write into a vector space other than the one the store holds. Field
+     * injection keeps the constructor's shape; null in tests that build the service
+     * directly, which then skip the check.
+     */
+    @Inject
+    VectorSpaceGuard vectorSpaceGuard;
+
+    /**
+     * Redacts a failed ingestion for the server log; the status a caller reads is a
+     * fixed sentence ({@link RagFailures}). Field-injected; null in tests built
+     * with {@code new}, which then redact credential shapes only.
+     */
+    @Inject
+    KnowledgeBaseFailureRedactor failureRedactor;
+
+    /** Field-injected; null in tests built with {@code new}. */
+    @Inject
+    ResolvedCredentials resolvedCredentials;
 
     private final IConversationLeaseManager leases;
 
@@ -218,6 +250,10 @@ public class RagIngestionService {
 
     private void processIngestion(String ragConfigId, String kbId, String ingestionId, String documentContent, String documentName,
                                   RagConfiguration ragConfig, boolean replace) {
+        // What the clients this run uses were built with, read while holding them: a
+        // failure is scrubbed of exactly these, even if a rotation has since evicted
+        // the clients and their references resolve to something else.
+        Set<String> clientCredentials = new HashSet<>();
         try {
             ingestionState.put(statusKey(ragConfigId, ingestionId), "processing");
             LOGGER.infof("Starting ingestion %s for KB '%s', document '%s' (replace=%b)", ingestionId, sanitize(kbId), sanitize(documentName),
@@ -233,10 +269,22 @@ public class RagIngestionService {
             // 2. Chunk
             DocumentSplitter splitter = DocumentSplitters.recursive(ragConfig.chunkSizeOrDefault(), ragConfig.chunkOverlapOrDefault());
 
+            // Before the store is even built — building may create its table at the
+            // configured size — and before a single document is embedded: a knowledge
+            // base whose embedding model changed would otherwise add new vectors next to
+            // the old ones.
+            if (vectorSpaceGuard != null) {
+                // Not recorded yet for a knowledge base with no record: the embedding
+                // may still fail. The writer records it once the provider has answered.
+                vectorSpaceGuard.requireCompatibleBeforeEmbedding(ragConfigId, ragConfig);
+                vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
+            }
             // 3. Embed + Store
             // DOCUMENT: these vectors are being stored. An asymmetric model embeds a
             // document differently from a query, and gets to know which.
             EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT);
+            clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, model));
+            Embedder ingestor = new Embedder(splitter, model, ragConfigId, ragConfig);
             if (replace) {
                 // The lease is held from before embedding until the cleanup is done, so
                 // a delete arriving meanwhile — on any instance — waits and then removes
@@ -247,14 +295,16 @@ public class RagIngestionService {
                     // under another embedding configuration this replaces it, which a
                     // replacement that is then refused the lease must not have done.
                     EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
-                    storeAndReplace(splitter, model, document, store, ragConfigId, kbId, documentName, ingestionId, lease);
+                    clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
+                    storeAndReplace(ingestor, document, store, ragConfigId, kbId, documentName, ingestionId, lease);
                     return null;
                 });
             } else {
                 // For writing: an in-memory store built under another embedding
                 // configuration is replaced rather than mixed with these vectors.
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateForIngestion(ragConfigId, ragConfig);
-                storeAndReplace(splitter, model, document, store, ragConfigId, kbId, documentName, ingestionId, null);
+                clientCredentials.addAll(ResolvedCredentials.heldBy(resolvedCredentials, store));
+                storeAndReplace(ingestor, document, store, ragConfigId, kbId, documentName, ingestionId, null);
             }
 
             ingestionState.put(statusKey(ragConfigId, ingestionId), "completed");
@@ -264,8 +314,106 @@ public class RagIngestionService {
             ingestionState.put(statusKey(ragConfigId, ingestionId), "failed: " + e.getMessage());
             LOGGER.warnf("Ingestion %s for KB '%s' did not run: %s", ingestionId, sanitize(kbId), sanitize(e.getMessage()));
         } catch (Exception e) {
-            ingestionState.put(statusKey(ragConfigId, ingestionId), "failed: " + e.getMessage());
-            LOGGER.errorf(e, "Ingestion %s failed for KB '%s': %s", ingestionId, sanitize(kbId), e.getMessage());
+            // The status is returned to anyone with VIEW on the knowledge base — on any
+            // node, the cache being shared — so it is a fixed sentence, never the
+            // provider's or the driver's text (SQL, host names, echoed input).
+            ingestionState.put(statusKey(ragConfigId, ingestionId), "failed: " + RagFailures.clientMessage(e));
+            // Never the exception object: the log gets the cause chain redacted of the
+            // knowledge base's secrets (or only its classes), and causes or suppressed
+            // exceptions nothing inspected are named, not printed.
+            var redacted = KnowledgeBaseFailureRedactor.redactFailure(failureRedactor, ragConfig, e, clientCredentials);
+            LOGGER.errorf("Ingestion %s failed for KB '%s': %s", ingestionId, sanitize(kbId), redacted.logText());
+        }
+    }
+
+    /**
+     * Splits, embeds and stores one document — what {@code EmbeddingStoreIngestor}
+     * does, except that the first embedding is checked against the knowledge base's
+     * vector space before anything is written.
+     */
+    private final class Embedder {
+        private final DocumentSplitter splitter;
+        private final EmbeddingModel model;
+        private final String ragConfigId;
+        private final RagConfiguration ragConfig;
+        /**
+         * The space {@link #model} was built in. The guard judges and records this, not
+         * the configuration resolved again at check time: a {@code ${vars:...}} that
+         * changes while a document is being embedded would otherwise be recorded over
+         * vectors of the model it used to name.
+         */
+        private final VectorSpace embeddedWith;
+
+        private Embedder(DocumentSplitter splitter, EmbeddingModel model, String ragConfigId, RagConfiguration ragConfig) {
+            this.splitter = splitter;
+            this.model = model;
+            this.ragConfigId = ragConfigId;
+            this.ragConfig = ragConfig;
+            this.embeddedWith = embeddingModelFactory != null ? embeddingModelFactory.spaceOf(model) : null;
+        }
+
+        void ingest(Document document, EmbeddingStore<TextSegment> store, LeaseHandle lease, String documentName) {
+            List<TextSegment> segments = splitter.split(document);
+            if (segments.isEmpty()) {
+                return;
+            }
+            List<Embedding> embeddings = model.embedAll(segments).content();
+            if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
+                // The size first, recording nothing: the check below records the model
+                // for a knowledge base with none, and an embedding of the wrong size
+                // must not leave a model recorded that would refuse the corrected
+                // configuration of a knowledge base that still holds no vectors.
+                vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), false);
+            }
+            if (vectorSpaceGuard != null) {
+                // Again, now that the provider has answered: a re-embed may have started
+                // while this document was being embedded — on any node, so the record is
+                // read from the store, not from this node's cache.
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig, embeddedWith);
+                // And the re-embed claim, which a re-embed takes before it probes the
+                // model, scans the other knowledge bases and marks the record: a re-embed
+                // that has started but not marked yet is seen here too.
+                vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
+            }
+            if (vectorSpaceGuard != null && !embeddings.isEmpty()) {
+                vectorSpaceGuard.verifyDimension(ragConfigId, ragConfig, embeddings.get(0).dimension(), true);
+            }
+            requireHeld(lease, documentName, "storing the new version");
+            store.addAll(embeddings, segments);
+            if (vectorSpaceGuard != null) {
+                verifyAfterWrite(store, segments);
+            }
+        }
+
+        /**
+         * The checks above cannot stop a re-embed that claims the knowledge base after
+         * them and removes its vectors before this write lands: the delete does not see
+         * rows not yet committed, so they would stay — vectors of the model this
+         * ingestion was configured with, in a knowledge base rebuilt for another. So
+         * the same checks run again once the write is in. A re-embed marks the record
+         * (and holds its claim) before it removes anything, so a write its removal
+         * missed is committed after the mark and meets it here; then this ingestion's
+         * own chunks — tagged with its ingestion id — are taken out again and the
+         * ingestion fails. A re-embed that has already finished is met as its record:
+         * the same model, and the vectors are right; another one, and they are removed.
+         */
+        private void verifyAfterWrite(EmbeddingStore<TextSegment> store, List<TextSegment> segments) {
+            try {
+                vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig, embeddedWith);
+                vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
+            } catch (RuntimeException refused) {
+                Metadata tags = segments.get(0).metadata();
+                try {
+                    store.removeAll(metadataKey(METADATA_KB_ID).isEqualTo(tags.getString(METADATA_KB_ID))
+                            .and(metadataKey(METADATA_INGESTION_ID).isEqualTo(tags.getString(METADATA_INGESTION_ID))));
+                } catch (RuntimeException withdrawal) {
+                    refused.addSuppressed(withdrawal);
+                    LOGGER.errorf("Ingestion into knowledge base %s was refused after its chunks were written (a re-embed or a model "
+                            + "change met it), and they could not be removed again; re-embed the knowledge base: %s",
+                            sanitize(ragConfigId), KnowledgeBaseFailureRedactor.logText(failureRedactor, ragConfig, withdrawal));
+                }
+                throw refused;
+            }
         }
     }
 
@@ -280,14 +428,9 @@ public class RagIngestionService {
      * node can take it over (see {@code KvLeaseManager}), which is the time a write
      * started on a held lease has to finish in.
      */
-    private void storeAndReplace(DocumentSplitter splitter, EmbeddingModel model, Document document, EmbeddingStore<TextSegment> store,
-                                 String ragConfigId, String kbId, String documentName, String ingestionId, LeaseHandle lease) {
-        List<TextSegment> segments = splitter.split(document);
-        if (!segments.isEmpty()) {
-            List<Embedding> embeddings = model.embedAll(segments).content();
-            requireHeld(lease, documentName, "storing the new version");
-            store.addAll(embeddings, segments);
-        }
+    private void storeAndReplace(Embedder ingestor, Document document, EmbeddingStore<TextSegment> store, String ragConfigId,
+                                 String kbId, String documentName, String ingestionId, LeaseHandle lease) {
+        ingestor.ingest(document, store, lease, documentName);
 
         // 4. Replace: remove what the document had before, AFTER the new version is
         // stored — a failure above leaves the previous version retrievable rather
@@ -338,7 +481,7 @@ public class RagIngestionService {
      */
     private static void requireHeld(LeaseHandle lease, String documentName, String step) {
         if (lease != null && lease.isLost()) {
-            throw new IllegalStateException("This instance lost the lease on document '" + sanitize(documentName) + "' before " + step
+            throw new OperatorFailureException("This instance lost the lease on document '" + sanitize(documentName) + "' before " + step
                     + ", so it stopped rather than overwrite what another instance may have done meanwhile. Retry the ingestion.");
         }
     }
@@ -551,6 +694,190 @@ public class RagIngestionService {
             LOGGER.infof("Delete of document '%s' from KB '%s' not run (%s): %s", sanitize(documentName), sanitize(kbId), e.reason(),
                     sanitize(e.getMessage()));
             return DeleteOutcome.BUSY;
+        }
+    }
+
+    /**
+     * Stores prepared document text in a <em>document index</em>, replacing what
+     * the index held for the same document. Synchronous: the caller — a background
+     * document job — owns the thread and needs the failure.
+     *
+     * <p>
+     * The chunks are told apart from everything else in the index's store by
+     * metadata this method sets and no caller can choose:
+     * <ul>
+     * <li>{@code kbId} = {@link KnowledgeBaseStorage#docLibKbId} of the
+     * configuration — derived from its id, never passed in, so a caller cannot
+     * write under another knowledge base's tag (the 6.5.0 mistake this class's
+     * {@link #ingest} Javadoc records);</li>
+     * <li>{@code sourceKey} = the document owner, {@code doclib|<ownerKey>};</li>
+     * <li>{@code documentId} = the root attachment's storage reference.</li>
+     * </ul>
+     * pgvector indexes {@code (documentId, sourceKey)}, which serves the owner
+     * filter retrieval builds.
+     *
+     * <p>
+     * The configuration must be eligible
+     * ({@link DocumentIndexEligibility#ineligibility}) at the moment of the write:
+     * the check runs here, before anything is embedded, whatever the caller checked
+     * earlier.
+     *
+     * <p>
+     * Replacement: the new chunks are stored first and then every older chunk of
+     * the document — whatever its {@code sourceKey}, so a re-index after an owner
+     * change leaves nothing under the previous owner — is removed, under the
+     * document's lock and cluster lease ({@link #underDocumentLease}, keyed by the
+     * {@code doclib:} tag and the document id).
+     *
+     * @param ragConfigId
+     *            the document index's RAG configuration id
+     * @param ragConfig
+     *            that configuration
+     * @param segments
+     *            the prepared text; at least one
+     * @param sourceKey
+     *            the owner, {@code doclib|<ownerKey>}
+     * @param documentId
+     *            the root's storage reference
+     * @return what langchain4j reports for the ingestion (token usage)
+     * @throws IllegalStateException
+     *             when the configuration is not an eligible document index, or the
+     *             store cannot delete the document's previous chunks (the new ones
+     *             are then stored alongside them), or the lease was lost, or an
+     *             in-memory index holds vectors of another embedding configuration
+     *             (nothing is stored, and its documents are kept)
+     * @throws LeaseUnavailableException
+     *             when the document stayed held by another replacement or delete
+     *             past the wait, or its lease could not be had at all; nothing was
+     *             stored
+     * @throws IllegalArgumentException
+     *             when an argument is missing or malformed
+     */
+    public IngestionResult ingestPrepared(String ragConfigId, RagConfiguration ragConfig, List<PreparedSegment> segments, String sourceKey,
+                                          String documentId) {
+        String ineligible = DocumentIndexEligibility.ineligibility(ragConfig);
+        if (ineligible != null) {
+            throw new IllegalStateException("Knowledge base " + sanitize(ragConfigId) + " cannot hold document chunks: " + ineligible);
+        }
+        String kbId = KnowledgeBaseStorage.docLibKbId(ragConfigId);
+        if (sourceKey == null || !sourceKey.startsWith(DOCLIB_SOURCE_KEY_PREFIX) || sourceKey.length() == DOCLIB_SOURCE_KEY_PREFIX.length()) {
+            throw new IllegalArgumentException("A document chunk's sourceKey is '" + DOCLIB_SOURCE_KEY_PREFIX + "<ownerKey>'");
+        }
+        requireDocumentId(documentId);
+        if (segments == null || segments.isEmpty()) {
+            throw new IllegalArgumentException("Nothing to index; use deleteByDocumentId to remove a document");
+        }
+        String ingestionId = UUID.randomUUID().toString();
+        List<Document> documents = new ArrayList<>(segments.size());
+        for (PreparedSegment segment : segments) {
+            if (segment == null) {
+                throw new IllegalArgumentException("A prepared segment is null");
+            }
+            // The segment's own metadata first, the identifying keys last: a key set
+            // here wins, whatever the segment carried (PreparedSegment refuses them too).
+            Metadata metadata = Metadata.from(segment.metadata());
+            metadata.put(METADATA_KB_ID, kbId)
+                    .put(IngestionPipeline.METADATA_SOURCE_KEY, sourceKey)
+                    .put(IngestionPipeline.METADATA_DOCUMENT_ID, documentId)
+                    .put(METADATA_INGESTION_ID, ingestionId);
+            documents.add(Document.from(segment.text(), metadata));
+        }
+
+        DocumentSplitter splitter = DocumentSplitters.recursive(ragConfig.chunkSizeOrDefault(), ragConfig.chunkOverlapOrDefault());
+        EmbeddingModel model = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.DOCUMENT);
+
+        // The document's lock and cluster lease, keyed by the doclib: tag and the
+        // document id: exactly the scope the cleanup below deletes by.
+        return underDocumentLease(kbId, documentId, replaceLeaseWait, lease -> {
+            // Never the replacing lookup: an in-memory store built under another
+            // embedding configuration (a ${vars:...} model that changed, a stale
+            // configuration) would be replaced, discarding the index's other
+            // documents, which nothing re-embeds. The write is refused instead and the
+            // store keeps them. Saving such a change is refused by the RAG store.
+            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateKeepingDocuments(ragConfigId, ragConfig);
+            // Split, embed and store as separate steps, as storeAndReplace does, so the
+            // lease is checked after the slow part and before the write: a lease known
+            // to be lost by then stops the write instead of restoring chunks that a
+            // delete on another instance has removed meanwhile.
+            List<TextSegment> textSegments = splitter.splitAll(documents);
+            TokenUsage tokenUsage = null;
+            if (!textSegments.isEmpty()) {
+                Response<List<Embedding>> embedded = model.embedAll(textSegments);
+                tokenUsage = embedded.tokenUsage();
+                requireHeld(lease, documentId, "storing its chunks");
+                store.addAll(embedded.content(), textSegments);
+            }
+            IngestionResult result = new IngestionResult(tokenUsage);
+            requireHeld(lease, documentId, "removing its previous chunks");
+            try {
+                store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
+            } catch (UnsupportedOperationException | UnsupportedFeatureException e) {
+                throw new IllegalStateException("The vector store of document index " + sanitize(ragConfigId)
+                        + " cannot delete by metadata, so the document's previous chunks are still stored", e);
+            }
+            LOGGER.infof("Indexed %d prepared segment(s) of a document into document index %s", segments.size(), sanitize(ragConfigId));
+            return result;
+        });
+    }
+
+    /**
+     * Removes every chunk of one document from a document index: those tagged
+     * {@link KnowledgeBaseStorage#docLibKbId} of the configuration with this
+     * {@code documentId}, <b>whatever their {@code sourceKey}</b> — a filter built
+     * from the document's current owner would miss chunks written before an owner
+     * change. Never refused for eligibility: removing a user's chunks must always
+     * be possible. Synchronous; takes the document's lock and cluster lease, as
+     * {@link #ingestPrepared} does.
+     *
+     * @param ragConfigId
+     *            the document index's RAG configuration id
+     * @param ragConfig
+     *            that configuration, which decides the store
+     * @param documentId
+     *            the root's storage reference
+     * @return what was done
+     * @throws IllegalArgumentException
+     *             when the document id is missing
+     * @throws RuntimeException
+     *             when the store fails to delete; the caller should retry
+     */
+    public DeleteOutcome deleteByDocumentId(String ragConfigId, RagConfiguration ragConfig, String documentId) {
+        requireDocumentId(documentId);
+        String kbId = KnowledgeBaseStorage.docLibKbId(ragConfigId);
+        try {
+            return underDocumentLease(kbId, documentId, deleteLockTimeout, lease -> {
+                try {
+                    EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig);
+                    if (lease != null && lease.isLost()) {
+                        return DeleteOutcome.BUSY;
+                    }
+                    store.removeAll(documentChunks(kbId, documentId));
+                    return DeleteOutcome.DELETED;
+                } catch (UnsupportedOperationException | UnsupportedFeatureException e) {
+                    LOGGER.warnf("Document index %s cannot delete by metadata, so a document's chunks were not deleted: %s", sanitize(ragConfigId),
+                            e.getMessage());
+                    return DeleteOutcome.UNSUPPORTED;
+                }
+            });
+        } catch (LeaseUnavailableException e) {
+            LOGGER.infof("Delete of a document from document index %s not run (%s)", sanitize(ragConfigId), e.reason());
+            return DeleteOutcome.BUSY;
+        }
+    }
+
+    /**
+     * Prefix of a document chunk's {@code sourceKey}: {@code doclib|<ownerKey>}.
+     */
+    public static final String DOCLIB_SOURCE_KEY_PREFIX = "doclib|";
+
+    /** One document's chunks in one document index. Built here only. */
+    private static Filter documentChunks(String docLibKbId, String documentId) {
+        return metadataKey(METADATA_KB_ID).isEqualTo(docLibKbId).and(metadataKey(IngestionPipeline.METADATA_DOCUMENT_ID).isEqualTo(documentId));
+    }
+
+    private static void requireDocumentId(String documentId) {
+        if (documentId == null || documentId.isBlank()) {
+            throw new IllegalArgumentException("A document id (the root's storage reference) is required");
         }
     }
 

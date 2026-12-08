@@ -84,7 +84,16 @@ public final class HiddenContentFilter {
         /** Web pages and uploaded HTML: only what has no legitimate page use. */
         PAGE,
         /** E-mail bodies: anything the recipient's client would not show. */
-        MAIL
+        MAIL,
+        /**
+         * An HTML file read without running its script — an upload with
+         * {@code visibleTextOnly}: page mode, plus the elements the markup hides
+         * outright ({@code display:none}, {@code hidden}, zero opacity, off-screen,
+         * zero-size) and, as the script that could toggle it does not run, inline
+         * {@code visibility:hidden}. Stylesheet rules are not read, and no background
+         * is assumed.
+         */
+        VISIBLE
     }
 
     private static final Rgb WHITE = new Rgb(255, 255, 255);
@@ -128,6 +137,8 @@ public final class HiddenContentFilter {
         int removed = removeComments(doc);
         if (mode == Mode.MAIL) {
             removed += HiddenStylesheetRules.removeMatching(doc);
+        }
+        if (mode == Mode.MAIL || mode == Mode.VISIBLE) {
             removed += removeHiddenElements(doc);
         }
         removed += removeInvisibleText(doc, mode);
@@ -227,11 +238,15 @@ public final class HiddenContentFilter {
     private static int removeInvisibleText(Document doc, Mode mode) {
         Map<Element, Effective> cache = new IdentityHashMap<>();
         boolean mail = mode == Mode.MAIL;
+        // Mail, and a file read without its script, are shown as the markup says; a
+        // page
+        // is not, because script toggles visibility the way it toggles display.
+        boolean honourVisibility = mail || mode == Mode.VISIBLE;
         Effective root = new Effective(mail ? BLACK : null, false, mail ? WHITE : null, null, false);
         List<TextNode> invisible = new ArrayList<>();
         NodeTraversor.traverse((NodeVisitor) (node, depth) -> {
             if (node instanceof TextNode text && !text.isBlank() && text.parent() instanceof Element parent) {
-                if (isInvisible(effective(parent, cache, root, mail))) {
+                if (isInvisible(effective(parent, cache, root, honourVisibility))) {
                     invisible.add(text);
                 }
             }
@@ -256,7 +271,7 @@ public final class HiddenContentFilter {
      * before its children, so the walk up stops at the first cached ancestor —
      * linear overall, and iterative, so deep documents cannot overflow the stack.
      */
-    private static Effective effective(Element element, Map<Element, Effective> cache, Effective root, boolean mail) {
+    private static Effective effective(Element element, Map<Element, Effective> cache, Effective root, boolean honourVisibility) {
         Deque<Element> chain = new ArrayDeque<>();
         Element current = element;
         while (current != null && !cache.containsKey(current)) {
@@ -266,13 +281,13 @@ public final class HiddenContentFilter {
         Effective inherited = current == null ? root : cache.get(current);
         while (!chain.isEmpty()) {
             Element next = chain.pop();
-            inherited = apply(next, inherited, mail);
+            inherited = apply(next, inherited, honourVisibility);
             cache.put(next, inherited);
         }
         return inherited;
     }
 
-    private static Effective apply(Element element, Effective inherited, boolean mail) {
+    private static Effective apply(Element element, Effective inherited, boolean honourVisibility) {
         Rgb colour = inherited.colour();
         boolean transparentText = inherited.transparentText();
         Rgb background = inherited.background();
@@ -315,9 +330,16 @@ public final class HiddenContentFilter {
                 fontSize = fontSizePx(size, fontSize);
             }
             String visibility = style.get("visibility");
-            if (mail && visibility != null) {
-                // Page mode leaves visibility alone: script toggles it like display.
-                invisible = "hidden".equals(visibility) || "collapse".equals(visibility);
+            if (honourVisibility && visibility != null) {
+                // Page mode leaves visibility alone: script toggles it like display. A
+                // descendant that says visibility:visible (or initial) is visible again,
+                // as in CSS. Every other value — inherit, unset, revert, one the browser
+                // drops as invalid — keeps the inherited state: visibility is inherited.
+                if ("hidden".equals(visibility) || "collapse".equals(visibility)) {
+                    invisible = true;
+                } else if ("visible".equals(visibility) || "initial".equals(visibility)) {
+                    invisible = false;
+                }
             }
         }
         return new Effective(colour, transparentText, background, fontSize, invisible);
@@ -370,16 +392,19 @@ public final class HiddenContentFilter {
 
     /**
      * Inline style declarations as a browser reads them: comments removed, escapes
-     * decoded, lower-cased, the {@code !important} flag dropped; last one wins.
-     * Values longer than any real one are skipped rather than parsed.
+     * decoded, lower-cased, with {@code !important} taken off the value. The
+     * cascade's order within one {@code style} attribute: an important declaration
+     * beats a normal one wherever it stands, and among equals the last one wins -
+     * so {@code visibility:visible!important;visibility:hidden} is visible, as a
+     * browser shows it. A declaration a browser drops as invalid neither sets the
+     * property nor claims its priority. Values longer than any real one are skipped
+     * rather than parsed.
      * <p>
      * Read the way a browser does, because whatever a browser accepts hides the
-     * text from the person and this is what decides whether the model sees it. The
-     * flag used to be removed by an exact, case-sensitive match before
-     * lower-casing, and comments and escapes were left in, so
-     * {@code display:none !IMPORTANT}, {@code display:none ! important}, a comment
-     * between {@code display:} and {@code none}, and {@code display:n\6fne} all hid
-     * text that this filter then let through.
+     * text from the person and this is what decides whether the model sees it: a
+     * comment between {@code display:} and {@code none}, {@code display:n\6fne},
+     * and a {@code ;} inside a string all used to hide text that this filter then
+     * let through.
      */
     static Map<String, String> declarations(String style) {
         Map<String, String> result = new LinkedHashMap<>();
@@ -398,10 +423,14 @@ public final class HiddenContentFilter {
             String raw = unescaped(declaration.substring(colon + 1)).strip().toLowerCase(Locale.ROOT);
             String value = withoutImportant(raw);
             boolean isImportant = value.length() != raw.length();
-            // A browser drops a declaration whose value it cannot use, so an earlier
-            // valid one stands: display:none;display:bogus hides. Read last-wins, the
-            // invalid one replaced it.
-            if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH || !plausible(property, value)) {
+            if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
+                continue;
+            }
+            Boolean valid = validValue(property, value);
+            if (Boolean.FALSE.equals(valid)) {
+                // A browser drops an invalid declaration, so an earlier valid one stands
+                // (display:none;display:bogus hides) and it claims no priority:
+                // color:bogus!important does not shield a later color:transparent.
                 continue;
             }
             // An !important declaration wins over a later normal one:
@@ -409,7 +438,10 @@ public final class HiddenContentFilter {
             if (!isImportant && important.contains(property)) {
                 continue;
             }
-            if (isImportant) {
+            // Priority is honoured only for a value this filter can tell is valid; for a
+            // value it cannot judge the last declaration wins, as before, which can hide
+            // shown text but does not keep text a later valid declaration hides.
+            if (isImportant && valid != null) {
                 important.add(property);
             }
             result.put(property, value);
@@ -532,15 +564,19 @@ public final class HiddenContentFilter {
     private static final Pattern OPACITY_VALUE = Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)(e[+-]?\\d+)?%?");
 
     /**
-     * Whether a browser would use this value for one of the properties the hiding
-     * checks read; any other property is taken as it is: up to three of the
-     * {@code display} keywords, one of three {@code visibility} values, a number
-     * for {@code opacity}. A valid value this list misses only keeps an earlier
-     * declaration, which can hide more than a browser does, never less.
+     * What this filter can tell about a declaration's value, for the properties the
+     * hiding checks read: {@code TRUE} when a browser uses it, {@code FALSE} when a
+     * browser drops it, {@code null} when this filter cannot tell (every other
+     * property, and a function such as {@code var()} for a colour or an opacity,
+     * whose value only the browser computes). Up to three {@code display} keywords,
+     * one of three {@code visibility} values, a number for {@code opacity}, a
+     * length or keyword for the sizes, a colour CSS names or spells. A valid value
+     * these lists miss only keeps an earlier declaration, which can hide more than
+     * a browser does, never less.
      */
-    static boolean plausible(String property, String value) {
+    static Boolean validValue(String property, String value) {
         if (GLOBAL_KEYWORDS.contains(value)) {
-            return true;
+            return Boolean.TRUE;
         }
         return switch (property) {
             case "display" -> {
@@ -548,20 +584,64 @@ public final class HiddenContentFilter {
                 yield words.length <= 3 && Arrays.stream(words).allMatch(DISPLAY_KEYWORDS::contains);
             }
             case "visibility" -> value.equals("visible") || value.equals("hidden") || value.equals("collapse");
-            case "opacity" -> OPACITY_VALUE.matcher(value).matches();
+            case "opacity" -> OPACITY_VALUE.matcher(value).matches() ? Boolean.TRUE : FUNCTION.matcher(value).matches() ? null : Boolean.FALSE;
             case "font-size" -> isLength(value) || FONT_SIZE_KEYWORDS.contains(value);
             case "height", "max-height", "width", "max-width", "text-indent", "left", "top", "right", "bottom" ->
                 isLength(value) || SIZE_KEYWORDS.contains(value);
-            case "color", "background-color" -> isTransparent(value) || colour(value) != null || value.contains("(")
-                    || value.equals("currentcolor");
+            case "color", "background-color" -> validColour(value);
             case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
             case "position" -> POSITION_KEYWORDS.contains(value);
             case "mso-hide" -> value.equals("all") || value.equals("none");
             case "clip" -> value.equals("auto") || value.startsWith("rect(");
             case "transform" -> value.equals("none") || value.contains("(");
-            default -> true;
+            default -> null;
         };
     }
+
+    private static Boolean validColour(String value) {
+        if ("currentcolor".equals(value) || isTransparent(value) || colour(value) != null || COLOUR_NAMES.contains(value)
+                || COLOUR_FUNCTION.matcher(value).matches()) {
+            return Boolean.TRUE;
+        }
+        return FUNCTION.matcher(value).matches() ? null : Boolean.FALSE;
+    }
+
+    /**
+     * A function call such as {@code var(--x)} or {@code calc(...)}, which only the
+     * browser computes.
+     */
+    private static final Pattern FUNCTION = Pattern.compile("[a-z-]+\\(.*\\)");
+
+    private static final Pattern COLOUR_FUNCTION = Pattern.compile("(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\s*\\(.*\\)");
+
+    /**
+     * Every colour keyword CSS defines: the named colours and the system colours,
+     * the deprecated ones included. A value outside these, and not a colour this
+     * filter parses, is one a browser drops: {@code color:transparent;color:x}
+     * stays transparent.
+     */
+    private static final Set<String> COLOUR_NAMES = Set.of("aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque",
+            "black", "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
+            "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod", "darkgray", "darkgreen", "darkgrey",
+            "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon", "darkseagreen",
+            "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue", "dimgray",
+            "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen", "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod",
+            "gray", "green", "greenyellow", "grey", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki", "lavender",
+            "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan", "lightgoldenrodyellow", "lightgray",
+            "lightgreen", "lightgrey", "lightpink", "lightsalmon", "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey",
+            "lightsteelblue", "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine", "mediumblue",
+            "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen", "mediumturquoise",
+            "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite", "navy", "oldlace", "olive",
+            "olivedrab", "orange", "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise", "palevioletred", "papayawhip",
+            "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple", "red", "rosybrown", "royalblue", "saddlebrown",
+            "salmon", "sandybrown", "seagreen", "seashell", "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow",
+            "springgreen", "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat", "white", "whitesmoke",
+            "yellow", "yellowgreen", "accentcolor", "accentcolortext", "activetext", "buttonborder", "buttonface", "buttontext", "canvas",
+            "canvastext", "field", "fieldtext", "graytext", "highlight", "highlighttext", "linktext", "mark", "marktext", "selecteditem",
+            "selecteditemtext", "visitedtext", "activeborder", "activecaption", "appworkspace", "background", "buttonhighlight",
+            "buttonshadow", "captiontext", "inactiveborder", "inactivecaption", "inactivecaptiontext", "infobackground", "infotext",
+            "menu", "menutext", "scrollbar", "threeddarkshadow", "threedface", "threedhighlight", "threedlightshadow", "threedshadow",
+            "window", "windowframe", "windowtext");
 
     /**
      * A length the size checks can read, or a function such as {@code calc()},

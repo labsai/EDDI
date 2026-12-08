@@ -1674,4 +1674,22 @@ class ConversationServiceTest {
         verify(other, never()).setCancelled(anyBoolean());
         assertEquals(0, conversationService.stopInFlightWork(null));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void signalLocalTurn_signalsOnlyTheBoundTurn() throws Exception {
+        var field = ConversationService.class.getDeclaredField("inFlightConversations");
+        field.setAccessible(true);
+        var inFlight = (ConcurrentHashMap<String, IConversationMemory>) field.get(conversationService);
+        IConversationMemory earlier = mock(IConversationMemory.class);
+        IConversationMemory later = mock(IConversationMemory.class);
+        inFlight.put("c1", later);
+
+        assertFalse(conversationService.signalLocalTurn("c1", earlier), "a later turn of the conversation is not the bound one");
+        assertFalse(conversationService.signalLocalTurn("c1", null));
+        verify(later, never()).setCancelled(anyBoolean());
+
+        assertTrue(conversationService.signalLocalTurn("c1", later));
+        verify(later).setCancelled(true);
+    }
 }

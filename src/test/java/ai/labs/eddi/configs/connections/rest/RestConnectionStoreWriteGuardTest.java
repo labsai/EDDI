@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.connections.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.model.AuthType;
@@ -312,13 +313,13 @@ class RestConnectionStoreWriteGuardTest {
             // no name lookup could see, holding a name nobody else could create.
             when(connectionStore.create(any())).thenReturn(resourceId(1));
             doThrow(new IllegalStateException("descriptor store unreachable")).when(documentDescriptorStore).createDescriptor(anyString(), any(),
-                    any());
+                    any(), any());
 
             var error = assertThrows(BadRequestException.class, () -> rest().createConnection(connection("jira", null)));
 
             assertTrue(error.getMessage().contains("removed again"), error.getMessage());
             verify(connectionStore).deleteAllPermanently(ID);
-            verify(documentDescriptorStore).deleteAllDescriptor(ID);
+            verify(documentDescriptorStore).deleteAllDescriptor(ID, ChangeKind.ROLLBACK);
             assertTrue(claims.find(TENANT, "jira").isEmpty(), "the claim must be released with the document, or the name stays blocked");
         }
 
@@ -353,7 +354,7 @@ class RestConnectionStoreWriteGuardTest {
 
             assertEquals(409, error.getResponse().getStatus());
             verify(connectionStore).deleteAllPermanently(ID);
-            verify(documentDescriptorStore, never()).createDescriptor(anyString(), any(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(anyString(), any(), any(), any());
             assertEquals("usurping-token", claimOnJira().token(), "the loser must not disturb the winner's claim");
         }
 

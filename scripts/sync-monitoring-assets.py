@@ -12,12 +12,21 @@ dashboards. Two delivery paths cannot read it:
     and k8s/overlays/monitoring/dashboards/*.json.
 
 This script writes those copies. The alert rules are copied byte for byte. The
-dashboards are re-serialised without whitespace: a ConfigMap applied with
+dashboards are re-serialised without indentation: a ConfigMap applied with
 client-side `kubectl apply` must fit the 256 KiB last-applied-configuration
-annotation. The Full Metrics Reference no longer fits even minified, so its
+annotation. The Full Metrics Reference does not fit in one, so its
 Kubernetes copy is SPLIT into two dashboards (see `split_dashboard`), each in a
 ConfigMap of its own. docs/monitoring/ keeps the single dashboard; Compose and a
 manual import use that.
+
+The copies keep the source's line breaks: one JSON token per line, exactly as in
+docs/monitoring/, only without the leading spaces (see `serialise`). They used to
+be minified onto a single line, so two branches editing different panels of the
+source, which git merges line by line without trouble, conflicted on the copy
+every time. The line-for-line guarantee holds within each part of the split
+dashboard: if a merge changes the panel sizes enough for `split_dashboard` to pick
+another row boundary, the merged parts differ from this script's output and
+`--check` fails until the copies are regenerated.
 
 Usage (from the repository root):
 
@@ -45,10 +54,25 @@ HELM_FILES = Path("helm/eddi/files")
 
 
 def serialise(data: dict) -> bytes:
-    return (json.dumps(data, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    """The copy as written: the source's line structure, without indentation.
+
+    docs/monitoring/ is json.dumps(indent=2) output, so indent=0 breaks a line
+    exactly where the source does. A git merge of two edits to different panels
+    then resolves in the copy whenever it resolves in the source, within one part
+    of a split dashboard; a merge that moves the split needs a regenerate, which
+    `--check` enforces. Indentation is
+    left out because it would cost about a third of the last-applied annotation
+    budget; a line break costs two escaped bytes.
+    """
+    return (json.dumps(data, indent=0, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def minified(path: Path) -> bytes:
+def compact_size(data: dict) -> int:
+    """Minified size, used only to place the split, so the cut ignores line format."""
+    return len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def copied(path: Path) -> bytes:
     return serialise(json.loads(path.read_text(encoding="utf-8")))
 
 
@@ -67,7 +91,7 @@ def split_dashboard(data: dict) -> list:
     """
     panels = data["panels"]
     cuts = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
-    sizes = [len(serialise({"p": p})) for p in panels]
+    sizes = [compact_size({"p": p}) for p in panels]
     cut = min(cuts, key=lambda i: abs(sum(sizes[:i]) - sum(sizes[i:])))
     uid, title = data["uid"], data["title"]
     uids = [uid, f"{uid}-2"]
@@ -98,7 +122,7 @@ def targets() -> dict:
         HELM_FILES / CLUSTER_ALERTS: (SOURCE / CLUSTER_ALERTS).read_bytes(),
     }
     for name in DASHBOARDS:
-        wanted[K8S / "dashboards" / name] = minified(SOURCE / name)
+        wanted[K8S / "dashboards" / name] = copied(SOURCE / name)
     source = json.loads((SOURCE / SPLIT_DASHBOARD).read_text(encoding="utf-8"))
     for index, part in enumerate(split_dashboard(source), start=1):
         wanted[K8S / "dashboards" / part_name(index)] = serialise(part)

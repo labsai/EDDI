@@ -259,6 +259,49 @@ class GdprErasureInFlightAndGrantsTest {
     }
 
     @Test
+    void deleteUserData_aCleanReplyFromANodeWithoutOneOfThisNodesStopStepsMakesTheClusterStopAFailedStep() throws Exception {
+        // A node of an older release answers without error and confirms its drain,
+        // but never ran the log buffer rewrite: it may still serve or persist the raw
+        // id.
+        var participant = mock(UserErasureParticipant.class);
+        when(participant.erasureStepName()).thenReturn("logBuffer");
+        participants.add(participant);
+        IClusterRpc rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        when(rpc.callAllAwaiting(eq(IClusterRpc.GDPR_STOP), anyMap(), any(Duration.class), anySet())).thenReturn(Map.of(
+                "n2", Map.of("stopped", 0, GdprComplianceService.STOP_STEPS, List.of("logBuffer")),
+                "n3", Map.of("stopped", 0)));
+        service.clusterRpc = rpc;
+
+        var result = service.deleteUserData(USER_ID);
+
+        assertEquals(List.of("clusterStop"), result.failedSteps());
+        verify(userMemoryStore, atLeastOnce()).deleteAllForUser(USER_ID);
+    }
+
+    @Test
+    void deleteUserData_everyNodeThatRanThisNodesStopStepsLeavesTheClusterStopComplete() throws Exception {
+        var participant = mock(UserErasureParticipant.class);
+        when(participant.erasureStepName()).thenReturn("logBuffer");
+        participants.add(participant);
+        IClusterRpc rpc = mock(IClusterRpc.class);
+        when(rpc.isClustered()).thenReturn(true);
+        when(rpc.callAllAwaiting(eq(IClusterRpc.GDPR_STOP), anyMap(), any(Duration.class), anySet())).thenReturn(Map.of(
+                "n2", Map.of("stopped", 0, GdprComplianceService.STOP_STEPS, List.of("logBuffer")),
+                // a newer release may run more steps than this node knows
+                "n3", Map.of("stopped", 0, GdprComplianceService.STOP_STEPS, List.of("logBuffer", "aNewerStep"))));
+        service.clusterRpc = rpc;
+
+        var result = service.deleteUserData(USER_ID);
+
+        assertTrue(result.complete(), result.failedSteps().toString());
+        // The request lists this node's own steps, so a peer can tell an erasing node
+        // of an older release that lacks one of its steps.
+        verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP),
+                argThat(request -> List.of("logBuffer").equals(request.get(GdprComplianceService.STOP_STEPS))), any(Duration.class), anySet());
+    }
+
+    @Test
     void deleteUserData_aNodeThatDidNotAnswerTheStopMakesTheClusterStopAFailedStep() throws Exception {
         // callAll returns the replies it got and says nothing about the rest; a node
         // that never confirmed can still flush the user's audit entries after the

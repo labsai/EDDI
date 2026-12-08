@@ -341,8 +341,10 @@ public class ToolResponseTruncator {
         // The task's type may be a ${vars:...} reference, as LlmTask allows; the
         // registry can build no model for the unresolved string, and the summary
         // then silently became a truncation. The parameters need no such step: the
-        // registry resolves variable and vault references in them itself.
-        String type = globalVariableResolver.resolveValue(taskType);
+        // registry resolves variable and vault references in them itself. Resolved as
+        // LlmTask resolves it: a variable that reaches a restricted provider is not
+        // followed (ProviderTypes), and the build below then fails into truncation.
+        String type = ProviderTypes.resolve(globalVariableResolver, taskType);
 
         // Guard 2: no parent task context (can't build model without provider + API
         // key)

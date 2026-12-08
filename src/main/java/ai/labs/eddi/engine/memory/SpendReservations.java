@@ -4,7 +4,11 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 
 /**
  * The paid calls of one conversation that are in flight: what each is expected
@@ -41,6 +45,75 @@ public final class SpendReservations {
 
     private double heldUsd;
     private int open;
+    /**
+     * What running tool loops have spent and not yet recorded; see
+     * {@link #trackUnrecorded}.
+     */
+    private final List<DoubleSupplier> unrecorded = new ArrayList<>();
+
+    /**
+     * Registers what a running task has spent and not yet recorded in
+     * {@code audit:cost} — a tool loop's model rounds and tool calls, which it
+     * records only once it is over. A delegation admitted mid-loop
+     * ({@code MemoryDelegationBudget}) counts it, as the loop's own ceiling check
+     * does; otherwise it could be handed money the loop has already spent. Close
+     * the handle in a {@code finally} when the run is over: its spend is then
+     * recorded, or carried by its failure, and must not be counted twice.
+     */
+    public synchronized Unrecorded trackUnrecorded(DoubleSupplier spentUsd) {
+        Unrecorded handle = new Unrecorded(spentUsd);
+        if (spentUsd != null) {
+            unrecorded.add(spentUsd);
+        }
+        return handle;
+    }
+
+    /**
+     * What the registered runs have spent and not yet recorded, never negative. The
+     * suppliers are evaluated outside this object's monitor: the figure moves with
+     * the run anyway, as a pending figure passed into an admission does.
+     */
+    public double unrecordedUsd() {
+        List<DoubleSupplier> current;
+        synchronized (this) {
+            if (unrecorded.isEmpty()) {
+                return 0.0;
+            }
+            current = List.copyOf(unrecorded);
+        }
+        double total = 0.0;
+        for (DoubleSupplier supplier : current) {
+            total += sanitize(supplier.getAsDouble());
+        }
+        return total;
+    }
+
+    /** A registration made by {@link #trackUnrecorded}. Idempotent close. */
+    public final class Unrecorded implements AutoCloseable {
+        private final DoubleSupplier supplier;
+        private boolean closed;
+
+        private Unrecorded(DoubleSupplier supplier) {
+            this.supplier = supplier;
+        }
+
+        @Override
+        public void close() {
+            synchronized (SpendReservations.this) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                // By identity: two runs may register equal suppliers.
+                for (int i = 0; i < unrecorded.size(); i++) {
+                    if (unrecorded.get(i) == supplier) {
+                        unrecorded.remove(i);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * Admits one call and holds {@code expectedUsd} for it, or refuses.
@@ -65,6 +138,52 @@ public final class SpendReservations {
         heldUsd += amount;
         open++;
         return Optional.of(new Reservation(amount));
+    }
+
+    /**
+     * Reserves all the headroom left — {@code ceilingUsd} less {@code spentUsd}
+     * less what is already held — in one step, so nothing reserved in between can
+     * push the total above the ceiling.
+     *
+     * @return the reservation, holding the headroom it took; empty when there is
+     *         none
+     */
+    public synchronized Optional<Reservation> reserveHeadroom(double spentUsd, double ceilingUsd) {
+        return reserveHeadroom(() -> spentUsd, ceilingUsd);
+    }
+
+    /**
+     * As {@link #reserveHeadroom(double, double)}, with the recorded spend read
+     * <em>inside</em> this object's monitor: a charge written under the same
+     * monitor (see {@link #exclusively}) then lands either wholly before the read
+     * or wholly after the reservation, never between them.
+     */
+    public synchronized Optional<Reservation> reserveHeadroom(DoubleSupplier spentUsd, double ceilingUsd) {
+        double headroom = ceilingUsd - spentUsd.getAsDouble() - heldUsd;
+        if (!Double.isFinite(headroom) || !(headroom > 0.0)) {
+            return Optional.empty();
+        }
+        heldUsd += headroom;
+        open++;
+        return Optional.of(new Reservation(headroom));
+    }
+
+    /**
+     * Runs {@code action} under this object's monitor, the one every reservation,
+     * settlement and release takes, so a write to the recorded spend it makes is
+     * atomic with respect to {@link #reserveHeadroom(DoubleSupplier, double)}.
+     */
+    public synchronized void exclusively(Runnable action) {
+        action.run();
+    }
+
+    /**
+     * As {@link #exclusively(Runnable)}, returning what {@code action} computes:
+     * for a decision (the ceiling, the headroom, the hold) that must be taken from
+     * one consistent view of the spend.
+     */
+    public synchronized <T> T computeExclusively(Supplier<T> action) {
+        return action.get();
     }
 
     /** What the calls in flight are holding right now. */

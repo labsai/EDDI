@@ -43,16 +43,16 @@ for anything this page does not cover.
 | Method & path | Purpose | Success |
 | --- | --- | --- |
 | `POST /agents/{agentId}/start` | Start a conversation (optionally with a context map) | `201` + `Location` |
-| `POST /agents/{conversationId}` | Send a message (text or JSON), wait for the reply | `200` snapshot |
+| `POST /agents/{conversationId}` | Send a message (text or JSON), wait for the reply — answered once the turn is stored | `200` snapshot |
 | `POST /agents/{conversationId}/stream` | Send a message, receive the turn as Server-Sent Events | `200` `text/event-stream` |
 | `POST /agents/{conversationId}/resume/stream` | Decide a paused conversation and receive the resumed turn as Server-Sent Events | `200` `text/event-stream` |
 | `GET /agents/{conversationId}` | Read the conversation | `200` snapshot |
 | `GET /agents/{conversationId}/status` | Read the conversation state | `200` `"READY"` |
 | `GET /agents/{conversationId}/log` | Conversation history as chat messages | `200` |
-| `GET` / `POST /agents/{conversationId}/undo` | Is undo available? / undo the last turn | `200` |
-| `GET` / `POST /agents/{conversationId}/redo` | Is redo available? / redo | `200` |
+| `GET` / `POST /agents/{conversationId}/undo` | Is undo available? / undo the last turn (`409` when nothing changed, `410` on an ended conversation) | `200` |
+| `GET` / `POST /agents/{conversationId}/redo` | Is redo available? / redo (`409` when nothing changed, `410` on an ended conversation) | `200` |
 | `POST /agents/{conversationId}/rerun` | Re-execute the last turn | `200` snapshot |
-| `POST /agents/{conversationId}/endConversation` | End the conversation | `200` |
+| `POST /agents/{conversationId}/endConversation` | End the conversation (`404` for an unknown id) | `200` |
 | `POST /agents/{conversationId}/cancel` | Cancel an executing or paused turn | `200` |
 | `POST /agents/{conversationId}/resume` | Submit a human decision for a paused turn | `200` |
 | `GET /agents/{conversationId}/approval-status` | Pause details of a conversation | `200` |
@@ -243,8 +243,9 @@ data: {"conversationState":"READY","conversationOutputs":[{"input":"tell me some
 | --- | --- | --- |
 | `task_start` | `{"taskId","taskType","index"}` | A lifecycle task begins. `taskId` is the task's registered id (`eddi://ai.labs.behavior` for a step configured as `ai.labs.rules`, `eddi://ai.labs.httpcalls` for `ai.labs.apicalls`); `index` is its position in the turn |
 | `task_complete` | `{"taskId","taskType","durationMs"}` plus, when present, `actions` (the actions in memory after the task), `toolTrace` (the LLM task's tool calls, arguments redacted) and `confidence` | A task finished |
-| `task_failed` | `{"taskId","taskType","durationMs","errorType","error"}` | A task threw. By default that stops the turn: the conversation goes to `ERROR` and the stream still ends with `done`, whose snapshot has `"conversationState":"ERROR"` and a `taskErrors` entry. An agent whose [memory policy](memory-policy.md) continues on failure runs the next task instead |
-| `token` | **Raw text**, not JSON | A chunk of model output, as the model streams it. Concatenate the chunks |
+| `task_failed` | `{"taskId","taskType","durationMs","errorType","error"}` — `errorType` is the failure class (`RATE_LIMITED`, `TRANSIENT`, `TIMEOUT`, `AUTH`, `BAD_REQUEST`, `QUOTA_EXHAUSTED`, `CONTEXT_TOO_LONG`, `MODEL_NOT_FOUND` or `UNKNOWN`), `error` the redacted sentence the turn's `error.message` carries | A task threw. By default that stops the turn: the conversation goes to `ERROR` and the stream still ends with `done`, whose snapshot has `"conversationState":"ERROR"` and a `taskErrors` entry. An agent whose [memory policy](memory-policy.md) continues on failure runs the next task instead. Not sent for a cancelled turn |
+| `cancelled` | `{"conversationState","persisted"}` — `EXECUTION_INTERRUPTED`, `false` | Somebody stopped the turn (`/cancel`, a client disconnect that cancels, a GDPR stop) and it is discarded. Sent immediately before `done`, whose snapshot then carries no `conversationOutputs`. A turn interrupted by a timeout gets `error` `turn_timeout` instead |
+| `token` | **Raw text**, not JSON | A chunk of model output, as the model streams it. Concatenate the chunks. For a task with a [`streamTextField`](langchain.md#streaming-one-field-of-a-json-answer-streamtextfield), only the decoded text of that JSON field — except that a tool round without an API-level JSON format streams its interim commentary as before (the prose around its JSON); a round with a JSON format streams only the field |
 | `tool_call` | `{"tool","callId"}` plus `displayName` and `display` only for a tool the agent's [`toolDisplay`](langchain.md#showing-a-tool-call-to-a-watching-client-tooldisplay) names | Sent right before a tool runs. **Never the arguments**, unless the designer allow-listed a few fields in `toolDisplay` |
 | `tool_result` | `{"tool","callId","status","durationMs","ok","summary"}` — `status` is `ok`, `error`, `not_executed` (refused or skipped before the tool ran: budget, quota, deadline, request changed after approval, or a result that reports `NOT_EXECUTED`) or `rejected` (a human declined it); `ok` is `status == "ok"`; `summary` is the start of the result, or of the refusal, redacted exactly like `task_complete`'s `toolTrace`, whitespace collapsed, at most 200 characters (may be empty) | Sent once for every `tool_call`, always after it in the same stream, whichever way the call ends — except a call cut off by a cancellation or a turn deadline interrupt, which ends the turn without its result; on a resume a gated call that is settled without running (declined, skipped) gets its `tool_call` immediately before its `tool_result`. **Never the raw result** |
 | `hitl_resume` | `{"pauseId","verdict"}` | `/resume/stream` only. The decision was committed; sent once, before any event of the continued turn |
@@ -252,9 +253,10 @@ data: {"conversationState":"READY","conversationOutputs":[{"input":"tell me some
 | `cascade_step_start` | `{"stepIndex","modelType","modelName","totalSteps"}` | A [model cascade](model-cascade.md) step starts |
 | `cascade_escalation` | `{"fromStep","toStep","confidence","threshold","reason","durationMs"}` | The cascade escalates to the next model |
 | `llm_retry` | `{"reason","attempt"}` | The LLM task asks the same model again after an unusable reply ([recovery policies](langchain.md#recovery-policies-retry-where-it-helps)) |
-| `guardrail_triggered` | `{"type","phase","action","taskId"}` — `phase` is `input` or `output`, `action` one of `block`, `redact`, `reprompt`, `warn` | An LLM task's [input or output guardrail](langchain.md#input-and-output-guardrails) fired. Sent before the answer; after a `block` the answer that follows is the block message |
-| `done` | A reduced snapshot: `conversationState`, `conversationOutputs`, and `hitlPausedAt` when the turn paused | **Terminal.** The turn completed. `GET /agents/{conversationId}` returns the full snapshot (properties, steps, undo and redo flags) |
-| `error` | `{"message", …}` | **Terminal.** The turn could not run or failed |
+| `stream_retracted` | `{"reason","taskId","chars"}` — `reason` is `retry` (a re-ask follows), `guardrail` (an output guardrail changed or blocked the answer), `fallback` (the fallback answer replaces it) or `replaced` (the answer kept is not the one previewed: the parsed reply's field differs from the streamed one, a cascade's `returnBestAcrossSteps` returns an earlier step's answer, or the turn fails without an answer: validation rejected it, or the model call failed, and no `onError` fallback is configured; or a tool call in the same round paused the turn for approval, and the resumed turn streams its answer anew) — handle any value the same way; `chars` is how much text that task streamed for the withdrawn answer, separators included, in **UTF-16 code units** (Java `String.length()`, JavaScript `string.length`) | The text one LLM task streamed for its answer is withdrawn: **remove the last `chars` code units of the reply you are showing** (clamped at its start) — an earlier task of the turn may have streamed into the same reply, and its text stays. A replacement usually follows as `token`s, but not always — when the parsed reply holds no string under the `streamTextField`, nothing replaces the withdrawn preview — so wait for the stream's terminal event (`done` or `error`) either way and render what it carries. A turn whose answer was rejected or whose model call failed has nothing to replace the withdrawn text; it fails as any task failure does (see `task_failed`). Only sent where streamed text can be replaced — any [`streamTextField`](langchain.md#streaming-one-field-of-a-json-answer-streamtextfield) answer (its preview is provisional until the reply is parsed, re-asked or not), an output guardrail with [`streaming: "retract"`](guardrails.md#streaming) — and only to a client that **opts in with the query parameter `retractable=true`** on `POST /agents/{conversationId}/stream` or `/resume/stream` (the Manager, Workforce and the Chat UI do). Without it, and on the OpenAI-compatible `/v1` API and A2A, such an answer is buffered and sent once, so a client that ignores unknown events never shows withdrawn text with its replacement appended |
+| `guardrail_triggered` | `{"type","phase","action","taskId"}` — `phase` is `input` or `output`, `action` one of `block`, `redact`, `reprompt`, `warn` | An LLM task's [input or output guardrail](guardrails.md) fired. Sent before the screened answer or its replacement; after a `block` the answer that follows is the block message. With an output guardrail on [`streaming: "retract"`](guardrails.md#streaming) the answer's preview `token`s come first, so the event can follow them: a change it reports is followed by `stream_retracted`, which withdraws the preview, and then by the replacement (or the block message) |
+| `done` | A reduced snapshot: `conversationState`, `conversationOutputs`, `hitlPausedAt` when the turn paused, `error` when it failed, and `finishReason` (`length`, `content_filter` or `empty`) when the answer is not a plain complete one | **Terminal.** The turn completed. `GET /agents/{conversationId}` returns the full snapshot (properties, steps, undo and redo flags). What a streamed model call must do to count as complete is [the streaming contract](langchain.md#the-streaming-contract) |
+| `error` | `{"message","code","retryable"}`, or the opaque `{"message","code":"internal_error","retryable":false,"correlationId"}` | **Terminal.** The turn could not run, timed out, failed outside a task, or the node is shutting down |
 
 > **`task_complete.toolTrace` carries arguments and results.** The `tool_call` and
 > `tool_result` events are argument-free and result-free by design, but the
@@ -275,7 +277,7 @@ Rules for clients:
 
   ```text
   event:task_failed
-  data: {"taskId":"eddi://ai.labs.llm","taskType":"langchain","durationMs":1196,"errorType":"transport","error":"Streaming chat failed: java.net.ConnectException"}
+  data: {"taskId":"eddi://ai.labs.llm","taskType":"langchain","durationMs":1196,"errorType":"TRANSIENT","error":"Task 'eddi://ai.labs.llm' failed: Chat model execution failed after 3 attempts: Connection refused"}
 
   event:done
   data: {"conversationState":"ERROR","conversationOutputs":[{"input":"hello","actions":["send_to_ai"],"taskErrors":[{"type":"errorDigest","taskId":"ai.labs.llm","taskType":"langchain","text":"Task 'eddi://ai.labs.llm' failed: Streaming chat failed:"}]}]}
@@ -292,22 +294,52 @@ Rules for clients:
   `done`.
 - **An `error` before anything ran carries a `code`.** When the turn is refused
   up front — the cases the blocking endpoint answers with a status — the event is
-  `{"message":"…","code":"…"}` with `code` one of `awaiting_approval`,
-  `conversation_not_found`, `input_too_large`, `conversation_ended`,
+  `{"message":"…","code":"…","retryable":…}` with `code` one of `awaiting_approval`,
+  `conversation_not_found`, `input_too_large`, `conversation_ended`, `conversation_too_large`,
   `agent_not_ready`, `agent_mismatch`, `quota_exceeded`,
   `quota_accounting_unavailable`, `processing_restricted` or
   `restriction_status_unavailable`. Branch on `code`, show `message`. Captured:
 
   ```text
   event:error
-  data: {"message":"Conversation has ended","code":"conversation_ended"}
+  data: {"message":"Conversation has ended","code":"conversation_ended","retryable":false}
   ```
 
-  Any other failure is `{"message":"Internal server error","correlationId":"…"}`;
-  the correlation id is in the server log next to the real cause. A started turn
-  that then carries none of its events for `systemRuntime.agentTimeoutInSeconds`
-  plus one keep-alive interval ends with `code` `turn_timeout` (the turn was
-  abandoned and never returned); retry the message.
+  `retryable` says whether sending the same request again after a moment makes
+  sense (`true` for `agent_not_ready`, `quota_accounting_unavailable`,
+  `restriction_status_unavailable` and `conversation_busy`). Any other failure
+  is `{"message":"Internal server error","code":"internal_error","retryable":false,"correlationId":"…"}`;
+  the correlation id is in the server log next to the real cause.
+- **`turn_timeout` comes in two kinds.** A turn the agent-timeout watchdog (or a
+  lost cluster lease) interrupted ends with `error` `turn_timeout`,
+  `retryable: true` and no `done`: it was discarded, send it again. A started
+  turn that carries none of its events for `systemRuntime.agentTimeoutInSeconds`
+  plus one keep-alive interval is ended by the stream itself with `turn_timeout`
+  and `retryable: false`: the stream cannot know whether the turn was stored, so
+  read the conversation before sending again. Neither is ever `cancelled`.
+- **`server_shutdown`** ends every open stream of a node that is stopping.
+  On a turn stream it is `retryable: false`: the node lets running and queued
+  turns finish, so the turn may still be stored — read the conversation before
+  sending again. A group discussion stream gets `retryable: false` too: it is
+  the request that started the discussion (or queued a continuation), which
+  may have progressed and is stored round by round, so sending it again could start a
+  second discussion — read the group conversation instead.
+- **Exactly one terminal event.** Whichever of the turn, the stream's silence
+  backstop and a shutdown ends the stream first writes its `done` or `error`;
+  the others write nothing.
+- **A node at its stream capacity answers `503`** with a `Retry-After` of 3 to 8
+  seconds and `{"code":"streams_at_capacity","retryable":true}`, before the
+  stream opens.
+- **A turn that ran but was not stored ends with an `error`, not `done`.** Its
+  tokens are already on the wire, so the last event is
+  `{"message":"…","code":"turn_not_stored","reason":"…","retryable":…}` —
+  `reason` one of `conversation_too_large`, `data_rejected`, `conflict`, `conversation_ended`, `outcome_unknown`,
+  `fenced`, `store_failure` (see
+  [When a turn is not stored](conversation-memory.md#when-a-turn-is-not-stored)).
+  Show the error in place of the streamed answer. For `store_failure` and
+  `outcome_unknown` storage was not confirmed and the turn may already be in the
+  conversation: read the conversation before retrying. For the other reasons the
+  turn was refused and is not in it. For ordinary turns and committed pauses a `done` that reports the turn's result is sent only after the turn was stored; the exception is a `/resume` that does not re-pause, whose answer is still sent before its own write (see [hitl](hitl.md)). A `done` that follows a `cancelled` event (its snapshot `EXECUTION_INTERRUPTED`, no `conversationOutputs`) reports no result: that turn was discarded, so it is no proof of a stored turn.
 - **Ownership and input size are checked before the stream opens,** so those
   failures are plain `403` / `413` responses, not SSE events.
 - **`/resume/stream` does not cancel on disconnect by default.** A resume is a
@@ -332,14 +364,17 @@ Rules for clients:
   `done` if it settled. A resume that was accepted and then dropped
   (cancelled, ended, busy) ends with `error` and a `code`
   (`conversation_ended`, `awaiting_approval`, `conversation_busy` or
-  `resume_dropped`); a failure, or losing the cluster lease, ends with `error`
-  too, and so does a turn that went silent past `systemRuntime.agentTimeoutInSeconds`
-  plus one keep-alive interval (`turn_timeout`).
+  `resume_dropped`); a failure ends with `error` too, and so do losing the
+  cluster lease and a turn that went silent past `systemRuntime.agentTimeoutInSeconds`
+  plus one keep-alive interval (`turn_timeout`, see above).
 - **Disconnecting cancels the turn** by default
   (`eddi.streaming.cancel-on-client-disconnect=true`; this governs `/stream`
   only, `/resume/stream` has its own switch, below). Set it to `false` to let
   the turn finish and persist when the client goes away; the reply is then there
-  when the conversation is read again.
+  when the conversation is read again. An agent overrides it with
+  `streamingClientDisconnect` (`cancel` or `finish`). A client that leaves after
+  the turn finished generating never cancels it. A cancelled turn is discarded
+  whole — the user's input included.
 - **Silent stretches carry a keep-alive.** A model can work for a minute before
   its first token or tool call. When a stream has carried nothing for
   `eddi.streaming.keepalive-interval-seconds` (default `15`, `0` = off), EDDI
@@ -386,7 +421,7 @@ curl -s "$EDDI/agents/<CONVERSATION_ID>/log?logSize=4"
 curl -s "$EDDI/agents/<CONVERSATION_ID>/undo"              # → true   (text/plain)
 curl -s -X POST "$EDDI/agents/<CONVERSATION_ID>/undo"      # → 200
 curl -s "$EDDI/agents/<CONVERSATION_ID>/redo"              # → true
-curl -s -X POST "$EDDI/agents/<CONVERSATION_ID>/redo"      # → 200; 409 when there is nothing to redo
+curl -s -X POST "$EDDI/agents/<CONVERSATION_ID>/redo"      # → 200; 409 when there is nothing to redo, 410 once ended
 ```
 
 Undo removes the last turn from the conversation and keeps it for redo; sending a
@@ -653,7 +688,7 @@ admin endpoints, described under
 | --- | --- | --- |
 | `POST /administration/agents/setup-api` | Create the agent (`apiAuth` may be `Bearer ${context:userToken}`) | `201` |
 | `POST /administration/agents/setup-api` with `"dryRun": true` | Return what would be created; write nothing | `200` |
-| `POST /administration/agents/{agentId}/setup-api/sync` | Regenerate the tools from a new spec as a compatible agent version; `"dryRun": true` reports the diff only | `200`; `400` naming each reference when a removed tool is still referenced |
+| `POST /administration/agents/{agentId}/setup-api/sync` | Regenerate the tools from a new spec as a compatible agent version; `"dryRun": true` reports the diff only | `200`; `400` naming each reference when a removed tool, or a tool name that now calls another endpoint, is still referenced |
 
 ## Errors
 
@@ -662,16 +697,21 @@ admin endpoints, described under
 | `400` | `Request body must include a 'verdict' field …` | Malformed request |
 | `401` | — | OIDC on and no or invalid token |
 | `403` | — | Wrong role, not the conversation's owner, or processing restricted for this user ([GDPR](gdpr-compliance.md)) |
-| `404` | `Agent is not deployed or not ready` | No `READY` deployment of the agent in that environment |
+| `404` | `Agent is not deployed or not ready` | No `READY` deployment of the agent in that environment — also when its deployment was refused because a vault grant is missing |
 | `404` | `No conversation found! (conversationId=…)`; `Conversation not found.` from cancel, resume and approval-status | Unknown conversation id |
 | `409` | `Nothing to cancel: …` | The conversation's state does not allow the call — awaiting approval, nothing to redo, nothing to cancel |
-| `410` | `Conversation has ended` | Message to an ended conversation |
+| `410` | `Conversation has ended` | Message, rerun, undo or redo on an ended conversation |
 | `413` | — | Input longer than `eddi.conversations.max-input-chars`, or a `context` entry of type `expressions` longer or nested deeper than `eddi.expressions.max-length` / `eddi.expressions.max-depth` allow |
 | `422` | `{"error": "agent_misconfigured", "message": "API call 'weather': header 'X-Api-Key' references ${vault:api-key} (no tenant given, so tenant 'default'), which could not be resolved: ...", "retryable": false}` | `POST /agents/{agentId}/start` only: the agent's own `CONVERSATION_START` turn hit a configuration it cannot run — a `${vault:…}` reference that names no secret in the tenant it is looked up in (or no vault is configured), or a secret sent to a host its [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts) does not name. No conversation was created; fix the configuration rather than retrying. A server-side failure (the vault could not be read, the database failed) stays a `500` |
-| `408` | `caller_timed_out` | The caller's wait for the turn ran out (see [metrics.md](metrics.md)) |
+| `422` | `{"error": "agent_start_failed", "message": "A task of the agent failed while it was starting the conversation, so no conversation was created. ...", "retryable": false}` | `POST /agents/{agentId}/start` only: a task of the agent's own `CONVERSATION_START` turn failed because of the agent's own logic — today a rule set whose `dependency` conditions form a cycle. The message is fixed text; the cause is in the server log. No conversation was created; fix the agent rather than retrying |
+| `408` | `{"error": {"code": "REQUEST_TIMEOUT", …}}` | The caller's wait for the turn ran out (`eddi_turn_rejected_total` / `eddi_turn_skipped_total` `reason="caller_timed_out"`, see [metrics.md](metrics.md)). The turn may still finish: read the conversation before sending again |
+| `409`, `410`, `422`, `503`, `507` | `{"error": {"code": "TURN_NOT_STORED", "errorType": "conflict" \| "fenced" \| "conversation_ended" \| "data_rejected" \| "store_failure" \| "outcome_unknown" \| "conversation_too_large", "retryable": …, "message": …}}` | `POST /agents/{conversationId}` and `/rerun`: the turn ran but is not (or not verifiably) in the conversation — `409` another request or node changed the conversation meanwhile (with `Retry-After`), `410` it was ended meanwhile, `422` the database refused the content, `503` `store_failure` the database did not confirm the write and `503` `outcome_unknown` the turn did not finish in time — for these two it *may* have been stored, so read the conversation before sending again (a turn whose write was already confirmed when the timeout ran out is answered with its stored state, never as `fenced` or `outcome_unknown`) — and `507` storing the turn would have pushed the conversation over `eddi.conversations.max-document-bytes`: the stored conversation is unchanged and a smaller turn may still fit. A stream ends with an `error` event `{"code": "turn_not_stored", "reason": …}` instead of `done`. See [Conversation memory](conversation-memory.md#when-a-turn-is-not-stored) |
+| `507` | `{"error": "conversation_too_large", "message": …, "limitBytes": …, "retryable": false}` | `POST /agents/{agentId}/start` only: the agent's own `CONVERSATION_START` turn (its greeting) would make a document larger than `eddi.conversations.max-document-bytes`, so it was not stored and no conversation was created. Shorten the greeting or raise the limit |
+| `507` | `{"error": {"code": "CONVERSATION_TOO_LARGE", …}}` | `POST /agents/{conversationId}` and `/rerun`: the stored conversation is already over `eddi.conversations.max-document-bytes`; the message was refused before it ran. Start a new conversation |
 | `429` | — | A [tenant quota](tenant-quotas.md) is exhausted |
 | `503` | `capacity_exceeded` (with `Retry-After`) | The node is at its in-flight turn limit (`eddi.conversation.max-in-flight-turns`), the per-conversation queue is full or the database pool is exhausted; retry after the delay |
 | `503` | — | Quota accounting or the GDPR restriction status could not be read; retry |
+| `503` | `{"error": "agent_deployment_failed", …}` | `POST /agents/{conversationId}`: the deployment of the conversation's agent version failed on the server — a database error while loading it, or the agent or a configuration it names was deleted while conversations were open. The server log has the reason; a failed deployment is retried in the background. A stream answers `agent_not_ready` |
 
 For symptoms and fixes beyond the status code, see
 [Troubleshooting](troubleshooting.md).

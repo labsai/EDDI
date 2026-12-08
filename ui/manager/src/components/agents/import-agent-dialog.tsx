@@ -165,8 +165,10 @@ export function ImportAgentDialog({ open, onClose, onSuccess }: ImportAgentDialo
       importMutation.mutate(file, {
         onSuccess: (result) => {
           onSuccess();
-          if (result.signingTurnedOff !== null) {
-            setWarnings([result.signingTurnedOff]);
+          // Signing turned off and the import's findings are stated nowhere else.
+          const notes = [...(result.signingTurnedOff !== null ? [result.signingTurnedOff] : []), ...result.warnings];
+          if (notes.length > 0) {
+            setWarnings(notes);
             setStep("outcome");
             return;
           }
@@ -273,12 +275,14 @@ export function ImportAgentDialog({ open, onClose, onSuccess }: ImportAgentDialo
         {
           onSuccess: (result) => {
             onSuccess();
-            if (result.schedulesSkipped !== null || result.signingTurnedOff !== null) {
+            const notes = [...(result.signingTurnedOff !== null ? [result.signingTurnedOff] : []), ...result.warnings];
+            if (result.schedulesSkipped !== null || notes.length > 0) {
               // `selectedResources` is one flat list over every preview row, so
               // selecting extensions alone drops every schedule in the archive.
-              // The headers are the only place that, or signing turned off, is stated.
+              // The answer is the only place that, signing turned off, or the
+              // import's findings are stated.
               setSchedulesSkipped(result.schedulesSkipped);
-              setWarnings(result.signingTurnedOff !== null ? [result.signingTurnedOff] : []);
+              setWarnings(notes);
               setStep("outcome");
               return;
             }

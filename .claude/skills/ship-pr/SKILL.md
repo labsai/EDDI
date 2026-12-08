@@ -1,6 +1,6 @@
 ---
 name: ship-pr
-description: Take a branch from local commits to a merge-ready PR — push it, write a real PR description, watch CI to green, then work every review comment (CodeRabbit, Copilot, code-quality, humans) including nitpicks until each finding is answered and every bot-opened thread is resolved (a human's own thread stays open for them to close). Load when asked to push and open a PR, to watch CI, or to address review feedback on an existing PR.
+description: Take a branch from local commits to a merge-ready PR and, when asked, through the merge — push it, write a real PR description, watch CI to green, then work every review comment (CodeRabbit, Copilot, code-quality, humans) including nitpicks until each finding is answered and every bot-opened thread is resolved (a human's own thread stays open for them to close). Load when asked to push and open a PR, to watch CI, to address review feedback on an existing PR, or to merge one.
 ---
 
 # Shipping a branch through review
@@ -36,11 +36,11 @@ file** `docs/changelog.d/YYYY-MM-DD-<slug>.md` (today's date, slug unique to you
 commit it on the *same branch* as the work.
 
 > **Do not edit `docs/changelog.md` by hand.** CI's **`Changelog Discipline`** job diffs that
-> file against the base and **fails the PR** if the diff adds a line matching
-> `^\+## .*\(YYYY-MM-DD\)` or a dated register row `^\+\| YYYY-MM-DD \|`. Editing the header
-> or fixing a typo in a past entry is still fine — adding an *entry in place* is the one thing
-> it rejects, because every open PR inserting at the same point in the same file is a conflict
-> git cannot merge.
+> file against the base and **fails the PR** if the diff adds more than it removes of: a `## `
+> heading (dated or not), a `---`/`===`-underlined heading, or a dated register row
+> `| YYYY-MM-DD |` — lines inside fenced code blocks do not count, and neither do changes that
+> net to zero. What it detects is an *entry added in place*, because every open PR inserting at
+> the same point in the same file is a conflict git cannot merge.
 
 Inside the fragment, write exactly what used to go at the top of the live file — one or more
 `## <title> (YYYY-MM-DD)` entries — but give every relative link **one extra `../`**, since a
@@ -67,8 +67,10 @@ Java sources, not the files their name suggests:**
 #   DocumentationAccuracyTest reads PropertySetterTask, AbstractBackupService,
 #   ScheduleConfiguration, AgentConfiguration, LlmConfiguration, PersistenceModule,
 #   LifecycleManager — adding a field to any of those fails it from a Java-only diff.
-#   ChangelogFragmentTest is here too: it grades new files under docs/changelog.d/.
-./mvnw test -Dtest='DocumentationLinksTest,DocumentationAccuracyTest,DocumentedRestPathsTest,DeploymentManifestsTest,ChangelogFragmentTest'
+#   ChangelogFragmentTest is here too: it grades new files under docs/changelog.d/,
+#   and with BuildQualityGatesTest (above) and JlamaRuntimeFlagsTest it pins sentences
+#   of AGENTS.md itself.
+./mvnw test -Dtest='DocumentationLinksTest,DocumentationAccuracyTest,DocumentedRestPathsTest,DeploymentManifestsTest,ChangelogFragmentTest,JlamaRuntimeFlagsTest'
 
 # added/changed a @ConfigProperty, an application.properties key, k8s/helm, compose, Dockerfile
 ./mvnw test -Dtest='ConfigurationReferenceCoverageTest,DeploymentManifestsTest,ComposeStackTest,EddiImageDockerfileTest,MissingPropertyRenderingTest,StaticAssetCachingTest,AuditRetentionConfigTest'
@@ -187,7 +189,8 @@ is advisory — which makes a red one *your* problem, not the button's. So:
 - **`fail` → fix it**, whether or not it gates.
 - **`skipping` → fine only if `Detect Changes` explains it.** Mind how narrow that is:
   `Build & Test` runs on `backend || operator_docs`, and **`backend` includes `README.md`,
-  `AGENTS.md`, `ui/**/*.md`, `.githooks/**` and `.github/dependabot.yml`** while
+  `AGENTS.md`, `ui/**/*.md`, `docs-site/**/*.md`, `.githooks/**`, `.gitignore` and
+  `.github/dependabot.yml`** (the `backend` filter in `ci.yml` is the full list) while
   `operator_docs` is `docs/kubernetes.md`, `README.md`, `docs/security.md`. A PR touching any
   of those *must* run `Build & Test` — a skip there is a bug, not "fine". A PR touching only
   other `docs/*.md` legitimately skips `Build & Test`, `Integration Tests`, `Build Image`,
