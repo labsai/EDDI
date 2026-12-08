@@ -111,6 +111,16 @@ class AuditLedgerErasureRecordTest {
     }
 
     @Test
+    @DisplayName("an entry the store returns for another pseudonym is not this person's erasure")
+    void anotherPersonsEntryIsNotCounted() {
+        String pseudonym = AuditHmac.pseudonymFor("bob");
+        when(auditStore.getEntriesByTask(eq(AuditLedgerService.COMPLIANCE_TASK_ID), eq(pseudonym), eq(0), anyInt()))
+                .thenReturn(List.of(compliance(AuditHmac.pseudonymFor("mallory"), AuditLedgerService.GDPR_ERASURE_EVENT, ERASED)));
+
+        assertEquals(Optional.empty(), ledger(Optional.empty()).lastRecordedErasure("bob", null));
+    }
+
+    @Test
     @DisplayName("a store that cannot be read is an unknown answer, not 'never erased'")
     void storeFailurePropagates() {
         when(auditStore.getEntriesByTask(anyString(), anyString(), anyInt(), anyInt())).thenThrow(new IllegalStateException("store down"));

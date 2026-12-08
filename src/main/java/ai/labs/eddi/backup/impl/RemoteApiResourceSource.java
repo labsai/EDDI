@@ -1224,6 +1224,10 @@ public class RemoteApiResourceSource implements IResourceSource {
             Thread.currentThread().interrupt();
             throw new RemoteReadException("Interrupted while reading " + baseUrl + path, e);
         } catch (IOException e) {
+            // A read cut off at the deadline is the deadline, not one unreadable
+            // document: the callers skip a failed document and go on, and the upgrade
+            // would then read it as removed. Throws when the time is up.
+            responseBudget.timeoutFor(REQUEST_TIMEOUT, baseUrl);
             if (isTooLarge(e)) {
                 throw new RemoteReadException("Remote " + baseUrl + path + " was refused: " + e.getMessage(), e);
             }

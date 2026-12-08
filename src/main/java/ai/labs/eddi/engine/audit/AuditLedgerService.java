@@ -2274,20 +2274,25 @@ public class AuditLedgerService implements UserErasureParticipant {
 
     /**
      * The time of the newest erasure record filed under {@code pseudonym}, or null.
-     * The store answers newest first, so the first one found is it.
+     * The store answers newest first, so the first page holding one holds the
+     * newest. Only an entry that names exactly this pseudonym counts, whatever the
+     * store returned: another person's erasure taken for this one's would have a
+     * rebuild pseudonymise decisions of somebody who was never erased.
      */
     private Instant newestErasureRecord(String pseudonym) {
         for (int skip = 0; skip < ERASURE_LOOKUP_LIMIT; skip += ERASURE_LOOKUP_PAGE_SIZE) {
             List<AuditEntry> page = auditStore.getEntriesByTask(COMPLIANCE_TASK_ID, pseudonym, skip, ERASURE_LOOKUP_PAGE_SIZE);
+            Instant newest = null;
             for (AuditEntry entry : page) {
                 boolean erasure = entry.actions() != null && entry.actions().contains(GDPR_ERASURE_EVENT)
                         || entry.input() != null && GDPR_ERASURE_EVENT.equals(entry.input().get("eventType"));
-                if (erasure && entry.timestamp() != null) {
-                    return entry.timestamp();
+                if (erasure && pseudonym.equals(entry.userId()) && entry.timestamp() != null
+                        && (newest == null || entry.timestamp().isAfter(newest))) {
+                    newest = entry.timestamp();
                 }
             }
-            if (page.size() < ERASURE_LOOKUP_PAGE_SIZE) {
-                return null;
+            if (newest != null || page.size() < ERASURE_LOOKUP_PAGE_SIZE) {
+                return newest;
             }
         }
         return null;

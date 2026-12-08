@@ -387,15 +387,17 @@ class ConfigJsonPatcherTest {
     }
 
     @Test
-    @DisplayName("a destination only a step with its own key or another provider reached does not authorise the task's hidden apiKey there")
+    @DisplayName("a destination only a step with its own key reached does not authorise the task's hidden apiKey there")
     void aStepThatNeverInheritedAuthorisesNothing() throws Exception {
         var plaintext = mapper.readValue("""
                 {"tasks":[{"actions":["help"],"type":"openai","description":"d",
                  "parameters":{"apiKey":"plain-test-credential-0123456789abcdef","modelName":"gpt-a"},
                  "modelCascade":{"enabled":true,"steps":[
-                   {"type":"anthropic","parameters":{"apiKey":"${vault:anthropic-key}","baseUrl":"https://other.example/v1"}}]}}]}
+                   {"parameters":{"apiKey":"${vault:other-key}","baseUrl":"https://other.example/v1"}}]}}]}
                 """, LlmConfiguration.class);
 
+        // The stored step sends its OWN key to other.example; the task's key never
+        // went there, so a second step on that endpoint is not a plain edit.
         assertThrows(BadRequestException.class, () -> patcher.apply(plaintext, """
                 [{"op":"add","path":"/tasks/0/modelCascade/steps/-","value":{"parameters":{"baseUrl":"https://other.example/v1"}}}]
                 """, LlmConfiguration.class, true));

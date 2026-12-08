@@ -19,6 +19,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -206,6 +207,22 @@ class SourceRepeatedReferencesTest {
             assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_DURATION_PROPERTY), failure.getMessage());
             int sent = requestsByPath.values().stream().mapToInt(Integer::intValue).sum();
             assertEquals(3, sent, "requests at 25, 50 and 75 seconds; none at 100");
+        }
+
+        @Test
+        @DisplayName("a read cut off at the deadline fails the sync, it is not skipped like one unreadable document")
+        void readCutOffAtTheDeadlineEndsTheSync() throws Exception {
+            AtomicLong nanos = new AtomicLong();
+            doAnswer(invocation -> {
+                // the request is in flight when the time runs out
+                nanos.set(Duration.ofSeconds(61).toNanos());
+                throw new HttpTimeoutException("request timed out");
+            }).when(httpClient).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
+            var source = source().withMaxDuration(Duration.ofSeconds(60), nanos::get);
+
+            var failure = assertThrows(RemoteApiResourceSource.RemoteReadException.class, source::readWorkflows);
+
+            assertTrue(failure.getMessage().contains(RemoteApiResourceSource.MAX_DURATION_PROPERTY), failure.getMessage());
         }
 
         @Test
