@@ -38,3 +38,9 @@ WP-4.1b (streaming store) inserts against a reservation and converts in the same
 - **PostgreSQL `deleteByConversation` also sweeps expired reservations**, so rows naming a user do not wait for the next `reserve` on the deployment.
 - These three run only against real databases (`QuotaReservationContract`); they were compiled here, not run, and no race test was added.
 - **Left for the owner:** `convert` ignores the reservation's `count`, so a bytes-only reservation (count 0, the documented case of a job's output) converts into a root the file limit never admitted, and a multi-file reservation is used up by its first blob. The options are to refuse `convert` when count < 1 (which breaks the documented bytes-only use if that output becomes a root), to decrement count and bytes on each convert instead of deleting, or to restrict `reserve` to count ≤ 1 until partial conversion exists.
+
+### Retargeted to `main` (2026-12-08)
+
+- `origin/main` was merged in. Main's squash-merged version of the shared wave-1 code is kept. `PostgresAttachmentStore` keeps main's `PostgresSchema.runOnce(...)` and runs the reservation DDL inside it.
+- **PostgreSQL `reserve` stamps `created_at` and `expires_at` from one `clock_timestamp()` read** (a CTE). The column default `NOW()` is the transaction start, before the lock wait, so the stored lifetime came out longer than the one asked for, and `QuotaReservationContract.theExpiryIsTheDatabasesNowPlusTheLifetime` failed against a real database.
+- `attachment_reservations` is listed in `StoreParameterChecks.EDDI_TABLES`. That is main's guard against a knowledge base being pointed at an EDDI table, and `StoreParameterChecksTablesTest` requires every created table to be listed.

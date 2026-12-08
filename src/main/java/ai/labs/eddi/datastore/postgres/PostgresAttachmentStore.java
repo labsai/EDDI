@@ -1298,9 +1298,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_USER, usage[0], usage[1], count, bytes, maxPerUser,
                             maxTotalBytesPerUser);
                 }
-                try (PreparedStatement ps = conn.prepareStatement("INSERT INTO attachment_reservations "
-                        + "(id, owner_key, conversation_id, user_id, bytes, count, expires_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, clock_timestamp() + ? * INTERVAL '1 millisecond') RETURNING expires_at")) {
+                // One clock_timestamp() read stamps both columns: created_at's NOW()
+                // default is the transaction start, before the lock wait, so a
+                // separate default would record a longer lifetime than was granted
+                try (PreparedStatement ps = conn.prepareStatement("WITH clock AS (SELECT clock_timestamp() AS ts) "
+                        + "INSERT INTO attachment_reservations (id, owner_key, conversation_id, user_id, bytes, count, created_at, expires_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, (SELECT ts FROM clock), (SELECT ts FROM clock) + ? * INTERVAL '1 millisecond') "
+                        + "RETURNING expires_at")) {
                     ps.setString(1, id);
                     ps.setString(2, owner.ownerKey());
                     ps.setString(3, conversationId);
