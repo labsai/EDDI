@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.changes.DescriptorRetirement;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -158,6 +162,16 @@ public class GroupLifecycleOps {
      * agent's answer with. Without it the follow-up sees the transcript as stored
      * and its answer is recorded unsigned.
      */
+    /**
+     * Flags an ephemeral agent's descriptor when the cleanup deletes it;
+     * {@code null} in tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    public void setDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+    }
+
     public void setSigningGuard(GroupSigningGuard signingGuard) {
         this.signingGuard = signingGuard;
     }
@@ -809,6 +823,8 @@ public class GroupLifecycleOps {
 
                 if (shouldDelete) {
                     agentStore.deleteAllPermanently(agentId);
+                    ConfigChangeContext.run(ChangeContext.system("ephemeral cleanup of group conversation " + gc.getId(), null),
+                            () -> DescriptorRetirement.retirePermanentlyDeleted(descriptorStore, agentId));
                     retireDeploymentRecords(agentId);
                     LOGGER.infof("Ephemeral cleanup: deleted agent '%s'", agentId);
                 }

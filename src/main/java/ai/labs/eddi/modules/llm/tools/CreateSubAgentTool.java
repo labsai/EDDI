@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import java.time.Instant;
+import java.util.UUID;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.DynamicOrigin;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -60,6 +65,18 @@ public class CreateSubAgentTool {
     private final IConversationService conversationService;
     private final String parentAgentId;
     private final String userId;
+
+    /** Attributes the sub-agent's writes; {@code null} in hand-built tests. */
+    private ConfigChangeContext changeContext;
+
+    /**
+     * The change context the sub-agent's configuration writes are attributed
+     * through.
+     */
+    public CreateSubAgentTool withChangeContext(ConfigChangeContext changeContext) {
+        this.changeContext = changeContext;
+        return this;
+    }
     private final DynamicAgentConfig config;
     private final List<String> createdAgentIds;
     private final Set<String> retainedAgentIds;
@@ -172,6 +189,11 @@ public class CreateSubAgentTool {
                                  @P(value = "If true, the agent will be retained after the discussion ends. Default: false",
                                     required = false) Boolean retain) {
 
+        // The admission time of the sub-agent's writes, taken before anything else
+        // runs (the parent profile read below included): an erasure that completes
+        // while this tool runs is then after it, and the recorder scrubs the rows
+        // (ConfigChangeRecorder).
+        Instant admittedAt = ChangeContext.admittedNow();
         try {
             // --- Guardrail: creation allowed ---
             if (!config.isEnabled() || !config.isAllowCreation()) {
@@ -357,8 +379,24 @@ public class CreateSubAgentTool {
             }
             SetupResult result;
             try {
-                result = agentSetupService.setupAgent(request,
-                        new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId));
+                // Recorded as the parent agent's change on its user's behalf: the
+                // sub-agent's versions are written through the loopback, which forwards
+                // this context, signed.
+                // The actor is the verified caller (the request's principal or the turn's
+                // bound caller), never the conversation's userId, which a channel or an
+                // unauthenticated client supplies.
+                String via = "sub-agent of " + parentAgentId;
+                ChangeContext agentContext = changeContext != null
+                        ? changeContext.derive(ChangeOrigin.AGENT, via)
+                        : new ChangeContext(ChangeContext.SYSTEM_ACTOR, ChangeOrigin.AGENT, null, via, null, UUID.randomUUID().toString(),
+                                null, null, admittedAt);
+                // The earlier of the context's own admission (an outer request) and this
+                // tool call's: derive() stamps "now" when nothing in effect has one.
+                if (agentContext.admittedAt() == null || agentContext.admittedAt().isAfter(admittedAt)) {
+                    agentContext = agentContext.withAdmittedAt(admittedAt);
+                }
+                result = ConfigChangeContext.with(agentContext, () -> agentSetupService.setupAgent(request,
+                        new DynamicOrigin(parentAgentId, callerConversationId, groupConversationId, userId)));
             } catch (RuntimeException | Error e) {
                 // An Error too: the slot was reserved for an agent that was never
                 // committed, and the live discussion may survive it.

@@ -396,7 +396,7 @@ class ChannelConnectorMigrationTest {
         migration.runIfNeeded();
 
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), captor.capture());
+        verify(descriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), captor.capture(), any());
         var descriptor = captor.getValue();
         assertEquals(URI.create("eddi://ai.labs.channel/channelstore/channels/" + CHANNEL_ID + "?version=1"),
                 descriptor.getResource());
@@ -427,7 +427,7 @@ class ChannelConnectorMigrationTest {
         migration.runIfNeeded();
 
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), captor.capture());
+        verify(descriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), captor.capture(), any());
         assertEquals(ResourceVisibility.privateAccess, captor.getValue().resourceVisibility());
     }
 
@@ -457,7 +457,7 @@ class ChannelConnectorMigrationTest {
         doAnswer(invocation -> documents.get(invocation.<String>getArgument(0)))
                 .when(channelStore).read(anyString(), anyInt());
         doAnswer(invocation -> descriptors.add(invocation.getArgument(2)))
-                .when(descriptorStore).createDescriptor(anyString(), anyInt(), any(DocumentDescriptor.class));
+                .when(descriptorStore).createDescriptor(anyString(), anyInt(), any(DocumentDescriptor.class), any());
         doAnswer(invocation -> List.copyOf(descriptors))
                 .when(descriptorStore).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
 
@@ -489,7 +489,7 @@ class ChannelConnectorMigrationTest {
         migration.runIfNeeded();
 
         var captor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), captor.capture());
+        verify(descriptorStore).createDescriptor(eq(CHANNEL_ID), eq(1), captor.capture(), any());
         assertTrue(DescriptorAccess.isUnowned(captor.getValue()));
         verify(migrationLogStore).createMigrationLog(argThat(log -> MIGRATION_KEY.equals(log.getName())));
     }
@@ -527,7 +527,7 @@ class ChannelConnectorMigrationTest {
         stubEmptyDescriptors();
         stubCreateReturns(CHANNEL_ID, 1);
         doThrow(new IResourceStore.ResourceStoreException("descriptor write failed"))
-                .when(descriptorStore).createDescriptor(anyString(), anyInt(), any(DocumentDescriptor.class));
+                .when(descriptorStore).createDescriptor(anyString(), anyInt(), any(DocumentDescriptor.class), any());
 
         migration.runIfNeeded();
 

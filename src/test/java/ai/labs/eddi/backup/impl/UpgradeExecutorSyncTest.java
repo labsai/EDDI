@@ -485,7 +485,7 @@ class UpgradeExecutorSyncTest {
         inCdi(() -> executor.executeUpgrade(source, AGENT, null, null));
 
         var descriptor = ArgumentCaptor.forClass(DocumentDescriptor.class);
-        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture());
+        verify(descriptorStore).updateDescriptor(eq(LLM), eq(3), descriptor.capture(), any());
         assertEquals(4, descriptor.getValue().getSyncedVersion());
     }
 

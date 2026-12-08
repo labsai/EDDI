@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -15,6 +16,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.NotFoundException;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,13 +56,14 @@ class RestChannelIntegrationStoreEmailSendersTest {
 
     private IChannelIntegrationStore channelStore;
     private EmailChannelSupport support;
+    private IDocumentDescriptorStore descriptors;
     private RestChannelIntegrationStore sut;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         channelStore = mock(IChannelIntegrationStore.class);
-        IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
+        descriptors = mock(IDocumentDescriptorStore.class);
         when(descriptors.readDescriptors(eq("ai.labs.channel"), eq(""), eq(0), eq(IDescriptorStore.NO_LIMIT), eq(false))).thenReturn(List.of());
         support = mock(EmailChannelSupport.class);
         Instance<EmailChannelSupport> instance = mock(Instance.class);
@@ -164,6 +168,11 @@ class RestChannelIntegrationStoreEmailSendersTest {
         var result = (EmailSenderLists.UpdateResult) response.getEntity();
         assertEquals(4, result.version());
         assertTrue(result.changed());
+        // A POST answering 200 is no update to DocumentDescriptorFilter: the new
+        // version's descriptor and its UPDATE row come from here.
+        var written = ArgumentCaptor.forClass(URI.class);
+        verify(descriptors).advanceDescriptor(eq(ID), written.capture(), eq(ChangeKind.UPDATE));
+        assertEquals(4, RestUtilities.extractResourceId(written.getValue()).getVersion());
     }
 
     @Test

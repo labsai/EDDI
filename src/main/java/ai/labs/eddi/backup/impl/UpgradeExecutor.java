@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
@@ -692,7 +693,7 @@ public class UpgradeExecutor {
             descriptor.setName(name);
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
             return true;
         } catch (Exception e) {
             LOGGER.warnf(e, "Created %s '%s' but could not write its descriptor",
@@ -1111,7 +1112,7 @@ public class UpgradeExecutor {
             descriptor.setName(source.name());
             descriptor.setSyncedVersion(created.getVersion());
             documentDescriptorStore.createDescriptor(created.getId(), created.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
             outcome.created++;
             LOGGER.infof("Created %s '%s': %s", LogSanitizer.sanitize(source.type()),
                     LogSanitizer.sanitize(source.name()), LogSanitizer.sanitize(why));
@@ -1510,7 +1511,7 @@ public class UpgradeExecutor {
             descriptor.setName(sourceWf.name());
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
 
             return createdUri;
         } catch (Exception e) {
@@ -2096,7 +2097,9 @@ public class UpgradeExecutor {
             // descriptor a deployment of that version looks up.
             descriptor = catchUpLaggingDescriptor(resourceId, previousVersion);
         }
-        advanceDescriptor(resourceId, previousVersion, descriptor);
+        // IMPORT: this executor serves a ZIP upgrade and a live sync alike; the
+        // recorder records SYNC when the request's origin is a sync.
+        advanceDescriptor(resourceId, previousVersion, descriptor, ChangeKind.IMPORT);
     }
 
     /**
@@ -2133,7 +2136,9 @@ public class UpgradeExecutor {
         LOGGER.infof("Descriptor of %s lags its resource (v%d vs v%d) — moving it forward",
                 LogSanitizer.sanitize(resourceId), lagging, previousVersion);
         for (int version = lagging; version < previousVersion; version++) {
-            advanceDescriptor(resourceId, version, descriptor);
+            // NONE: catching a lagging descriptor up to versions that are already
+            // stored; the sync's own version is recorded by the final advance.
+            advanceDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
         }
         return descriptor;
     }
@@ -2150,7 +2155,7 @@ public class UpgradeExecutor {
      * Rewrites the descriptor at {@code fromVersion} to name
      * {@code fromVersion + 1}.
      */
-    private void advanceDescriptor(String resourceId, int fromVersion, DocumentDescriptor descriptor) throws Exception {
+    private void advanceDescriptor(String resourceId, int fromVersion, DocumentDescriptor descriptor, ChangeKind kind) throws Exception {
         descriptor.setLastModifiedOn(new Date());
         descriptor.setResource(withVersion(descriptor.getResource(), fromVersion + 1));
         // The baseline a later sync measures local edits against: this version came
@@ -2160,7 +2165,7 @@ public class UpgradeExecutor {
         // already carries ownership, and rebuilding lets a descriptor written before
         // the access index existed acquire one the first time it is touched.
         DescriptorAccess.rebuildIndex(descriptor);
-        documentDescriptorStore.updateDescriptor(resourceId, fromVersion, descriptor);
+        documentDescriptorStore.updateDescriptor(resourceId, fromVersion, descriptor, kind);
     }
 
     /**

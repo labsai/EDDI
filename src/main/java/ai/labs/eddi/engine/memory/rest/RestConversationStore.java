@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -1363,7 +1364,7 @@ public class RestConversationStore implements IRestConversationStore {
                     continue;
                 }
                 deleteChannelMappingsForConversation(endedConversationId);
-                documentDescriptorStore.deleteAllDescriptor(endedConversationId);
+                documentDescriptorStore.deleteAllDescriptor(endedConversationId, ChangeKind.NONE); // a conversation, not configuration
                 conversationDescriptorStore.deleteAllDescriptor(endedConversationId);
                 conversationMemoryStore.deleteConversationMemorySnapshot(endedConversationId);
                 amountOfEndedConversations++;
