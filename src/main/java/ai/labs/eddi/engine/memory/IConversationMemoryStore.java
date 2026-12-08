@@ -646,18 +646,45 @@ public interface IConversationMemoryStore {
     // === Self-continuation outbox (#1180) ===
 
     /**
-     * Conversations that carry a {@link PendingContinuation} decided before
-     * {@code decidedBefore} (epoch milliseconds), oldest first, at most
+     * Conversations that carry an unhandled {@link PendingContinuation} whose
+     * {@link PendingContinuation#getSweepAt() sweepAt} lies before
+     * {@code dueBefore} (epoch milliseconds), lowest {@code sweepAt} first, at most
      * {@code limit}. Backs the continuation recovery sweep, so it must be served by
-     * an index on the record's {@code decidedAt} — the sweep runs every minute and
+     * an index on the record's {@code sweepAt} — the sweep runs every minute and
      * may never scan the collection — and must return projections, never full
      * documents.
+     * <p>
+     * A record in the index that cannot be read is returned all the same, with a
+     * {@link PendingContinuation} that carries only its {@code sweepAt} and
+     * {@code sweepAttempts} and no number: left out, it would keep its place at the
+     * head of the index and take a slot of every read, so the sweep moves it back
+     * ({@link #deferPendingContinuation}).
      *
      * @return the candidates (never null)
      * @throws IResourceStore.ResourceStoreException
      *             on persistence failures
      */
-    List<PendingContinuationCandidate> findPendingContinuations(long decidedBefore, int limit) throws IResourceStore.ResourceStoreException;
+    List<PendingContinuationCandidate> findPendingContinuations(long dueBefore, int limit) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Moves an unhandled {@link PendingContinuation} back in the recovery sweep's
+     * queue: sets its {@code sweepAt} and {@code sweepAttempts}, while it still
+     * stands at {@code expectedSweepAt} — a record a mark took out of the index, or
+     * a newer turn replaced, is left alone. A narrow field update: neither the
+     * revision nor the fence moves.
+     *
+     * @param number
+     *            the continuation the record must name, with {@code decisionId}
+     *            ({@code null} matches a record without one); {@code null} for a
+     *            record that could not be read, which is then matched by its
+     *            {@code sweepAt} alone
+     * @return whether the record was moved
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean deferPendingContinuation(String conversationId, Integer number, String decisionId, long expectedSweepAt, long sweepAt,
+                                     int attempts)
+            throws IResourceStore.ResourceStoreException;
 
     /**
      * The conversation's {@link PendingContinuation}, handled or not, with the
@@ -674,12 +701,12 @@ public interface IConversationMemoryStore {
 
     /**
      * Marks the conversation's {@link PendingContinuation} as handled — its
-     * schedule is known to exist — by removing the record's {@code decidedAt},
-     * which takes it out of the sweep's index. The record itself stays until a
-     * cancel, an end or the next committed turn removes it, so its presence still
-     * tells a sweep that nobody withdrew the continuation. A narrow field update:
-     * neither the revision nor the fence moves, so a turn in flight is never
-     * refused for it.
+     * schedule is known to exist — by removing the record's {@code decidedAt} and
+     * {@code sweepAt}, which takes it out of the sweep's index. The record itself
+     * stays until a cancel, an end or the next committed turn removes it, so its
+     * presence still tells a sweep that nobody withdrew the continuation. A narrow
+     * field update: neither the revision nor the fence moves, so a turn in flight
+     * is never refused for it.
      *
      * @param decisionId
      *            the decision the record must name, besides {@code number}

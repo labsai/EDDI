@@ -1701,6 +1701,18 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * Withdraws the continuation decision {@code memory} holds — the one its turn
+     * stored, or the one it was loaded with — and nothing else of the conversation
+     * ({@code ConversationContinuations#disarmDecision}).
+     */
+    int disarmOwnDecision(String conversationId, IConversationMemory memory) {
+        return conversationContinuations != null && memory != null
+                ? conversationContinuations.disarmDecision(conversationId, memory.getAgentId(), memory.getUserId(),
+                        memory.getPendingContinuation())
+                : 0;
+    }
+
+    /**
      * The reason the turn failed, from the {@code taskErrors} entry the failed task
      * left in the step's output; a generic error when there is none (strict write
      * rolled it back, or the failure was not a task's).

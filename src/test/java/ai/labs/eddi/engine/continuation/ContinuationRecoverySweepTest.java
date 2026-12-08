@@ -15,7 +15,6 @@ import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.mockito.InOrder;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -23,6 +22,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,11 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -94,14 +94,49 @@ class ContinuationRecoverySweepTest {
     }
 
     /**
-     * A store whose index holds {@code index}, oldest first, and answers a read the
-     * way both stores do: the oldest records up to the limit.
+     * A store whose index holds {@code index} and answers like both stores do: the
+     * unhandled records whose {@code sweepAt} lies before the cutoff, lowest first,
+     * up to the limit; and moves a record back only while it stands where it was
+     * read. A record leaves the index when the test removes it.
      */
-    private void indexHolds(List<PendingContinuationCandidate> index) throws Exception {
+    private void queueHolds(List<PendingContinuationCandidate> index) throws Exception {
         doAnswer(invocation -> {
+            long dueBefore = invocation.getArgument(0);
             int limit = invocation.getArgument(1);
-            return List.copyOf(index.subList(0, Math.min(limit, index.size())));
+            synchronized (index) {
+                return index.stream()
+                        .filter(c -> c.pending().getSweepAt() != null && c.pending().getSweepAt() < dueBefore)
+                        .sorted(Comparator.comparingLong(c -> c.pending().getSweepAt()))
+                        .limit(limit)
+                        .toList();
+            }
         }).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+        doAnswer(invocation -> {
+            String conversationId = invocation.getArgument(0);
+            long expected = invocation.getArgument(3);
+            synchronized (index) {
+                for (PendingContinuationCandidate c : index) {
+                    if (c.conversationId().equals(conversationId) && Long.valueOf(expected).equals(c.pending().getSweepAt())) {
+                        c.pending().setSweepAt(invocation.getArgument(4));
+                        c.pending().setSweepAttempts(invocation.getArgument(5));
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }).when(memoryStore).deferPendingContinuation(anyString(), any(), any(), anyLong(), anyLong(), anyInt());
+    }
+
+    /**
+     * Recovering {@code candidate} arms it, and its mark takes it out of the index.
+     */
+    private void recovers(List<PendingContinuationCandidate> index, PendingContinuationCandidate candidate) throws Exception {
+        doAnswer(invocation -> {
+            synchronized (index) {
+                index.remove(candidate);
+            }
+            return Recovery.RECOVERED;
+        }).when(continuations).recover(candidate);
     }
 
     @Test
@@ -133,51 +168,38 @@ class ContinuationRecoverySweepTest {
     }
 
     @Test
-    @DisplayName("a candidate that keeps failing is held back, so it cannot starve the records behind it")
-    void failingCandidateDoesNotStarveTheRest() throws Exception {
-        var now = new AtomicReference<>(NOW);
-        Clock clock = movable(now);
-        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, clock);
-        var poisoned = candidate("poisoned");
-        var next = candidate("next");
-        doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), eq(1));
-        doReturn(List.of(poisoned, next)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
-        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(poisoned);
-        doReturn(Recovery.RECOVERED).when(continuations).recover(next);
+    @DisplayName("a candidate whose recovery fails is moved to the back of the queue in the store, from the time of the failure")
+    void failureMovesTheRecordBack() throws Exception {
+        var a = candidate("a", 5L);
+        doReturn(List.of(a)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(a);
 
-        assertTrue(oneAtATime.sweep().isEmpty(), "the first pass tries the oldest and it fails");
-        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the next pass reads past it and recovers the one behind");
-        verify(continuations, times(1)).recover(poisoned);
+        sweep.sweep();
 
-        // The one behind is marked handled and leaves the index.
-        doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
-        now.set(NOW.plus(ContinuationRecoverySweep.FAILURE_BACKOFF).plusSeconds(1));
-        oneAtATime.sweep();
-        verify(continuations, times(2)).recover(poisoned);
+        verify(memoryStore).deferPendingContinuation("a", 1, null, 5L,
+                NOW.plus(ContinuationRecoverySweep.FIRST_BACKOFF).toEpochMilli(), 1);
     }
 
     @Test
-    @DisplayName("a candidate waiting for its descriptor is held back like a failure: it never takes the slot of the records behind it")
-    void candidateAwaitingItsDescriptorDoesNotStarveTheRest() throws Exception {
+    @DisplayName("a candidate waiting for its descriptor is moved back like a failure, and recovered once the descriptor exists")
+    void candidateAwaitingItsDescriptorIsMovedBack() throws Exception {
         var now = new AtomicReference<>(NOW);
-        Clock clock = movable(now);
-        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, clock);
-        var starting = candidate("starting");
-        var next = candidate("next");
-        doReturn(List.of(starting)).when(memoryStore).findPendingContinuations(anyLong(), eq(1));
-        doReturn(List.of(starting, next)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
+        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
+        var starting = candidate("starting", 1L);
+        var next = candidate("next", 2L);
+        var index = new ArrayList<>(List.of(starting, next));
+        queueHolds(index);
         doReturn(Recovery.AWAITING_DESCRIPTOR).when(continuations).recover(starting);
-        doReturn(Recovery.RECOVERED).when(continuations).recover(next);
+        recovers(index, next);
 
         assertEquals(Map.of(Recovery.AWAITING_DESCRIPTOR, 1), oneAtATime.sweep(), "the first pass tries the oldest; it waits");
-        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the next pass reads past it and recovers the one behind");
+        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the next pass reaches the one behind it");
         verify(continuations, times(1)).recover(starting);
 
-        // Once the backoff is over it is tried again: its start may have written the
-        // descriptor by now.
-        doReturn(List.of(starting)).when(memoryStore).findPendingContinuations(anyLong(), eq(2));
-        doReturn(Recovery.RECOVERED).when(continuations).recover(starting);
-        now.set(NOW.plus(ContinuationRecoverySweep.FAILURE_BACKOFF).plusSeconds(1));
+        // Once the backoff and the grace period are over it is tried again: its start
+        // may have written the descriptor by now.
+        recovers(index, starting);
+        now.set(NOW.plus(ContinuationRecoverySweep.FIRST_BACKOFF).plusSeconds(91));
         assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep());
         verify(continuations, times(2)).recover(starting);
     }
@@ -186,108 +208,191 @@ class ContinuationRecoverySweepTest {
     @DisplayName("the backoff runs from the failure, not from the start of a slow pass")
     void backoffStartsAtTheFailure() throws Exception {
         var now = new AtomicReference<>(NOW);
-        Clock clock = movable(now);
-        var slow = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, clock);
-        var poisoned = candidate("poisoned");
-        doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+        var slow = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
+        var poisoned = candidate("poisoned", 1L);
+        var index = new ArrayList<>(List.of(poisoned));
+        queueHolds(index);
         doAnswer(invocation -> {
             // The pass has been running for longer than the backoff when it fails.
-            now.set(NOW.plus(ContinuationRecoverySweep.FAILURE_BACKOFF).plusSeconds(60));
+            now.set(NOW.plus(Duration.ofMinutes(10)));
             throw new IResourceStore.ResourceStoreException("refused for this row");
         }).when(continuations).recover(poisoned);
 
         slow.sweep();
         slow.sweep(); // right after: still inside the backoff that began at the failure
         verify(continuations, times(1)).recover(poisoned);
+        assertEquals(NOW.plus(Duration.ofMinutes(10)).plus(ContinuationRecoverySweep.FIRST_BACKOFF).toEpochMilli(),
+                poisoned.pending().getSweepAt());
     }
 
     @Test
-    @DisplayName("a sweep interval longer than the backoff does not hand every pass back to the failing head")
-    void intervalLongerThanTheBackoff() throws Exception {
-        var now = new AtomicReference<>(NOW);
-        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
-        var poisoned = candidate("poisoned", 1L);
-        var healthy = candidate("healthy", 2L);
-        var index = new ArrayList<>(List.of(poisoned, healthy));
-        indexHolds(index);
-        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(poisoned);
-        doAnswer(invocation -> {
-            index.remove(healthy);
-            return Recovery.RECOVERED;
-        }).when(continuations).recover(healthy);
-
-        oneAtATime.sweep();
-        // Fifteen minutes on: the poisoned head's backoff is long over.
-        now.set(NOW.plus(Duration.ofMinutes(15)));
-        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep(), "the record behind gets the slot");
-        verify(continuations, times(1)).recover(poisoned);
-
-        now.set(NOW.plus(Duration.ofMinutes(30)));
-        oneAtATime.sweep();
-        verify(continuations, times(2)).recover(poisoned);
+    @DisplayName("the wait doubles with every attempt, up to an hour, and never overflows")
+    void backoffDoublesUpToItsCap() {
+        assertEquals(Duration.ofMinutes(1), ContinuationRecoverySweep.backoff(1));
+        assertEquals(Duration.ofMinutes(2), ContinuationRecoverySweep.backoff(2));
+        assertEquals(Duration.ofMinutes(32), ContinuationRecoverySweep.backoff(6));
+        assertEquals(ContinuationRecoverySweep.MAX_BACKOFF, ContinuationRecoverySweep.backoff(7));
+        assertEquals(ContinuationRecoverySweep.MAX_BACKOFF, ContinuationRecoverySweep.backoff(Integer.MAX_VALUE));
+        assertEquals(Duration.ofMinutes(1), ContinuationRecoverySweep.backoff(0));
     }
 
     @Test
-    @DisplayName("two failing records taking turns do not starve a healthy one behind them")
-    void twoFailingRecordsTakingTurns() throws Exception {
+    @DisplayName("a recoverable decision behind more descriptor misses than the old holdback cap plus a batch is still reached")
+    void recoverableDecisionBehindManyDescriptorMisses() throws Exception {
+        // The reviewer's case: 1,100 records whose start turns never wrote their
+        // descriptor, older than one decision that can be recovered. Nothing about
+        // them is held in memory any more: each one tried goes to the back.
+        int misses = 1_100;
+        int batch = 100;
         var now = new AtomicReference<>(NOW);
-        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
-        var a = candidate("a", 1L);
-        var b = candidate("b", 2L);
-        var healthy = candidate("healthy", 3L);
-        var index = new ArrayList<>(List.of(a, b, healthy));
-        indexHolds(index);
-        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(a);
-        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(b);
+        var sweeper = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), batch, movable(now));
+        var index = new ArrayList<PendingContinuationCandidate>();
+        for (int i = 0; i < misses; i++) {
+            index.add(candidate("miss-" + i, i + 1L));
+        }
+        var recoverable = candidate("recoverable", misses + 1L);
+        index.add(recoverable);
+        queueHolds(index);
         doAnswer(invocation -> {
-            index.remove(healthy);
+            PendingContinuationCandidate tried = invocation.getArgument(0);
+            if (tried != recoverable) {
+                return Recovery.AWAITING_DESCRIPTOR;
+            }
+            index.remove(recoverable);
             return Recovery.RECOVERED;
-        }).when(continuations).recover(healthy);
+        }).when(continuations).recover(any());
 
-        // Every six minutes, under the ten-minute backoff.
-        for (int pass = 0; pass < 4; pass++) {
-            now.set(NOW.plus(Duration.ofMinutes(6L * pass)));
-            oneAtATime.sweep();
+        int passes = 0;
+        while (index.contains(recoverable) && passes < 100) {
+            now.set(NOW.plus(Duration.ofMinutes(passes)));
+            sweeper.sweep();
+            passes++;
         }
 
-        verify(continuations).recover(healthy);
+        assertTrue(passes <= (misses + batch) / batch, "reached within ceil(records ahead / batch) passes, took " + passes);
+        verify(continuations).recover(recoverable);
     }
 
     @Test
-    @DisplayName("a failure whose record left the index is forgotten, so it does not widen every read")
-    void departedFailureIsForgotten() throws Exception {
+    @DisplayName("one owner's many failing records do not starve another owner's fresh decision, at any count")
+    void oneOwnersFailuresDoNotStarveAnother() throws Exception {
+        int failing = 3_000;
+        int batch = 10;
         var now = new AtomicReference<>(NOW);
-        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1, movable(now));
-        var withdrawn = candidate("withdrawn", 1L);
-        var index = new ArrayList<>(List.of(withdrawn));
-        indexHolds(index);
-        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(withdrawn);
+        var sweeper = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), batch, movable(now));
+        var index = new ArrayList<PendingContinuationCandidate>();
+        for (int i = 0; i < failing; i++) {
+            index.add(new PendingContinuationCandidate("noisy-" + i, "agent", "noisy-owner", ConversationState.READY,
+                    new PendingContinuation(1, 3, "", null, i + 1L)));
+        }
+        queueHolds(index);
+        var recovered = new ArrayList<PendingContinuationCandidate>();
+        doAnswer(invocation -> {
+            PendingContinuationCandidate tried = invocation.getArgument(0);
+            if (!"quiet".equals(tried.conversationId())) {
+                throw new IResourceStore.ResourceStoreException("refused for this row");
+            }
+            index.remove(tried);
+            recovered.add(tried);
+            return Recovery.RECOVERED;
+        }).when(continuations).recover(any());
 
-        oneAtATime.sweep();
-        index.remove(withdrawn); // a cancel removed the record
-        oneAtATime.sweep();
-        oneAtATime.sweep();
+        // Many passes in: every failing record has been tried and moved back, some
+        // several times over.
+        int pass = 0;
+        for (; pass < failing / batch + 30; pass++) {
+            now.set(NOW.plus(Duration.ofMinutes(pass)));
+            sweeper.sweep();
+        }
+        // Now another owner's turn decides; its record is the newest.
+        long decidedAt = NOW.plus(Duration.ofMinutes(pass)).toEpochMilli();
+        var fresh = new PendingContinuationCandidate("quiet", "agent", "quiet-owner", ConversationState.READY,
+                new PendingContinuation(1, 3, "", null, decidedAt));
+        synchronized (index) {
+            index.add(fresh);
+        }
 
-        // The second read came back short, so the third reads one batch again.
-        InOrder order = inOrder(memoryStore);
-        order.verify(memoryStore).findPendingContinuations(anyLong(), eq(1));
-        order.verify(memoryStore).findPendingContinuations(anyLong(), eq(2));
-        order.verify(memoryStore).findPendingContinuations(anyLong(), eq(1));
+        long waitedFor = 0;
+        while (index.contains(fresh) && waitedFor < failing) {
+            pass++;
+            now.set(NOW.plus(Duration.ofMinutes(pass)));
+            sweeper.sweep();
+            waitedFor++;
+        }
+
+        // Ahead of it can only be the failing records that were due when it was
+        // decided; each one tried goes behind it. That bounds its wait.
+        assertTrue(waitedFor <= failing / batch + 2, "the fresh decision waited " + waitedFor + " passes");
+        assertEquals(List.of(fresh), recovered);
     }
 
     @Test
-    @DisplayName("a batch size near Integer.MAX_VALUE does not wrap the read limit once a candidate is held back")
-    void largeBatchDoesNotOverflowTheReadLimit() throws Exception {
-        var huge = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), Integer.MAX_VALUE,
-                Clock.fixed(NOW, ZoneOffset.UTC));
-        var poisoned = candidate("poisoned");
-        doReturn(List.of(poisoned)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+    @DisplayName("a failing record is not tried again before its backoff is over, however often the sweep runs")
+    void failingRecordWaitsOutItsBackoff() throws Exception {
+        var now = new AtomicReference<>(NOW);
+        var sweeper = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 5, movable(now));
+        var poisoned = candidate("poisoned", 1L);
+        var index = new ArrayList<>(List.of(poisoned));
+        queueHolds(index);
         doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(poisoned);
 
-        huge.sweep();
-        huge.sweep();
+        // Every ten seconds for ten minutes: tried at 0, then 1+1.5 min, then 2+1.5 min
+        // after that — three times, never on every pass.
+        for (int seconds = 0; seconds <= 600; seconds += 10) {
+            now.set(NOW.plusSeconds(seconds));
+            sweeper.sweep();
+        }
 
-        verify(memoryStore, times(2)).findPendingContinuations(anyLong(), eq(Integer.MAX_VALUE));
+        verify(continuations, times(3)).recover(poisoned);
+        assertEquals(3, poisoned.pending().getSweepAttempts());
+    }
+
+    @Test
+    @DisplayName("a record the store cannot read is moved back without a recovery, and the records behind it are reached")
+    void unreadableRecordIsMovedBack() throws Exception {
+        var oneAtATime = new ContinuationRecoverySweep(memoryStore, continuations, leases, true, Duration.ofSeconds(90), 1,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        var unreadablePending = new PendingContinuation();
+        unreadablePending.setSweepAt(1L);
+        var unreadable = new PendingContinuationCandidate("unreadable", "agent", "user", ConversationState.READY, unreadablePending);
+        var next = candidate("next", 2L);
+        var index = new ArrayList<>(List.of(unreadable, next));
+        queueHolds(index);
+        recovers(index, next);
+
+        assertTrue(oneAtATime.sweep().isEmpty());
+        assertEquals(Map.of(Recovery.RECOVERED, 1), oneAtATime.sweep());
+
+        verify(continuations, never()).recover(unreadable);
+        verify(memoryStore).deferPendingContinuation("unreadable", null, null, 1L,
+                NOW.plus(ContinuationRecoverySweep.FIRST_BACKOFF).toEpochMilli(), 1);
+    }
+
+    @Test
+    @DisplayName("a move back that fails is logged and the pass goes on; the record is tried again next pass")
+    void failedMoveDoesNotStopThePass() throws Exception {
+        var a = candidate("a", 1L);
+        var b = candidate("b", 2L);
+        doReturn(List.of(a, b)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+        doThrow(new IResourceStore.ResourceStoreException("refused for this row")).when(continuations).recover(a);
+        doThrow(new IResourceStore.ResourceStoreException("update refused")).when(memoryStore).deferPendingContinuation(eq("a"), any(),
+                any(), anyLong(), anyLong(), anyInt());
+        doReturn(Recovery.RECOVERED).when(continuations).recover(b);
+
+        assertEquals(Map.of(Recovery.RECOVERED, 1), sweep.sweep());
+        verify(leases).release(lease);
+    }
+
+    @Test
+    @DisplayName("a settled candidate is never moved back")
+    void settledCandidateIsNotMoved() throws Exception {
+        var a = candidate("a", 1L);
+        doReturn(List.of(a)).when(memoryStore).findPendingContinuations(anyLong(), anyInt());
+        doReturn(Recovery.ALREADY_ARMED).when(continuations).recover(a);
+
+        sweep.sweep();
+
+        verify(memoryStore, never()).deferPendingContinuation(anyString(), any(), any(), anyLong(), anyLong(), anyInt());
     }
 
     @Test

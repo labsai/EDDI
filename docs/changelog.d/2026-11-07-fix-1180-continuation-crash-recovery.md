@@ -40,17 +40,16 @@ sweep** on the existing schedule machinery:
   `leader.continuation-recovery` lease that only saves reads) reads records
   older than a grace period, oldest first and bounded, from a sparse
   (MongoDB) / partial expression (PostgreSQL) index over
-  `pendingContinuation.decidedAt` that holds only unhandled records.
+  `pendingContinuation.sweepAt` that holds only unhandled records.
   `ConversationContinuations.recover` arms a missing schedule, leaves an
   existing one alone, never revives a conversation that is not READY, and
   withdraws its own row if the record was removed or replaced meanwhile. A
-  candidate whose recovery fails is held back for ten minutes (in memory, no
-  write) and the read reaches past it, so a record that fails on its own — a
-  user id longer than PostgreSQL's 255-character schedule column, say — does not
-  hold up the ones behind it. That holds for up to 1,000 held-back candidates per
-  node, a cap that bounds memory and the read: past it, further failing ones are
-  retried every pass and can delay the records behind them, which the sweep
-  reports at WARN.
+  candidate whose recovery fails is moved to the back of the queue in the store
+  (its `sweepAt`, with a doubling backoff from 1 minute to 1 hour), so a record
+  that fails on its own — a user id longer than PostgreSQL's 255-character
+  schedule column, say — does not hold up the ones behind it, however many of
+  them there are (see the review follow-up on 7c5f5e9da9c; the first versions
+  held failures back in memory, up to a cap).
 - **Handled, not removed.** For a READY conversation a sweep only *marks* a
   record handled (drops `decidedAt`, which takes it out of the index); it removes
   the record only of a candidate it reads as not READY. Otherwise only a cancel,
@@ -402,10 +401,10 @@ into main's shorter wording; operator revision 94.
   `Recovery.AWAITING_DESCRIPTOR`). A start turn stores the conversation and its decision before it writes the
   descriptor; a sweep that read a primary miss while the start stalled in between removed the record, and if the
   start then wrote the descriptor and stopped before its arm, the job was lost. A miss now arms nothing and removes
-  nothing; the sweep holds the candidate back like a failure (ten minutes, behind the untried ones), and arms it
-  once the descriptor exists. Only a deleted descriptor (archived in the history, and still missing on a second
-  primary read) removes the record (`NO_DESCRIPTOR`). A start whose descriptor write fails discards the
-  conversation, record and all. No age-based drop: a miss proves nothing at any age.
+  nothing; the sweep holds the candidate back like a failure, and arms it once the descriptor exists. Only a
+  deleted descriptor (archived in the history, and still missing on a second primary read) removes the record
+  (`NO_DESCRIPTOR`). A start whose descriptor write fails tries to discard the conversation, record and all (the
+  clean-up is attempted, not guaranteed; see the 24-hour limit in the next section).
 - **The pending-schedule count reads the primary** (`MongoScheduleStore.countPendingSchedulesByName`). A cancel
   whose delete by name failed reads a count of 0 as "nothing left that can fire"; a lagging member that had not
   applied an enable answered 0, and the cancel reported a withdrawal while the row could still fire. PostgreSQL
@@ -420,6 +419,46 @@ into main's shorter wording; operator revision 94.
   `commitLockReleasedWhenTheWriteFails`), `MongoScheduleStoreTest.countPendingSchedulesByName_readsThePrimary`,
   `PostgresConversationMemoryStoreUnitTest.indexBuild_aRuntimeFailureLetsTheNextSweepStartAnotherBuild` (the probe's
   statement and answer are closed on both builds).
+
+### Review follow-up on 7c5f5e9da9c (2026-12-08)
+
+- **The sweep's queue lives in the store, not in memory** (`ContinuationRecoverySweep`, `PendingContinuation`
+  `sweepAt`/`sweepAttempts`, `IConversationMemoryStore.deferPendingContinuation`, both stores). The in-memory
+  holdback (ten minutes, at most 1,000 remembered candidates per node) bounded memory but not progress: with more
+  than that many records waiting for a descriptor or failing on their own, the read reached no further and a
+  recoverable decision behind them was never tried. The index is now ordered by the record's `sweepAt` (the decision
+  time when the turn stores it), and a record the sweep cannot settle — a failed recovery, no descriptor yet, a
+  record that cannot be read — is moved to the back of the queue with a narrow conditional update (neither the
+  revision nor the fence moves; only while the record still stands where the sweep read it): 1 minute after the
+  first try, doubling, at most 1 hour. A record is reached after at most `ceil(records ahead / batch-size)` passes,
+  whatever fails ahead of it. `FAILURE_BACKOFF` and `MAX_BACKED_OFF` are gone. The indexes are new names
+  (`idx_pending_continuation_sweep` on MongoDB, `idx_conv_pending_continuation_sweep` on PostgreSQL), because
+  `IF NOT EXISTS` would keep the `decidedAt` definition an earlier build of this branch created.
+- **A decision whose descriptor never appears is dropped after 24 hours** (`ConversationContinuations.recover`,
+  `DESCRIPTOR_WAIT_LIMIT`). This reverses the "no age-based drop" of the previous follow-up: a start that has not
+  written its descriptor a day after the decision stopped in between, and nothing can arm a conversation without an
+  owner. Such records (including one left behind when `createDescriptorOrDiscard` could not discard the memory
+  either) would otherwise stay in the queue forever — the retention job starts from ended conversations and never
+  reaches them. Logged at WARN, counted as `NO_DESCRIPTOR`.
+- **A cancel whose lease was lost withdraws only its own turn's decision** (`ConversationHitlService.cancelLocalTurn`,
+  `ConversationService.disarmOwnDecision`, `ConversationContinuations.disarmDecision`). The lease is read after the
+  wait for the turn's write, not before it. While it is held, the withdrawal stays by conversation (no other node can
+  hold the conversation, so nothing newer exists); once it is lost, a successor may have stored and armed its own
+  decision, so only the decision this turn holds is withdrawn: its row fenced and deleted by its id, its record
+  removed only while it still names it. Before, a lost lease withdrew nothing, and a lease lost during the wait still
+  withdrew by conversation.
+- **An `IN_PROGRESS` cancel is not confirmed while the turn's write is unsettled** (`ConversationHitlService`). The
+  state still moves to `EXECUTION_INTERRUPTED`, but past the 1 s wait the caller gets `500`, as the other branches
+  already answered, and a repeat withdraws the stored decision.
+- **The continuation commit lock is taken unconditionally** (`ConversationStepRunner`, `ConversationHitlService`): a
+  memory without one gets a lock of its own, so the lock and its `finally` unlock pair up (CodeQL "unreleased lock").
+- Tests: `ContinuationRecoverySweepTest` (rewritten around a queue fake: `recoverableDecisionBehindManyDescriptorMisses`
+  with 1,100 misses ahead and batch 100, `oneOwnersFailuresDoNotStarveAnother`, `failingRecordWaitsOutItsBackoff`,
+  `unreadableRecordIsMovedBack`, `failedMoveDoesNotStopThePass`, `backoffDoublesUpToItsCap`),
+  `ConversationContinuationsTest` (`disarmDecision*`, `descriptorThatNeverAppearsIsDroppedAfterTheLimit`),
+  `ConversationHitlServiceCancelTest` (`inProgressCancelOfATurnStillWritingIsNotConfirmed`,
+  `leaseLostDuringTheWaitScopesTheWithdrawal`, `turnBoundCancelOfALeaseLostTurnWithdrawsOnlyItsOwnDecision`,
+  `failedScopedWithdrawalIsNotConfirmed`).
 
 ### Tests
 

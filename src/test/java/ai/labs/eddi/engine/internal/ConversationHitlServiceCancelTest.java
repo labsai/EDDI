@@ -232,6 +232,48 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
+    @DisplayName("an IN_PROGRESS cancel whose turn is still storing its continuation interrupts it, but is not confirmed")
+    void inProgressCancelOfATurnStillWritingIsNotConfirmed() throws Exception {
+        // The state transition goes through, but the signalled turn is still writing a
+        // decision past the wait: the withdrawal may have missed it, so the caller must
+        // not be told CANCELLED — it retries, and the retry withdraws what was stored.
+        when(store.getConversationState(ID)).thenReturn(ConversationState.IN_PROGRESS);
+        when(store.compareAndSetState(ID, ConversationState.AWAITING_HUMAN, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(false);
+        when(store.compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED)).thenReturn(true);
+        IConversationMemory running = mock(IConversationMemory.class);
+        var commitLock = new ReentrantLock();
+        when(running.continuationCommitLock()).thenReturn(commitLock);
+        inFlight.put(ID, running);
+
+        var turn = Executors.newSingleThreadExecutor();
+        var writing = new CountDownLatch(1);
+        var finishWrite = new CountDownLatch(1);
+        try {
+            turn.submit(() -> {
+                commitLock.lock();
+                try {
+                    writing.countDown();
+                    finishWrite.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    commitLock.unlock();
+                }
+            });
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+
+            assertThrows(IResourceStore.ResourceStoreException.class,
+                    () -> service.cancelConversation(ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+        } finally {
+            finishWrite.countDown();
+            turn.shutdownNow();
+        }
+        verify(store).compareAndSetState(ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+        verify(conversationService).disarmContinuations(ID);
+        verify(conversationService).cacheConversationState(ID, ConversationState.EXECUTION_INTERRUPTED);
+    }
+
+    @Test
     @DisplayName("a cancel from another node whose turn there was still storing its continuation is not confirmed")
     void remoteCancelOfATurnStillWritingIsNotConfirmed() throws Exception {
         when(store.getConversationState(ID)).thenReturn(ConversationState.READY);
@@ -312,11 +354,12 @@ class ConversationHitlServiceCancelTest {
     }
 
     @Test
-    @DisplayName("a turn-bound cancel of a turn whose lease is lost raises its flag but leaves the shared schedules to the new holder")
-    void turnBoundCancelOfALeaseLostTurnWithdrawsNothing() throws Exception {
+    @DisplayName("a turn-bound cancel of a turn whose lease is lost withdraws only that turn's own decision, never the new holder's")
+    void turnBoundCancelOfALeaseLostTurnWithdrawsOnlyItsOwnDecision() throws Exception {
         // This node's turn lost the conversation lease; another node may already run a
         // later turn and have armed its continuation in the shared schedule store. The
-        // withdrawal deletes by conversation, so it must not run from here.
+        // withdrawal by conversation would delete it, so only this turn's decision
+        // goes.
         IConversationMemory stale = mock(IConversationMemory.class);
         when(stale.isLeaseLost()).thenReturn(true);
         inFlight.put(ID, stale);
@@ -324,7 +367,58 @@ class ConversationHitlServiceCancelTest {
         assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, stale, "client"));
 
         verify(stale).setCancelled(true);
+        verify(conversationService).disarmOwnDecision(ID, stale);
         verify(conversationService, never()).disarmContinuations(anyString());
+    }
+
+    @Test
+    @DisplayName("a lease lost while the cancel waits for the turn's write: the withdrawal is scoped to that turn's decision")
+    void leaseLostDuringTheWaitScopesTheWithdrawal() throws Exception {
+        // The lease is read after the wait, not before it: lost during the wait, a
+        // successor may have stored its own decision since, which a withdrawal by
+        // conversation would remove. The turn's own decision is still withdrawn.
+        IConversationMemory running = mock(IConversationMemory.class);
+        var leaseLost = new AtomicBoolean();
+        when(running.isLeaseLost()).thenAnswer(inv -> leaseLost.get());
+        var commitLock = new ReentrantLock();
+        when(running.continuationCommitLock()).thenReturn(commitLock);
+        inFlight.put(ID, running);
+
+        var turn = Executors.newSingleThreadExecutor();
+        var writing = new CountDownLatch(1);
+        try {
+            Future<?> write = turn.submit(() -> {
+                commitLock.lock();
+                try {
+                    writing.countDown();
+                    Thread.sleep(200);
+                    leaseLost.set(true); // the renewals stopped while it wrote
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    commitLock.unlock();
+                }
+            });
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+
+            assertEquals(IConversationService.CancelOutcome.CANCELLED, service.cancelLocalTurn(ID, running, "client"));
+            write.get(5, TimeUnit.SECONDS);
+        } finally {
+            turn.shutdownNow();
+        }
+        verify(conversationService).disarmOwnDecision(ID, running);
+        verify(conversationService, never()).disarmContinuations(anyString());
+    }
+
+    @Test
+    @DisplayName("a scoped withdrawal that failed is not confirmed either")
+    void failedScopedWithdrawalIsNotConfirmed() throws Exception {
+        IConversationMemory stale = mock(IConversationMemory.class);
+        when(stale.isLeaseLost()).thenReturn(true);
+        inFlight.put(ID, stale);
+        doReturn(ConversationContinuations.WITHDRAWAL_FAILED).when(conversationService).disarmOwnDecision(ID, stale);
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> service.cancelLocalTurn(ID, stale, "client"));
     }
 
     @Test

@@ -287,6 +287,46 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("conversationStores")
+    @DisplayName("the sweep's queue: a record stands at its decision time, a defer moves it back only from where it was read, a mark takes it out")
+    void sweepQueueDefer(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        IConversationMemoryStore store = factory.get();
+        String id = storeDecidingTurn(store);
+        Long revision = store.getRevision(id);
+
+        PendingContinuationCandidate found = awaitCandidate(store, id);
+        assertNotNull(found, backend + ": the query lists the stored decision");
+        long sweepAt = found.pending().getSweepAt();
+        assertEquals(found.pending().getDecidedAt(), sweepAt, backend + ": a stored decision stands at its decision time");
+        String decision = found.pending().getDecisionId();
+
+        long later = sweepAt + 3_600_000L;
+        assertFalse(store.deferPendingContinuation(id, 1, decision, sweepAt - 1, later, 1),
+                backend + ": a record no longer where the sweep read it is not moved");
+        assertFalse(store.deferPendingContinuation(id, 1, "another-decision", sweepAt, later, 1),
+                backend + ": another decision is not moved");
+        assertTrue(store.deferPendingContinuation(id, 1, decision, sweepAt, later, 1), backend + ": moved back");
+        assertEquals(revision, store.getRevision(id), backend + ": a defer does not move the revision");
+
+        assertTrue(store.findPendingContinuations(later, 10_000).stream().noneMatch(c -> id.equals(c.conversationId())),
+                backend + ": not due before its new place");
+        PendingContinuationCandidate due = store.findPendingContinuations(later + 1, 10_000).stream()
+                .filter(c -> id.equals(c.conversationId())).findFirst().orElse(null);
+        assertNotNull(due, backend + ": due again at its new place");
+        assertEquals(later, due.pending().getSweepAt());
+        assertEquals(1, due.pending().getSweepAttempts(), backend + ": the attempts are read back");
+        assertEquals(found.pending().getDecidedAt(), due.pending().getDecidedAt(), backend + ": the decision time stays");
+
+        assertTrue(store.markPendingContinuationHandled(id, 1, decision));
+        PendingContinuation handled = stored(store, id);
+        assertNull(handled.getSweepAt(), backend + ": a mark removes the record's place in the queue");
+        assertFalse(store.deferPendingContinuation(id, 1, decision, later, later + 1, 2), backend + ": a handled record is not moved");
+
+        storeNextTurn(store, id, false);
+        assertNull(stored(store, id), backend + ": the next turn commits over the deferred record");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
     @DisplayName("a narrow update to the record moves neither the revision nor blocks the next turn's append")
     void narrowUpdatesDoNotConflictWithATurn(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
         IConversationMemoryStore store = factory.get();

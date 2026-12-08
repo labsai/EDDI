@@ -228,6 +228,18 @@ public class ConversationContinuations {
      */
     public static final Duration DEFER_INTERVAL = Duration.ofSeconds(30);
 
+    /**
+     * How long after its decision a record whose conversation has no descriptor is
+     * kept for the descriptor to appear ({@link Recovery#AWAITING_DESCRIPTOR}). A
+     * start turn writes its descriptor right after it stored its memory; one that
+     * has not done so a day later stopped in between, and nothing can arm the
+     * decision of a conversation without an owner. Past it the record is removed
+     * ({@link Recovery#NO_DESCRIPTOR}), so such records do not pile up in the
+     * sweep's queue — the retention job, which starts from ended conversations,
+     * never reaches them.
+     */
+    static final Duration DESCRIPTOR_WAIT_LIMIT = Duration.ofHours(24);
+
     /** The agent does not set {@code maxContinuations}. */
     public static final String REASON_DISABLED = "disabled";
     /** The conversation has used its {@code maxContinuations}. */
@@ -1127,6 +1139,78 @@ public class ConversationContinuations {
     }
 
     /**
+     * Withdraws one decision only — the one {@code decision} names — and never
+     * anything else of the conversation: for a cancel of a turn whose node may no
+     * longer hold the conversation, where another node may already have stored and
+     * armed a newer decision under the conversation's name, which {@link #disarm}
+     * would delete. Never throws.
+     * <ol>
+     * <li>The decision's row is taken first, as {@link #disarm} takes it: written
+     * disabled for {@link #DISABLED_WITHDRAWN} if it does not exist, or moved there
+     * from a recovery's {@link #DISABLED_ARMING} — so a recovery that read the
+     * record cannot enable it any more.</li>
+     * <li>The stored record is removed only while it names this decision; a newer
+     * decision stays.</li>
+     * <li>The decision's row is deleted by its id, which no other decision
+     * shares.</li>
+     * </ol>
+     *
+     * @param agentId
+     *            the conversation's agent, for the fence row
+     * @param userId
+     *            the conversation's owner, for the fence row
+     * @return 1 when the record still named the decision unhandled, 0 when it did
+     *         not (or there is no decision), {@link #WITHDRAWAL_FAILED} when the
+     *         row could not be taken or deleted or the record not removed
+     */
+    public int disarmDecision(String conversationId, String agentId, String userId, PendingContinuation decision) {
+        if (conversationId == null || scheduleStore == null || decision == null || decision.getNumber() == null) {
+            return 0;
+        }
+        int number = decision.getNumber();
+        String decisionId = decision.getDecisionId();
+        var marker = schedule(conversationId, agentId, userId, decision.getEnvironment(), number, decision.getMaxContinuations(),
+                decision.getInput(), decisionId, recoveredBookedByAdmin(decision, userId));
+        marker.setEnabled(false);
+        marker.setNextFire(null);
+        marker.setDisabledReason(DISABLED_WITHDRAWN);
+        for (int attempt = 1;; attempt++) {
+            try {
+                if (!scheduleStore.createScheduleIfAbsent(marker)) {
+                    scheduleStore.transitionDisabledSchedule(marker.getId(), DISABLED_ARMING, DISABLED_WITHDRAWN);
+                }
+                break;
+            } catch (Exception e) {
+                if (attempt >= ARM_ATTEMPTS) {
+                    LOGGER.errorf("Could not withdraw continuation %d of conversation %s from recovery after %d attempts (%s)", number,
+                            sanitize(conversationId), ARM_ATTEMPTS, e.toString());
+                    return WITHDRAWAL_FAILED;
+                }
+                try {
+                    Thread.sleep(ARM_RETRY_BACKOFF_MS * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return WITHDRAWAL_FAILED;
+                }
+            }
+        }
+        Boolean cleared = tryClearPending(conversationId, number, decisionId);
+        if (cleared == null) {
+            return WITHDRAWAL_FAILED;
+        }
+        try {
+            scheduleStore.deleteSchedule(marker.getId());
+        } catch (Exception e) {
+            LOGGER.warnf("Could not delete continuation %d of conversation %s: %s", number, sanitize(conversationId), e.getMessage());
+            return WITHDRAWAL_FAILED;
+        }
+        if (cleared) {
+            LOGGER.infof("Withdrew continuation %d of conversation %s", number, sanitize(conversationId));
+        }
+        return cleared ? 1 : 0;
+    }
+
+    /**
      * Takes the row of the decision the stored record names, before {@link #disarm}
      * removes the record: writes it disabled for {@link #DISABLED_WITHDRAWN} if it
      * does not exist yet, or moves a recovery's {@link #DISABLED_ARMING} row to
@@ -1249,17 +1333,19 @@ public class ConversationContinuations {
         /** The conversation is no longer READY (ended, paused): nothing armed. */
         NOT_READY,
         /**
-         * The conversation's descriptor was deleted (a soft delete archived it):
-         * nothing armed, the record is removed.
+         * The conversation's descriptor was deleted (a soft delete archived it), or
+         * never appeared within {@link #DESCRIPTOR_WAIT_LIMIT} of the decision: nothing
+         * armed, the record is removed.
          */
         NO_DESCRIPTOR,
         /**
          * The conversation has no descriptor yet, and none was deleted: its start turn
          * stores the memory (and the decision) before it writes the descriptor, and may
          * still be between the two — a miss does not prove it stopped. Nothing armed,
-         * nothing removed: the sweep tries again after its backoff, and arms the
-         * decision once the descriptor exists. A start that fails to write the
-         * descriptor discards the memory, which takes the record with it.
+         * nothing removed: the sweep moves it to the back of its queue, tries again
+         * after its backoff, and arms the decision once the descriptor exists — or
+         * removes it once {@link #DESCRIPTOR_WAIT_LIMIT} has passed. A start that fails
+         * to write the descriptor discards the memory, which takes the record with it.
          */
         AWAITING_DESCRIPTOR,
         /**
@@ -1282,7 +1368,9 @@ public class ConversationContinuations {
      * left as it is ({@link Recovery#AWAITING_DESCRIPTOR}): its start turn writes
      * the descriptor after it stored the decision, and may still do so — removing
      * the record then would leave nothing to recover if that start stopped after
-     * the descriptor and before its arm.</li>
+     * the descriptor and before its arm — until {@link #DESCRIPTOR_WAIT_LIMIT} has
+     * passed since the decision, when it is removed as
+     * {@link Recovery#NO_DESCRIPTOR}.</li>
      * <li>The schedule is written <em>disabled</em> ({@link #DISABLED_ARMING})
      * under the id derived from the record's decision with
      * {@link IScheduleStore#createScheduleIfAbsent}: when the original arm or
@@ -1357,6 +1445,15 @@ public class ConversationContinuations {
                 return Recovery.NO_DESCRIPTOR;
             }
             case ABSENT -> {
+                Long decidedAt = pending.getDecidedAt();
+                if (decidedAt != null && clock.millis() - decidedAt > DESCRIPTOR_WAIT_LIMIT.toMillis()) {
+                    // A day on, the start that stored this decision stopped before its
+                    // descriptor: nothing will ever arm it.
+                    memoryStore.clearPendingContinuation(conversationId, number, decisionId);
+                    LOGGER.warnf("Pending continuation %d of conversation %s dropped: the conversation still has no descriptor %d h "
+                            + "after the decision", number, sanitize(conversationId), DESCRIPTOR_WAIT_LIMIT.toHours());
+                    return Recovery.NO_DESCRIPTOR;
+                }
                 // A conversation's owner is recorded in its descriptor, and the access guard
                 // admits only administrators to one without: nothing is armed without it.
                 // But the record stays. A start turn stores the memory (and its decision)

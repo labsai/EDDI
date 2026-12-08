@@ -44,6 +44,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1239,10 +1240,11 @@ class ConversationStepRunner {
                                 // continuation commit lock: a cancel that raises the flag meanwhile
                                 // waits for it before it withdraws, so it finds the decision stored
                                 // — or the decision, taken after the flag, refused it.
-                                ReentrantLock commitLock = conversationMemory.continuationCommitLock();
-                                if (commitLock != null) {
-                                    commitLock.lock();
-                                }
+                                // Never null here (a memory without one gets a lock of its own), so
+                                // it is taken unconditionally, right before the try that releases it.
+                                ReentrantLock commitLock = Objects.requireNonNullElseGet(conversationMemory.continuationCommitLock(),
+                                        ReentrantLock::new);
+                                commitLock.lock();
                                 try {
                                     conversationService.decideContinuation(conversationMemory, environment);
                                     if (!writeGate.beginWrite()) {
@@ -1255,9 +1257,7 @@ class ConversationStepRunner {
                                     written = true;
                                     committed.set(true);
                                 } finally {
-                                    if (commitLock != null) {
-                                        commitLock.unlock();
-                                    }
+                                    commitLock.unlock();
                                 }
                                 // Stored: if the agent timeout runs out during the long-term
                                 // writes below, the backstop flush delivers this turn as

@@ -96,9 +96,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     private static final String CREATE_INDEX_AGENT = "CREATE INDEX IF NOT EXISTS idx_conv_agent ON conversation_memories (AGENT_ID, AGENT_VERSION)";
     /**
      * The continuation recovery sweep (#1180): a partial expression index over the
-     * outbox record's {@code decidedAt}, holding only the conversations whose
-     * latest step decided to continue. The sweep's WHERE repeats the index
-     * predicate and expression verbatim, which is what lets the planner use it.
+     * outbox record's {@code sweepAt} — its place in the sweep's queue, which a
+     * sweep moves back after a failure — holding only the conversations whose
+     * latest step decided to continue and whose record no sweep has handled yet.
+     * The sweep's WHERE repeats the index predicate and expression verbatim, which
+     * is what lets the planner use it.
      * <p>
      * It arrived after the table already held production data, so it is built
      * {@code CONCURRENTLY} on a background thread
@@ -112,10 +114,14 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     private static final String PENDING_CONTINUATION_UNHANDLED = "(data->'pendingContinuation'->'decidedAt') IS NOT NULL";
     private static final String PENDING_CONTINUATION_NUMBER = " AND (data->'pendingContinuation'->>'number')::int = ?"
             + " AND (data->'pendingContinuation'->>'decisionId') IS NOT DISTINCT FROM ?::text";
-    private static final String PENDING_CONTINUATION_DECIDED_AT = "((data->'pendingContinuation'->>'decidedAt')::bigint)";
-    static final String PENDING_CONTINUATION_INDEX = "idx_conv_pending_continuation";
+    private static final String PENDING_CONTINUATION_SWEEP_AT = "((data->'pendingContinuation'->>'sweepAt')::bigint)";
+    /**
+     * Named apart from the {@code decidedAt} index an earlier build of #1180
+     * created: {@code IF NOT EXISTS} would keep that definition.
+     */
+    static final String PENDING_CONTINUATION_INDEX = "idx_conv_pending_continuation_sweep";
     private static final String CREATE_INDEX_PENDING_CONTINUATION = "CREATE INDEX CONCURRENTLY IF NOT EXISTS " + PENDING_CONTINUATION_INDEX
-            + " ON conversation_memories (" + PENDING_CONTINUATION_DECIDED_AT + ") WHERE " + PENDING_CONTINUATION_UNHANDLED;
+            + " ON conversation_memories (" + PENDING_CONTINUATION_SWEEP_AT + ") WHERE " + PENDING_CONTINUATION_UNHANDLED;
     /** First half of the index build's advisory lock key ("pcon"). */
     private static final int PENDING_CONTINUATION_INDEX_LOCK = 0x70636f6e;
     /** Delays before the retries of an index build that failed transiently. */
@@ -1658,12 +1664,13 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     }
 
     @Override
-    public List<PendingContinuationCandidate> findPendingContinuations(long decidedBefore, int limit)
+    public List<PendingContinuationCandidate> findPendingContinuations(long dueBefore, int limit)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String sql = "SELECT id, AGENT_ID, conversation_state, data->>'userId' AS user_id, data->'pendingContinuation' AS pending_json"
-                + " FROM conversation_memories WHERE " + PENDING_CONTINUATION_UNHANDLED + " AND " + PENDING_CONTINUATION_DECIDED_AT + " < ?"
-                + " ORDER BY " + PENDING_CONTINUATION_DECIDED_AT + " ASC LIMIT ?";
+        String sql = "SELECT id, AGENT_ID, conversation_state, data->>'userId' AS user_id, data->'pendingContinuation' AS pending_json, "
+                + PENDING_CONTINUATION_SWEEP_AT + " AS sweep_at, data->'pendingContinuation'->>'sweepAttempts' AS sweep_attempts"
+                + " FROM conversation_memories WHERE " + PENDING_CONTINUATION_UNHANDLED + " AND "
+                + PENDING_CONTINUATION_SWEEP_AT + " < ? ORDER BY " + PENDING_CONTINUATION_SWEEP_AT + " ASC LIMIT ?";
         List<PendingContinuationCandidate> out = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!pendingContinuationIndexReady(conn)) {
@@ -1675,23 +1682,28 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 }
                 return out;
             }
-            return readPendingContinuations(conn, sql, decidedBefore, limit, out);
+            return readPendingContinuations(conn, sql, dueBefore, limit, out);
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list pending continuations", e);
         }
     }
 
-    private List<PendingContinuationCandidate> readPendingContinuations(Connection conn, String sql, long decidedBefore, int limit,
+    private List<PendingContinuationCandidate> readPendingContinuations(Connection conn, String sql, long dueBefore, int limit,
                                                                         List<PendingContinuationCandidate> out)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, decidedBefore);
+            ps.setLong(1, dueBefore);
             ps.setInt(2, Math.max(1, limit));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     PendingContinuation pending = readPendingContinuation(rs.getString("id"), rs.getString("pending_json"));
                     if (pending == null || pending.getNumber() == null) {
-                        continue;
+                        // Listed without a number all the same: skipped, it would keep its place
+                        // at the head of the index and take a slot of every read. The sweep moves
+                        // it back.
+                        pending = new PendingContinuation();
+                        pending.setSweepAt(rs.getLong("sweep_at"));
+                        pending.setSweepAttempts(intOrNull(rs.getString("sweep_attempts")));
                     }
                     out.add(new PendingContinuationCandidate(rs.getString("id"), rs.getString("AGENT_ID"), rs.getString("user_id"),
                             stateOrNull(rs.getString("conversation_state")), pending));
@@ -1736,8 +1748,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // Narrow on purpose: neither _rev nor _fence moves. The row count is the rows
         // MATCHED, so a record another sweep already marked still names the
         // continuation.
-        String sql = "UPDATE conversation_memories SET data = data #- '{pendingContinuation,decidedAt}' WHERE id = ?::uuid AND "
-                + PENDING_CONTINUATION_PRESENT + PENDING_CONTINUATION_NUMBER;
+        String sql = "UPDATE conversation_memories SET data = data #- '{pendingContinuation,decidedAt}' #- '{pendingContinuation,sweepAt}' "
+                + "WHERE id = ?::uuid AND " + PENDING_CONTINUATION_PRESENT + PENDING_CONTINUATION_NUMBER;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
             ps.setInt(2, number);
@@ -1745,6 +1757,35 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark the pending continuation handled", e);
+        }
+    }
+
+    @Override
+    public boolean deferPendingContinuation(String conversationId, Integer number, String decisionId, long expectedSweepAt, long sweepAt,
+                                            int attempts)
+            throws IResourceStore.ResourceStoreException {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return false;
+        }
+        ensureSchema();
+        // Narrow, like the mark: neither _rev nor _fence moves. Only while the record
+        // is still where the sweep read it — a mark removes sweepAt, a newer turn
+        // writes its own.
+        String sql = "UPDATE conversation_memories SET data = jsonb_set(jsonb_set(data, '{pendingContinuation,sweepAt}', to_jsonb(?::bigint)), "
+                + "'{pendingContinuation,sweepAttempts}', to_jsonb(?::int)) WHERE id = ?::uuid AND " + PENDING_CONTINUATION_PRESENT + " AND "
+                + PENDING_CONTINUATION_SWEEP_AT + " = ?" + (number != null ? PENDING_CONTINUATION_NUMBER : "");
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, sweepAt);
+            ps.setInt(2, attempts);
+            ps.setString(3, conversationId);
+            ps.setLong(4, expectedSweepAt);
+            if (number != null) {
+                ps.setInt(5, number);
+                ps.setString(6, decisionId);
+            }
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to defer the pending continuation", e);
         }
     }
 
@@ -1772,6 +1813,14 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             }
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to clear the pending continuation", e);
+        }
+    }
+
+    private static Integer intOrNull(String value) {
+        try {
+            return value != null ? Integer.valueOf(value) : null;
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 

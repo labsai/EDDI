@@ -117,6 +117,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     /** The self-continuation outbox record — see {@link PendingContinuation}. */
     private static final String KEY_PENDING_CONTINUATION = "pendingContinuation";
     private static final String KEY_PENDING_CONTINUATION_DECIDED_AT = KEY_PENDING_CONTINUATION + ".decidedAt";
+    private static final String KEY_PENDING_CONTINUATION_SWEEP_AT = KEY_PENDING_CONTINUATION + ".sweepAt";
+    private static final String KEY_PENDING_CONTINUATION_SWEEP_ATTEMPTS = KEY_PENDING_CONTINUATION + ".sweepAttempts";
+    /**
+     * The sweep's index. Named apart from the {@code decidedAt} index an earlier
+     * build of #1180 created, which ordered failing records in front of the rest.
+     */
+    static final String PENDING_CONTINUATION_INDEX = "idx_pending_continuation_sweep";
     private static final String KEY_CONVERSATION_OUTPUTS = "conversationOutputs";
     private static final String KEY_REDO_CACHE = "redoCache";
     /**
@@ -187,22 +194,24 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     /**
      * The continuation recovery sweep's index (#1180). Sparse: only a conversation
      * whose latest step decided to continue — and whose record no sweep has handled
-     * yet — carries {@code pendingContinuation.decidedAt}, so the index holds the
+     * yet — carries {@code pendingContinuation.sweepAt}, so the index holds the
      * jobs in flight and nothing else, and the sweep's range read never touches the
-     * rest of the collection. Built after the constructor returns: it arrived after
-     * the collection held production data, and the build scans all of it once.
-     * Until it exists the sweep reads nothing.
+     * rest of the collection. Ordered by {@code sweepAt}, the record's place in the
+     * sweep's queue, so a record a sweep moved back after a failure is read after
+     * the ones already waiting. Built after the constructor returns: it arrived
+     * after the collection held production data, and the build scans all of it
+     * once. Until it exists the sweep reads nothing.
      */
     void buildPendingContinuationIndex() {
         try {
-            conversationCollectionDocument.createIndex(Indexes.ascending(KEY_PENDING_CONTINUATION_DECIDED_AT),
-                    new IndexOptions().sparse(true).name("idx_pending_continuation"));
+            conversationCollectionDocument.createIndex(Indexes.ascending(KEY_PENDING_CONTINUATION_SWEEP_AT),
+                    new IndexOptions().sparse(true).name(PENDING_CONTINUATION_INDEX));
             pendingContinuationIndexReady = true;
         } catch (RuntimeException e) {
             // The next sweep tries again.
             pendingContinuationIndexBuildStarted.set(false);
-            LOGGER.warnf("Could not build the index idx_pending_continuation (%s); continuation crash recovery waits for it and "
-                    + "the next sweep retries (docs/long-jobs.md#crash-recovery).", e.getMessage());
+            LOGGER.warnf("Could not build the index %s (%s); continuation crash recovery waits for it and "
+                    + "the next sweep retries (docs/long-jobs.md#crash-recovery).", PENDING_CONTINUATION_INDEX, e.getMessage());
         }
     }
 
@@ -1502,7 +1511,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     }
 
     @Override
-    public List<PendingContinuationCandidate> findPendingContinuations(long decidedBefore, int limit) {
+    public List<PendingContinuationCandidate> findPendingContinuations(long dueBefore, int limit) {
         List<PendingContinuationCandidate> out = new ArrayList<>();
         if (!pendingContinuationIndexReady) {
             // Never a collection scan every minute: nothing is swept until the index is
@@ -1512,16 +1521,20 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             }
             return out;
         }
-        conversationCollectionDocument.find(Filters.lt(KEY_PENDING_CONTINUATION_DECIDED_AT, decidedBefore))
-                .sort(Sorts.ascending(KEY_PENDING_CONTINUATION_DECIDED_AT))
+        conversationCollectionDocument.find(Filters.lt(KEY_PENDING_CONTINUATION_SWEEP_AT, dueBefore))
+                .sort(Sorts.ascending(KEY_PENDING_CONTINUATION_SWEEP_AT))
                 .projection(Projections.include(KEY_AGENT_ID, KEY_USER_ID, KEY_CONVERSATION_STATE, KEY_PENDING_CONTINUATION))
                 .limit(Math.max(1, limit))
                 .forEach(document -> {
+                    // A record that cannot be read is listed all the same, without a number:
+                    // skipped here it would keep its place at the head of the index and take a
+                    // slot of every read. The sweep moves it back.
                     PendingContinuation pending = pendingContinuationOf(document.get(KEY_PENDING_CONTINUATION));
-                    if (pending != null) {
-                        out.add(new PendingContinuationCandidate(document.get(OBJECT_ID).toString(), document.getString(KEY_AGENT_ID),
-                                document.getString(KEY_USER_ID), conversationStateOrNull(document.get(KEY_CONVERSATION_STATE)), pending));
+                    if (pending == null) {
+                        pending = unreadablePendingContinuation(document.get(KEY_PENDING_CONTINUATION));
                     }
+                    out.add(new PendingContinuationCandidate(document.get(OBJECT_ID).toString(), document.getString(KEY_AGENT_ID),
+                            document.getString(KEY_USER_ID), conversationStateOrNull(document.get(KEY_CONVERSATION_STATE)), pending));
                 });
         return out;
     }
@@ -1553,7 +1566,25 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         // refused for it. MATCHED, not modified: a record another sweep already marked
         // still names the continuation.
         return conversationCollectionDocument
-                .updateOne(pendingContinuationFilter(conversationId, number, decisionId), Updates.unset(KEY_PENDING_CONTINUATION_DECIDED_AT))
+                .updateOne(pendingContinuationFilter(conversationId, number, decisionId),
+                        Updates.combine(Updates.unset(KEY_PENDING_CONTINUATION_DECIDED_AT), Updates.unset(KEY_PENDING_CONTINUATION_SWEEP_AT)))
+                .getMatchedCount() > 0;
+    }
+
+    @Override
+    public boolean deferPendingContinuation(String conversationId, Integer number, String decisionId, long expectedSweepAt, long sweepAt,
+                                            int attempts) {
+        if (!isStorableId(conversationId)) {
+            return false;
+        }
+        // Narrow, like the mark: neither _rev nor _fence moves. Only while the record
+        // is still where the sweep read it — a mark removes sweepAt, a newer turn
+        // writes its own.
+        Bson filter = Filters.and(pendingContinuationFilter(conversationId, number, decisionId),
+                Filters.eq(KEY_PENDING_CONTINUATION_SWEEP_AT, expectedSweepAt));
+        return conversationCollectionDocument
+                .updateOne(filter, Updates.combine(Updates.set(KEY_PENDING_CONTINUATION_SWEEP_AT, sweepAt),
+                        Updates.set(KEY_PENDING_CONTINUATION_SWEEP_ATTEMPTS, attempts)))
                 .getMatchedCount() > 0;
     }
 
@@ -1589,13 +1620,29 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         if (!(value instanceof Document record) || !(record.get("number") instanceof Number number)) {
             return null;
         }
-        return new PendingContinuation(number.intValue(),
+        var pending = new PendingContinuation(number.intValue(),
                 record.get("maxContinuations") instanceof Number max ? max.intValue() : null,
                 record.get("input") instanceof String input ? input : null,
                 record.get("environment") instanceof String environment ? environment : null,
                 record.get("decidedAt") instanceof Number decidedAt ? decidedAt.longValue() : null,
                 record.get("decisionId") instanceof String decisionId ? decisionId : null,
                 record.get("booking") instanceof String booking ? booking : null);
+        pending.setSweepAt(record.get("sweepAt") instanceof Number sweepAt ? sweepAt.longValue() : null);
+        pending.setSweepAttempts(record.get("sweepAttempts") instanceof Number attempts ? attempts.intValue() : null);
+        return pending;
+    }
+
+    /**
+     * What the sweep's read can still tell of a record it cannot read: its place in
+     * the queue and its attempts, and no number.
+     */
+    private static PendingContinuation unreadablePendingContinuation(Object value) {
+        var pending = new PendingContinuation();
+        if (value instanceof Document record) {
+            pending.setSweepAt(record.get("sweepAt") instanceof Number sweepAt ? sweepAt.longValue() : null);
+            pending.setSweepAttempts(record.get("sweepAttempts") instanceof Number attempts ? attempts.intValue() : null);
+        }
+        return pending;
     }
 
     @Override

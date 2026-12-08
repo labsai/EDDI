@@ -21,6 +21,11 @@ import java.util.Objects;
  * removed only when the conversation is ended or cancelled, or by the next
  * committed turn, which derives the field from its own step.
  * <p>
+ * The index is ordered by {@link #getSweepAt()}, not by the decision time: a
+ * sweep that cannot settle a record (it failed, or the conversation has no
+ * descriptor yet) moves it to the back of the queue with a narrow update, so a
+ * record that keeps failing never stands in front of the others.
+ * <p>
  * A plain bean rather than a record: the MongoDB codec and the JSON mapper both
  * need a no-argument constructor and setters.
  */
@@ -53,6 +58,9 @@ public class PendingContinuation {
     private Long decidedAt;
     private String decisionId;
     private String booking;
+    /** Epoch milliseconds, like {@link #decidedAt}: the sweep's sort key. */
+    private Long sweepAt;
+    private Integer sweepAttempts;
 
     public PendingContinuation() {
     }
@@ -75,6 +83,7 @@ public class PendingContinuation {
         this.decidedAt = decidedAt;
         this.decisionId = decisionId;
         this.booking = booking;
+        this.sweepAt = decidedAt;
     }
 
     /** The number of the continuation to run. */
@@ -156,6 +165,35 @@ public class PendingContinuation {
         this.booking = booking;
     }
 
+    /**
+     * Where the record stands in the recovery sweep's queue, in epoch milliseconds:
+     * the sweep takes records whose {@code sweepAt} is older than its grace period,
+     * lowest first. The decision time when the turn stores the record; a sweep that
+     * could not settle the record moves it to the time it may be tried again
+     * ({@code ContinuationRecoverySweep}), which puts it behind every record
+     * already waiting. Removed with {@link #getDecidedAt()} when the record is
+     * marked handled. {@code null} on a record no sweep can reach.
+     */
+    public Long getSweepAt() {
+        return sweepAt;
+    }
+
+    public void setSweepAt(Long sweepAt) {
+        this.sweepAt = sweepAt;
+    }
+
+    /**
+     * How many sweeps could not settle the record so far, which lengthens the wait
+     * before the next one tries; {@code null} before the first.
+     */
+    public Integer getSweepAttempts() {
+        return sweepAttempts;
+    }
+
+    public void setSweepAttempts(Integer sweepAttempts) {
+        this.sweepAttempts = sweepAttempts;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -167,17 +205,18 @@ public class PendingContinuation {
         return Objects.equals(number, that.number) && Objects.equals(maxContinuations, that.maxContinuations)
                 && Objects.equals(input, that.input) && Objects.equals(environment, that.environment)
                 && Objects.equals(decidedAt, that.decidedAt) && Objects.equals(decisionId, that.decisionId)
-                && Objects.equals(booking, that.booking);
+                && Objects.equals(booking, that.booking) && Objects.equals(sweepAt, that.sweepAt)
+                && Objects.equals(sweepAttempts, that.sweepAttempts);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(number, maxContinuations, input, environment, decidedAt, decisionId, booking);
+        return Objects.hash(number, maxContinuations, input, environment, decidedAt, decisionId, booking, sweepAt, sweepAttempts);
     }
 
     @Override
     public String toString() {
         return "PendingContinuation{number=" + number + ", max=" + maxContinuations + ", decidedAt=" + decidedAt + ", decisionId=" + decisionId
-                + ", booking=" + booking + "}";
+                + ", booking=" + booking + ", sweepAt=" + sweepAt + ", sweepAttempts=" + sweepAttempts + "}";
     }
 }

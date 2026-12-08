@@ -950,6 +950,61 @@ class ConversationContinuationsTest {
         }
 
         @Test
+        @DisplayName("disarmDecision withdraws one decision only: its row fenced, its record removed only while it names it, its row deleted by id")
+        void disarmDecisionTouchesOnlyItsOwnDecision() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            var decision = new PendingContinuation(3, 5, "go on", "production", NOW.toEpochMilli(), "mine");
+            String rowId = ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine");
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(true).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, 3, "mine");
+
+            assertEquals(1, withStore.disarmDecision(CONVERSATION_ID, "agent-1", "user-1", decision));
+
+            var order = inOrder(memoryStore, scheduleStore);
+            order.verify(scheduleStore).createScheduleIfAbsent(argThat(row -> rowId.equals(row.getId()) && !row.isEnabled()
+                    && ConversationContinuations.DISABLED_WITHDRAWN.equals(row.getDisabledReason())));
+            order.verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 3, "mine");
+            order.verify(scheduleStore).deleteSchedule(rowId);
+            // Nothing by conversation: a newer decision another node stored stays.
+            verify(memoryStore, never()).clearPendingContinuation(CONVERSATION_ID, null, null);
+            verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+            verify(scheduleStore, never()).readSchedulesByName(anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("disarmDecision whose record a newer decision replaced removes neither that record nor its row")
+        void disarmDecisionLeavesANewerDecision() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            var decision = new PendingContinuation(3, 5, "go on", "production", NOW.toEpochMilli(), "mine");
+            doReturn(false).when(scheduleStore).createScheduleIfAbsent(any());
+            doReturn(false).when(memoryStore).clearPendingContinuation(CONVERSATION_ID, 3, "mine");
+
+            assertEquals(0, withStore.disarmDecision(CONVERSATION_ID, "agent-1", "user-1", decision));
+
+            verify(scheduleStore).transitionDisabledSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine"),
+                    ConversationContinuations.DISABLED_ARMING, ConversationContinuations.DISABLED_WITHDRAWN);
+            verify(scheduleStore, never()).deleteSchedulesByName(anyString());
+            verify(scheduleStore, never()).deleteSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 4, "theirs"));
+        }
+
+        @Test
+        @DisplayName("disarmDecision without a decision withdraws nothing; one whose delete failed is not confirmed")
+        void disarmDecisionWithoutADecisionOrWithAFailedDelete() throws Exception {
+            var memoryStore = mock(IConversationMemoryStore.class);
+            var withStore = new ConversationContinuations(scheduleStore, memoryStore, meters, Clock.fixed(NOW, ZoneOffset.UTC));
+            assertEquals(0, withStore.disarmDecision(CONVERSATION_ID, "agent-1", "user-1", null));
+            verifyNoInteractions(memoryStore);
+
+            var decision = new PendingContinuation(3, 5, "go on", "production", NOW.toEpochMilli(), "mine");
+            doReturn(true).when(scheduleStore).createScheduleIfAbsent(any());
+            doThrow(new IResourceStore.ResourceStoreException("down")).when(scheduleStore)
+                    .deleteSchedule(ConversationContinuations.scheduleId(CONVERSATION_ID, 3, "mine"));
+            assertEquals(ConversationContinuations.WITHDRAWAL_FAILED, withStore.disarmDecision(CONVERSATION_ID, "agent-1", "user-1", decision));
+        }
+
+        @Test
         @DisplayName("disarm removes the record before it deletes the rows, and a lost arm's record counts as one withdrawn")
         void disarmClearsTheRecordFirst() throws Exception {
             var memoryStore = mock(IConversationMemoryStore.class);
@@ -1418,6 +1473,23 @@ class ConversationContinuationsTest {
             assertEquals(ConversationContinuations.Recovery.RECOVERED, recovering.recover(candidate(ConversationState.READY)));
             verify(memoryStore, never()).clearPendingContinuation(anyString(), any(), any());
             assertEquals(1.0, recovered());
+        }
+
+        @Test
+        @DisplayName("a decision still without a descriptor a day on is dropped: its start stopped, and nothing can arm it")
+        void descriptorThatNeverAppearsIsDroppedAfterTheLimit() throws Exception {
+            var descriptors = mock(IConversationDescriptorStore.class);
+            recovering.conversationDescriptorStore = descriptors;
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorFromPrimary(CONVERSATION_ID, 0);
+            doThrow(new IResourceStore.ResourceNotFoundException("none")).when(descriptors).readDescriptorWithHistory(CONVERSATION_ID, 0);
+            long decidedAt = NOW.minus(ConversationContinuations.DESCRIPTOR_WAIT_LIMIT).minusSeconds(1).toEpochMilli();
+            var old = new PendingContinuationCandidate(CONVERSATION_ID, "agent-1", "user-1", ConversationState.READY,
+                    new PendingContinuation(2, 5, "go on", "production", decidedAt, DECISION));
+
+            assertEquals(ConversationContinuations.Recovery.NO_DESCRIPTOR, recovering.recover(old));
+
+            verify(memoryStore).clearPendingContinuation(CONVERSATION_ID, 2, DECISION);
+            verify(scheduleStore, never()).createScheduleIfAbsent(any());
         }
 
         @Test
