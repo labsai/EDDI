@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.channels.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
@@ -249,9 +250,18 @@ public class EmailControl {
          * Reads {@code true}, {@code false}, {@code "true"}, {@code "false"} or
          * {@code "required"} (case-insensitive).
          *
+         * <p>
+         * Also the delegating creator, which is how Jackson 3 reads the value: since
+         * Quarkus 4 the REST layer binds bodies with Jackson 3, which ignores the
+         * Jackson 2 {@code @JsonDeserialize} above. Jackson 2 still uses that
+         * deserializer, which takes precedence over a creator, so the lenient read of
+         * stored documents is unchanged. Over REST an unknown value never gets this
+         * far: the strict Jackson 2 pre-parse answers 400 first.
+         *
          * @throws IllegalArgumentException
          *             for anything else, naming the accepted values
          */
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
         public static SignMode fromJson(Object value) {
             if (value instanceof Boolean flag) {
                 return flag ? TRUE : FALSE;

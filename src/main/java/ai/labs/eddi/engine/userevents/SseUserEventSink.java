@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.userevents;
 import jakarta.ws.rs.sse.Sse;
 import jakarta.ws.rs.sse.SseEventSink;
 
+import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -50,7 +51,7 @@ final class SseUserEventSink implements UserEventSink {
             if (!sink.isClosed()) {
                 sink.close();
             }
-        } catch (RuntimeException ignored) {
+        } catch (IOException | RuntimeException ignored) {
             // the client went away first
         }
     }

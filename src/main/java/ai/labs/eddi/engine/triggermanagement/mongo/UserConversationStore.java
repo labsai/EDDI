@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.utils.RuntimeUtilities;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
@@ -66,7 +67,15 @@ public class UserConversationStore implements IUserConversationStore {
         RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
         RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
 
-        return userConversationStore.readUserConversation(intent, userId);
+        return userConversationStore.readUserConversation(collection, intent, userId);
+    }
+
+    @Override
+    public UserConversation readUserConversationFromPrimary(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(intent, INTENT_FIELD);
+        RuntimeUtilities.checkNotNull(userId, USER_ID_FIELD);
+
+        return userConversationStore.readUserConversation(collection.withReadPreference(ReadPreference.primary()), intent, userId);
     }
 
     @Override
@@ -157,14 +166,15 @@ public class UserConversationStore implements IUserConversationStore {
     }
 
     private class UserConversationResourceStore {
-        UserConversation readUserConversation(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        UserConversation readUserConversation(MongoCollection<Document> source, String intent, String userId)
+                throws IResourceStore.ResourceStoreException {
 
             Document filter = new Document();
             filter.put(INTENT_FIELD, intent);
             filter.put(USER_ID_FIELD, userId);
 
             try {
-                Document document = collection.find(filter).first();
+                Document document = source.find(filter).first();
                 if (document == null) {
                     return null;
                 }

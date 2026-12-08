@@ -382,8 +382,16 @@ public class RestOpenAiAdapter {
      */
     private void requireEnabled() {
         if (!config.isEnabled()) {
-            throw OpenAiApiException.notFound(OpenAiErrorResponse.CODE_UNKNOWN_ENDPOINT,
-                    "The OpenAI-compatible API is disabled. Set eddi.openai-compat.enabled=true to enable it.");
+            throw disabledError();
         }
+    }
+
+    /**
+     * The answer to every {@code /v1} request while the adapter is off. Shared with
+     * {@link OpenAiAuthFilter}, which gives it before the request body is read.
+     */
+    static OpenAiApiException disabledError() {
+        return OpenAiApiException.notFound(OpenAiErrorResponse.CODE_UNKNOWN_ENDPOINT,
+                "The OpenAI-compatible API is disabled. Set eddi.openai-compat.enabled=true to enable it.");
     }
 }
