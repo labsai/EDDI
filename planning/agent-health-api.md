@@ -311,7 +311,8 @@ What the H3 backend does where this contract leaves room. Nothing above changed 
   to `OPEN`. `costPerResolvedSession` is withheld (`null` + hint) with the rates when coverage is too low.
 - **While the outcome evaluation catches up** (after an upgrade it backfills the turn-row retention), every outcome-based
   measure keeps its value and carries the `hint` "Outcomes are still being evaluated (through YYYY-MM-DD)", and the
-  portfolio's `sessionsDelta` is `null` (the item has no `hint` field; the report's measures say it).
+  portfolio's `sessionsDelta` is `null`, and the item's `hint` carries the same "Outcomes are still being evaluated" text
+  (or the usage-unavailable hint when the session count could not be read).
 - **Drill-down permissions.** `403 {"error": "forbidden", "reason": …, "message": …}`. `FORBIDDEN`: the caller does not
   maintain the agent (`EDIT`, the conversation-review reader rule). `REVIEW_DISABLED`: review is off on `version`, or —
   without `version` — on the agent's current version. Without `version` the page holds only sessions of versions that have

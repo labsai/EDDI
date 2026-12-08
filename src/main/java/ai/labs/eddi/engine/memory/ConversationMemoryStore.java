@@ -18,6 +18,8 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Accumulators;
@@ -39,6 +41,8 @@ import org.bson.BsonDocumentWriter;
 import org.bson.BsonNumber;
 import org.bson.BsonValue;
 import org.bson.Document;
+import org.bson.RawBsonDocument;
+import org.bson.codecs.BsonDocumentCodec;
 import org.bson.codecs.DecoderContext;
 import org.bson.codecs.EncoderContext;
 import org.bson.conversions.Bson;
@@ -51,6 +55,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -454,6 +459,10 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             operations.add(Updates.max(KEY_FENCE, fenceToken));
         }
         Bson update = Updates.combine(operations);
+        // What the append adds to whatever document it lands on, for the size re-check
+        // of a merged append (only computed when there is a limit and a retry).
+        Long maxDocumentBytes = snapshot.getMaxDocumentBytes();
+        long tailBytes = -1;
 
         long attemptRevision = loadedRevision;
         for (int attempt = 1;; attempt++) {
@@ -469,9 +478,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 }
                 return;
             }
-            var stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
-                    .projection(new Document(KEY_REVISION, 1).append(KEY_HISTORY_REVISION, 1).append(KEY_CONVERSATION_STATE, 1)
-                            .append(KEY_FENCE, 1))
+            boolean sizeBound = maxDocumentBytes != null && maxDocumentBytes > 0;
+            var projection = new Document(KEY_REVISION, 1).append(KEY_HISTORY_REVISION, 1).append(KEY_CONVERSATION_STATE, 1)
+                    .append(KEY_FENCE, 1);
+            if (sizeBound) {
+                projection.append(KEY_STORED_SIZE, new Document("$bsonSize", "$$ROOT"));
+            }
+            var stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId))).projection(projection)
                     .first();
             if (stored == null) {
                 // Gone, not contended — there is nothing to append to.
@@ -497,6 +510,20 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 LOGGER.warnf("Gave up appending the turn of conversation %s after %d attempts (loaded revision %d, now %d)",
                         LogSanitizer.sanitize(conversationId), attempt, loadedRevision, storedRevision);
                 throw new ConcurrentConversationModificationException(conversationId, loadedRevision);
+            }
+            if (sizeBound && stored.get(KEY_STORED_SIZE) instanceof Number storedSize) {
+                // The size guard checked the history this turn loaded plus its tail; the
+                // retry lands the tail on the winner's longer document. Re-checked against
+                // the document as it stands at storedRevision, and the retry is bound to
+                // that revision: a further write in between misses and is checked again.
+                if (tailBytes < 0) {
+                    tailBytes = bsonSize(new BsonDocument(KEY_CONVERSATION_STEPS, encoded.getArray(KEY_CONVERSATION_STEPS))
+                            .append(KEY_CONVERSATION_OUTPUTS, encoded.getArray(KEY_CONVERSATION_OUTPUTS)));
+                }
+                long merged = storedSize.longValue() + tailBytes;
+                if (merged > maxDocumentBytes) {
+                    throw new ConversationTooLargeException(conversationId, merged, maxDocumentBytes);
+                }
             }
             // Every write since our load was itself an append, so our history is still a
             // prefix of the stored one: re-apply the SAME push after the winner's steps.
@@ -540,6 +567,17 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return filter;
         }
         return Filters.and(filter, Filters.or(Filters.exists(KEY_FENCE, false), Filters.lte(KEY_FENCE, fenceToken)));
+    }
+
+    /**
+     * Projected size of the stored document on an append retry; never a stored
+     * field.
+     */
+    private static final String KEY_STORED_SIZE = "_storedSize";
+
+    /** The encoded size of {@code document}, in bytes. */
+    private static long bsonSize(BsonDocument document) {
+        return new RawBsonDocument(document, new BsonDocumentCodec()).getByteBuffer().remaining();
     }
 
     private static boolean isNonAppendableState(Object storedState) {
@@ -731,7 +769,8 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      */
     private static Document spendValuesExpression(String path) {
         var spendEntries = new Document("$filter", new Document("input", arrayOrEmpty("$$this.lifecycleTasks")).append("as", "entry")
-                .append("cond", new Document("$in", Arrays.asList("$$entry.key", List.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_DISCARDED_COST)))));
+                .append("cond", new Document("$in", Arrays.asList("$$entry.key",
+                        List.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST)))));
         var perWorkflow = new Document("$map", new Document("input", spendEntries).append("as", "entry").append("in", "$$entry.result"));
         var perStep = new Document("$reduce", new Document("input", arrayOrEmpty("$$this.workflows")).append("initialValue", List.of())
                 .append("in", new Document("$concatArrays", Arrays.asList("$$value", perWorkflow))));
@@ -1117,6 +1156,37 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         return summaries;
     }
 
+    /**
+     * One {@code $in} query projected to {@code _id}, sent to the primary with the
+     * default read concern whatever the client's read preference: the orphan sweep
+     * deletes what this does not return, so a secondary that lags behind a new
+     * conversation must not answer. Ids are resolved as
+     * {@link #loadListingSummaries} resolves them — a malformed one cannot be
+     * stored, so it is not returned.
+     */
+    @Override
+    public Set<String> existingConversationIds(Collection<String> conversationIds) {
+        Set<String> existing = new HashSet<>();
+        Map<ObjectId, String> requested = new HashMap<>();
+        for (String conversationId : conversationIds) {
+            if (conversationId != null && ObjectId.isValid(conversationId)) {
+                requested.put(new ObjectId(conversationId), conversationId);
+            }
+        }
+        if (requested.isEmpty()) {
+            return existing;
+        }
+        MongoCollection<Document> primary = conversationCollectionDocument.withReadPreference(ReadPreference.primary())
+                .withReadConcern(ReadConcern.DEFAULT);
+        for (Document document : primary.find(Filters.in(OBJECT_ID, requested.keySet())).projection(Projections.include(OBJECT_ID))) {
+            String conversationId = requested.get(document.getObjectId(OBJECT_ID));
+            if (conversationId != null) {
+                existing.add(conversationId);
+            }
+        }
+        return existing;
+    }
+
     private static ConversationState conversationStateOrNull(Object storedState) {
         if (storedState == null) {
             return null;
@@ -1160,13 +1230,13 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return new StateAndRevision(null, null);
         }
         Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
-                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1)).first();
+                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1).append(KEY_FENCE, 1)).first();
         if (stored == null) {
             return new StateAndRevision(null, null);
         }
         Object state = stored.get(KEY_CONVERSATION_STATE);
         return new StateAndRevision(state != null ? ConversationState.valueOf(state.toString()) : null,
-                longOrUnversioned(stored.get(KEY_REVISION)));
+                longOrUnversioned(stored.get(KEY_REVISION)), stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null);
     }
 
     @Override
@@ -1227,6 +1297,37 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         // matchedCount (not modifiedCount) so a no-op CAS (expected == target) still
         // reports success — consistent with storeConversationMemorySnapshotIfState.
         return result.getMatchedCount() > 0;
+    }
+
+    @Override
+    public StateAndPause getStateAndPauseFromPrimary(String conversationId) {
+        if (!isStorableId(conversationId)) {
+            return null;
+        }
+        Document stored = conversationCollectionDocument.withReadPreference(ReadPreference.primary())
+                .find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
+                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_HITL_PAUSED_AT, 1)).first();
+        if (stored == null) {
+            return null;
+        }
+        Object state = stored.get(KEY_CONVERSATION_STATE);
+        // As endIfStateAndNotPaused: an absent field and an explicit null both mean
+        // "not paused".
+        return new StateAndPause(state != null ? ConversationState.valueOf(state.toString()) : null, stored.get(KEY_HITL_PAUSED_AT) != null);
+    }
+
+    @Override
+    public boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) {
+        if (!isStorableId(conversationId)) {
+            return false;
+        }
+        // eq(field, null) matches an absent field as well as an explicit null.
+        var filter = Filters.and(
+                Filters.eq(OBJECT_ID, new ObjectId(conversationId)),
+                Filters.eq(KEY_CONVERSATION_STATE, expected.name()),
+                Filters.eq(KEY_HITL_PAUSED_AT, null));
+        var update = new Document("$set", new Document(KEY_CONVERSATION_STATE, ConversationState.ENDED.name()));
+        return conversationCollectionDocument.updateOne(filter, update).getMatchedCount() > 0;
     }
 
     @Override

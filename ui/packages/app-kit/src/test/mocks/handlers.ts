@@ -137,7 +137,7 @@ const WORKFLOWS_MOCK = [
 
 /**
  * Renames and pins (`PATCH /conversationstore/conversations/{id}`) layered over
- * `CONVERSATIONS_MOCK`, so the fixture itself never changes; `src/test/setup.ts`
+ * `conversationsMock()`, so the fixture itself never changes; `src/test/setup.ts`
  * clears them after every test.
  */
 const CONVERSATION_PATCHES = new Map<string, Record<string, unknown>>();
@@ -148,7 +148,17 @@ export function resetConversationPatches(): void {
   CONVERSATION_PATCHES.clear();
 }
 
-const CONVERSATIONS_MOCK = [
+/**
+ * The conversation descriptors, dated relative to the moment of the request.
+ *
+ * A function, not a constant: built once when this module loaded, the
+ * timestamps came from the real clock even in a test that pins it with
+ * `vi.setSystemTime`. The Workforce sidebar groups chats by calendar day, and
+ * conv3's `lastModifiedOn` (ten minutes ago) fell on the previous day whenever
+ * the suite ran in the first ten minutes after midnight. Built per request,
+ * the descriptors follow a faked clock just as the component reading them does.
+ */
+const conversationsMock = () => [
   {
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv1",
     name: "", description: "",
@@ -181,7 +191,10 @@ const CONVERSATIONS_MOCK = [
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv3",
     name: "", description: "",
     createdOn: Date.now() - 7200000,
-    lastModifiedOn: Date.now() - 600000,
+    // Ten minutes ago, but never before local midnight: the Workforce session list
+    // groups this chat under "Today", which a plain "10 minutes ago" breaks for the
+    // first ten minutes of every day.
+    lastModifiedOn: Math.max(Date.now() - 600000, new Date().setHours(0, 0, 0, 0)),
     agentId: "agent1", agentVersion: 3,
     conversationState: "IN_PROGRESS",
     viewState: "UNSEEN",
@@ -591,6 +604,31 @@ const RESOURCE_SCHEMAS: Record<string, object> = {
             enableToolCaching: { type: "boolean" },
             enableRateLimiting: { type: "boolean" },
             defaultRateLimit: { type: "integer", description: "Default rate limit per minute" },
+            toolContext: {
+              type: "object",
+              description: "Cross-turn tool context: a digest of this task's tool calls in earlier turns, added to the system message (absent = off)",
+              properties: {
+                enabled: { type: "boolean" },
+                maxTurns: { type: "integer" },
+                maxTokens: { type: "integer" },
+                exclude: { type: "array", items: { type: "string" } },
+                argumentsOnly: { type: "array", items: { type: "string" } },
+                pin: { type: "array", items: { type: "string" } },
+                maxPinned: { type: "integer" },
+                includeFailed: { type: "boolean" },
+                result: {
+                  type: "object",
+                  properties: {
+                    maxChars: { type: "integer" },
+                    maxArrayItems: { type: "integer" },
+                    maxStringChars: { type: "integer" },
+                    maxDepth: { type: "integer" },
+                    itemFields: { type: "array", items: { type: "string" } },
+                    dropFields: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -1650,7 +1688,7 @@ export const handlers = [
     const conversationId = url.searchParams.get("conversationId");
     const conversationState = url.searchParams.get("conversationState");
     // What the owner renamed or pinned (PATCH below) since the last reset.
-    let result = CONVERSATIONS_MOCK.flatMap((c) => {
+    let result = conversationsMock().flatMap((c) => {
       const patch = CONVERSATION_PATCHES.get(c.resource.slice(c.resource.lastIndexOf("/") + 1));
       if (patch?.[DELETED]) return [];
       return [{ ...c, ...patch }];
@@ -1682,7 +1720,7 @@ export const handlers = [
     const q = (url.searchParams.get("q") ?? "").replace(/\s+/g, " ").trim();
     if (!q || q.length > 100) return HttpResponse.json({ error: "Invalid q" }, { status: 400 });
     const needle = q.toLowerCase();
-    const result = CONVERSATIONS_MOCK.flatMap((c) => {
+    const result = conversationsMock().flatMap((c) => {
       const patch = CONVERSATION_PATCHES.get(c.resource.slice(c.resource.lastIndexOf("/") + 1));
       if (patch?.[DELETED]) return [];
       const entry = { ...c, ...patch } as typeof c & { title?: string };
@@ -1787,7 +1825,7 @@ export const handlers = [
       return HttpResponse.json({ error: "Invalid title" }, { status: 400 });
     }
     const id = String(params.id);
-    const entry = CONVERSATIONS_MOCK.find((c) => c.resource.endsWith(`/${id}`));
+    const entry = conversationsMock().find((c) => c.resource.endsWith(`/${id}`));
     if (!entry) return HttpResponse.json({ error: "Not found" }, { status: 404 });
     const patch = { ...CONVERSATION_PATCHES.get(id) };
     if (title !== undefined) {
@@ -2462,6 +2500,12 @@ export const handlers = [
           enableToolCaching: true,
           enableRateLimiting: true,
           defaultRateLimit: 100,
+          toolContext: {
+            maxTurns: 6,
+            maxTokens: 1500,
+            exclude: ["discover_tools"],
+            pin: ["http.post:*", "http.put:*", "http.patch:*", "http.delete:*"],
+          },
           a2aAgents: [
             {
               url: "https://remote.example.com/a2a/agents/support",
@@ -5700,6 +5744,33 @@ export const backupSyncHandlers = [
         lastModifiedOn: Date.now() - 900000,
       },
     ]);
+  }),
+
+  // The targeted sender-list edit of an email integration (email plan v3 §5.1):
+  // the lists of the version the page loaded, and an apply that writes the next one.
+  http.get("*/channelstore/channels/:id/email-senders", () =>
+    HttpResponse.json({ version: 1, allow: ["bob@partner.com"], block: [] }),
+  ),
+
+  http.post("*/channelstore/channels/:id/email-senders", async ({ request }) => {
+    const change = (await request.json()) as {
+      expectedVersion: number;
+      add?: { allow?: string[]; block?: string[] };
+      remove?: { allow?: string[]; block?: string[] };
+    };
+    const allow = ["bob@partner.com", ...(change.add?.allow ?? [])].filter((e) => !(change.remove?.allow ?? []).includes(e));
+    const block = (change.add?.block ?? []).filter((e) => !(change.remove?.block ?? []).includes(e));
+    return HttpResponse.json({
+      previousVersion: change.expectedVersion,
+      version: change.expectedVersion + 1,
+      changed: true,
+      allow,
+      block,
+      added: [...(change.add?.allow ?? []).map((e) => `allow:${e}`), ...(change.add?.block ?? []).map((e) => `block:${e}`)],
+      removed: [...(change.remove?.allow ?? []).map((e) => `allow:${e}`), ...(change.remove?.block ?? []).map((e) => `block:${e}`)],
+      unchanged: [],
+      warnings: [],
+    });
   }),
 
   http.get("*/channelstore/channels/:id", ({ params }) => {

@@ -742,7 +742,7 @@ class RestImportServiceSyncCoverageTest {
         private static final URI AGENT_URI = URI.create("eddi://ai.labs.agent/agentstore/agents/" + TARGET + "?version=4");
 
         private Response upgradeWith(UpgradeResult result) {
-            when(upgradeExecutor.executeUpgrade(any(), eq(TARGET), any(), any(), anyBoolean())).thenReturn(result);
+            when(upgradeExecutor.executeUpgrade(any(), eq(TARGET), any(), any(), anyBoolean(), any())).thenReturn(result);
             return importService.importAgent(
                     new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET, null);
         }

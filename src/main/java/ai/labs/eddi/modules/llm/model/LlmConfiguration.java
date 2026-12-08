@@ -257,6 +257,13 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          */
         private ConversationSummaryConfig conversationSummary;
 
+        /**
+         * Cross-turn tool context: a bounded digest of this task's tool calls in
+         * earlier turns, added to the system message next to the rolling summary. Null
+         * is off (the prompt is unchanged); see {@link ToolContextConfig}.
+         */
+        private ToolContextConfig toolContext;
+
         // === RAG Configuration (Phase 8c) ===
 
         /**
@@ -635,6 +642,28 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
          * @since 6.6.0
          */
         private List<String> nonBlankFields;
+
+        /**
+         * The top-level property of a {@code convertToObject} reply whose string value
+         * streams to the client while the model writes it — e.g. {@code "answer"} of
+         * <code>{"answer": "...", "analysis": {...}}</code>. Only that value's decoded
+         * text is sent as tokens; everything else is held back, and the complete reply
+         * goes through the usual parse, validation and {@code postResponse} unchanged.
+         * One exception: a tool round without an API-level JSON format still streams
+         * its interim commentary (the prose around its JSON), as it does without this
+         * setting — it does not suppress that prose — except on a task with
+         * {@code addToOutput: "false"}, where that commentary never streamed and still
+         * does not. With it, {@code addToOutput: "false"} no longer suppresses the
+         * field (the streamed text is a live preview the final snapshot reconciles),
+         * and the reply is never streamed as raw JSON. Requires
+         * {@code convertToObject: "true"}; not with {@code answerMode: "tool"}.
+         * <p>
+         * Kind of absence: a <b>switch</b> — null (every stored config) streams exactly
+         * as before.
+         *
+         * @since 6.7.0
+         */
+        private String streamTextField;
 
         // === Structured answers through a terminal reply tool (answerMode) ===
 
@@ -1383,6 +1412,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
             this.nonBlankFields = nonBlankFields != null ? new ArrayList<>(nonBlankFields) : null;
         }
 
+        public String getStreamTextField() {
+            return streamTextField;
+        }
+
+        public void setStreamTextField(String streamTextField) {
+            this.streamTextField = streamTextField;
+        }
+
         // --- answerMode (terminal reply tool) accessors ---
 
         public String getAnswerMode() {
@@ -1463,6 +1500,14 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setConversationSummary(ConversationSummaryConfig conversationSummary) {
             this.conversationSummary = conversationSummary;
+        }
+
+        public ToolContextConfig getToolContext() {
+            return toolContext;
+        }
+
+        public void setToolContext(ToolContextConfig toolContext) {
+            this.toolContext = toolContext;
         }
 
         public CounterweightConfig getCounterweight() {
@@ -1584,6 +1629,17 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
         private String onExhausted;
         private String blockMessage;
         private Map<String, String> parameters;
+        private String streaming;
+
+        /**
+         * {@link #getStreaming()}: hold the answer back until this guardrail passed it.
+         */
+        public static final String STREAMING_BUFFER = "buffer";
+        /**
+         * {@link #getStreaming()}: stream the answer, and take it back if this
+         * guardrail changes or blocks it.
+         */
+        public static final String STREAMING_RETRACT = "retract";
 
         public String getType() {
             return type;
@@ -1663,6 +1719,33 @@ public record LlmConfiguration(@JsonProperty("tasks") List<Task> tasks) {
 
         public void setParameters(Map<String, String> parameters) {
             this.parameters = parameters;
+        }
+
+        /**
+         * How an <em>output</em> guardrail that can change the answer (block, redact,
+         * reprompt, or warn failing closed) treats a streaming client: {@code buffer}
+         * (also what null means) holds the answer back until the guardrail passed it;
+         * {@code retract} lets it stream and, when the guardrail then changes or blocks
+         * it, sends {@code stream_retracted} so the client clears it before the
+         * replacement arrives — the user will have seen the text. For quality, tone and
+         * format checks only, never for safety, compliance or PII. A client that cannot
+         * take text back gets the answer buffered. Refused on an input guardrail.
+         * <p>
+         * Kind of absence: a <b>default</b> — null is {@code buffer}.
+         *
+         * @since 6.7.0
+         */
+        public String getStreaming() {
+            return streaming;
+        }
+
+        public void setStreaming(String streaming) {
+            this.streaming = streaming;
+        }
+
+        /** Whether {@link #getStreaming()} is {@code retract}. */
+        public boolean retractsWhenStreamed() {
+            return streaming != null && STREAMING_RETRACT.equalsIgnoreCase(streaming.trim());
         }
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health.postgres;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthDirtyDayStore;
 import ai.labs.eddi.engine.health.model.HealthDirtyDay;
@@ -30,7 +31,8 @@ import java.util.UUID;
 /**
  * PostgreSQL implementation of {@link IHealthDirtyDayStore}: table
  * {@code health_dirty}, primary key {@code (agent_id, day)}. Created on first
- * use.
+ * use, through {@link PostgresSchema#runOnce}; the state table it shares with
+ * the outcome store through {@link PostgresHealthRollupState}.
  */
 @ApplicationScoped
 @DefaultBean
@@ -49,9 +51,13 @@ public class PostgresHealthDirtyDayStore implements IHealthDirtyDayStore {
             )
             """;
     static final String CREATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_health_dirty_marked ON health_dirty (marked_at_ms)";
-    /** The rollup's own state (the self-heal watermark), apart from the queue. */
-    static final String CREATE_STATE = "CREATE TABLE IF NOT EXISTS health_rollup_state (name VARCHAR(64) PRIMARY KEY, at_ms BIGINT NOT NULL)";
+    /**
+     * The self-heal watermark's row in the rollup's own state table
+     * ({@link PostgresHealthRollupState}), apart from the queue.
+     */
     static final String WATERMARK = "self-heal";
+    /** The step of {@link PostgresSchema#runOnce} for the queue table. */
+    static final String SCHEMA_STEP = "PostgresHealthDirtyDayStore";
 
     static final String MARK = "INSERT INTO health_dirty (agent_id, day, token, marked_at_ms) VALUES (?, ?, ?, ?) "
             + "ON CONFLICT (agent_id, day) DO UPDATE SET token = EXCLUDED.token, marked_at_ms = EXCLUDED.marked_at_ms, attempts = 0";
@@ -72,14 +78,18 @@ public class PostgresHealthDirtyDayStore implements IHealthDirtyDayStore {
         this.dataSourceInstance = dataSourceInstance;
     }
 
-    private synchronized void ensureSchema() {
+    private void ensureSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(CREATE_INDEX);
-            statement.execute(CREATE_STATE);
+        try {
+            DataSource dataSource = dataSourceInstance.get();
+            PostgresSchema.runOnce(dataSource, SCHEMA_STEP, statement -> {
+                statement.execute(CREATE_TABLE);
+                statement.execute(CREATE_INDEX);
+            });
+            // Shared with the outcome store: created under the same schema lock as there.
+            PostgresHealthRollupState.ensure(dataSource);
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);

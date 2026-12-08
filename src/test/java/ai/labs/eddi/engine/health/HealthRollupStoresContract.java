@@ -291,6 +291,33 @@ public interface HealthRollupStoresContract {
     }
 
     @Test
+    @DisplayName("the candidate read's limit counts conversations: a conversation of two agents comes whole and takes one place")
+    default void candidateLimitCountsConversations() {
+        HealthTurn first = turn("c1", 0, "e0", "alice", DAY, 1, "api", true, true, false);
+        HealthTurn second = turn("c1", 1, "e1", "alice", DAY, 1, "api", true, true, false);
+        turns().upsert(first);
+        turns().upsert(new HealthTurn(second.conversationId(), second.stepIndex(), second.executionId(), "other", second.agentVersion(),
+                second.previousAgentVersion(), second.userId(), second.origin(), second.day(), second.timestamp(), second.updatedAt(),
+                second.costUsd(), second.discardedCostUsd(), second.inputTokens(), second.outputTokens(), second.totalTokens(),
+                second.durationMs(), second.errorKind(), second.paused(), second.failures(), second.fallbackServed(), second.toolCalls(),
+                second.toolFailures(), second.toolRefusals(), second.guardrailTrips(), second.userInput(), second.agentOutput(),
+                second.lastOutputWasQuestion(), second.actions(), second.discarded(), second.selfReportedOutcome()));
+        turns().upsert(turn("c2", 0, "e0", "bob", DAY, 1, "api", true, true, false));
+        Instant since = DAY.minusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant();
+
+        Map<String, Set<String>> both = new HashMap<>();
+        turns().forEachConversationAgentUpdatedSince(since, 2,
+                (conversation, agent) -> both.computeIfAbsent(conversation, k -> new TreeSet<>()).add(agent));
+        assertEquals(Map.of("c1", Set.of("agent", "other"), "c2", Set.of("agent")), both);
+
+        Map<String, Set<String>> one = new HashMap<>();
+        turns().forEachConversationAgentUpdatedSince(since, 1,
+                (conversation, agent) -> one.computeIfAbsent(conversation, k -> new TreeSet<>()).add(agent));
+        assertEquals(1, one.size(), one.toString());
+        assertEquals(one.containsKey("c1") ? Set.of("agent", "other") : Set.of("agent"), one.values().iterator().next());
+    }
+
+    @Test
     @DisplayName("a conversation delete answers the (agent, day)s of what it deleted; the candidate read carries the agent")
     default void deleteReturningDays() {
         turns().upsert(turn("c1", 0, "e0", "alice", DAY, 1, "api", true, true, false));
@@ -308,8 +335,7 @@ public interface HealthRollupStoresContract {
         assertEquals(Map.of("agent", Set.of(DAY, DAY.minusDays(1))), deleted.agentDays());
         assertTrue(turns().agentDaysOfConversation("c1").isEmpty());
 
-        // With readable days the if-known delete deletes, like the returning one.
-        HealthDeletedRows second = turns().deleteConversationIfDaysKnown("c2");
+        HealthDeletedRows second = turns().deleteConversationReturningDays("c2");
         assertEquals(1L, second.deleted());
         assertEquals(Map.of("agent", Set.of(DAY)), second.agentDays());
 

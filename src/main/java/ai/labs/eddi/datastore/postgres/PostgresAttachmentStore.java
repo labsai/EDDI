@@ -216,25 +216,27 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
 
     @Inject
     public PostgresAttachmentStore(Instance<DataSource> dataSourceInstance) {
-        this.dataSourceInstance = dataSourceInstance;
+        this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
     }
 
     private synchronized void ensureSchema() {
         if (schemaInitialized)
             return;
-        try (Connection conn = dataSourceInstance.get().getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(ADD_GRANTS_COLUMN);
-            stmt.execute(CREATE_INDEX_CONV);
-            stmt.execute(CREATE_INDEX_TENANT);
-            stmt.execute(ADD_USER_COLUMN);
-            stmt.execute(CREATE_INDEX_USER);
-            for (String column : ADD_LINEAGE_COLUMNS) {
-                stmt.execute(column);
-            }
-            stmt.execute(CREATE_GRANTS_TABLE);
-            stmt.execute(CREATE_INDEX_GRANTS_CONV);
-            stmt.execute(CREATE_BACKFILL_TABLE);
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresAttachmentStore", stmt -> {
+                stmt.execute(CREATE_TABLE);
+                stmt.execute(ADD_GRANTS_COLUMN);
+                stmt.execute(CREATE_INDEX_CONV);
+                stmt.execute(CREATE_INDEX_TENANT);
+                stmt.execute(ADD_USER_COLUMN);
+                stmt.execute(CREATE_INDEX_USER);
+                for (String column : ADD_LINEAGE_COLUMNS) {
+                    stmt.execute(column);
+                }
+                stmt.execute(CREATE_GRANTS_TABLE);
+                stmt.execute(CREATE_INDEX_GRANTS_CONV);
+                stmt.execute(CREATE_BACKFILL_TABLE);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialize attachments table", e);
@@ -560,8 +562,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
             // A row that records no owner stays deletable, though the read path refuses
             // it: deleting discloses nothing, and refusing would strand personal data.
-            if (owner != null && !owner.equals(requestingConversationId)) {
-                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requestingConversationId));
+            String requester = PostgresText.text(requestingConversationId);
+            if (owner != null && !owner.equals(requester)) {
+                throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requester));
             }
             // The blob, its lineage (a root's; a derived blob has none of its own) and
             // the grants on it in one transaction: neither outlives the root.
@@ -1195,7 +1198,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
-    private static boolean mayRead(ResultSet rs, String requester) throws SQLException {
+    private static boolean mayRead(ResultSet rs, String rawRequester) throws SQLException {
+        // the row holds what the sanitizing data source stored, so compare the same
+        // text
+        String requester = PostgresText.text(rawRequester);
         String owner = rs.getString("conversation_id");
         if (owner != null && owner.equals(requester)) {
             return true;

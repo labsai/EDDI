@@ -26,6 +26,7 @@ import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
+import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -425,6 +426,12 @@ class ToolLoopRunner {
         ModelPrices prices = exchangeRecorder != null && exchangeRecorder.prices() != null ? exchangeRecorder.prices() : ModelPrices.ofTask(task);
         DoubleSupplier runSpend = () -> prices.cost(tokenHolder[0] != null ? ToolContextBudget.tokenUsageMap(tokenHolder[0]) : null)
                 + toolCostDelta(conversationId, toolCostBefore);
+        // The same figure for a delegation this loop's tools admit
+        // (MemoryDelegationBudget): without it a delegation could be handed money this
+        // run has already spent. Withdrawn when the run is over, on every exit — its
+        // spend is then recorded, or carried by its failure or pause.
+        SpendReservations reservations = memory.getSpendReservations();
+        SpendReservations.Unrecorded unrecorded = reservations != null ? reservations.trackUnrecorded(runSpend) : null;
         try {
             tokenHolder[0] = null;
             List<ChatMessage> currentMessages = new ArrayList<>(initialMessages);
@@ -496,7 +503,6 @@ class ToolLoopRunner {
             // (LlmSpendGate.effectiveCeiling).
             OptionalDouble costCeiling = LlmSpendGate.effectiveCeiling(memory);
             boolean ceilingApplies = LlmSpendGate.ceilingApplies(costCeiling);
-            double costBeforeLoop = ceilingApplies ? LlmSpendGate.conversationCost(memory) : 0.0;
             // The live path's first request was gated by the task-level preflight, so
             // the check starts once the model has answered. A resume (startIteration
             // > 0) has already run the approved calls, whose cost no preflight saw:
@@ -505,7 +511,10 @@ class ToolLoopRunner {
 
             for (int i = startIteration; i < maxIterations; i++) {
                 if (ceilingApplies && (modelAnswered || resumed)) {
-                    double spent = costBeforeLoop + runSpend.getAsDouble();
+                    // Re-read every round, not once before the loop: a delegation tool
+                    // charges its callee's spend back onto this step mid-loop
+                    // (audit:delegated_cost), and that spend counts too.
+                    double spent = LlmSpendGate.conversationCost(memory) + runSpend.getAsDouble();
                     if (spent >= costCeiling.getAsDouble()) {
                         String detail = String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", costCeiling.getAsDouble(),
                                 spent);
@@ -892,11 +901,16 @@ class ToolLoopRunner {
             throw e;
         } catch (LifecycleException.LifecycleInterruptedException e) {
             // Deliberately NOT unchanged: see wrapLoopFailure.
-            throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+            throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
         } catch (LifecycleException e) {
-            throw withRunSpend(e, tokenHolder, prices, runSpend);
+            // The calls that ran before the failure travel with it (UnrecordedToolTrace).
+            throw UnrecordedToolTrace.attach(withRunSpend(e, tokenHolder, prices, runSpend), trace);
         } catch (Exception e) {
-            throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+            throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
+        } finally {
+            if (unrecorded != null) {
+                unrecorded.close();
+            }
         }
     }
 

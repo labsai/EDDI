@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -16,6 +17,7 @@ import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.rest.ResourceInUseGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
@@ -26,11 +28,13 @@ import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -92,6 +96,42 @@ public class RestAgentStore implements IRestAgentStore {
     private static final Logger log = Logger.getLogger(RestAgentStore.class);
 
     /**
+     * Refuses deleting a deployed agent with active conversations; null skips it.
+     */
+    private final ResourceInUseGuard inUseGuard;
+
+    /**
+     * Without the open-conversation guard and without vault-grant cleanup: for unit
+     * tests that do not delete. The container uses the last constructor below.
+     */
+    public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
+            IJsonSchemaCreator jsonSchemaCreator, IScheduleStore scheduleStore, CapabilityRegistryService capabilityRegistryService,
+            IDeploymentStore deploymentStore, ResourceAccessGuard resourceAccessGuard, AgentSigningService agentSigningService,
+            IAgentFactory agentFactory, String defaultTenantId, AgentCascadeService agentCascadeService) {
+        this(agentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore, capabilityRegistryService,
+                deploymentStore, resourceAccessGuard, agentSigningService, agentFactory, defaultTenantId, agentCascadeService, null, null);
+    }
+
+    /** Without the open-conversation guard: for unit tests of the other paths. */
+    public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
+            IJsonSchemaCreator jsonSchemaCreator, IScheduleStore scheduleStore, CapabilityRegistryService capabilityRegistryService,
+            IDeploymentStore deploymentStore, ResourceAccessGuard resourceAccessGuard, AgentSigningService agentSigningService,
+            IAgentFactory agentFactory, String defaultTenantId, AgentCascadeService agentCascadeService, VaultGrantService vaultGrantService) {
+        this(agentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore, capabilityRegistryService,
+                deploymentStore, resourceAccessGuard, agentSigningService, agentFactory, defaultTenantId, agentCascadeService, vaultGrantService,
+                null);
+    }
+
+    /** Without vault-grant cleanup: for unit tests of the delete guard. */
+    public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
+            IJsonSchemaCreator jsonSchemaCreator, IScheduleStore scheduleStore, CapabilityRegistryService capabilityRegistryService,
+            IDeploymentStore deploymentStore, ResourceAccessGuard resourceAccessGuard, AgentSigningService agentSigningService,
+            IAgentFactory agentFactory, String defaultTenantId, AgentCascadeService agentCascadeService, ResourceInUseGuard inUseGuard) {
+        this(agentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore, capabilityRegistryService,
+                deploymentStore, resourceAccessGuard, agentSigningService, agentFactory, defaultTenantId, agentCascadeService, null, inUseGuard);
+    }
+
+    /**
      * Refuses an agent-originated write that changes {@code hitlConfig.oversight}.
      * Field-injected so the constructor keeps its shape; null in hand-built tests.
      */
@@ -113,8 +153,10 @@ public class RestAgentStore implements IRestAgentStore {
             AgentSigningService agentSigningService,
             IAgentFactory agentFactory,
             @ConfigProperty(name = "eddi.tenant.default-id", defaultValue = "default") String defaultTenantId,
-            AgentCascadeService agentCascadeService, VaultGrantService vaultGrantService) {
+            AgentCascadeService agentCascadeService, VaultGrantService vaultGrantService,
+            ResourceInUseGuard inUseGuard) {
         this.vaultGrantService = vaultGrantService;
+        this.inUseGuard = inUseGuard;
         this.agentCascadeService = agentCascadeService;
         this.agentFactory = agentFactory;
         this.resourceAccessGuard = resourceAccessGuard;
@@ -278,6 +320,8 @@ public class RestAgentStore implements IRestAgentStore {
         agentConfiguration.setIdentity(stored != null ? stored.getIdentity() : null);
         validateSecurityFlags(id, agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
+        // The version the carry-over check reads (stored) is the version updated.
+        requireMayAuthorProvider(agentConfiguration, stored);
         Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
         return response;
@@ -411,6 +455,22 @@ public class RestAgentStore implements IRestAgentStore {
     }
 
     /**
+     * The agent's Dream settings name an LLM provider: a restricted one needs an
+     * administrator unless the replaced version already had it — see
+     * {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(AgentConfiguration candidate, AgentConfiguration stored) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, "agent");
+        }
+    }
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
+
+    /**
      * As {@link #storedCurrentVersion}, for a version already resolved — so an
      * update takes its engine-owned fields from the same version it checks and
      * replaces.
@@ -432,11 +492,22 @@ public class RestAgentStore implements IRestAgentStore {
         RatingConfigValidator.validate(agentConfiguration);
         HealthConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
+        requireMayAuthorProvider(agentConfiguration, null);
         requireSlackNotifyUse(agentConfiguration);
         // A new agent's identity is not the caller's to declare either: no vault key
         // can exist for an id that does not exist yet, so any key in the body is one
         // whose private half someone else holds. See updateAgent.
         agentConfiguration.setIdentity(null);
+        // Nor its dynamicOrigin, for any caller. It names the user whose standalone
+        // sub-agent cap counts the agent and the conversation whose end cleanup and
+        // teardown_agent delete it, so a body that carried one planted an agent in
+        // someone else's quota and cleanup. create_sub_agent's own agents come
+        // through here too (AgentSetupService calls this endpoint over the REST
+        // loopback, indistinguishable from any other POST) and get their marker
+        // in-process afterwards, through IAgentStore.stampDynamicOrigin. Dropped
+        // rather than refused, like update, duplicate and import: a client that
+        // round-trips a read agent into a create keeps working.
+        agentConfiguration.setDynamicOrigin(null);
 
         // createDocument() because the id and version are what this method needs.
         // NOT because Response.getLocation() is broken for eddi:// URIs — it is not;
@@ -457,6 +528,12 @@ public class RestAgentStore implements IRestAgentStore {
 
     @Override
     public Response duplicateAgent(String id, Integer version, Boolean deepCopy) {
+        // A copy of stored configurations (a deep copy duplicates every workflow and
+        // config too): the save-time structure checks only warn.
+        return LenientConfigWrite.call(() -> copyAgent(id, version, deepCopy));
+    }
+
+    private Response copyAgent(String id, Integer version, Boolean deepCopy) {
         restVersionInfo.requireViewAccess(id);
         // Keep the normalised version: validateParameters maps 0 -> current, and
         // discarding the return value left agentStore.read(id, 0) matching nothing,
@@ -469,6 +546,7 @@ public class RestAgentStore implements IRestAgentStore {
             RedactionMarkerGuard.requireNone(agentConfig);
             RatingConfigValidator.validate(agentConfig);
             HealthConfigValidator.validate(agentConfig);
+            requireMayAuthorProvider(agentConfig, null);
             // The copy is an agent a person made, not one create_sub_agent
             // provisioned: it must not inherit the original's provenance.
             agentConfig.setDynamicOrigin(null);
@@ -550,7 +628,7 @@ public class RestAgentStore implements IRestAgentStore {
     }
 
     @Override
-    public Response deleteAgent(String id, Integer version, Boolean permanent, Boolean cascade) {
+    public Response deleteAgent(String id, Integer version, Boolean permanent, Boolean cascade, Boolean endAllActiveConversations) {
         // Before the cascade, not after — see RestVersionInfo.requireOwnAccess.
         restVersionInfo.requireOwnAccess(id);
 
@@ -568,7 +646,21 @@ public class RestAgentStore implements IRestAgentStore {
 
         // Collected BEFORE the delete for the same reason: the deployment records are
         // removed below, and afterwards nothing names the versions still running.
-        List<DeploymentInfo> liveDeployments = liveDeploymentsOf(id);
+        LiveDeployments discovered = liveDeploymentsOf(id);
+        List<DeploymentInfo> liveDeployments = discovered.deployments();
+        // A version the discovery could not see would be neither checked for open
+        // conversations below nor undeployed after the delete: refuse (503) instead.
+        if (inUseGuard != null) {
+            inUseGuard.requireCompleteDeploymentDiscovery(id, discovered.complete());
+        }
+
+        // 409 while a deployed version has active conversations, as undeploy does —
+        // unless endAllActiveConversations=true. Only counted here: nothing is ended
+        // until every check below that can still refuse the delete has passed.
+        ResourceInUseGuard.OpenConversations toEnd = inUseGuard == null
+                ? null
+                : inUseGuard.requireNoOpenConversations(id, liveDeployments.stream().map(DeploymentInfo::getAgentVersion).distinct().toList(),
+                        Boolean.TRUE.equals(endAllActiveConversations));
 
         // DECIDED before the delete, EXECUTED after it — the same split, and for the
         // same reason, as RestWorkflowStore.deleteWorkflow.
@@ -588,6 +680,17 @@ public class RestAgentStore implements IRestAgentStore {
         // counts this Agent among a workflow's referrers, which it only is while it
         // still exists.
         List<IResourceId> cascadeTargets = cascade && isCurrentVersion(id, version) ? planCascade(id, version) : null;
+
+        if (toEnd != null && !toEnd.isEmpty()) {
+            // Ending users' conversations cannot be undone, so it waits for the last
+            // check that can still refuse: the store's own version check. Run it now —
+            // a stale version (409) or one with no live version on a soft delete
+            // (404) is refused before a single conversation is ended. Not after the
+            // delete: ending a conversation checks EDIT on its agent, which a deleted
+            // agent no longer answers.
+            requireDeletableVersion(id, version, Boolean.TRUE.equals(permanent));
+            inUseGuard.endOpenConversations(id, toEnd);
+        }
 
         Response response = restVersionInfo.delete(id, version, permanent);
 
@@ -622,6 +725,14 @@ public class RestAgentStore implements IRestAgentStore {
                 if (stillReferencedAfterAgentDelete(target)) {
                     continue;
                 }
+                // stillReferencedAfterAgentDelete sees current agent versions only. A
+                // DEPLOYED older version of another agent that lists the workflow pins it
+                // too: ask the in-use guard, which counts those, leaving out this agent.
+                if (inUseGuard != null && inUseGuard.workflowUsedByOtherAgents(target.getId(), target.getVersion(), id)) {
+                    log.infof("Skipping cascade-delete of package %s (v%d) — another agent version still uses it", sanitize(target.getId()),
+                            target.getVersion());
+                    continue;
+                }
                 try {
                     // NEVER permanent down a cascade, whatever the request asked for.
                     // The guard in planCascade answers a VERSION-scoped question ("who
@@ -630,7 +741,14 @@ public class RestAgentStore implements IRestAgentStore {
                     // every history row. Soft-deleting the current version keeps the two
                     // scopes in agreement; permanently removing a shared resource stays
                     // an explicit, non-cascading request against that resource.
-                    restWorkflowStore.deleteWorkflow(target.getId(), target.getVersion(), false, true);
+                    // In the cascade's scope: the agent that named this workflow is gone by
+                    // now while its deployment records are not, so the guard leaves it out.
+                    // The guard still runs for the workflow and for every configuration
+                    // its cascade deletes, so a configuration a deployed version of another
+                    // agent still uses through an older workflow version is kept (and
+                    // counted in X-Cascade-Skipped).
+                    ResourceInUseGuard.callInAgentCascade(id,
+                            () -> restWorkflowStore.deleteWorkflow(target.getId(), target.getVersion(), false, true));
                     log.infof("Cascade-deleted package %s (v%d) for Agent %s", sanitize(target.getId()), target.getVersion(),
                             sanitize(id));
                 } catch (Exception e) {
@@ -705,8 +823,9 @@ public class RestAgentStore implements IRestAgentStore {
      * records because a version can be running without a record (a record write
      * that failed, or one a previous delete already removed).
      */
-    private List<DeploymentInfo> liveDeploymentsOf(String id) {
+    private LiveDeployments liveDeploymentsOf(String id) {
         List<DeploymentInfo> live = new ArrayList<>();
+        boolean complete = true;
         try {
             for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
                 if (id.equals(info.getAgentId())) {
@@ -714,11 +833,12 @@ public class RestAgentStore implements IRestAgentStore {
                 }
             }
         } catch (Exception e) {
+            complete = false;
             log.warnf("Could not read deployment records for Agent %s before deleting it: %s", sanitize(id), sanitize(e.getMessage()));
         }
         for (Deployment.Environment environment : Deployment.Environment.values()) {
             try {
-                for (IAgent agent : agentFactory.getAllLatestAgents(environment)) {
+                for (IAgent agent : agentFactory.getAllDeployedAgents(environment)) {
                     if (id.equals(agent.getAgentId()) && live.stream().noneMatch(
                             info -> info.getEnvironment() == environment && Objects.equals(info.getAgentVersion(), agent.getAgentVersion()))) {
                         DeploymentInfo info = new DeploymentInfo();
@@ -730,10 +850,19 @@ public class RestAgentStore implements IRestAgentStore {
                     }
                 }
             } catch (Exception e) {
+                complete = false;
                 log.warnf("Could not list running Agents in %s before deleting Agent %s: %s", environment, sanitize(id), sanitize(e.getMessage()));
             }
         }
-        return live;
+        return new LiveDeployments(live, complete);
+    }
+
+    /**
+     * The live deployments of an agent, and whether every source answered: false
+     * when the deployment records or an environment's runtime could not be read, so
+     * versions may be missing.
+     */
+    private record LiveDeployments(List<DeploymentInfo> deployments, boolean complete) {
     }
 
     private void undeployLiveDeployments(String id, List<DeploymentInfo> liveDeployments) {
@@ -985,6 +1114,18 @@ public class RestAgentStore implements IRestAgentStore {
             throw RestUtilities.createConflictException(resourceURI, current);
         }
         return true;
+    }
+
+    /**
+     * The refusals the store delete would answer with, answered up front: 409 for a
+     * version that is not the live one, 404 for a soft delete of an agent with no
+     * live version. A permanent delete of an already soft-deleted agent is allowed,
+     * as {@code RestVersionInfo.delete} allows it.
+     */
+    private void requireDeletableVersion(String id, Integer version, boolean permanent) {
+        if (!isCurrentVersion(id, version) && !permanent) {
+            throw new NotFoundException("Agent " + sanitize(id) + " has no live version to delete");
+        }
     }
 
     @Override
@@ -1261,7 +1402,7 @@ public class RestAgentStore implements IRestAgentStore {
             descriptor.setLastModifiedOn(new Date());
             descriptor.setResource(RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion));
             DescriptorAccess.rebuildIndex(descriptor);
-            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor);
+            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             log.errorf(e, "Agent %s was saved as version %d, but its descriptor could not be moved from version %d", sanitize(id), toVersion,
                     fromVersion);

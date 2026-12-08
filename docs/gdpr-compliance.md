@@ -355,11 +355,37 @@ each of their conversations, and every node drains its asynchronous writers — 
     (730 days) removes them; they hold no user id or content. The export
     carries them under `turns` in the `agentHealthTurns` section of `additionalData`, newest first,
     at most 10,000; past that the section says `"truncated": true`. See [Agent Health](agent-health.md#gdpr)
-19. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
+19. **Configuration change history** (`configChanges`) — **pseudonymized**, not deleted, by the
+    `configChanges` participant: every row whose actor is the erased user names the keyed pseudonym
+    instead, and loses its note, the text the person wrote. What was changed, when and how stays,
+    because it describes the configuration, not the person. The rows `system` and `anonymous` wrote
+    name no person and are never touched. A configuration write that was already under way when the
+    erasure ran checks the erased-subject record after it stores its row and pseudonymizes that row
+    itself. The check is measured from when the write was admitted (its request, or its MCP or dynamic-agent tool
+    call, carried into the cascade and across EDDI's internal calls), not from the row's own time,
+    so a write admitted before the erasure is scrubbed even when its row lands after the erasure
+    finished; a write admitted after the time the erasure records just before its participants run
+    is the user acting again and its check keeps it — though the participant's pass has no time
+    cutoff, so such a row that lands before the pass reaches it is pseudonymized and loses its note
+    all the same. A dynamic agent's writes are admitted when its tool call begins, before it reads
+    anything. The check compares times to the millisecond with no skew allowance (see Clocks
+    below). One row escapes and keeps the name and the note until the
+    erasure is run again: a row whose rewrite failed (counted in
+    `eddi_config_changes_erasure_check_failures_total` and logged at error with the row's id).
+    Re-run the erasure once the store has recovered: it rewrites every row the user wrote. The export carries the rows the user wrote
+    under `changes` in the `configChanges` section of `additionalData`, newest first, at most
+    10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
+    previous release has no `configChanges` participant: re-run such an erasure once every node is
+    upgraded. See [Configuration change history](config-change-history.md)
+20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's
     outcome and its evidence, and the action names of its last turn — no text. Rows also go when
-    their conversation is deleted, and expire with the turn rows (`eddi.health.facts-retention`).
+    their conversation is deleted, together with the conversation's pending rating mark (a
+    conversation id and a time a graceful shutdown kept for the next outcome pass), which the
+    delete's verification counts too; a shutdown never keeps a mark of a tombstoned conversation,
+    and its write is drained like an evaluation. Rows expire with the turn rows
+    (`eddi.health.facts-retention`).
     They are derived from turn rows, which the erasure deletes too, and are guarded by
     [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data) as rows of
     the same async writer (`agentHealthTurns`): the outcome evaluations in flight are drained,
@@ -585,7 +611,11 @@ consequence of a deployment condition the guarantee states it relies on:
    is used as well, so a single slow erasing node cannot move the cut-off back; a
    *writer* whose clock runs more than the skew ahead could still stamp content
    captured before the erasure as after it. Conversation tombstones have no time
-   component and do not depend on clocks at all.
+   component and do not depend on clocks at all. The configuration change history's
+   own check (a write under way during the erasure scrubbing its row) allows **no**
+   skew: it compares the write's admission time with the erasure time to the
+   millisecond, so a writer whose clock runs ahead of the erasing node can leave the
+   person's name and note on that row until the erasure is run again.
 4. **Rolling upgrades.** A node of an older release does not drain, or does not run
    every stop step the erasing node runs (it does not list it in `stopSteps`), and
    the erasing node then reports `clusterStop` failed — a failure, re-run after the
@@ -599,8 +629,38 @@ consequence of a deployment condition the guarantee states it relies on:
    lists the erasing node's own steps, and a node that runs one the list lacks answers
    with an error, because the erasing node's own copy (its log buffer) is not rewritten.
    What stays unguarded is the window between such an erasure and its re-run.
-   **Upgrade every node before relying on the guarantee**, and re-run erasures made
-   during the rollout.
+   A store the older release does not know is a gap of its own: an erasure or
+   permanent delete coordinated by a release without Agent Health session outcomes
+   (`agentHealthOutcomes`) does not run their participant, so the outcome rows the
+   new nodes wrote are not deleted or counted by it — and that erasure can still
+   report complete. The same holds after a rollback to such a release with the new
+   data left in place. **Upgraded nodes complete it on their own:** the erasure
+   and the permanent delete both delete the conversations, and the daily Agent
+   Health orphan sweep's full scan walks every conversation that has session
+   outcomes, from a position kept in the database and shared by the cluster, and
+   removes the rows (sessions, turn rows, pending rating marks) of every
+   conversation that no longer exists — idempotently, at most
+   `eddi.health.orphan-sweep-max` per run, and never on an unanswered existence
+   check (see [Agent Health → Retention](agent-health.md#retention)). It needs no
+   record from the older node: the erased-subject record keeps one-way tokens and
+   cannot be listed, and a returning user's newer conversations still exist, so
+   they are never touched. What remains is the delay: the rows stay until the scan
+   reaches them — about (conversations with sessions ÷
+   `eddi.health.orphan-sweep-max`) days. That is an estimate, not a deadline: the
+   scan runs once a day, a failed run or an unanswered existence check delays it
+   further, and the retention, which is the outer bound, deletes only rows whose
+   UTC day is *before* its cutoff, so a row can outlive
+   `eddi.health.facts-retention` by a day or two even when every run succeeds,
+   and longer when the retention run fails. The older node's "complete" was premature
+   for that long. Re-running such an erasure on an upgraded node removes the
+   user's sessions and turn rows at once. A pending rating mark is the exception:
+   it carries no user id, so the re-run cannot find it, and once the
+   conversation's last session is gone the scan cannot either. It is removed when
+   a later outcome pass replays it — which marks no session, since the
+   conversation is gone — and it holds only the conversation id and a time.
+   **Upgrade every node before relying on the guarantee**, and re-run erasures
+   made during the rollout (or after such a rollback) on an upgraded node where
+   they must complete immediately.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
 are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
@@ -700,6 +760,8 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   agent and version, score, tags, comment, triage status and note — without the
   reviewing maintainer's identity; capped at 10,000). Processing restriction (Art. 18)
   blocks new ratings
+- Configuration changes the user made (`configChanges`: resource, version, kind, time,
+  origin, client, note and changeset, under `changes`; capped at 10,000)
 - HITL oversight (`hitlOversight`): audit samples of the user's conversations (redacted tool arguments) and the approval-decision
   facts of their conversations and decisions (capped at 10,000 each)
 - Alerting (`alerts`): for a user who runs agents, the alert rules they created or last

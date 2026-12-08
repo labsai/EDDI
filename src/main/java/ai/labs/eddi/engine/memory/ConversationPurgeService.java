@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -73,6 +74,13 @@ public class ConversationPurgeService {
      */
     @Inject
     Instance<ISecretProvider> secretProvider;
+
+    /**
+     * Tears down the standalone sub-agents of a deleted conversation.
+     * Field-injected for the same reason; null when the service is built by hand.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
 
     /**
      * Agent Health turn rows of an agent-test conversation, deleted with it (best
@@ -304,6 +312,12 @@ public class ConversationPurgeService {
         // The agent, while the snapshot still names it: the fallback for re-rolling the
         // health days when the deleted rows' days cannot be read.
         String agentId = guarded ? null : agentOf(conversationId);
+        // While the snapshot still names them: the standalone sub-agents this
+        // conversation created and did not retain go with it. Best effort — a failure
+        // leaves the agent deployed and is logged, and does not keep the conversation.
+        if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
+            standaloneDynamicAgents.get().cleanup(conversationId);
+        }
         conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
         if (!guarded) {
@@ -328,29 +342,21 @@ public class ConversationPurgeService {
     /**
      * As above. The daily rows of the deleted rows' days are re-rolled; when the
      * store cannot answer those days, every retained day of {@code agentId} is (see
-     * {@code HealthDirtyDays.markDeletedRows}). When the agent is unknown too (its
-     * lookup failed), nothing could be re-rolled, so the rows are <b>kept</b> and
-     * left to the orphan sweep, which reads the agent from the rows themselves and
-     * deletes them then — if they were captured within
-     * {@code eddi.health.orphan-sweep-window}; otherwise they expire with
-     * {@code eddi.health.facts-retention}. None of this ever blocks the
-     * conversation's own delete.
+     * {@code HealthDirtyDays.markDeletedRows}). The rows are deleted even when the
+     * agent is unknown too (its lookup failed): they carry the conversation's and
+     * the agent's ids, so they do not wait for a sweep. Nothing can be re-rolled
+     * then, so the agent-test daily rows of those days keep the deleted counts
+     * until {@code eddi.health.daily-retention}, with a WARN; those rows hold
+     * counts only and are outside every default report origin. None of this ever
+     * blocks the conversation's own delete.
      */
     void deleteHealthTurns(String conversationId, String agentId) {
         if (healthTurnStore == null || !healthTurnStore.isResolvable()) {
             return;
         }
         try {
-            IHealthTurnStore turns = healthTurnStore.get();
-            HealthDeletedRows deleted = agentId == null
-                    ? turns.deleteConversationIfDaysKnown(conversationId)
-                    : turns.deleteConversationReturningDays(conversationId);
-            if (deleted == null) {
-                LOGGER.warnf("Neither the agent nor the days of the Agent Health rows of deleted conversation %s could be read; the rows "
-                        + "are kept for the orphan sweep, which deletes them with their agent known", sanitize(conversationId));
-                return;
-            }
-            if (healthDirtyDays != null && healthDirtyDays.isResolvable()) {
+            HealthDeletedRows deleted = healthTurnStore.get().deleteConversationReturningDays(conversationId);
+            if (deleted != null && deleted.deleted() > 0 && healthDirtyDays != null && healthDirtyDays.isResolvable()) {
                 healthDirtyDays.get().markDeletedRows(conversationId, agentId == null ? List.of() : List.of(agentId), deleted);
             }
         } catch (RuntimeException e) {

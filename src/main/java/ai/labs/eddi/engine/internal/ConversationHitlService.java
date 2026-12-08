@@ -1076,6 +1076,13 @@ class ConversationHitlService {
                         // Runs on every exit; a no-op when nothing was deferred.
                         ConversationState committed = committedResumeState.get();
                         resumeDelivery.deliver(committed != null ? committed : conversationService.committedStateOrError(conversationId));
+                        // The resumed turn ended the conversation (STOP_CONVERSATION) and that
+                        // end is stored: its standalone sub-agents go with it, as after a say
+                        // turn that ends it. Set only when the write landed, so a failed
+                        // write, a cancelled resume or a re-pause tears nothing down.
+                        if (committed == ConversationState.ENDED) {
+                            conversationService.tearDownSubAgentsOfCommittedEnd(conversationId, memory);
+                        }
                     }
                 }
 
@@ -1159,7 +1166,11 @@ class ConversationHitlService {
                         }
                         boolean persisted;
                         try {
-                            persisted = conversationService.storeConversationMemoryIfState(memory, environment, ConversationState.IN_PROGRESS);
+                            // Committed is recorded as soon as the write lands, before the
+                            // long-term writes it deferred: a watchdog that expires during
+                            // them must not mark the stored resume interrupted.
+                            persisted = conversationService.storeConversationMemoryIfState(memory, environment, ConversationState.IN_PROGRESS,
+                                    () -> committedResumeState.set(memory.getConversationState()));
                         } catch (ConversationFencedException e) {
                             // A6: another node holds the conversation now and has started on
                             // it. Not an ERROR (the document is the newer holder's): the resume
@@ -1510,7 +1521,7 @@ class ConversationHitlService {
             return work;
         }
         return principalContext.withPrincipal(
-                new ResolutionPrincipal(memory.getUserId(), memory.getResolutionProvenance()), work);
+                new ResolutionPrincipal(memory.getUserId(), memory.getResolutionProvenance(), memory.getOrigin()), work);
     }
 
     /**

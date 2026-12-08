@@ -43,6 +43,7 @@ import java.util.Stack;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -80,6 +81,8 @@ public class ConversationMemory implements IConversationMemory {
     private final IConversationProperties conversationProperties = new ConversationProperties(this);
     private ConversationState conversationState;
     private ResolutionPrincipal.Provenance resolutionProvenance;
+    /** The origin taint (TurnOrigin), sticky once set. */
+    private String origin;
     /** Raised by compare-and-set, so the listeners run exactly once. */
     private final transient AtomicBoolean cancelled = new AtomicBoolean();
     /**
@@ -106,6 +109,8 @@ public class ConversationMemory implements IConversationMemory {
      * {@link #setLeaseLostCheck}.
      */
     private transient volatile BooleanSupplier leaseLostCheck;
+    /** See {@link #deferUntilCommitted}. */
+    private final transient AtomicReference<AfterCommit> afterCommit = new AtomicReference<>();
     /**
      * Optimistic-concurrency revision of the document this memory was loaded from.
      * See {@link IConversationMemory#getRevision()}.
@@ -254,14 +259,16 @@ public class ConversationMemory implements IConversationMemory {
     /**
      * The priced spend a step records: its own {@link MemoryKeys#AUDIT_COST} plus
      * the {@link MemoryKeys#AUDIT_DISCARDED_COST} it inherited from an abandoned
-     * timeline. Non-finite and negative values count as nothing — one NaN would
+     * timeline and the {@link MemoryKeys#AUDIT_DELEGATED_COST} its delegations were
+     * charged back. Non-finite and negative values count as nothing — one NaN would
      * otherwise disable every ceiling compared against the total.
      */
     public static double recordedSpend(IConversationStep step) {
         if (step == null) {
             return 0.0;
         }
-        return nonNegative(step.getData(MemoryKeys.AUDIT_COST)) + nonNegative(step.getData(MemoryKeys.AUDIT_DISCARDED_COST));
+        return nonNegative(step.getData(MemoryKeys.AUDIT_COST)) + nonNegative(step.getData(MemoryKeys.AUDIT_DISCARDED_COST))
+                + nonNegative(step.getData(MemoryKeys.AUDIT_DELEGATED_COST));
     }
 
     private static double nonNegative(IData<Object> data) {
@@ -532,6 +539,18 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setResolutionProvenance(ResolutionPrincipal.Provenance provenance) {
         this.resolutionProvenance = provenance;
+    }
+
+    @Override
+    public String getOrigin() {
+        return this.origin;
+    }
+
+    @Override
+    public void setOrigin(String origin) {
+        if (origin != null) {
+            this.origin = origin;
+        }
     }
 
     @Override
@@ -851,6 +870,17 @@ public class ConversationMemory implements IConversationMemory {
     }
 
     @Override
+    public boolean deferUntilCommitted(AfterCommit action) {
+        afterCommit.set(action);
+        return true;
+    }
+
+    @Override
+    public AfterCommit takeAfterCommit() {
+        return afterCommit.getAndSet(null);
+    }
+
+    @Override
     public boolean isLeaseLost() {
         BooleanSupplier check = leaseLostCheck;
         return check != null && check.getAsBoolean();
@@ -872,6 +902,29 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setPendingLongTermWrites(Set<String> keys) {
         this.pendingLongTermWrites = keys == null ? new LinkedHashSet<>() : new LinkedHashSet<>(keys);
+    }
+
+    /**
+     * See {@link IConversationMemory#getPendingLongTermWritesSince()}; persisted
+     * like the keys.
+     */
+    private transient Map<String, Long> pendingLongTermWritesSince = new LinkedHashMap<>();
+
+    @Override
+    public Map<String, Long> getPendingLongTermWritesSince() {
+        return pendingLongTermWritesSince;
+    }
+
+    @Override
+    public void setPendingLongTermWritesSince(Map<String, Long> since) {
+        this.pendingLongTermWritesSince = since == null ? new LinkedHashMap<>() : new LinkedHashMap<>(since);
+    }
+
+    @Override
+    public void assignConversationId(String conversationId) {
+        if (this.conversationId == null) {
+            this.conversationId = conversationId;
+        }
     }
 
     // === HITL pause bookmark ===

@@ -205,8 +205,14 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     static final String BY_USER = SELECT + "WHERE user_id = ? AND recorded_at_ms IS NOT NULL ORDER BY recorded_at_ms DESC LIMIT ?";
     static final String CONVERSATIONS_UPDATED_SINCE = "SELECT DISTINCT conversation_id FROM health_turns "
             + "WHERE updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?) LIMIT ?";
+    /**
+     * The (conversation, agent) pairs of at most {@code limit} conversations: the
+     * limit counts conversations, so a conversation with two agents does not take
+     * the room of another.
+     */
     static final String CONVERSATION_AGENTS_UPDATED_SINCE = "SELECT DISTINCT conversation_id, agent_id FROM health_turns "
-            + "WHERE updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?) LIMIT ?";
+            + "WHERE (updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?)) AND conversation_id IN (SELECT DISTINCT conversation_id "
+            + "FROM health_turns WHERE (updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?)) AND conversation_id IS NOT NULL LIMIT ?)";
     /** The delete and the days of what it deleted, in one statement. */
     static final String DELETE_CONVERSATION_RETURNING = "DELETE FROM health_turns WHERE conversation_id = ? RETURNING agent_id, day";
     static final String DELETE_USER_RETURNING = "DELETE FROM health_turns WHERE user_id = ? RETURNING agent_id, day";
@@ -697,12 +703,6 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     @Override
-    public HealthDeletedRows deleteConversationIfDaysKnown(String conversationId) {
-        // One statement: the days are known whenever the delete succeeds.
-        return deleteConversationReturningDays(conversationId);
-    }
-
-    @Override
     public HealthDeletedRows deleteByUserIdReturningDays(String userId) {
         return deleteReturning(DELETE_USER_RETURNING, userId, "Could not delete a user's health turns");
     }
@@ -738,7 +738,9 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
                 PreparedStatement statement = connection.prepareStatement(CONVERSATION_AGENTS_UPDATED_SINCE)) {
             statement.setLong(1, at);
             statement.setLong(2, at);
-            statement.setInt(3, Math.max(1, limit));
+            statement.setLong(3, at);
+            statement.setLong(4, at);
+            statement.setInt(5, Math.max(1, limit));
             try (ResultSet r = statement.executeQuery()) {
                 while (r.next()) {
                     consumer.accept(r.getString(1), r.getString(2));
