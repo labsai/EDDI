@@ -37,10 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -252,7 +254,7 @@ class RestScheduleStoreTurnOriginTest {
         }
 
         verify(scheduleStore, never()).setTurnOrigin(any(), any());
-        verify(scheduleStore, never()).enableIfTimingUnchanged(any(), any(), any());
+        verify(scheduleStore, never()).enableIfTimingUnchanged(any(), any(), any(), any());
     }
 
     @Test
@@ -268,32 +270,34 @@ class RestScheduleStoreTurnOriginTest {
     }
 
     @Test
-    @DisplayName("an enable for a tainted request taints the schedule once the enable is written")
-    void enableFromTaintedRequestTaintsAfterTheWrite() throws Exception {
+    @DisplayName("an enable for a tainted request carries the taint into the conditional write itself")
+    void enableFromTaintedRequestTaintsInTheSameWrite() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
-        when(scheduleStore.enableIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEquals(200, rest.enableSchedule("s1").getStatus());
         }
 
-        // The origin alone: writing the copy read back would revert a concurrent edit.
-        InOrder order = inOrder(scheduleStore);
-        order.verify(scheduleStore).enableIfTimingUnchanged(eq("s1"), any(), any());
-        order.verify(scheduleStore).setTurnOrigin("s1", TurnOrigin.EMAIL);
+        // One write enables and taints; no separate stamp, before or after it.
+        verify(scheduleStore).enableIfTimingUnchanged(eq("s1"), any(), any(), eq(TurnOrigin.EMAIL));
+        verify(scheduleStore, never()).setTurnOrigin(any(), any());
         verify(scheduleStore, never()).updateSchedule(any(), any());
     }
 
     @Test
-    @DisplayName("a tainted enable that ends in a 409 leaves the stored taint unchanged")
+    @DisplayName("a tainted enable that ends in a 409 writes nothing and stamps nothing")
     void conflictingTaintedEnableDoesNotTaint() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
-        when(scheduleStore.enableIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(false);
+        when(scheduleStore.enableIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(false);
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEquals(409, rest.enableSchedule("s1").getStatus());
         }
 
+        // The conditional write was offered with the taint, missed, and nothing else
+        // wrote it: the stored origin is unchanged.
+        verify(scheduleStore, times(3)).enableIfTimingUnchanged(eq("s1"), any(), any(), eq(TurnOrigin.EMAIL));
         verify(scheduleStore, never()).setTurnOrigin(any(), any());
         verify(scheduleStore, never()).updateSchedule(any(), any());
     }
@@ -303,7 +307,7 @@ class RestScheduleStoreTurnOriginTest {
     void untaintedEnableOnlySwitches() throws Exception {
         when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
 
-        when(scheduleStore.enableIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
         assertEquals(200, rest.enableSchedule("s1").getStatus());
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
@@ -312,41 +316,40 @@ class RestScheduleStoreTurnOriginTest {
 
         verify(scheduleStore, never()).updateSchedule(any(), any());
         verify(scheduleStore, never()).setTurnOrigin(any(), any());
-        verify(scheduleStore).enableIfTimingUnchanged(eq("s1"), any(), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("s1"), any(), any(), isNull());
         verify(scheduleStore).setScheduleEnabled(eq("s1"), eq(false), any());
     }
 
     @Test
-    @DisplayName("a dead-letter dismissal for a tainted request taints the schedule once it is written")
-    void dismissFromTaintedRequestTaintsAfterTheWrite() throws Exception {
+    @DisplayName("a dead-letter dismissal for a tainted request carries the taint into the conditional write itself")
+    void dismissFromTaintedRequestTaintsInTheSameWrite() throws Exception {
         ScheduleConfiguration dead = schedule("s1");
         dead.setFireStatus(FireStatus.DEAD_LETTERED);
         when(scheduleStore.readSchedule("s1")).thenReturn(dead);
-        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(true);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEquals(200, rest.dismissDeadLetter("s1").getStatus());
         }
 
-        // The origin alone: writing the copy read back would revert a concurrent edit.
-        InOrder order = inOrder(scheduleStore);
-        order.verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any());
-        order.verify(scheduleStore).setTurnOrigin("s1", TurnOrigin.EMAIL);
+        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), eq(TurnOrigin.EMAIL));
+        verify(scheduleStore, never()).setTurnOrigin(any(), any());
         verify(scheduleStore, never()).updateSchedule(any(), any());
     }
 
     @Test
-    @DisplayName("a tainted dismissal that ends in a 409 leaves the stored taint unchanged")
+    @DisplayName("a tainted dismissal that ends in a 409 writes nothing and stamps nothing")
     void conflictingTaintedDismissalDoesNotTaint() throws Exception {
         ScheduleConfiguration dead = schedule("s1");
         dead.setFireStatus(FireStatus.DEAD_LETTERED);
         when(scheduleStore.readSchedule("s1")).thenReturn(dead);
-        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(false);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(false);
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEquals(409, rest.dismissDeadLetter("s1").getStatus());
         }
 
+        verify(scheduleStore, times(3)).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), eq(TurnOrigin.EMAIL));
         verify(scheduleStore, never()).setTurnOrigin(any(), any());
         verify(scheduleStore, never()).updateSchedule(any(), any());
     }

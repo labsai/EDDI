@@ -641,18 +641,31 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null)) {
+        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
 
     @Override
-    public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+    public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming));
+        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin);
     }
 
-    private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming)
+    /**
+     * The column list that adds the origin taint to the same UPDATE as the rest of
+     * the write, or nothing for an untainted write. Only an object is merged into
+     * (SQL NULL and a JSON null alike start from {}), and the taint is only ever
+     * added, never cleared.
+     */
+    private static String originClause(String turnOrigin) {
+        return turnOrigin == null ? ""
+                : ", metadata=(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)"
+                        + " || jsonb_build_object('turnOrigin', ?::text)";
+    }
+
+    private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming,
+                                 String turnOrigin)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // Re-enabling always clears the failure state. Doing it only when a nextFire
@@ -663,29 +676,30 @@ public class PostgresScheduleStore implements IScheduleStore {
                         ? "UPDATE eddi_schedules SET enabled=?, next_fire=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?"
                         : "UPDATE eddi_schedules SET enabled=?, fire_status=?, fail_count=0, next_retry_at=NULL, disabled_reason=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL, updated_at=? WHERE id=?")
                 : "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=?";
+        if (turnOrigin != null) {
+            sql = sql.replace(" WHERE id=?", originClause(turnOrigin) + " WHERE id=?");
+        }
         sql += timingIs(expectedTiming);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             long now = Instant.now().toEpochMilli();
+            int i = 1;
             if (enabled && nextFire != null) {
-                ps.setBoolean(1, true);
-                ps.setLong(2, nextFire.toEpochMilli());
-                ps.setString(3, FireStatus.PENDING.name());
-                ps.setLong(4, now);
-                ps.setString(5, scheduleId);
-                bindTiming(ps, 6, expectedTiming);
+                ps.setBoolean(i++, true);
+                ps.setLong(i++, nextFire.toEpochMilli());
+                ps.setString(i++, FireStatus.PENDING.name());
             } else if (enabled) {
-                ps.setBoolean(1, true);
-                ps.setString(2, FireStatus.PENDING.name());
-                ps.setLong(3, now);
-                ps.setString(4, scheduleId);
-                bindTiming(ps, 5, expectedTiming);
+                ps.setBoolean(i++, true);
+                ps.setString(i++, FireStatus.PENDING.name());
             } else {
-                ps.setBoolean(1, enabled);
-                ps.setString(2, disabledReason);
-                ps.setLong(3, now);
-                ps.setString(4, scheduleId);
-                bindTiming(ps, 5, expectedTiming);
+                ps.setBoolean(i++, enabled);
+                ps.setString(i++, disabledReason);
             }
+            ps.setLong(i++, now);
+            if (turnOrigin != null) {
+                ps.setString(i++, turnOrigin);
+            }
+            ps.setString(i++, scheduleId);
+            bindTiming(ps, i, expectedTiming);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
@@ -1507,23 +1521,24 @@ public class PostgresScheduleStore implements IScheduleStore {
     @Override
     public void dismissDeadLetter(String scheduleId, Instant nextFire)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!dismiss(scheduleId, nextFire, null)) {
+        if (!dismiss(scheduleId, nextFire, null, null)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
         }
         LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
     }
 
     @Override
-    public boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+    public boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        boolean dismissed = dismiss(scheduleId, nextFire, Objects.requireNonNull(expectedTiming));
+        boolean dismissed = dismiss(scheduleId, nextFire, Objects.requireNonNull(expectedTiming), turnOrigin);
         if (dismissed) {
             LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
         }
         return dismissed;
     }
 
-    private boolean dismiss(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming) throws IResourceStore.ResourceStoreException {
+    private boolean dismiss(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         long nowMs = Instant.now().toEpochMilli();
         // Conditional on DEAD_LETTERED — see IScheduleStore#dismissDeadLetter.
@@ -1536,6 +1551,10 @@ public class PostgresScheduleStore implements IScheduleStore {
                     fire_id=NULL, next_retry_at=NULL, occurrence_run_id=NULL, occurrence_conversation_id=NULL,
                     enabled=false, next_fire=NULL, updated_at=?
                 WHERE id=? AND fire_status='DEAD_LETTERED'""";
+        if (turnOrigin != null) {
+            String where = "WHERE id=? AND fire_status='DEAD_LETTERED'";
+            sql = sql.replace(where, originClause(turnOrigin) + " " + where);
+        }
         sql += timingIs(expectedTiming);
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             int i = 1;
@@ -1543,6 +1562,9 @@ public class PostgresScheduleStore implements IScheduleStore {
                 ps.setLong(i++, nextFire.toEpochMilli());
             }
             ps.setLong(i++, nowMs);
+            if (turnOrigin != null) {
+                ps.setString(i++, turnOrigin);
+            }
             ps.setString(i++, scheduleId);
             bindTiming(ps, i, expectedTiming);
             return ps.executeUpdate() > 0;

@@ -404,11 +404,11 @@ class RestScheduleStoreTest {
     void enable_callsAtomicSetEnabled() throws Exception {
         var schedule = makeCronSchedule("sched-1");
         when(scheduleStore.readSchedule("sched-1")).thenReturn(schedule);
-        when(scheduleStore.enableIfTimingUnchanged(eq("sched-1"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("sched-1"), any(), any(), any())).thenReturn(true);
 
         assertEquals(200, rest.enableSchedule("sched-1").getStatus());
 
-        verify(scheduleStore).enableIfTimingUnchanged(eq("sched-1"), any(Instant.class), eq(ScheduleTiming.of(schedule)));
+        verify(scheduleStore).enableIfTimingUnchanged(eq("sched-1"), any(Instant.class), eq(ScheduleTiming.of(schedule)), any());
     }
 
     @Test
@@ -1699,14 +1699,14 @@ class RestScheduleStoreTest {
         // The ownership guard reads first, then the first attempt; the retry reads the
         // edit.
         when(scheduleStore.readSchedule("dl-1")).thenReturn(before, before, edited);
-        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)))).thenReturn(false);
-        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(edited)))).thenReturn(true);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)), any())).thenReturn(false);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(edited)), any())).thenReturn(true);
 
         assertEquals(200, rest.dismissDeadLetter("dl-1").getStatus());
 
         ArgumentCaptor<Instant> rearmed = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)));
-        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), rearmed.capture(), eq(ScheduleTiming.of(edited)));
+        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)), any());
+        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), rearmed.capture(), eq(ScheduleTiming.of(edited)), any());
         assertTrue(rearmed.getValue().isBefore(Instant.now().plusSeconds(301)),
                 "re-armed from the edited */5 cron, not the daily one it read first: " + rearmed.getValue());
         verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
@@ -1720,10 +1720,10 @@ class RestScheduleStoreTest {
         var requeued = makeCronSchedule("dl-2");
         requeued.setFireStatus(FireStatus.PENDING);
         when(scheduleStore.readSchedule("dl-2")).thenReturn(before, before, requeued);
-        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), any())).thenReturn(false);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), any(), any())).thenReturn(false);
 
         assertEquals(409, rest.dismissDeadLetter("dl-2").getStatus());
-        verify(scheduleStore, times(1)).dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), eq(ScheduleTiming.of(before)));
+        verify(scheduleStore, times(1)).dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), eq(ScheduleTiming.of(before)), any());
         verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
     }
 
@@ -1741,13 +1741,13 @@ class RestScheduleStoreTest {
         edited.setCronExpression(null);
         edited.setOneTimeAt("2098-06-01T00:00:00Z");
         when(scheduleStore.readSchedule("en-1")).thenReturn(before, before, edited);
-        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(before)))).thenReturn(false);
-        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(edited)))).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(before)), any())).thenReturn(false);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(edited)), any())).thenReturn(true);
 
         assertEquals(200, rest.enableSchedule("en-1").getStatus());
 
-        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2099-01-01T00:00:00Z"), ScheduleTiming.of(before));
-        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2098-06-01T00:00:00Z"), ScheduleTiming.of(edited));
+        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2099-01-01T00:00:00Z"), ScheduleTiming.of(before), any());
+        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2098-06-01T00:00:00Z"), ScheduleTiming.of(edited), any());
         verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any());
     }
 
@@ -1762,11 +1762,11 @@ class RestScheduleStoreTest {
         var s = makeCronSchedule("en-2");
         s.setFireStatus(FireStatus.DEAD_LETTERED);
         when(scheduleStore.readSchedule("en-2")).thenReturn(s);
-        when(scheduleStore.enableIfTimingUnchanged(eq("en-2"), any(), any())).thenReturn(false);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-2"), any(), any(), any())).thenReturn(false);
 
         assertEquals(409, rest.enableSchedule("en-2").getStatus());
 
-        verify(scheduleStore, times(3)).enableIfTimingUnchanged(eq("en-2"), any(), any());
+        verify(scheduleStore, times(3)).enableIfTimingUnchanged(eq("en-2"), any(), any(), any());
         verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any());
     }
 
@@ -1778,11 +1778,11 @@ class RestScheduleStoreTest {
         var s = makeCronSchedule("dl-3");
         s.setFireStatus(FireStatus.DEAD_LETTERED);
         when(scheduleStore.readSchedule("dl-3")).thenReturn(s);
-        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-3"), any(), any())).thenReturn(false);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-3"), any(), any(), any())).thenReturn(false);
 
         assertEquals(409, rest.dismissDeadLetter("dl-3").getStatus());
 
-        verify(scheduleStore, times(3)).dismissDeadLetterIfTimingUnchanged(eq("dl-3"), any(), any());
+        verify(scheduleStore, times(3)).dismissDeadLetterIfTimingUnchanged(eq("dl-3"), any(), any(), any());
         verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
     }
 
@@ -1926,14 +1926,14 @@ class RestScheduleStoreTest {
         oneShot.setCronExpression(null);
         oneShot.setOneTimeAt(Instant.now().minusSeconds(3600).toString()); // already fired
         oneShot.setEnabled(false);
-        when(scheduleStore.enableIfTimingUnchanged(eq("os1"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("os1"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("os1")).thenReturn(oneShot);
 
         Response response = rest.enableSchedule("os1");
 
         assertEquals(200, response.getStatus());
         var nextFire = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).enableIfTimingUnchanged(eq("os1"), nextFire.capture(), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("os1"), nextFire.capture(), any(), any());
         assertNotNull(nextFire.getValue(), "a re-enabled one-shot with a null nextFire can never be claimed again");
     }
 
@@ -1957,7 +1957,7 @@ class RestScheduleStoreTest {
         orphan.setCronExpression(null);
         orphan.setOneTimeAt(null);
         orphan.setHeartbeatIntervalSeconds(null);
-        when(scheduleStore.enableIfTimingUnchanged(eq("no-cadence"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("no-cadence"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("no-cadence")).thenReturn(orphan);
 
         Response response = assertDoesNotThrow(() -> rest.enableSchedule("no-cadence"),
@@ -1965,7 +1965,7 @@ class RestScheduleStoreTest {
 
         assertEquals(200, response.getStatus());
         var nextFire = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).enableIfTimingUnchanged(eq("no-cadence"), nextFire.capture(), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("no-cadence"), nextFire.capture(), any(), any());
         assertNull(nextFire.getValue(),
                 "nothing to arm to means no nextFire — inventing one arms a schedule with no cadence to fire on");
     }
@@ -1989,24 +1989,24 @@ class RestScheduleStoreTest {
         var blanks = makeCronSchedule("blanks");
         blanks.setCronExpression("   ");
         blanks.setOneTimeAt("   ");
-        when(scheduleStore.enableIfTimingUnchanged(eq("blanks"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("blanks"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("blanks")).thenReturn(blanks);
 
         Response response = assertDoesNotThrow(() -> rest.enableSchedule("blanks"),
                 "a blank cadence field must be read as absent, not handed to the parsers");
 
         assertEquals(200, response.getStatus());
-        verify(scheduleStore).enableIfTimingUnchanged(eq("blanks"), isNull(), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("blanks"), isNull(), any(), any());
 
         var real = makeCronSchedule("blanks-vs-real");
         real.setCronExpression("   ");
         real.setOneTimeAt(Instant.now().plusSeconds(3600).toString());
-        when(scheduleStore.enableIfTimingUnchanged(eq("blanks-vs-real"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("blanks-vs-real"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("blanks-vs-real")).thenReturn(real);
 
         assertEquals(200, rest.enableSchedule("blanks-vs-real").getStatus());
         var armed = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).enableIfTimingUnchanged(eq("blanks-vs-real"), armed.capture(), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("blanks-vs-real"), armed.capture(), any(), any());
         assertNotNull(armed.getValue(),
                 "a real oneTimeAt is not blank — answering null for it too leaves the row enabled but unclaimable");
     }
@@ -2024,14 +2024,14 @@ class RestScheduleStoreTest {
         mixed.setTriggerType(TriggerType.HEARTBEAT);
         mixed.setHeartbeatIntervalSeconds(null);
         mixed.setCronExpression("0 9 * * *");
-        when(scheduleStore.enableIfTimingUnchanged(eq("hb-no-interval"), any(), any())).thenReturn(true);
+        when(scheduleStore.enableIfTimingUnchanged(eq("hb-no-interval"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("hb-no-interval")).thenReturn(mixed);
 
         Response response = rest.enableSchedule("hb-no-interval");
 
         assertEquals(200, response.getStatus());
         var nextFire = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).enableIfTimingUnchanged(eq("hb-no-interval"), nextFire.capture(), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("hb-no-interval"), nextFire.capture(), any(), any());
         assertNotNull(nextFire.getValue());
         assertTrue(nextFire.getValue().isAfter(Instant.now()),
                 "the cron fallback must arm a future instant: " + nextFire.getValue());
@@ -2441,7 +2441,7 @@ class RestScheduleStoreTest {
 
         assertEquals(429, rest.enableSchedule("off-1").getStatus());
         verify(scheduleStore, never()).setScheduleEnabled(anyString(), eq(true), any());
-        verify(scheduleStore, never()).enableIfTimingUnchanged(anyString(), any(), any());
+        verify(scheduleStore, never()).enableIfTimingUnchanged(anyString(), any(), any(), any());
     }
 
     @Test

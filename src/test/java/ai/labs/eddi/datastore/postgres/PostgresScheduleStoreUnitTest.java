@@ -1947,6 +1947,38 @@ class PostgresScheduleStoreUnitTest {
     }
 
     @Test
+    void enableIfTimingUnchanged_withATurnOrigin_taintsInTheSameUpdate() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, null, null, "UTC", "2099-01-01T00:00:00Z");
+
+        assertTrue(sut.enableIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing, "email"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("jsonb_build_object('turnOrigin', ?::text) WHERE id=? AND (trigger_type IS NOT DISTINCT FROM ?"),
+                sql.getValue());
+        // enabled, next_fire, fire_status, updated_at, then the origin, then the id.
+        verify(preparedStatement).setString(5, "email");
+        verify(preparedStatement).setString(6, "sched-1");
+    }
+
+    @Test
+    void dismissDeadLetterIfTimingUnchanged_withATurnOrigin_taintsInTheSameUpdate() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        ScheduleTiming timing = new ScheduleTiming(TriggerType.CRON, null, null, "UTC", "2099-01-01T00:00:00Z");
+
+        assertTrue(sut.dismissDeadLetterIfTimingUnchanged("sched-1", Instant.ofEpochMilli(9_000), timing, "email"));
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        assertTrue(sql.getValue().contains("jsonb_build_object('turnOrigin', ?::text) WHERE id=? AND fire_status='DEAD_LETTERED'"),
+                sql.getValue());
+        // next_fire, updated_at, then the origin, then the id.
+        verify(preparedStatement).setString(3, "email");
+        verify(preparedStatement).setString(4, "sched-1");
+    }
+
+    @Test
     void recordOccurrenceConversation_isConditionalOnTheRun_andReportsWhetherItWrote() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1, 0);
 

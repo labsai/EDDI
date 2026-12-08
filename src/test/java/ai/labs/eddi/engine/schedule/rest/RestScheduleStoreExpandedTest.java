@@ -468,24 +468,24 @@ class RestScheduleStoreExpandedTest {
         @DisplayName("should dismiss with recomputed nextFire for cron")
         void dismissCron() throws Exception {
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")));
-            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(true);
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
             Response response = sut.dismissDeadLetter("s1");
 
             assertEquals(200, response.getStatus());
-            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(Instant.class), any());
+            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(Instant.class), any(), any());
         }
 
         @Test
         @DisplayName("should dismiss with recomputed nextFire for heartbeat")
         void dismissHeartbeat() throws Exception {
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeHeartbeatSchedule("s1")));
-            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(true);
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(true);
 
             Response response = sut.dismissDeadLetter("s1");
 
             assertEquals(200, response.getStatus());
-            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(Instant.class), any());
+            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(Instant.class), any(), any());
         }
 
         /**
@@ -504,7 +504,7 @@ class RestScheduleStoreExpandedTest {
 
             assertEquals(409, response.getStatus());
             verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
-            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any());
+            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any(), any());
             verify(scheduleStore, never()).markCompleted(anyString(), any());
             verify(scheduleStore, never()).markCompleted(anyString(), any(), any());
         }
@@ -518,12 +518,12 @@ class RestScheduleStoreExpandedTest {
             // conditional write misses, and the re-read finds it requeued.
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")), deadLettered(makeCronSchedule("s1")),
                     requeued);
-            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any())).thenReturn(false);
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenReturn(false);
 
             Response response = sut.dismissDeadLetter("s1");
 
             assertEquals(409, response.getStatus());
-            verify(scheduleStore, times(1)).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any());
+            verify(scheduleStore, times(1)).dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any());
         }
 
         @Test
@@ -539,7 +539,7 @@ class RestScheduleStoreExpandedTest {
         @DisplayName("should throw InternalServerError on general failure")
         void error() throws Exception {
             when(scheduleStore.readSchedule("s1")).thenReturn(deadLettered(makeCronSchedule("s1")));
-            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any())).thenThrow(new RuntimeException("db error"));
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("s1"), any(), any(), any())).thenThrow(new RuntimeException("db error"));
 
             assertThrows(InternalServerErrorException.class,
                     () -> sut.dismissDeadLetter("s1"));
@@ -555,7 +555,7 @@ class RestScheduleStoreExpandedTest {
 
             assertEquals(403, response.getStatus());
             verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
-            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any());
+            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any(), any());
         }
     }
 
@@ -655,15 +655,15 @@ class RestScheduleStoreExpandedTest {
             stored.setMetadata(Map.of("alertType", "alert_maintenance"));
             stored.setFireStatus(FireStatus.DEAD_LETTERED);
             when(scheduleStore.readSchedule("sys")).thenReturn(stored);
-            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("sys"), any(), any())).thenReturn(true);
-            when(scheduleStore.enableIfTimingUnchanged(eq("sys"), any(), any())).thenReturn(true);
+            when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("sys"), any(), any(), any())).thenReturn(true);
+            when(scheduleStore.enableIfTimingUnchanged(eq("sys"), any(), any(), any())).thenReturn(true);
 
             assertEquals(200, sut.retryDeadLetter("sys").getStatus());
             assertEquals(200, sut.dismissDeadLetter("sys").getStatus());
             assertEquals(200, sut.enableSchedule("sys").getStatus());
             verify(scheduleStore).requeueDeadLetter("sys");
-            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("sys"), any(), any());
-            verify(scheduleStore).enableIfTimingUnchanged(eq("sys"), any(), any());
+            verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("sys"), any(), any(), any());
+            verify(scheduleStore).enableIfTimingUnchanged(eq("sys"), any(), any(), any());
         }
 
         @Test

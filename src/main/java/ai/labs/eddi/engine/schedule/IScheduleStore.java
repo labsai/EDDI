@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.schedule;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.datastore.IResourceStore;
 
 import java.time.Duration;
@@ -820,22 +821,44 @@ public interface IScheduleStore {
      * {@link #dismissDeadLetter(String, Instant)}, applied only while the row's
      * timing equals {@code expectedTiming}.
      *
+     * @param turnOrigin
+     *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
+     *            {@code null}; merged into the row's metadata in the SAME write, so
+     *            a dismissal that is written is tainted and one that is not
+     *            written leaves the stored origin as it was. Never clears a taint.
      * @return whether the row was written; {@code false} when it is missing, no
      *         longer dead-lettered, or its timing changed since it was read
      */
-    boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+    boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException;
+
+    /** {@link #dismissDeadLetterIfTimingUnchanged} for a request with no origin taint. */
+    default boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return dismissDeadLetterIfTimingUnchanged(scheduleId, nextFire, expectedTiming, null);
+    }
 
     /**
      * {@link #setScheduleEnabled(String, boolean, Instant)} with
      * {@code enabled=true}, applied only while the row's timing equals
      * {@code expectedTiming}.
      *
+     * @param turnOrigin
+     *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
+     *            {@code null}; merged into the row's metadata in the SAME write, so
+     *            an enable that is written is tainted and one that is not written
+     *            leaves the stored origin as it was. Never clears a taint.
      * @return whether the row was written; {@code false} when it is missing or its
      *         timing changed since it was read
      */
-    boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+    boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException;
+
+    /** {@link #enableIfTimingUnchanged} for a request with no origin taint. */
+    default boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return enableIfTimingUnchanged(scheduleId, nextFire, expectedTiming, null);
+    }
 
     // --- Fire Log ---
 

@@ -487,44 +487,64 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public void setScheduleEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null)) {
+        if (!writeEnabled(scheduleId, enabled, nextFire, disabledReason, null, null)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
 
     @Override
-    public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+    public boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming));
+        return writeEnabled(scheduleId, true, nextFire, null, Objects.requireNonNull(expectedTiming), turnOrigin);
     }
 
-    private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming)
+    /**
+     * One update of {@code fields}: a plain {@code $set}, or, when the write also
+     * carries an origin taint, an aggregation-pipeline update that merges the taint
+     * into {@code metadata} in the same write (a stored {@code metadata: null} gets
+     * a document). The taint is only ever added, never cleared.
+     */
+    private UpdateResult updateFields(Bson filter, Map<String, Object> fields, String turnOrigin) {
+        if (turnOrigin == null) {
+            var updates = new ArrayList<Bson>();
+            fields.forEach((name, value) -> updates.add(set(name, value)));
+            return scheduleCollection.updateOne(filter, combine(updates));
+        }
+        Document stage = new Document();
+        fields.forEach((name, value) -> stage.append(name, literal(value)));
+        stage.append(METADATA, new Document("$mergeObjects",
+                Arrays.asList("$" + METADATA, new Document(TurnOrigin.CONTEXT_KEY, new Document("$literal", turnOrigin)))));
+        return scheduleCollection.updateOne(filter, List.of(new Document("$set", stage)));
+    }
+
+    private boolean writeEnabled(String scheduleId, boolean enabled, Instant nextFire, String disabledReason, ScheduleTiming expectedTiming,
+                                 String turnOrigin)
             throws IResourceStore.ResourceStoreException {
         try {
             Instant now = Instant.now();
-            var updates = new ArrayList<Bson>();
-            updates.add(set(ENABLED, enabled));
-            updates.add(set(UPDATED_AT, epochMillis(now)));
-            updates.add(set(DISABLED_REASON, enabled ? null : disabledReason));
+            var updates = new LinkedHashMap<String, Object>();
+            updates.put(ENABLED, enabled);
+            updates.put(UPDATED_AT, epochMillis(now));
+            updates.put(DISABLED_REASON, enabled ? null : disabledReason);
 
             if (enabled) {
                 // Clearing the failure state is what "enable" MEANS, and it must not
                 // depend on whether a nextFire could be computed: a re-enabled schedule
                 // that stays FAILED/DEAD_LETTERED with a non-zero failCount can never be
                 // claimed again.
-                updates.add(set(FIRE_STATUS, FireStatus.PENDING.name()));
-                updates.add(set(FAIL_COUNT, 0));
-                updates.add(set(NEXT_RETRY_AT, null));
+                updates.put(FIRE_STATUS, FireStatus.PENDING.name());
+                updates.put(FAIL_COUNT, 0);
+                updates.put(NEXT_RETRY_AT, null);
                 // A fresh start: no earlier run's record may reach its retries.
-                updates.add(set(OCCURRENCE_RUN_ID, null));
-                updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
+                updates.put(OCCURRENCE_RUN_ID, null);
+                updates.put(OCCURRENCE_CONVERSATION_ID, null);
                 if (nextFire != null) {
-                    updates.add(set(NEXT_FIRE, epochMillis(nextFire)));
+                    updates.put(NEXT_FIRE, epochMillis(nextFire));
                 }
             }
 
             Bson filter = expectedTiming == null ? eq(ID, scheduleId) : and(eq(ID, scheduleId), timingIs(expectedTiming));
-            UpdateResult result = scheduleCollection.updateOne(filter, combine(updates));
+            UpdateResult result = updateFields(filter, updates, turnOrigin);
             return result != null && result.getMatchedCount() != 0;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
@@ -1169,46 +1189,47 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public void dismissDeadLetter(String scheduleId, Instant nextFire)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
-        if (!dismiss(scheduleId, nextFire, null)) {
+        if (!dismiss(scheduleId, nextFire, null, null)) {
             throw new IResourceStore.ResourceNotFoundException("Schedule " + scheduleId + " not found or not in DEAD_LETTERED state");
         }
         LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
     }
 
     @Override
-    public boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+    public boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException {
-        boolean dismissed = dismiss(scheduleId, nextFire, Objects.requireNonNull(expectedTiming));
+        boolean dismissed = dismiss(scheduleId, nextFire, Objects.requireNonNull(expectedTiming), turnOrigin);
         if (dismissed) {
             LOGGER.infof("Dismissed dead-lettered schedule %s", sanitize(scheduleId));
         }
         return dismissed;
     }
 
-    private boolean dismiss(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming) throws IResourceStore.ResourceStoreException {
+    private boolean dismiss(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
+            throws IResourceStore.ResourceStoreException {
         try {
             long nowMs = epochMillis(Instant.now());
             Bson filter = and(eq(ID, scheduleId), eq(FIRE_STATUS, FireStatus.DEAD_LETTERED.name()));
             if (expectedTiming != null) {
                 filter = and(filter, timingIs(expectedTiming));
             }
-            var updates = new ArrayList<Bson>();
-            updates.add(set(FIRE_STATUS, FireStatus.PENDING.name()));
-            updates.add(set(FAIL_COUNT, 0));
-            updates.add(set(CLAIMED_BY, null));
-            updates.add(set(CLAIMED_AT, null));
-            updates.add(set(FIRE_ID, null));
-            updates.add(set(NEXT_RETRY_AT, null));
-            updates.add(set(OCCURRENCE_RUN_ID, null));
-            updates.add(set(OCCURRENCE_CONVERSATION_ID, null));
-            updates.add(set(UPDATED_AT, nowMs));
+            var updates = new LinkedHashMap<String, Object>();
+            updates.put(FIRE_STATUS, FireStatus.PENDING.name());
+            updates.put(FAIL_COUNT, 0);
+            updates.put(CLAIMED_BY, null);
+            updates.put(CLAIMED_AT, null);
+            updates.put(FIRE_ID, null);
+            updates.put(NEXT_RETRY_AT, null);
+            updates.put(OCCURRENCE_RUN_ID, null);
+            updates.put(OCCURRENCE_CONVERSATION_ID, null);
+            updates.put(UPDATED_AT, nowMs);
             if (nextFire != null) {
-                updates.add(set(NEXT_FIRE, epochMillis(nextFire)));
+                updates.put(NEXT_FIRE, epochMillis(nextFire));
             } else {
-                updates.add(set(ENABLED, false));
-                updates.add(set(NEXT_FIRE, null));
+                updates.put(ENABLED, false);
+                updates.put(NEXT_FIRE, null);
             }
-            UpdateResult result = scheduleCollection.updateOne(filter, combine(updates));
+            UpdateResult result = updateFields(filter, updates, turnOrigin);
             return result != null && result.getMatchedCount() == 1;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to dismiss dead letter: " + scheduleId, e);

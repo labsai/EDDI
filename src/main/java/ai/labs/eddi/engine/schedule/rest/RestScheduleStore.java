@@ -904,13 +904,13 @@ public class RestScheduleStore implements IRestScheduleStore {
                 if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
                     return notDeadLettered(attempt == 1 ? schedule.getFireStatus() : null);
                 }
+                // A dismissed schedule fires again at its next regular time: a tainted
+                // turn's dismissal taints it (email plan v3 §5.3), as its retry would.
+                // The taint travels INTO the conditional write, so a written dismissal
+                // is tainted in that same write and a 409 leaves the stored origin as
+                // it was: no window in which the re-armed schedule is untainted.
                 if (scheduleStore.dismissDeadLetterIfTimingUnchanged(scheduleId, computeNextFireForSchedule(schedule),
-                        ScheduleTiming.of(schedule))) {
-                    // A dismissed schedule fires again at its next regular time: a tainted
-                    // turn's dismissal taints it (email plan v3 §5.3), as its retry would.
-                    // Stamped once the dismissal is written, never before it: a dismissal
-                    // that ends in a 409 leaves the stored taint as it was.
-                    stampTurnOrigin(scheduleId);
+                        ScheduleTiming.of(schedule), TurnOrigin.current())) {
                     return Response.ok().build();
                 }
             }
@@ -1838,12 +1838,11 @@ public class RestScheduleStore implements IRestScheduleStore {
                     }
                 }
                 Instant nextFire = computeRearmNextFire(schedule);
-                if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule))) {
-                    // Enabling re-arms the schedule's fires: a tainted turn's enable taints
-                    // it (email plan v3 §5.3), as its edit or retry would. Stamped once the
-                    // enable is written, never before it: an enable that ends in a 409
-                    // leaves the stored taint as it was.
-                    stampTurnOrigin(scheduleId);
+                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
+                // (email plan v3 §5.3), as its edit or retry would. The taint travels INTO
+                // the conditional write, so an enable that is written is tainted in that
+                // same write and a 409 leaves the stored origin as it was.
+                if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule), TurnOrigin.current())) {
                     return Response.ok().build();
                 }
             }
