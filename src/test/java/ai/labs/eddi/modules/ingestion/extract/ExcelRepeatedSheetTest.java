@@ -68,4 +68,41 @@ class ExcelRepeatedSheetTest {
 
         assertTrue(refused.getMessage().contains("too long"), refused.getMessage());
     }
+
+    @Test
+    @DisplayName("a sheet past its row cap is still read to its end, and the time budget stops that too")
+    void rowsPastTheCapHitTheDeadline() {
+        // Two kept rows fill the sheet; the 200,000 after them are skipped unkept, as
+        // the autoFilter that follows the data is still looked for.
+        String kept = "<row><c t=\"inlineStr\"><is><t>kept</t></is></c></row>";
+        byte[] file = workbook(1, sheet(kept.repeat(2) + "<row/>".repeat(200_000)));
+        var limits = new ExtractionLimits(200_000, 500, 2, 64, 64L * 1024 * 1024, Duration.ofNanos(1));
+
+        var refused = assertThrows(UnreadableDocumentException.class, () -> extractor.extract(file, limits));
+
+        assertTrue(refused.getMessage().contains("too long"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("a hidden sheet name does not use up its part: the first visible name lists it")
+    void hiddenNameDoesNotClaimThePart() {
+        String rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+                + "Target=\"worksheets/sheet1.xml\"/></Relationships>";
+        Map<String, String> parts = new LinkedHashMap<>();
+        parts.put("xl/workbook.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+                + "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>"
+                + "<sheet name=\"Tucked\" sheetId=\"1\" state=\"hidden\" r:id=\"rId1\"/>"
+                + "<sheet name=\"Shown\" sheetId=\"2\" r:id=\"rId1\"/>"
+                + "<sheet name=\"Again\" sheetId=\"3\" r:id=\"rId1\"/></sheets></workbook>");
+        parts.put("xl/_rels/workbook.xml.rels", rels);
+        parts.put("xl/worksheets/sheet1.xml", sheet("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>only once</t></is></c></row>"));
+
+        String markdown = extractor.extract(OfficeFixtures.zip(parts), ExtractionLimits.defaults());
+
+        assertTrue(markdown.contains("## Shown"), markdown);
+        assertEquals(1, markdown.split("only once", -1).length - 1, markdown);
+    }
 }
