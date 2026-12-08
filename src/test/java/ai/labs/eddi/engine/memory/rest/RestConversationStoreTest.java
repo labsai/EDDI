@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
@@ -58,6 +59,7 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import ai.labs.eddi.utils.PageBounds;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -76,6 +78,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
@@ -831,7 +834,7 @@ class RestConversationStoreTest {
 
             assertEquals(1, result);
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-old");
-            verify(documentDescriptorStore).deleteAllDescriptor("conv-old");
+            verify(documentDescriptorStore).deleteAllDescriptor("conv-old", ChangeKind.NONE);
             verify(conversationDescriptorStore).deleteAllDescriptor("conv-old");
         }
 
@@ -887,7 +890,7 @@ class RestConversationStoreTest {
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-a");
             verify(conversationMemoryStore).deleteConversationMemorySnapshot("conv-b");
             verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot("conv-stuck");
-            verify(documentDescriptorStore, never()).deleteAllDescriptor("conv-stuck");
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(eq("conv-stuck"), any());
             assertEquals(Map.of("r2", "conv-stuck"), rows, "kept, with its rows, for the next run");
         }
 
@@ -949,7 +952,7 @@ class RestConversationStoreTest {
             assertEquals(0, restConversationStore.permanentlyDeleteEndedConversationLogs(30));
 
             verify(conversationMemoryStore, never()).deleteConversationMemorySnapshot("conv-old");
-            verify(documentDescriptorStore, never()).deleteAllDescriptor("conv-old");
+            verify(documentDescriptorStore, never()).deleteAllDescriptor(eq("conv-old"), any());
             verify(conversationDescriptorStore, never()).deleteAllDescriptor("conv-old");
         }
 
@@ -1292,6 +1295,39 @@ class RestConversationStoreTest {
             verify(conversationService, never()).endConversation(any(), any(), any());
             verify(conversationService, never()).endConversation(any(), any());
             verify(conversationService, never()).endConversationUnlessAwaitingHuman(eq("conv-paused"), any(), any());
+        }
+
+        @Test
+        @DisplayName("a bulk end runs its ends inside one batched sub-agent cleanup, so the deployed agents are read once for all of them")
+        @SuppressWarnings("unchecked")
+        void bulkEndBatchesSubAgentCleanup() throws Exception {
+            storedConversation("conv-1", AGENT_A, ConversationState.READY);
+            storedConversation("conv-2", AGENT_A, ConversationState.READY);
+            when(conversationAccessGuard.callerActor(anyString())).thenReturn("editor-1");
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            AtomicBoolean inBatch = new AtomicBoolean();
+            List<String> endedInBatch = new ArrayList<>();
+            doAnswer(invocation -> {
+                inBatch.set(true);
+                ((Runnable) invocation.getArgument(0)).run();
+                inBatch.set(false);
+                return null;
+            }).when(standalone).batchCleanups(any());
+            doAnswer(invocation -> {
+                if (inBatch.get()) {
+                    endedInBatch.add(invocation.getArgument(0));
+                }
+                return null;
+            }).when(conversationService).endConversation(anyString(), anyString());
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            restConversationStore.standaloneDynamicAgentsInstance = instance;
+
+            restConversationStore.endActiveConversations(List.of(statusOf("conv-1", null), statusOf("conv-2", null)), null);
+
+            verify(standalone, times(1)).batchCleanups(any());
+            assertEquals(List.of("conv-1", "conv-2"), endedInBatch);
         }
 
         @Test

@@ -828,7 +828,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // Resolve global variable references in task type BEFORE any model
         // lookups — used by token estimator, sync model, and streaming model.
-        var resolvedType = globalVariableResolver.resolveValue(task.getType());
+        var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
 
         List<ChatMessage> messages;
         if (maxContextTokens != null && maxContextTokens > 0) {
@@ -2642,7 +2642,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // === Rebuild the chat model for THIS task only (normal-path parity) ===
         Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
-        var resolvedType = globalVariableResolver.resolveValue(task.getType());
+        var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // M-L1: a pause raised inside a cascade step resumes on THAT step's model.
         // Rebuilding the task's base model continued an escalated step's tool loop
         // on the cheaper model the cascade had already judged not good enough.
@@ -2653,17 +2653,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             resolvedType = stepModel.modelType();
             processedParams = stepModel.params();
         }
-        // A key whose grant was narrowed while the call waited for approval (#1179) is
-        // refused here; it is raised inside the model phase below, before any approved
-        // tool runs, so onError=fallback serves its answer as for any model failure.
-        ChatModel chatModel = null;
-        SecretResolver.SecretNotGrantedException modelRefused = null;
-        try {
-            chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
-        } catch (SecretResolver.SecretNotGrantedException refused) {
-            modelRefused = refused;
-        }
-
         // R12: the recovery policies a resumed turn shares with a live one. The model
         // phase below runs under the same onError guard, the final answer is re-asked
         // on the same model when responseValidation says "retry" (a single call over
@@ -2707,15 +2696,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 : retryPolicy != null || RescueOptions.of(task).rewritesReply()
                         || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()))
                         || validationMayReplaceAnswer(task, convertObject);
+        // The models are built inside the guarded phase below: a provider the registry
+        // refuses (a variable re-pointed to a restricted type while the call awaited
+        // approval) is a failure of the model phase, so onError and the pause cleanup
+        // apply to it like to any other. So is a key whose grant was narrowed while the
+        // call waited for approval (#1179): refused before any approved tool runs.
+        ChatModel chatModel = null;
         ToolLoopStreamingChatModel resumeBridge = null;
-        if (!bufferOutput && modelRefused == null) {
-            try {
-                resumeBridge = createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
-                        resolvedType, processedParams, task, memory, liveAnswer);
-            } catch (SecretResolver.SecretNotGrantedException refused) {
-                modelRefused = refused;
-            }
-        }
 
         // Spend gate: the same preflight as the live path, asked before the approved
         // tools run and before the first resumed model request. A conversation (or a
@@ -2739,8 +2726,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             if (spendRefusal != null) {
                 throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), batch.getTraceSoFar());
             }
-            if (modelRefused != null) {
-                throw UnrecordedToolTrace.attach(modelRefused, batch.getTraceSoFar());
+            try {
+                chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
+                resumeBridge = bufferOutput
+                        ? null
+                        : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
+                                resolvedType, processedParams, task, memory, liveAnswer);
+            } catch (SecretResolver.SecretNotGrantedException refused) {
+                throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
             }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
                     toolHitlEnabled, jsonPolicy);
@@ -3232,7 +3225,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             return null;
         }
         Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
-        String resolvedType = globalVariableResolver.resolveValue(task.getType());
+        String resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // The answer came from a cascade step: the revision goes to that step's model.
         Integer stepIndex = candidate.getCascadeStepIndex();
         var cascade = task.getModelCascade();
