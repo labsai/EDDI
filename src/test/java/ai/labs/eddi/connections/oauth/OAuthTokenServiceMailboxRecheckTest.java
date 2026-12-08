@@ -98,6 +98,7 @@ class OAuthTokenServiceMailboxRecheckTest {
                 secretResolver.resolveValue(i.<String>getArgument(0), i.getArgument(1)), secretResolver.credentialBinding(i.getArgument(0), true)));
         IConnectionStore connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
+        lenient().when(connectionStore.readByName(anyString(), anyString())).thenAnswer(inv -> connection());
         var service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
                 new CredentialReferenceResolver(secretResolver, globalVariableResolver), meters, connectionStore);
         service.mailboxAccountCheck = accountCheck;
