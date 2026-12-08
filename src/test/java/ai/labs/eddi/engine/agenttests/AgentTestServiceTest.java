@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agenttests.IAgentTestSuiteStore;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite;
@@ -18,7 +20,9 @@ import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.inject.Instance;
@@ -29,10 +33,13 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.security.Principal;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -111,7 +118,87 @@ class AgentTestServiceTest {
         verify(administration).deployAgent(Environment.test, AGENT_ID, 7, false, true);
         verify(administration, never()).deployAgent(eq(Environment.production), anyString(), anyInt(), anyBoolean(), anyBoolean());
         verify(accessGuard).requireAccess(SUITE_ID, AccessLevel.VIEW, "agent test suite");
-        verify(runner, timeout(5_000)).run(any(AgentTestRun.class), any(AgentTestSuite.class));
+        verify(runner, timeout(5_000)).run(any(AgentTestRun.class), any(AgentTestSuite.class), any(RunAuthority.class));
+    }
+
+    private AgentTestService guardedService(OwnershipValidator validator, SpaceReferenceGuard spaces) {
+        return new AgentTestService(suiteStore, runStore, runner, administration, agentFactory, mock(IAgentStore.class), accessGuard,
+                identity, clusterConfig, new NodeIdentity("node-a", "boot0001"), 2, validator, spaces);
+    }
+
+    private void signedIn(String name, String... roles) {
+        SecurityIdentity caller = mock(SecurityIdentity.class);
+        when(caller.isAnonymous()).thenReturn(false);
+        Principal principal = () -> name;
+        when(caller.getPrincipal()).thenReturn(principal);
+        for (String role : roles) {
+            when(caller.hasRole(role)).thenReturn(true);
+        }
+        when(identity.isResolvable()).thenReturn(true);
+        when(identity.get()).thenReturn(caller);
+    }
+
+    @Test
+    @DisplayName("an editor-only starter's run may not approve live calls; an approver's and an admin's may")
+    void runAuthorityFollowsTheResumeRule() throws Exception {
+        deployAnswers("READY", 7);
+        var validator = new OwnershipValidator(true);
+        var authority = ArgumentCaptor.forClass(RunAuthority.class);
+
+        signedIn("ed", "eddi-editor");
+        guardedService(validator, null).startRun(SUITE_ID, 3, AGENT_ID, 7, false);
+        verify(runner, timeout(5_000)).run(any(AgentTestRun.class), any(AgentTestSuite.class), authority.capture());
+        assertEquals(new RunAuthority("ed", false), authority.getValue());
+
+        signedIn("ann", "eddi-approver");
+        guardedService(validator, null).startRun(SUITE_ID, 3, AGENT_ID, 7, false);
+        verify(runner, timeout(5_000).times(2)).run(any(AgentTestRun.class), any(AgentTestSuite.class), authority.capture());
+        assertEquals(new RunAuthority("ann", true), authority.getValue());
+
+        signedIn("root", "eddi-admin");
+        guardedService(validator, null).startRun(SUITE_ID, 3, AGENT_ID, 7, false);
+        verify(runner, timeout(5_000).times(3)).run(any(AgentTestRun.class), any(AgentTestSuite.class), authority.capture());
+        assertEquals(new RunAuthority("root", true), authority.getValue());
+    }
+
+    @Test
+    @DisplayName("a suite whose secretContext names a vault reference of a foreign space is refused before anything is deployed")
+    void foreignSpaceSecretIsRefused() throws Exception {
+        var suite = new AgentTestSuite("wizard", null, null, null, null, List.of(new TestCase("c", null, null, null,
+                List.of(new Turn("hi", null, null)), null, Map.of("token", "${vault:space-other/crm-key}"))));
+        when(suiteStore.read(SUITE_ID, 3)).thenReturn(suite);
+        var spaces = mock(SpaceReferenceGuard.class);
+        doThrow(new ForbiddenException("not a member of space-other")).when(spaces).requireMayUse(any(), eq("agent test suite"));
+
+        assertThrows(ForbiddenException.class,
+                () -> guardedService(new OwnershipValidator(true), spaces).startRun(SUITE_ID, 3, AGENT_ID, 7, false));
+
+        verify(spaces).requireMayUse(eq(List.of(Map.of("token", "${vault:space-other/crm-key}"))), eq("agent test suite"));
+        verifyNoInteractions(administration, runStore, runner);
+    }
+
+    /**
+     * Email plan v3 §5.3: {@code run_agent_tests} from a tainted turn — the MCP or
+     * REST request carries {@code X-Eddi-Turn-Origin} — runs on its own virtual
+     * thread with the taint bound again.
+     */
+    @Test
+    @DisplayName("a run started for a tainted request runs with the taint bound; an untainted one without")
+    void taintedRequestRunsTainted() throws Exception {
+        deployAnswers("READY", 7);
+        var origins = new LinkedBlockingQueue<String>();
+        doAnswer(i -> {
+            origins.add(String.valueOf(TurnOrigin.current()));
+            return null;
+        }).when(runner).run(any(AgentTestRun.class), any(AgentTestSuite.class), any(RunAuthority.class));
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            service.startRun(SUITE_ID, 3, AGENT_ID, 7, false);
+        }
+        assertEquals(TurnOrigin.EMAIL, origins.poll(5, TimeUnit.SECONDS));
+
+        service.startRun(SUITE_ID, 3, AGENT_ID, 7, false);
+        assertEquals("null", origins.poll(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -138,7 +225,7 @@ class AgentTestServiceTest {
         doAnswer(i -> {
             release.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(runner).run(any(AgentTestRun.class), any(AgentTestSuite.class));
+        }).when(runner).run(any(AgentTestRun.class), any(AgentTestSuite.class), any(RunAuthority.class));
         var oneSlot = serviceWithSlots(1);
         try {
             oneSlot.startRun(SUITE_ID, 3, AGENT_ID, 7, false);

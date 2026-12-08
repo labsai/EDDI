@@ -504,6 +504,7 @@ class RestScheduleStoreExpandedTest {
 
             assertEquals(409, response.getStatus());
             verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any());
             verify(scheduleStore, never()).markCompleted(anyString(), any());
             verify(scheduleStore, never()).markCompleted(anyString(), any(), any());
         }
@@ -554,6 +555,7 @@ class RestScheduleStoreExpandedTest {
 
             assertEquals(403, response.getStatus());
             verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+            verify(scheduleStore, never()).dismissDeadLetterIfTimingUnchanged(anyString(), any(), any());
         }
     }
 

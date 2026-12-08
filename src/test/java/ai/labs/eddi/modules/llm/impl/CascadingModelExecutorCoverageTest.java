@@ -831,6 +831,129 @@ class CascadingModelExecutorCoverageTest {
         verify(registry, never()).getOrCreate(eq("judgeProvider"), anyMap());
     }
 
+    private ModelCascadeConfig cascadeJudgedThroughVariable(Boolean fallbackWhenJudgeUnavailable) {
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("judge_model");
+        var judge = new LlmConfiguration.JudgeModelConfig();
+        judge.setType("${vars:judgeProvider}");
+        cascade.setJudgeModel(judge);
+        if (fallbackWhenJudgeUnavailable != null) {
+            var heuristic = new LlmConfiguration.HeuristicConfig();
+            heuristic.setFallbackWhenJudgeUnavailable(fallbackWhenJudgeUnavailable);
+            cascade.setHeuristic(heuristic);
+        }
+        var step = new CascadeStep();
+        step.setType("openai");
+        cascade.setSteps(List.of(step));
+        return cascade;
+    }
+
+    private CascadingModelExecutor executorWithJudgeVariable(ChatModelRegistry registry, String judgeProvider) {
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(resolver.resolveValue("${vars:judgeProvider}")).thenReturn(judgeProvider);
+        return new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+    }
+
+    @Test
+    @DisplayName("a judge whose type reaches a restricted provider only through a variable fails the cascade instead of leaving every answer unjudged")
+    void judgeTypeRefusedThroughVariable_failsTheCascade() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        var failure = assertThrows(LifecycleException.class,
+                () -> executorWithJudgeVariable(registry, "bedrock").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+
+        assertTrue(failure.getMessage().contains("restricted provider"), failure.getMessage());
+        // Refused before any step ran: no answer was produced to go out unjudged.
+        verify(model, never()).chat(anyList());
+    }
+
+    @Test
+    @DisplayName("with heuristic.fallbackWhenJudgeUnavailable the operator chose the heuristic for an unavailable judge, so the refused judge does not fail the cascade")
+    void judgeTypeRefusedThroughVariable_heuristicFallbackRuns() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        // The refused judge's type reaches the registry unresolved, which rejects it as
+        // an unsupported type — so no judge is built and the heuristic scores.
+        when(registry.getOrCreate(eq("${vars:judgeProvider}"), anyMap()))
+                .thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type \"${vars:judgeProvider}\" is not supported"));
+        ModelCascadeConfig cascade = cascadeJudgedThroughVariable(true);
+
+        var result = executorWithJudgeVariable(registry, "bedrock").execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        assertEquals("answer", result.response());
+        assertEquals(ConfidenceEvaluator.evaluateHeuristic("answer", cascade.getHeuristic()).confidence(), result.confidence(), 1e-9,
+                "scored by the heuristic");
+        // The step's one call; no judge call.
+        verify(model, times(1)).chat(anyList());
+        verify(registry, never()).getOrCreate(eq("bedrock"), anyMap());
+    }
+
+    private CascadingModelExecutor executorWithJudgeVariableReading(ChatModelRegistry registry, GlobalVariableResolver resolver) {
+        return new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+    }
+
+    private static GlobalVariableResolver resolverReadingJudgeProvider(String first, String then) {
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(resolver.resolveValue("${vars:judgeProvider}")).thenReturn(first, then);
+        return resolver;
+    }
+
+    @Test
+    @DisplayName("the judge's variable is read once: a value written after the refusal check is not the one built")
+    void judgeType_readOnce_buildUsesTheCheckedValue() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        GlobalVariableResolver resolver = resolverReadingJudgeProvider("ollama", "bedrock");
+
+        executorWithJudgeVariableReading(registry, resolver).execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        verify(resolver, times(1)).resolveValue("${vars:judgeProvider}");
+        verify(registry).getOrCreate(eq("ollama"), anyMap());
+        verify(registry, never()).getOrCreate(eq("${vars:judgeProvider}"), anyMap());
+    }
+
+    @Test
+    @DisplayName("the judge's variable is read once: a refusal is not undone by a value written after the check")
+    void judgeType_readOnce_refusalStands() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        GlobalVariableResolver resolver = resolverReadingJudgeProvider("bedrock", "ollama");
+
+        assertThrows(LifecycleException.class,
+                () -> executorWithJudgeVariableReading(registry, resolver).execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+
+        verify(resolver, times(1)).resolveValue("${vars:judgeProvider}");
+        verify(registry, never()).getOrCreate(eq("ollama"), anyMap());
+        verify(model, never()).chat(anyList());
+    }
+
+    @Test
+    @DisplayName("a judge whose variable names an ordinary provider is built as before")
+    void judgeTypeThroughVariableToOrdinaryProvider_isBuilt() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        verify(registry).getOrCreate(eq("ollama"), anyMap());
+    }
+
     @Test
     @DisplayName("step params — a TemplateEngineException falls back to the raw parameter value")
     void templateParams_templateEngineException_fallsBackToRawValue() throws Exception {

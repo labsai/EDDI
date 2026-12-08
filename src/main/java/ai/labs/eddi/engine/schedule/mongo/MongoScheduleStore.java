@@ -12,9 +12,12 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import com.mongodb.ErrorCategory;
+import com.mongodb.MongoWriteException;
 import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -174,25 +177,7 @@ public class MongoScheduleStore implements IScheduleStore {
         try {
             String id = UUID.randomUUID().toString();
             schedule.setId(id);
-            Instant now = Instant.now();
-            schedule.setCreatedAt(now);
-            schedule.setUpdatedAt(now);
-
-            Document doc = toDocument(schedule);
-            doc.put(ID, id);
-            doc.remove("id"); // use _id instead
-            // cronDescription is computed for the API response, not state. The `transient`
-            // marker does not stop Jackson (PROPAGATE_TRANSIENT_MARKER is off), so a PUT
-            // that echoed a GET body used to persist a stale description here.
-            doc.remove("cronDescription");
-            doc.remove("warnings");
-            // Store every Instant field as an epoch-millis Long read straight from
-            // the getters — never trusting whatever numeric format the shared mapper
-            // produced (see writeScheduleInstants).
-            writeScheduleInstants(doc, schedule);
-            scheduleCollection.insertOne(doc);
-            LOGGER.infof("Created schedule '%s' (id=%s, type=%s) for Agent %s", schedule.getName(), id, schedule.getTriggerType(),
-                    schedule.getAgentId());
+            insert(schedule, id);
             return id;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to create schedule", e);
@@ -200,13 +185,70 @@ public class MongoScheduleStore implements IScheduleStore {
     }
 
     @Override
+    public boolean createScheduleIfAbsent(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        String id = schedule.getId();
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("createScheduleIfAbsent needs a schedule id");
+        }
+        try {
+            insert(schedule, id);
+            return true;
+        } catch (MongoWriteException e) {
+            if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                return false;
+            }
+            throw new IResourceStore.ResourceStoreException("Failed to create schedule " + id, e);
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to create schedule " + id, e);
+        }
+    }
+
+    private void insert(ScheduleConfiguration schedule, String id) throws IResourceStore.ResourceStoreException {
+        Instant now = Instant.now();
+        schedule.setCreatedAt(now);
+        schedule.setUpdatedAt(now);
+
+        Document doc = toDocument(schedule);
+        doc.put(ID, id);
+        doc.remove("id"); // use _id instead
+        // cronDescription is computed for the API response, not state. The `transient`
+        // marker does not stop Jackson (PROPAGATE_TRANSIENT_MARKER is off), so a PUT
+        // that echoed a GET body used to persist a stale description here.
+        doc.remove("cronDescription");
+        doc.remove("warnings");
+        // Store every Instant field as an epoch-millis Long read straight from
+        // the getters — never trusting whatever numeric format the shared mapper
+        // produced (see writeScheduleInstants).
+        writeScheduleInstants(doc, schedule);
+        scheduleCollection.insertOne(doc);
+        LOGGER.infof("Created schedule '%s' (id=%s, type=%s) for Agent %s", sanitize(schedule.getName()), sanitize(id), schedule.getTriggerType(),
+                sanitize(schedule.getAgentId()));
+    }
+
+    @Override
     public ScheduleConfiguration readSchedule(String scheduleId)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        // The primary: a fire resolves its run from this read and /enable and
+        // /dismiss re-arm from it, and a lagging secondary's row as it stood before
+        // a claim or an edit is a timing that is no longer stored.
+        return readSchedule(schedulePrimaryReadCollection, scheduleId);
+    }
+
+    /**
+     * Through {@link #schedulePrimaryReadCollection}: the client reads the nearest
+     * member, and a lagging secondary would answer "missing" for a row the primary
+     * already holds.
+     */
+    @Override
+    public ScheduleConfiguration readScheduleFromPrimary(String scheduleId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readSchedule(schedulePrimaryReadCollection, scheduleId);
+    }
+
+    private ScheduleConfiguration readSchedule(MongoCollection<Document> collection, String scheduleId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
         try {
-            // The primary: a fire resolves its run from this read and /enable and
-            // /dismiss re-arm from it, and a lagging secondary's row as it stood before
-            // a claim or an edit is a timing that is no longer stored.
-            Document doc = schedulePrimaryReadCollection.find(eq(ID, scheduleId)).first();
+            Document doc = collection.find(eq(ID, scheduleId)).first();
             if (doc == null) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
             }
@@ -275,35 +317,21 @@ public class MongoScheduleStore implements IScheduleStore {
             // conditionally - let the poller claim the row in between and fire the new
             // message at the old time, let two concurrent PUTs each leave half of
             // their edit, and left a partial save behind a failed second write.)
-            //
-            // Every value goes through $literal: inside a pipeline a string that starts
-            // with '$' is a field path, and an object or array is evaluated as an
-            // expression - a stored metadata map would be merged into the old one
-            // instead of replacing it.
-            Document fields = new Document();
-            fields.append(NAME, literal(schedule.getName()));
-            fields.append(AGENT_ID, literal(schedule.getAgentId()));
-            fields.append("agentVersion", literal(schedule.getAgentVersion()));
-            fields.append("environment", literal(schedule.getEnvironment()));
-            fields.append(TENANT_ID, literal(schedule.getTenantId()));
-            fields.append(USER_ID, literal(schedule.getUserId()));
-            fields.append("triggerType", literal(schedule.getTriggerType() != null ? schedule.getTriggerType().name() : null));
-            fields.append("cronExpression", literal(schedule.getCronExpression()));
-            fields.append("heartbeatIntervalSeconds", literal(schedule.getHeartbeatIntervalSeconds()));
-            fields.append("oneTimeAt", literal(schedule.getOneTimeAt()));
-            fields.append("timeZone", literal(schedule.getTimeZone()));
-            fields.append("message", literal(schedule.getMessage()));
-            fields.append("conversationStrategy", literal(schedule.getConversationStrategy()));
-            fields.append("maxCostPerFire", literal(schedule.getMaxCostPerFire()));
-            fields.append("allowSelfScheduling", literal(schedule.isAllowSelfScheduling()));
-            fields.append(METADATA, literal(schedule.getMetadata()));
-            fields.append(UPDATED_AT, literal(epochMillis(now)));
-            fields.append(NEXT_FIRE, new Document("$cond", List.of(
-                    new Document("$in", List.of(new Document("$ifNull", Arrays.asList("$" + FIRE_STATUS, null)), UNRESOLVED_RUN_STATUSES)),
-                    new Document("$ifNull", Arrays.asList("$" + NEXT_FIRE, null)),
-                    literal(schedule.getNextFire() == null ? null : epochMillis(schedule.getNextFire())))));
 
-            UpdateResult result = scheduleCollection.updateOne(eq(ID, scheduleId), List.of(new Document("$set", fields)));
+            // The origin taint is sticky (email plan v3 §5.3), and the decision is the
+            // write's own: a caller's copy read before a tainted write landed must not
+            // write the taint away. A clean write is conditional on the stored row
+            // being clean; when it matches nothing, the row is missing or tainted, and
+            // the write is made again with the taint kept.
+            if (!TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(schedule.getMetadata()))) {
+                UpdateResult clean = scheduleCollection.updateOne(and(eq(ID, scheduleId), not(storedTurnOriginIsEmail())),
+                        editPipeline(schedule, now));
+                if (clean.getMatchedCount() > 0) {
+                    return;
+                }
+                schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.EMAIL));
+            }
+            UpdateResult result = scheduleCollection.updateOne(eq(ID, scheduleId), editPipeline(schedule, now));
             if (result.getMatchedCount() == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
             }
@@ -312,6 +340,47 @@ public class MongoScheduleStore implements IScheduleStore {
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to update schedule " + scheduleId, e);
         }
+    }
+
+    /**
+     * The stored {@code metadata.turnOrigin} names {@link TurnOrigin#EMAIL} as
+     * {@link TurnOrigin#normalise} reads it: case-insensitive, with what
+     * {@link String#trim} strips around it.
+     */
+    private static Bson storedTurnOriginIsEmail() {
+        return regex(METADATA + "." + TurnOrigin.CONTEXT_KEY, "^[\\x00-\\x20]*" + TurnOrigin.EMAIL + "[\\x00-\\x20]*$", "i");
+    }
+
+    /**
+     * The edit as one pipeline {@code $set}. Every value goes through
+     * {@code $literal}: inside a pipeline a string that starts with '$' is a field
+     * path, and an object or array is evaluated as an expression - a stored
+     * metadata map would be merged into the old one instead of replacing it.
+     */
+    private static List<Bson> editPipeline(ScheduleConfiguration schedule, Instant now) {
+        Document fields = new Document();
+        fields.append(NAME, literal(schedule.getName()));
+        fields.append(AGENT_ID, literal(schedule.getAgentId()));
+        fields.append("agentVersion", literal(schedule.getAgentVersion()));
+        fields.append("environment", literal(schedule.getEnvironment()));
+        fields.append(TENANT_ID, literal(schedule.getTenantId()));
+        fields.append(USER_ID, literal(schedule.getUserId()));
+        fields.append("triggerType", literal(schedule.getTriggerType() != null ? schedule.getTriggerType().name() : null));
+        fields.append("cronExpression", literal(schedule.getCronExpression()));
+        fields.append("heartbeatIntervalSeconds", literal(schedule.getHeartbeatIntervalSeconds()));
+        fields.append("oneTimeAt", literal(schedule.getOneTimeAt()));
+        fields.append("timeZone", literal(schedule.getTimeZone()));
+        fields.append("message", literal(schedule.getMessage()));
+        fields.append("conversationStrategy", literal(schedule.getConversationStrategy()));
+        fields.append("maxCostPerFire", literal(schedule.getMaxCostPerFire()));
+        fields.append("allowSelfScheduling", literal(schedule.isAllowSelfScheduling()));
+        fields.append(METADATA, literal(schedule.getMetadata()));
+        fields.append(UPDATED_AT, literal(epochMillis(now)));
+        fields.append(NEXT_FIRE, new Document("$cond", List.of(
+                new Document("$in", List.of(new Document("$ifNull", Arrays.asList("$" + FIRE_STATUS, null)), UNRESOLVED_RUN_STATUSES)),
+                new Document("$ifNull", Arrays.asList("$" + NEXT_FIRE, null)),
+                literal(schedule.getNextFire() == null ? null : epochMillis(schedule.getNextFire())))));
+        return List.of(new Document("$set", fields));
     }
 
     /**
@@ -327,6 +396,32 @@ public class MongoScheduleStore implements IScheduleStore {
                     combine(set(PERSISTENT_CONVERSATION_ID, conversationId), set(UPDATED_AT, nowMs)));
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to set persistent conversation id for " + scheduleId, e);
+        }
+    }
+
+    /**
+     * One update of {@code metadata.turnOrigin} alone — see
+     * {@link IScheduleStore#setTurnOrigin}. An aggregation-pipeline update, so a
+     * schedule stored with {@code metadata: null} gets a metadata document instead
+     * of failing the dotted {@code $set}.
+     */
+    @Override
+    public void setTurnOrigin(String scheduleId, String origin)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        if (origin == null) {
+            return;
+        }
+        UpdateResult result;
+        try {
+            var merged = new Document("$mergeObjects",
+                    Arrays.asList("$" + METADATA, new Document(TurnOrigin.CONTEXT_KEY, new Document("$literal", origin))));
+            result = scheduleCollection.updateOne(eq(ID, scheduleId),
+                    List.of(new Document("$set", new Document(METADATA, merged).append(UPDATED_AT, epochMillis(Instant.now())))));
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to set the origin of schedule " + scheduleId, e);
+        }
+        if (result.getMatchedCount() == 0) {
+            throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
 
@@ -433,6 +528,21 @@ public class MongoScheduleStore implements IScheduleStore {
             return result != null && result.getMatchedCount() != 0;
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
+        }
+    }
+
+    @Override
+    public boolean transitionDisabledSchedule(String scheduleId, String expectedReason, String newReason)
+            throws IResourceStore.ResourceStoreException {
+        try {
+            // The precondition is in the filter, so the transition and the check are one
+            // atomic write.
+            UpdateResult result = scheduleCollection.updateOne(
+                    and(eq(ID, scheduleId), eq(ENABLED, false), eq(DISABLED_REASON, expectedReason)),
+                    combine(set(ENABLED, newReason == null), set(DISABLED_REASON, newReason), set(UPDATED_AT, epochMillis(Instant.now()))));
+            return result.getModifiedCount() == 1;
+        } catch (Exception e) {
+            throw new IResourceStore.ResourceStoreException("Failed to change the disabled reason of schedule " + scheduleId, e);
         }
     }
 
@@ -567,7 +677,10 @@ public class MongoScheduleStore implements IScheduleStore {
     @Override
     public int countPendingSchedulesByName(String name) throws IResourceStore.ResourceStoreException {
         try {
-            return (int) scheduleCollection.countDocuments(and(eq(NAME, name),
+            // From the primary: a cancel that cannot delete the rows reports a failed
+            // withdrawal only when this count finds one that can still fire, and a lagging
+            // replica that had not applied an enable a moment ago answered 0.
+            return (int) schedulePrimaryReadCollection.countDocuments(and(eq(NAME, name),
                     or(eq(ENABLED, true), eq(DISABLED_REASON, ScheduleConfiguration.DISABLED_BY_UNDEPLOY))));
         } catch (Exception e) {
             throw new IResourceStore.ResourceStoreException("Failed to count pending schedules by name: " + name, e);

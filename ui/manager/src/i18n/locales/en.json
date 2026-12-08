@@ -3645,6 +3645,9 @@
     "selectGroup": "Select a group…",
     "unknownGroup": "{{id}} (not found)",
     "plaintextSecret": "Store {{fields}} in the secrets vault and reference it as ${vault:…} — plaintext credentials are not saved.",
+    "confirmOpenTitle": "Remove the last allowed sender?",
+    "confirmOpenDesc": "With an empty allowlist every sender can make the agent run, limited only by sender authentication, and only when it is enabled. The change is recorded in the audit log.",
+    "confirmOpenConfirm": "Save and open",
     "plaintextStored": "This channel stores {{fields}} in plaintext. Move it to the secrets vault and save to replace it with a reference.",
     "triggerReserved": "\"help\" is reserved: the bot answers it with the list of targets, so it cannot be a trigger.",
     "triggerDuplicate": "This trigger is already on this target.",
@@ -5655,7 +5658,28 @@
       "title": "Test run",
       "turn": "Turn {{index}}",
       "repetition": "Repetition {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} passed (need {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} passed (need {{needed}})",
+      "callArguments": "Arguments",
+      "approvals": "Approvals",
+      "captured": "Captured",
+      "argumentsOmitted": "(arguments not recorded)",
+      "argumentsTruncated": "(cut)",
+      "approvalUndecided": "not decided",
+      "value": {
+        "APPROVED": "Approved",
+        "REJECTED": "Rejected",
+        "TIMEOUT": "Timed out",
+        "MOCKED": "Mocked",
+        "LIVE": "Live",
+        "NOT_EXECUTED": "Not executed",
+        "BLOCKED": "Blocked",
+        "TOOL_CALL": "Tool call",
+        "RULE": "Rule",
+        "WAIT_INDEFINITELY": "Wait indefinitely",
+        "AUTO_APPROVE": "Auto-approve",
+        "AUTO_REJECT": "Auto-reject",
+        "ABORT": "Abort"
+      }
     },
     "suiteVersion": "suite v{{version}}",
     "status": {
@@ -5995,7 +6019,7 @@
       "toolsWithoutApprovals": "Saved, but an agent this integration targets has tools and no tool approvals. Mail content is untrusted input: add hitlConfig.toolApprovals for tools that change things.",
       "aiDisclosureDisabled": "Saved, but replies no longer say that an AI wrote them. Transparency rules such as the EU AI Act expect people to know they are talking to an AI.",
       "honorReplyTo": "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
-      "allowlistEmptied": "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication.",
+      "allowlistEmptied": "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
       "allowlistBroad": "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants."
     },
@@ -6380,5 +6404,24 @@
     "approved": "Change approved and applied",
     "rejected": "Change rejected; nothing was applied",
     "approveBlockedDirty": "Save your quota edits first, or reload the page to discard them: saving them after an approval would overwrite the approved quota."
+  },
+  "teamsChannel": {
+    "appId": "Microsoft App ID",
+    "appIdHint": "Required. The Azure Bot's Microsoft App ID.",
+    "tenantId": "Tenant ID",
+    "tenantIdHint": "Required. The Entra tenant of the bot's single-tenant app registration.",
+    "connection": "Connection",
+    "connectionHint": "Required. A SERVICE OAuth client-credentials connection for the same app ID, with the tenant's token URL and the scope https://api.botframework.com/.default. Saving obtains one token to prove it.",
+    "allowedTenantIds": "Further allowed tenants",
+    "allowedTenantIdsHint": "Optional, comma-separated. Empty means the bot's own tenant only.",
+    "conversationId": "Channel or group chat ID",
+    "conversationIdHint": "Optional. A 19:… conversation this integration answers in. Leave empty to serve personal chats.",
+    "downloadFailed": "Could not download the app package (HTTP {{status}}).",
+    "saveBeforeDownload": "Save the channel as a Teams integration to download its app package.",
+    "packageVersion": "Package version",
+    "packageVersionHint": "Raise it for every update of an installed app: Teams refuses an update whose version did not increase. Three numbers, e.g. 1.0.1.",
+    "endpointHint": "Paste this URL into the Azure Bot's Configuration → Messaging endpoint field. Every Teams integration shares it.",
+    "appPackageHint": "Upload the app package in Teams (Apps → Manage your apps → Upload an app) or in the Teams admin center.",
+    "downloadAppPackage": "Download app package"
   }
 }

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.schedule.rest;
 
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
@@ -27,6 +28,7 @@ import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
@@ -297,6 +299,11 @@ public class RestScheduleStore implements IRestScheduleStore {
             // check-back still imports — as the plain schedule it otherwise is.
             FollowUpTools.stripCheckBackMarkers(schedule);
 
+            // The origin taint (email plan v3 §5.3): a schedule a mail-started turn
+            // creates — over httpcalls, MCP or the loopback — fires tainted. Added to
+            // what the body says, never taken away by it.
+            schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.current()));
+
             // Compute initial nextFire
             computeInitialNextFire(schedule);
 
@@ -470,6 +477,13 @@ public class RestScheduleStore implements IRestScheduleStore {
             // in-flight fire's state — re-opening a claim on a schedule that was
             // running. Carry them over from the stored row instead.
             carryOverNonEditableFields(stored, schedule);
+
+            // The origin taint is sticky: an edit keeps the stored one whatever the body
+            // says, and an edit from a tainted turn taints the schedule (email plan v3
+            // §5.3) — otherwise rewriting the message of an existing schedule would be
+            // an untainted conversation start.
+            schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(),
+                    TurnOrigin.combine(TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null), TurnOrigin.current())));
 
             // Recompute nextFire from the edited timing, and hand it to the store as it
             // is. A row on an unresolved run keeps the due time that names that run
@@ -652,10 +666,22 @@ public class RestScheduleStore implements IRestScheduleStore {
             ScheduleFireLog fireLog = null;
             boolean abandoned = false;
             try {
+                // A manual fire from a tainted turn taints the schedule itself (email plan
+                // v3 §5.3), as its retry or enable would: the fire below binds the
+                // request's taint on this attempt, but a retry of the same occurrence after
+                // a failure or an expired lease runs on the poller, which knows only what
+                // is stored. Once claimed, so a refused fire changes nothing; before the
+                // fire, so a stamp that fails stops it (the claim is released below). The
+                // stamp writes metadata.turnOrigin alone and leaves the claim as it is.
+                stampTurnOrigin(scheduleId);
                 // Bounded like a polled fire: unbounded, a long run outlived its claim's
                 // lease and the poller started the same schedule a second time.
                 String instanceId = pollerService.getInstanceId();
-                fireLog = SchedulePollerService.runWithinDeadline(() -> fireExecutor.fire(schedule, instanceId, attemptNumber),
+                // Read here, on the request thread: the fire runs on another one, and a
+                // manual fire from a tainted turn must run tainted (email plan v3 §5.3).
+                String origin = TurnOrigin.current();
+                fireLog = SchedulePollerService.runWithinDeadline(
+                        () -> TurnOrigin.callWith(origin, () -> fireExecutor.fire(schedule, instanceId, attemptNumber)),
                         pollerService.manualFireDeadline());
             } catch (SchedulePollerService.FireAbandonedException e) {
                 // Not released: a worker that ignores the interrupt is still acting, and
@@ -802,6 +828,18 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (guard != null) {
                 return guard;
             }
+            // The retry fires later, on the poller: a tainted turn's retry taints the
+            // schedule itself (email plan v3 §5.3), as an edit from it would — once the
+            // retry is known to be possible, so a refused retry changes nothing. The
+            // requeue stays conditional on DEAD_LETTERED for a state that moves in
+            // between.
+            if (TurnOrigin.current() != null) {
+                ScheduleConfiguration deadLettered = scheduleStore.readSchedule(scheduleId);
+                if (deadLettered == null || deadLettered.getFireStatus() != FireStatus.DEAD_LETTERED) {
+                    throw new IResourceStore.ResourceNotFoundException("Schedule not dead-lettered: " + scheduleId);
+                }
+                stampTurnOrigin(scheduleId);
+            }
             scheduleStore.requeueDeadLetter(scheduleId);
             return Response.ok().build();
         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -810,6 +848,25 @@ public class RestScheduleStore implements IRestScheduleStore {
             LOGGER.error("Failed to retry dead-letter " + scheduleId, e);
             throw new InternalServerErrorException("Failed to retry dead-letter");
         }
+    }
+
+    /**
+     * Writes the origin taint of the request into the stored schedule's metadata
+     * when the request is tainted and the schedule is not yet; otherwise nothing.
+     * The write sets the origin alone ({@link IScheduleStore#setTurnOrigin}): the
+     * copy read here only decides whether to write, so a configuration edit
+     * committed since that read is not reverted.
+     */
+    private void stampTurnOrigin(String scheduleId) throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        String origin = TurnOrigin.current();
+        if (origin == null) {
+            return;
+        }
+        ScheduleConfiguration stored = scheduleStore.readSchedule(scheduleId);
+        if (stored == null || origin.equals(TurnOrigin.fromMetadata(stored.getMetadata()))) {
+            return;
+        }
+        scheduleStore.setTurnOrigin(scheduleId, origin);
     }
 
     /**
@@ -847,6 +904,10 @@ public class RestScheduleStore implements IRestScheduleStore {
                 if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
                     return notDeadLettered(attempt == 1 ? schedule.getFireStatus() : null);
                 }
+                // A dismissed schedule fires again at its next regular time: a tainted
+                // turn's dismissal taints it first, as its retry would (email plan v3
+                // §5.3). Idempotent, so the repeated attempts stamp once.
+                stampTurnOrigin(scheduleId);
                 if (scheduleStore.dismissDeadLetterIfTimingUnchanged(scheduleId, computeNextFireForSchedule(schedule),
                         ScheduleTiming.of(schedule))) {
                     return Response.ok().build();
@@ -1164,7 +1225,7 @@ public class RestScheduleStore implements IRestScheduleStore {
      */
     private Response rejectAlertBody(ScheduleConfiguration schedule, String operation) {
         if (schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())
-                || HitlAutonomySchedules.claims(schedule))) {
+                || HitlAutonomySchedules.claims(schedule) || HealthSchedules.claims(schedule))) {
             LOGGER.warnf("Refused %s of a schedule whose body declares %s — alert schedules are minted internally only", operation,
                     AlertSchedules.METADATA_TYPE_KEY);
             return Response.status(Response.Status.BAD_REQUEST)
@@ -1228,7 +1289,7 @@ public class RestScheduleStore implements IRestScheduleStore {
     public static boolean isSystemSchedule(ScheduleConfiguration schedule) {
         return schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata())
                 || AlertSchedules.SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
-                || HitlAutonomySchedules.isSystem(schedule));
+                || HitlAutonomySchedules.isSystem(schedule) || HealthSchedules.isSystem(schedule));
     }
 
     /**
@@ -1776,6 +1837,11 @@ public class RestScheduleStore implements IRestScheduleStore {
                     }
                 }
                 Instant nextFire = computeRearmNextFire(schedule);
+                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
+                // (email plan v3 §5.3), as its edit or retry would — after the checks that
+                // can refuse the enable, so a refused one changes nothing, and before the
+                // switch, so a stamp that fails leaves the schedule disabled.
+                stampTurnOrigin(scheduleId);
                 if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule))) {
                     return Response.ok().build();
                 }

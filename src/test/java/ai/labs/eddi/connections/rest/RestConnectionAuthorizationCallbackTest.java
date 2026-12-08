@@ -23,6 +23,7 @@ import ai.labs.eddi.connections.oauth.OAuthTokenClient;
 import ai.labs.eddi.connections.oauth.OAuthTokenService;
 import ai.labs.eddi.connections.oauth.TokenResponse;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
@@ -63,6 +64,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -171,7 +173,7 @@ class RestConnectionAuthorizationCallbackTest {
 
         doReturn(principal).when(securityIdentity).getPrincipal();
         doReturn(PRINCIPAL).when(principal).getName();
-        doReturn(CLIENT_SECRET).when(credentialReferenceResolver).resolveVaultBackedFor(anyString(), anyString(), anyString(), anyString());
+        resolveClientCredentialBoundTo(null);
         // Stubbed permissively so a wrong argument shows up as a failed verify below
         // rather than as a NullPointerException three frames away.
         doAnswer(invocation -> {
@@ -181,7 +183,7 @@ class RestConnectionAuthorizationCallbackTest {
         doAnswer(invocation -> {
             grantsStoredFor.add(invocation.getArgument(2));
             return storedGrant();
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         // The uncached reads — at authorize, before the exchange and after the grant
         // is written: by default the name stays with the connection the flow was
         // started for, which is every test's ordinary case.
@@ -286,7 +288,7 @@ class RestConnectionAuthorizationCallbackTest {
             grantsStoredFor.add(invocation.getArgument(2));
             meanwhile.run();
             return storedGrant();
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
     }
 
     /**
@@ -376,7 +378,7 @@ class RestConnectionAuthorizationCallbackTest {
         StartedFlow flow = startFlow(resource, "/manage/connections");
         doAnswer(invocation -> {
             throw new IllegalStateException("Failed to write connection grant");
-        }).when(tokenService).persistNew(any(), any(), any(), any(), any());
+        }).when(tokenService).persistNew(any(), any(), any(), any(), any(), any());
 
         Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
 
@@ -430,7 +432,7 @@ class RestConnectionAuthorizationCallbackTest {
 
         assertEquals(List.of(CODE), codesRedeemed, "the pre-exchange check passed: the update landed afterwards");
         var order = inOrder(tokenService, connectionStore, grantStore);
-        order.verify(tokenService).persistNew(any(), any(), any(), any(), any());
+        order.verify(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         order.verify(connectionStore).read(CONNECTION_ID, 1);
         order.verify(grantStore).deleteIfSealedWith(TENANT, CONNECTION_NAME, PRINCIPAL, STORED_IV);
         verify(grantStore, never()).delete(any(), any(), any());
@@ -588,7 +590,7 @@ class RestConnectionAuthorizationCallbackTest {
 
         assertEquals(List.of(CODE), codesRedeemed, "the pre-exchange check passed: the replacement landed afterwards");
         var order = inOrder(tokenService, grantStore);
-        order.verify(tokenService).persistNew(any(), any(), any(), any(), any());
+        order.verify(tokenService).persistNew(any(), any(), any(), any(), any(), any());
         order.verify(grantStore).deleteIfSealedWith(TENANT, CONNECTION_NAME, PRINCIPAL, STORED_IV);
         verify(grantStore, never()).delete(any(), any(), any());
         assertEquals(URI.create("/manage/connections?error=exchange_failed"), response.getLocation());
@@ -631,10 +633,110 @@ class RestConnectionAuthorizationCallbackTest {
 
         assertEquals(List.of(PRINCIPAL), grantsStoredFor, "the grant is stored before the counter is touched, which is what makes a "
                 + "throwing registry unrecoverable rather than merely untidy");
-        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN));
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), any());
         assertEquals(303, response.getStatus(), "an instrumentation failure must not stop the browser being redirected");
         assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation(),
                 "the user must still land on the page that shows the account they just linked");
+    }
+
+    private void resolveClientCredentialBoundTo(String binding) {
+        doReturn(new SecretResolver.BoundValue(CLIENT_SECRET, binding)).when(credentialReferenceResolver)
+                .resolveVaultBackedWithBindingFor(anyString(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("the grant is bound to the fingerprint resolved with the client credential the code was redeemed with")
+    void grantIsBoundToTheCredentialItWasObtainedWith() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-a");
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), eq("v1:binding-a"));
+    }
+
+    @Test
+    @DisplayName("a credential that changed while the code was redeemed leaves the grant unbound, and the link still completes")
+    void credentialChangedDuringTheExchangeStoresTheGrantUnbound() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-b");
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        // Unbound, the token is refreshed under the current credential on first use;
+        // the user's consent is not thrown away for it.
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), isNull());
+        assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation());
+    }
+
+    @Test
+    @DisplayName("a fingerprint that cannot be read after the exchange, whatever it throws, leaves the grant unbound and the link completes")
+    void unreadableFingerprintAfterTheExchangeStoresTheGrantUnbound() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenThrow(new IllegalStateException("vault sealed"));
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        // The code is spent: the tokens are kept, unbound, and renewed on first use.
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), isNull());
+        assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation());
+    }
+
+    private void providerIssuesNoRefreshToken() {
+        doReturn(new TokenResponse("access-token-value", null, Duration.ofHours(1), List.of("read"))).when(tokenClient)
+                .authorizationCode(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an unconfirmed credential with no refresh token refuses the link: an unbound grant could never be renewed")
+    void unconfirmedWithoutRefreshTokenIsRefused() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-b");
+        providerIssuesNoRefreshToken();
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        assertEquals(URI.create("/manage/connections?error=exchange_failed"), response.getLocation(),
+                "reporting success would send the user away with a grant that fails on its first use");
+        assertEquals(List.of(), grantsStoredFor);
+    }
+
+    @Test
+    @DisplayName("a confirmed credential with no refresh token links: the access token is served, bound, until it expires")
+    void confirmedWithoutRefreshTokenLinks() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenReturn("v1:binding-a");
+        providerIssuesNoRefreshToken();
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation());
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), any(), isNull(), eq("v1:binding-a"));
+    }
+
+    @Test
+    @DisplayName("an unreadable fingerprint with no refresh token refuses the link too")
+    void unreadableFingerprintWithoutRefreshTokenIsRefused() {
+        resolveClientCredentialBoundTo("v1:binding-a");
+        when(tokenService.credentialBinding(connection)).thenThrow(new IllegalStateException("vault sealed"));
+        providerIssuesNoRefreshToken();
+        RestConnectionAuthorization resource = resource(new SimpleMeterRegistry());
+        StartedFlow flow = startFlow(resource, "/manage/connections");
+
+        Response response = resource.callback(CODE, flow.row().getState(), null, browserWith(flow.cookie()));
+
+        assertEquals(URI.create("/manage/connections?error=exchange_failed"), response.getLocation());
+        assertEquals(List.of(), grantsStoredFor);
     }
 
     // ── the browser binding ──────────────────────────────────────────────────
@@ -657,7 +759,7 @@ class RestConnectionAuthorizationCallbackTest {
                         + "(mallory) — the row is the only trustworthy identity on a permit path");
         verify(tokenClient).authorizationCode(same(connection), eq(CLIENT_SECRET), eq(CODE), eq(flow.row().getCodeVerifier()),
                 eq(flow.row().getRedirectUri()));
-        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN));
+        verify(tokenService).persistNew(same(connection), eq(TENANT), eq(PRINCIPAL), same(TOKEN), eq(REFRESH_TOKEN), any());
         assertEquals(303, response.getStatus(), "a completed link redirects the browser back to the page it came from");
         assertEquals(URI.create("/manage/connections?connected=drive"), response.getLocation(),
                 "the outcome must be reported on the returnTo the flow was started with");

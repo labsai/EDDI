@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -186,7 +187,7 @@ class RestVersionInfoTest {
         restVersionInfo.delete(TEST_ID, 2, false);
 
         assertTrue(descriptor.isDeleted());
-        verify(documentDescriptorStore).setDescriptor(TEST_ID, 2, descriptor);
+        verify(documentDescriptorStore).setDescriptor(TEST_ID, 2, descriptor, ChangeKind.DELETE);
     }
 
     /**
@@ -212,8 +213,8 @@ class RestVersionInfoTest {
 
         verify(resourceStore).delete(TEST_ID, 2);
         assertTrue(descriptor.isDeleted());
-        verify(documentDescriptorStore).setDescriptor(TEST_ID, 4, descriptor);
-        verify(documentDescriptorStore, never()).setDescriptor(eq(TEST_ID), eq(2), any());
+        verify(documentDescriptorStore).setDescriptor(TEST_ID, 4, descriptor, ChangeKind.DELETE);
+        verify(documentDescriptorStore, never()).setDescriptor(eq(TEST_ID), eq(2), any(), any());
     }
 
     /**
@@ -238,6 +239,47 @@ class RestVersionInfoTest {
     }
 
     /**
+     * A permanent delete of a resource soft-deleted before finds the flag already
+     * set. It still writes, so that the change log records who erased it.
+     */
+    @Test
+    void delete_permanent_ofASoftDeletedResourceIsStillRecorded() throws Exception {
+        IResourceId current = mock(IResourceId.class);
+        when(current.getId()).thenReturn(TEST_ID);
+        when(current.getVersion()).thenReturn(2);
+        when(resourceStore.getCurrentResourceId(TEST_ID)).thenReturn(current);
+        when(documentDescriptorStore.getCurrentResourceId(TEST_ID)).thenReturn(current);
+
+        var descriptor = new DocumentDescriptor();
+        descriptor.setDeleted(true);
+        when(documentDescriptorStore.readDescriptor(TEST_ID, 2)).thenReturn(descriptor);
+
+        restVersionInfo.delete(TEST_ID, 2, true);
+
+        verify(documentDescriptorStore).setDescriptor(TEST_ID, 2, descriptor, ChangeKind.DELETE_PERMANENT);
+    }
+
+    /**
+     * A soft delete of an already-flagged descriptor writes nothing, and so records
+     * nothing twice.
+     */
+    @Test
+    void delete_soft_ofAFlaggedDescriptorWritesNothing() throws Exception {
+        IResourceId current = mock(IResourceId.class);
+        when(current.getId()).thenReturn(TEST_ID);
+        when(current.getVersion()).thenReturn(2);
+        when(documentDescriptorStore.getCurrentResourceId(TEST_ID)).thenReturn(current);
+
+        var descriptor = new DocumentDescriptor();
+        descriptor.setDeleted(true);
+        when(documentDescriptorStore.readDescriptor(TEST_ID, 2)).thenReturn(descriptor);
+
+        restVersionInfo.delete(TEST_ID, 2, false);
+
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), any(), any(), any());
+    }
+
+    /**
      * Even a permanent delete only FLAGS the descriptor. Erasing the row would be
      * tidier, but on the HTTP path {@code DocumentDescriptorFilter} runs after this
      * and reads the descriptor back — a missing row there becomes a 404 answer to a
@@ -257,8 +299,8 @@ class RestVersionInfoTest {
         restVersionInfo.delete(TEST_ID, 2, true);
 
         assertTrue(descriptor.isDeleted());
-        verify(documentDescriptorStore).setDescriptor(TEST_ID, 2, descriptor);
-        verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString());
+        verify(documentDescriptorStore).setDescriptor(TEST_ID, 2, descriptor, ChangeKind.DELETE_PERMANENT);
+        verify(documentDescriptorStore, never()).deleteAllDescriptor(anyString(), any());
     }
 
     /**
@@ -280,7 +322,7 @@ class RestVersionInfoTest {
 
         assertEquals(409, thrown.getResponse().getStatus());
         verify(resourceStore, never()).deleteAllPermanently(anyString());
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), any(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), any(), any(), any());
     }
 
     /**
@@ -345,8 +387,8 @@ class RestVersionInfoTest {
         restVersionInfo.delete(TEST_ID, 2, true);
 
         assertTrue(descriptor.isDeleted());
-        verify(documentDescriptorStore).setDescriptor(TEST_ID, 4, descriptor);
-        verify(documentDescriptorStore, never()).setDescriptor(eq(TEST_ID), eq(2), any());
+        verify(documentDescriptorStore).setDescriptor(TEST_ID, 4, descriptor, ChangeKind.DELETE_PERMANENT);
+        verify(documentDescriptorStore, never()).setDescriptor(eq(TEST_ID), eq(2), any(), any());
     }
 
     /**
@@ -446,7 +488,7 @@ class RestVersionInfoTest {
         assertEquals("someone else moved it to v3", thrown.getMessage());
         // Nothing may claim the delete happened — neither in the descriptor store nor
         // on the descriptor itself.
-        verify(documentDescriptorStore, never()).setDescriptor(anyString(), any(), any());
+        verify(documentDescriptorStore, never()).setDescriptor(anyString(), any(), any(), any());
         verify(documentDescriptorStore, never()).readDescriptor(anyString(), any());
         assertFalse(liveDescriptor.isDeleted(),
                 "a refused delete must leave the descriptor exactly as it found it");

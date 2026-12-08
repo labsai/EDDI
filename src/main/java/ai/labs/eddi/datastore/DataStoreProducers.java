@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.datastore;
 
+import ai.labs.eddi.configs.changes.IConfigChangeStore;
+import ai.labs.eddi.configs.changes.mongo.ConfigChangeStore;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.MongoConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.PostgresConnectionNameClaimStore;
@@ -30,6 +32,7 @@ import ai.labs.eddi.datastore.postgres.PostgresDatabaseLogs;
 import ai.labs.eddi.datastore.postgres.PostgresDeploymentStorage;
 import ai.labs.eddi.datastore.postgres.PostgresGlobalVariableStore;
 import ai.labs.eddi.datastore.postgres.PostgresAlertEventStore;
+import ai.labs.eddi.datastore.postgres.PostgresConfigChangeStore;
 import ai.labs.eddi.datastore.postgres.PostgresErasureTombstoneStore;
 import ai.labs.eddi.datastore.postgres.PostgresAlertRuleStore;
 import ai.labs.eddi.datastore.postgres.PostgresConversationRatingStore;
@@ -43,8 +46,17 @@ import ai.labs.eddi.datastore.postgres.PostgresUserMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresAgentTriggerStore;
 import ai.labs.eddi.engine.audit.AuditStore;
 import ai.labs.eddi.engine.audit.IAuditStore;
+import ai.labs.eddi.engine.health.IHealthDailyStore;
+import ai.labs.eddi.engine.health.IHealthDirtyDayStore;
+import ai.labs.eddi.engine.health.IHealthMarkerStore;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
+import ai.labs.eddi.engine.health.mongo.MongoHealthDailyStore;
+import ai.labs.eddi.engine.health.mongo.MongoHealthDirtyDayStore;
+import ai.labs.eddi.engine.health.mongo.MongoHealthMarkerStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthTurnStore;
+import ai.labs.eddi.engine.health.postgres.PostgresHealthDailyStore;
+import ai.labs.eddi.engine.health.postgres.PostgresHealthDirtyDayStore;
+import ai.labs.eddi.engine.health.postgres.PostgresHealthMarkerStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthTurnStore;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.mongo.HitlToolJournalStore;
@@ -102,6 +114,9 @@ import ai.labs.eddi.engine.spendcontrol.mongo.MongoSpendControlChangeStore;
 import ai.labs.eddi.engine.groups.budget.ITeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.MongoTeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.IPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.MongoPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PostgresPendingSubAgentDeleteStore;
 import ai.labs.eddi.modules.llm.tools.quota.IToolQuotaStore;
 import ai.labs.eddi.modules.llm.tools.quota.MongoToolQuotaStore;
 import ai.labs.eddi.modules.llm.tools.quota.PostgresToolQuotaStore;
@@ -121,6 +136,9 @@ import ai.labs.eddi.integrations.email.ledger.PostgresEmailMessageLedger;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.MongoSlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.PostgresSlackApprovalRecordStore;
+import ai.labs.eddi.integrations.teams.refs.ITeamsConversationReferenceStore;
+import ai.labs.eddi.integrations.teams.refs.MongoTeamsConversationReferenceStore;
+import ai.labs.eddi.integrations.teams.refs.PostgresTeamsConversationReferenceStore;
 import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.connections.oauth.IOAuthStateStore;
 import ai.labs.eddi.connections.oauth.MongoOAuthStateStore;
@@ -262,6 +280,12 @@ public class DataStoreProducers {
 
     @Produces
     @ApplicationScoped
+    public IConfigChangeStore configChangeStore(Instance<ConfigChangeStore> mongo, Instance<PostgresConfigChangeStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
     public IErasureTombstoneStore erasureTombstoneStore(Instance<ErasureTombstoneStore> mongo, Instance<PostgresErasureTombstoneStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
@@ -327,7 +351,21 @@ public class DataStoreProducers {
 
     @Produces
     @ApplicationScoped
+    public ITeamsConversationReferenceStore teamsConversationReferenceStore(Instance<MongoTeamsConversationReferenceStore> mongo,
+                                                                            Instance<PostgresTeamsConversationReferenceStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
     public IToolQuotaStore toolQuotaStore(Instance<MongoToolQuotaStore> mongo, Instance<PostgresToolQuotaStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IPendingSubAgentDeleteStore pendingSubAgentDeleteStore(Instance<MongoPendingSubAgentDeleteStore> mongo,
+                                                                  Instance<PostgresPendingSubAgentDeleteStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 
@@ -488,6 +526,24 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IHealthTurnStore healthTurnStore(Instance<MongoHealthTurnStore> mongo, Instance<PostgresHealthTurnStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IHealthDailyStore healthDailyStore(Instance<MongoHealthDailyStore> mongo, Instance<PostgresHealthDailyStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IHealthDirtyDayStore healthDirtyDayStore(Instance<MongoHealthDirtyDayStore> mongo, Instance<PostgresHealthDirtyDayStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IHealthMarkerStore healthMarkerStore(Instance<MongoHealthMarkerStore> mongo, Instance<PostgresHealthMarkerStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 }

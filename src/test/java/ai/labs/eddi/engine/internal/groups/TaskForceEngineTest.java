@@ -16,10 +16,13 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig.MemberUnavailablePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -933,6 +936,75 @@ class TaskForceEngineTest {
                 "Checked [details]: [{\"subject\":\"X\",\"passed\":false,\"feedback\":\"wrong\"}]", null);
 
         assertTrue(result, "the bracketed aside must not hide the verdict behind it");
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(task.id()).status());
+    }
+
+    // =================================================================
+    // speaker_complete of a turn that failed
+    // =================================================================
+
+    private static GroupConversationEventSink.SpeakerCompleteEvent onlySpeakerComplete(GroupDiscussionEventListener listener) {
+        var events = ArgumentCaptor.forClass(GroupConversationEventSink.SpeakerCompleteEvent.class);
+        verify(listener).onSpeakerComplete(events.capture());
+        return events.getValue();
+    }
+
+    /**
+     * A planner turn that failed is announced as failed. Built with the old
+     * five-argument constructor, the event had no outcome and no content, and a
+     * client read it as the planner abstaining.
+     */
+    @Test
+    void planPhase_failedPlannerTurn_speakerCompleteCarriesTheErrorOutcome() throws Exception {
+        var engine = engine();
+        var gc = taskGc();
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(member(MODERATOR), member(AGENT_A)));
+        when(templatingEngine.processTemplate(anyString(), any(), any())).thenReturn("rendered");
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), anyString(), any(), anyInt(), any(), any(), any()))
+                .thenReturn(TranscriptEntry.notAnswered(MODERATOR, MODERATOR, 0, "Plan", TranscriptEntryType.ERROR,
+                        TurnOutcome.FAILED, "agent_error", null));
+        var listener = mock(GroupDiscussionEventListener.class);
+
+        engine.executeTaskPhase(gc, config, List.of(member(MODERATOR)), new DiscussionPhase("Plan", PhaseType.PLAN),
+                new ProtocolConfig(60, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP), "Q?", 0, listener,
+                new AtomicInteger(), 10);
+
+        var event = onlySpeakerComplete(listener);
+        assertEquals(MODERATOR, event.agentId());
+        assertEquals(GroupConversationEventSink.SpeakerCompleteEvent.OUTCOME_ERROR, event.outcome(),
+                "the failed planner turn says it failed");
+        assertNull(event.response(), "a failed turn carries no content");
+    }
+
+    /**
+     * A task turn that failed is announced as failed, and its task fails. Built
+     * with the old five-argument constructor, the event had no outcome.
+     */
+    @Test
+    void executePhase_failedTaskTurn_speakerCompleteCarriesTheErrorOutcome() throws Exception {
+        var engine = engine();
+        var gc = taskGc();
+        var task = new TaskItem("Research", "gather", 1);
+        gc.getTaskList().addTask(task);
+        gc.getTaskList().assignTask(task.id(), AGENT_A, AGENT_A);
+        var config = new AgentGroupConfiguration();
+        config.setMembers(List.of(member(AGENT_A)));
+        when(templatingEngine.processTemplate(anyString(), any(), any())).thenReturn("rendered");
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), anyString(), any(), anyInt(), any(), any(), any(), any()))
+                .thenReturn(TranscriptEntry.notAnswered(AGENT_A, AGENT_A, 1, "Execute", TranscriptEntryType.ERROR,
+                        TurnOutcome.FAILED, "agent_error", null));
+        var listener = mock(GroupDiscussionEventListener.class);
+
+        engine.executeTaskExecutionPhase(gc, config, new DiscussionPhase("Execute", PhaseType.EXECUTE),
+                new ProtocolConfig(60, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP), "Q?", 1, listener,
+                new AtomicInteger(), 10);
+
+        var event = onlySpeakerComplete(listener);
+        assertEquals(AGENT_A, event.agentId());
+        assertEquals(GroupConversationEventSink.SpeakerCompleteEvent.OUTCOME_ERROR, event.outcome(),
+                "the failed task turn says it failed");
+        assertNull(event.response(), "a failed turn carries no content");
         assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(task.id()).status());
     }
 }

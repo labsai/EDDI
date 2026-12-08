@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import org.mockito.stubbing.Answer;
 import java.util.Map;
 import java.util.HashMap;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -707,6 +708,81 @@ class SchedulePollerServiceTest {
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
         verify(scheduleStore, never()).markCompleted(any(), any(), any());
+    }
+
+    @Test
+    void poll_deferredContinuation_isReArmedShortly_neverRetried() throws Exception {
+        // A continuation fire deferred behind a newer, unarmed decision is SKIPPED: its
+        // one-shot has no next cadence, and the retry ladder would dead-letter the
+        // older decision that may still have to carry the job on.
+        var schedule = makeCronSchedule("cont-1", null, null);
+        schedule.setCronExpression(null);
+        schedule.setOneTimeAt(Instant.now().minusSeconds(5).toString());
+        schedule.setNextFire(Instant.now().minusSeconds(5));
+        schedule.setMetadata(ConversationContinuations.metadata("conv-1", 2, 5, "decision-A"));
+        schedule.setFailCount(4); // would dead-letter on the retry path
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("cont-1", FireStatus.SKIPPED.name()));
+        when(scheduleStore.readSchedule("cont-1")).thenAnswer(inv -> claimedCopy(schedule));
+        when(scheduleStore.skipIfTimingUnchanged(any(), any(), any(), any())).thenReturn(true);
+
+        Instant before = Instant.now();
+        poller.pollAndAwait();
+
+        var retryAt = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).skipIfTimingUnchanged(eq("cont-1"), any(), retryAt.capture(), any());
+        assertFalse(retryAt.getValue().isBefore(before.plus(ConversationContinuations.DEFER_INTERVAL)), "re-armed at the defer interval");
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
+    }
+
+    /**
+     * Whether a skip is early is decided before the first write: a failed write's
+     * pause moves the retry past the due time, and that must not turn the early
+     * skip (which consumed no delivery) into a consumed one that advances nextFire.
+     */
+    @Test
+    void skip_early_keepsItsDueTimeWhenTheWriteIsRetriedPastIt() throws Exception {
+        var schedule = makeHeartbeatSchedule("skip-early-retry", 3600, "hb");
+        Instant due = Instant.now().plusMillis(1500);
+        schedule.setNextFire(due);
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("skip-early-retry", FireStatus.SKIPPED.name()));
+        doAnswer(inv -> {
+            // The failed write outlasts the due time, so the retry runs past it.
+            Thread.sleep(1700);
+            throw new IResourceStore.ResourceStoreException("blip");
+        }).doNothing().when(scheduleStore).markSkipped(any(), any(), any());
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, times(2)).markSkipped(eq("skip-early-retry"), any(), eq(due));
+        verify(scheduleStore, never()).skipIfTimingUnchanged(any(), any(), any(), any());
+    }
+
+    /**
+     * A skip with no next cadence is handed to the failure handling, whose store
+     * failure must reach the skip's retry loop: swallowed, the loop ended with the
+     * row still CLAIMED until its lease ran out.
+     */
+    @Test
+    void skip_withNoNextCadence_retriesAFailedFailureWrite() throws Exception {
+        var schedule = makeCronSchedule("skip-fail-retry", null, null);
+        schedule.setCronExpression(null);
+        schedule.setOneTimeAt(Instant.now().minusSeconds(5).toString());
+        schedule.setNextFire(Instant.now().minusSeconds(5));
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(scheduleStore.readSchedule("skip-fail-retry")).thenAnswer(inv -> claimedCopy(schedule));
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("skip-fail-retry", FireStatus.SKIPPED.name()));
+        doThrow(new IResourceStore.ResourceStoreException("blip")).doNothing().when(scheduleStore).markFailed(any(), any(), any());
+
+        poller.pollAndAwait();
+
+        verify(scheduleStore, times(2)).markFailed(eq("skip-fail-retry"), any(), any());
     }
 
     @Test
@@ -1438,10 +1514,15 @@ class SchedulePollerServiceTest {
         when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
         when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
         when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("sched-skip-8", FireStatus.SKIPPED.name()));
-        doThrow(new IResourceStore.ResourceStoreException("db down")).when(scheduleStore).markSkipped(any(), any(), any());
+        when(scheduleStore.readSchedule("sched-skip-8")).thenAnswer(inv -> claimedCopy(schedule));
+        // The write fails once and is retried: both attempts happen, and the failure
+        // is not escalated.
+        when(scheduleStore.skipIfTimingUnchanged(any(), any(), any(), any())).thenThrow(new IResourceStore.ResourceStoreException("db down"))
+                .thenReturn(true);
 
         assertDoesNotThrow(() -> poller.pollAndAwait());
 
+        verify(scheduleStore, times(2)).skipIfTimingUnchanged(eq("sched-skip-8"), any(), any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markCompleted(any(), any(), any());

@@ -107,6 +107,37 @@ class DescriptorStoreTest {
                 () -> store.readDescriptor("missing", 1));
     }
 
+    @Test
+    @DisplayName("readDescriptorFromPrimary — reads through the primary view, where the nearest one has not caught up")
+    void readDescriptorFromPrimaryReadsThePrimary() throws Exception {
+        IResourceStorage<String> primary = mock(IResourceStorage.class);
+        when(resourceStorage.primaryReads()).thenReturn(primary);
+        // The nearest member has not applied the descriptor yet ...
+        when(resourceStorage.read("res-1", 1)).thenReturn(null);
+        when(resourceStorage.getCurrentVersion("res-1")).thenReturn(-1);
+        // ... the primary has.
+        IResourceStorage.IResource<String> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getData()).thenReturn("descriptor-data");
+        when(primary.read("res-1", 1)).thenReturn(resource);
+        when(primary.getCurrentVersion("res-1")).thenReturn(1);
+
+        assertEquals("descriptor-data", store.readDescriptorFromPrimary("res-1", 1));
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.readDescriptor("res-1", 1),
+                "the ordinary read still goes to the nearest member");
+    }
+
+    @Test
+    @DisplayName("readDescriptorFromPrimary — a backend without replicas reads as readDescriptor does")
+    void readDescriptorFromPrimaryWithoutReplicas() throws Exception {
+        when(resourceStorage.primaryReads()).thenReturn(resourceStorage);
+        IResourceStorage.IResource<String> resource = mock(IResourceStorage.IResource.class);
+        when(resource.getData()).thenReturn("descriptor-data");
+        when(resourceStorage.read("res-1", 1)).thenReturn(resource);
+        when(resourceStorage.getCurrentVersion("res-1")).thenReturn(1);
+
+        assertEquals("descriptor-data", store.readDescriptorFromPrimary("res-1", 1));
+    }
+
     // ==================== readDescriptorWithHistory ====================
 
     @Test

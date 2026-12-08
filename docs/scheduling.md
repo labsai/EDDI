@@ -382,7 +382,7 @@ the conversation the scheduler created for that schedule pass for a borrowed one
 or reset would leave it open. A `PUT` to a check-back keeps the stored markers —
 `followupType`, `followupTarget`, `bookedByAgentId`, `conversationId` and the email origin taint
 `turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
-check-back a mail-started turn booked nor add one.
+check-back a mail-started turn booked, and a body cannot add one; the only way an edit adds it is being made from a mail-started turn, which taints the schedule by its own origin.
 
 ### Who Can See and Manage a Schedule
 
@@ -813,7 +813,9 @@ otherwise (`owner_mismatch`); under enforced workspaces it re-checks that the ow
 agent and stops the chain when not (`access_revoked`). That re-check skips three kinds of chain, so
 revoking the owner's access does not stop them: one an administrator booked in their own conversation
 (`bookedByAdmin`), one booked before that marker existed, and one no person started in a conversation
-an inbound Slack, email or webhook channel owns — see [Long Jobs](long-jobs.md). A continuation is disabled by an
+an inbound Slack, email or webhook channel owns — see [Long Jobs](long-jobs.md). A continuation the
+crash-recovery sweep arms carries the booking its deciding turn recorded; a recovered record without
+one, and a recovered link of a chain booked before the marker, are re-checked. A continuation is disabled by an
 undeploy and re-enabled by the next deploy like the agent's own schedules; a failed continuation fire
 is retried with the normal backoff and dead-lettered after `eddi.schedule.max-retries`. A fired
 continuation is disabled like any one-shot, and the engine deletes those used-up rows, fire logs
