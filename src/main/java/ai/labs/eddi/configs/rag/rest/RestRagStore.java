@@ -28,6 +28,7 @@ import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
@@ -218,12 +219,14 @@ public class RestRagStore implements IRestRagStore {
         // Version 0 ("current") is resolved once, here, and the read and the write
         // both use the result: resolved twice, a promotion to a document index in
         // between would be judged against the version before it and then written
-        // over. Pinned, the write of a superseded version is refused (409).
+        // over. Pinned, the write of a superseded version is refused (409). The
+        // restricted-provider check reads the same version.
         version = restVersionInfo.validateParameters(id, version);
         RagConfiguration previous = restVersionInfo.read(id, version);
         if (previous == null) {
             throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
         }
+        requireMayAuthorProvider(ragConfiguration, previous);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
         Set<String> previousSourceIds = sourceIdsOf(previous);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
@@ -383,6 +386,7 @@ public class RestRagStore implements IRestRagStore {
     public Response createRag(RagConfiguration ragConfiguration) {
         prepareForWrite(ragConfiguration);
         requireMayUseSourceConnections(ragConfiguration);
+        requireMayAuthorProvider(ragConfiguration, null);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
         syncIngestionSchedules(response, null, ragConfiguration, Set.of());
@@ -425,6 +429,22 @@ public class RestRagStore implements IRestRagStore {
             throw new BadRequestException(refusal);
         });
     }
+
+    /**
+     * Refuses an embedding provider that authenticates with the server's own cloud
+     * identity from a caller who is not an administrator, unless {@code previous}
+     * already had exactly that setting — see {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(RagConfiguration candidate, RagConfiguration previous) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, previous, "rag");
+        }
+    }
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
 
     private RagConfiguration readQuietly(String id, Integer version) {
         try {
@@ -723,6 +743,8 @@ public class RestRagStore implements IRestRagStore {
         restVersionInfo.validateParameters(id, version);
         RagConfiguration config = restVersionInfo.read(id, version);
         RedactionMarkerGuard.requireNone(config);
+        // A copy is a new knowledge base authored by whoever duplicates it.
+        requireMayAuthorProvider(config, null);
         // Not validated as a whole (see below), but a copy must not carry a vault
         // reference outside the embedding credential: that is how a secret is read
         // back through the provider's error. Create and update refuse it in validate().
