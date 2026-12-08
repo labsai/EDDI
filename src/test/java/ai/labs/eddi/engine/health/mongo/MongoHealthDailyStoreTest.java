@@ -4,8 +4,11 @@
  */
 package ai.labs.eddi.engine.health.mongo;
 
+import ai.labs.eddi.engine.health.HealthDailyCodec;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
+import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoCursor;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.result.UpdateResult;
 import org.bson.Document;
@@ -81,5 +84,27 @@ class MongoHealthDailyStoreTest {
         String json = update.getValue().toBsonDocument().toJson();
         assertTrue(json.contains("\"$inc\": {\"generation\": 1}"), json);
         verify(collection).findOneAndUpdate(any(Bson.class), any(Bson.class), any(FindOneAndUpdateOptions.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a per-row document of an earlier main build reads as a day without rows, beside the agent-day document")
+    void earlierShapeReadsAsNoRows() {
+        Document earlier = new Document("_id", "agent|1|api|2026-11-10").append("agentId", "agent").append("agentVersion", 1)
+                .append("origin", "api").append("day", "2026-11-10").append("counters", new Document(HealthDailyCodec.counters(row())));
+        Document current = new Document("_id", "agent|2026-11-10").append("agentId", "agent").append("day", "2026-11-10")
+                .append("generation", 2L).append("rows", List.of(new Document("agentVersion", 1).append("origin", "api")
+                        .append("counters", new Document(HealthDailyCodec.counters(row())))));
+        FindIterable<Document> found = mock(FindIterable.class);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(collection.find(any(Bson.class))).thenReturn(found);
+        when(found.iterator()).thenReturn(cursor);
+        when(cursor.hasNext()).thenReturn(true, true, false);
+        when(cursor.next()).thenReturn(earlier, current);
+
+        List<HealthTurnAggregate> rows = store.find("agent", DAY, DAY);
+
+        assertEquals(1, rows.size(), "only the agent-day document's row");
+        assertEquals(3, rows.get(0).turns());
     }
 }

@@ -1,6 +1,6 @@
 ## 🐛 fix(health): fence the daily rollup's replaceDay so a stalled rollup cannot overwrite a newer one (2026-12-03)
 
-**Repo:** EDDI (`fix/health-rollup-replace-day-fence`, on top of `feat/agent-health-h2b`)
+**Repo:** EDDI (`fix/health-rollup-replace-day-fence`, into `main` after #1388)
 
 ### What changed and why
 
@@ -23,15 +23,24 @@ stated this limit in `HealthRollupService`'s Javadoc; this closes it.
   rows[]}`. MongoDB updates one document atomically and needs a transaction for more, so per-row fences could not
   stop a stale rollup from inserting a row the newer one never had (or had just deleted, as after an erasure).
   The replace is now a single `updateOne` filtered on the generation. `find`, `findForAgents`,
-  `firstDayByVersion` (`$unwind`) and `deleteOlderThan` read the new shape. The collection ships in #1388 and
-  has not been released, so no migration is needed.
+  `firstDayByVersion` (`$unwind`) and `deleteOlderThan` read the new shape.
+- **Upgrading from an earlier `main` build (MongoDB only).** No release carries #1388's per-row `healthdaily`
+  documents, but a deployment that ran a `main` build between #1388 and this change has them. The new build reads
+  one as a day without rows (the day looks empty until it is rolled up again) and retention removes it with its
+  day; it cannot collide with an agent-day `_id`. To rebuild those days: stop every old node before the first new
+  one starts (an old node's rollup deletes an agent-day document, claim included, and the old build cannot read
+  the new documents, so neither a mixed cluster nor a rollback works), `db.healthdaily.drop()`, then move the
+  `healthrollupstate` `self-heal` watermark's `at` back to before the first old build started, so the self-heal
+  re-marks every day with turn rows written since. Days past `eddi.health.facts-retention` cannot be rebuilt.
+  PostgreSQL needs nothing. The steps are in `docs/agent-health.md` and `MongoHealthDailyStore`'s Javadoc points
+  to them. `HealthDirtyDays.markRange` has no operator entry point, so the watermark is the way to re-mark.
 - **PostgreSQL — a claim table.** `health_daily_fence (agent_id, day, generation)`; the claim is
   `INSERT … ON CONFLICT DO UPDATE SET generation = generation + 1 RETURNING generation`, and `replaceDay` locks the
   claim row with `SELECT … WHERE generation = ? FOR UPDATE` in the transaction that replaces the rows. A newer
   claim waits for that commit. `health_daily` itself is unchanged.
 - **Retention** deletes the claim with the day (`deleteOlderThan`), and still returns the number of daily rows.
 
-Documented in [`docs/agent-health.md`](../agent-health.md) (the drain step and the datastore table).
+Documented in [`docs/agent-health.md`](../agent-health.md) (the drain step, the datastore table and the upgrade steps for an earlier `main` build).
 
 ### Tests
 
@@ -52,6 +61,10 @@ Documented in [`docs/agent-health.md`](../agent-health.md) (the drain step and t
 - **A fresh claim per rollup, not the dirty entry's token.** The token is a random UUID and orders nothing, and the
   dirty entry is deleted on clear; the generation lives with the daily data, where it outlives an empty day.
 - **Each rollup takes its own claim**, so two live rollups never hold the same one. The exception is a day whose
-  claim retention deletes while it is still being rolled up: the next claim starts again at 1. That needs
-  `eddi.health.daily-retention` shorter than `eddi.health.facts-retention`, which is not the intended setup (the
-  defaults are 730 and 90 days) and already lets a rollup recreate rows retention just deleted.
+  claim retention deletes while it is still being rolled up: the next claim starts again at 1, and an older
+  in-flight rollup holding generation 1 can then store too. That needs `eddi.health.daily-retention` shorter than
+  `eddi.health.facts-retention`, or the two equal and a pass that stalls across the UTC midnight that moves the
+  cutoff. The defaults (730 and 90 days) rule both out. Where it happens, what is stored is rows of a day already
+  past the daily retention — a rollup could recreate those before this change too — and the next daily retention
+  sweep deletes them again. A clock-seeded generation would close it, at the price of trusting node clocks; not
+  worth it for rows that expire on the next sweep.

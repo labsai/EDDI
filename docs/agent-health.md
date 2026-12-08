@@ -334,6 +334,27 @@ day's claim row in the transaction that replaces the rows; a newer claim waits
 for that commit. The claim outlives a day with no rows, and the daily
 retention deletes it with the day.
 
+**Upgrading a MongoDB deployment that ran an earlier `main` build.** No release
+carries it, but `main` builds between the first Agent Health rollup (#1388)
+and the agent-day layout stored `healthdaily` as one document per row (`_id`
+`agent|version|origin|day`, no `rows`). The new build reads such a document as
+a day without rows — the day looks empty until it is rolled up again — and
+retention removes it with its day. To rebuild those days:
+
+1. Stop every node of the old build before the first new one starts. Do not
+   run the two side by side: an old node's rollup deletes an agent-day
+   document, claim included, when it replaces its own rows. A rollback to the
+   old build cannot read the new documents either.
+2. Drop the old rows: `db.healthdaily.drop()`.
+3. Move the self-heal watermark back to before the first old build started,
+   so the next passes re-mark every day with turn rows written since:
+   `db.healthrollupstate.updateOne({_id: "self-heal"}, {$set: {at: ISODate("<time>")}})`.
+   An earlier time only makes the first scan longer.
+
+Days whose turn rows are already past `eddi.health.facts-retention` cannot be
+rebuilt. PostgreSQL needs no step: `health_daily` keeps its layout and
+`health_daily_fence` is created when the store starts.
+
 ## Change markers
 
 Charts carry markers of what changed, because a deployment record has no

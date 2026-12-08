@@ -53,6 +53,15 @@ import static com.mongodb.client.model.Filters.ne;
  * overwrite a newer day nor leave a row of its own behind, and a reader never
  * sees the day half replaced. An agent-day holds a row per (version, origin), a
  * few at most.
+ * <p>
+ * <b>Earlier shape.</b> Builds of {@code main} between #1388 and this layout
+ * stored one document per row ({@code _id}
+ * {@code <agentId>|<version>|<origin>|<day>}, the counters at the top level, no
+ * {@code rows}). Such a document cannot collide with an agent-day {@code _id};
+ * every read here takes it as a day without rows (the {@code $unwind} of
+ * {@link #firstDayByVersion} drops it), so its day reads as empty until it is
+ * rolled up again, and {@link #deleteOlderThan} removes it with its day. The
+ * upgrade steps are in {@code docs/agent-health.md}.
  */
 @ApplicationScoped
 @DefaultBean
