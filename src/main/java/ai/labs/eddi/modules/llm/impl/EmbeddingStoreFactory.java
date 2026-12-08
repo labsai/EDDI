@@ -1327,7 +1327,16 @@ public class EmbeddingStoreFactory {
      * pre-check and for the cache below.
      */
     public PgVectorTableInfo inspectPgVectorColumn(String ragConfigId, RagConfiguration config) {
-        PgVectorTarget target = pgVectorTarget(ragConfigId, config, expandedStoreParams(config), CATALOGUE_LOOKUP);
+        return inspectPgVectorColumn(ragConfigId, config, expandedStoreParams(config));
+    }
+
+    /**
+     * {@link #inspectPgVectorColumn(String, RagConfiguration)} for store parameters
+     * already expanded, so a caller that keys a cache on an expansion probes the
+     * table that expansion names, not one a variable repointed since names.
+     */
+    PgVectorTableInfo inspectPgVectorColumn(String ragConfigId, RagConfiguration config, Map<String, String> expanded) {
+        PgVectorTarget target = pgVectorTarget(ragConfigId, config, expanded, CATALOGUE_LOOKUP);
         try (Connection connection = target.dataSource().getConnection()) {
             if (!PgVectorSchema.inspect(connection, target.table()).exists()) {
                 return new PgVectorTableInfo(false, true, null, false);
@@ -1348,9 +1357,12 @@ public class EmbeddingStoreFactory {
      * the vector-space check asks on every document and every query.
      */
     public Integer pgVectorColumnDimension(String ragConfigId, RagConfiguration config) {
-        var key = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expandedStoreParams(config));
+        // One expansion for the key and the probe: expanded twice, a variable repointed
+        // in between would store one table's column size under another's key.
+        var expanded = expandedStoreParams(config);
+        var key = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expanded);
         Integer known = columnDimensions.get(key, k -> {
-            PgVectorTableInfo info = inspectPgVectorColumn(ragConfigId, config);
+            PgVectorTableInfo info = inspectPgVectorColumn(ragConfigId, config, expanded);
             return info.exists() && info.layoutMatches() && info.columnDimension() != null ? info.columnDimension() : NO_COLUMN;
         });
         return known == NO_COLUMN ? null : known;

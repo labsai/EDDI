@@ -338,14 +338,77 @@ public final class KnowledgeBaseStorage {
         if (physical == null) {
             return null;
         }
-        String folded = "mongodb-atlas".equals(config.getStoreType()) ? physical.trim() : physical.trim().toLowerCase(Locale.ROOT);
+        String folded = CASE_SENSITIVE_NAMES.contains(config.getStoreType()) ? physical.trim() : physical.trim().toLowerCase(Locale.ROOT);
+        String server = serverAddressOf(config);
         if ("pgvector".equals(config.getStoreType())) {
             int dot = folded.lastIndexOf('.');
             if (dot >= 0) {
-                return new SpaceAddress(serverOf(config), folded.substring(0, dot).trim(), folded.substring(dot + 1).trim());
+                return new SpaceAddress(server, folded.substring(0, dot).trim(), folded.substring(dot + 1).trim());
             }
         }
-        return new SpaceAddress(serverOf(config), null, folded);
+        return new SpaceAddress(server, null, folded);
+    }
+
+    /**
+     * Store types whose collections the store opens exactly as written, so that
+     * {@code Facts} and {@code facts} are two collections: MongoDB Atlas, Qdrant
+     * and Chroma. Folding their case made two destinations one, and a removal owed
+     * at one was taken as handed over to the other (#1179). A pgvector table (an
+     * unquoted identifier, which PostgreSQL folds) and an Elasticsearch index
+     * (always lower case) are folded.
+     */
+    private static final Set<String> CASE_SENSITIVE_NAMES = Set.of("mongodb-atlas", "qdrant", "chroma");
+
+    /**
+     * {@link #serverOf} for {@link #vectorSpaceAddress}, except that a MongoDB
+     * Atlas connection string is reduced to its scheme and hosts
+     * ({@link #mongoHosts}). The user name and password in it choose who logs in,
+     * not which cluster, database or collection the vectors are in (the database is
+     * {@code databaseName}), and the options after {@code ?} change how the driver
+     * talks to the cluster: two connection strings that differ only there address
+     * one collection and are one destination. Compared as two, a removal owed under
+     * the old login ran while a source of the other kind wrote to that same
+     * collection, and deleted its vectors by source key (#1179). The digest that
+     * carries the address then holds no credential either.
+     */
+    private static String serverAddressOf(RagConfiguration config) {
+        if (!"mongodb-atlas".equals(config.getStoreType())) {
+            return serverOf(config);
+        }
+        Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
+        StringBuilder location = new StringBuilder(config.getStoreType());
+        new TreeMap<>(SERVER_PARAMETERS.get("mongodb-atlas")).forEach((key, fallback) -> {
+            String value = given.get(key);
+            String effective = value == null || value.isBlank() ? fallback : value.trim();
+            location.append('|').append(key).append('=').append("connectionString".equals(key) ? mongoHosts(effective) : effective);
+        });
+        return location.toString();
+    }
+
+    /**
+     * {@code mongodb[+srv]://user:password@host1,host2/database?options} as
+     * {@code mongodb[+srv]://host1,host2}, scheme and hosts lower-cased (host names
+     * are not case-sensitive). Parsed as text: the driver's own parser resolves an
+     * SRV record, which a comparison must not wait on. A value that is not a
+     * connection string is kept as it is.
+     */
+    public static String mongoHosts(String connectionString) {
+        int scheme = connectionString.indexOf("://");
+        if (scheme < 0) {
+            return connectionString;
+        }
+        String rest = connectionString.substring(scheme + 3);
+        int end = rest.length();
+        for (char terminator : new char[]{'/', '?'}) {
+            int at = rest.indexOf(terminator);
+            if (at >= 0 && at < end) {
+                end = at;
+            }
+        }
+        String authority = rest.substring(0, end);
+        int userInfo = authority.lastIndexOf('@');
+        String hosts = userInfo >= 0 ? authority.substring(userInfo + 1) : authority;
+        return connectionString.substring(0, scheme).toLowerCase(Locale.ROOT) + "://" + hosts.toLowerCase(Locale.ROOT);
     }
 
     /**

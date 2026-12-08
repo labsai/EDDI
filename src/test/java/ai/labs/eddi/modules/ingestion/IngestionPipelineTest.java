@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
@@ -48,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -2066,6 +2068,93 @@ class IngestionPipelineTest {
                     "an unknown destination is never the same one");
         }
 
+        private RagConfiguration pgvectorAs(String user, String table) {
+            var config = knowledgeBase();
+            config.setStoreType("pgvector");
+            config.setStoreParameters(user == null
+                    ? Map.of("host", "pg.internal", "table", table)
+                    : Map.of("host", "pg.internal", "table", table, "user", user));
+            return config;
+        }
+
+        @Test
+        @DisplayName("one bare pgvector name under two logins may be two tables: never the same destination (#1179)")
+        void aBareTableUnderAnotherLoginIsAmbiguous() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            // tenant_a's search_path starts with its own schema, tenant_b's too: "docs"
+            // is tenant_a.docs for one and tenant_b.docs for the other.
+            String asTenantA = pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_a", "docs"));
+            String asTenantB = pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_b", "docs"));
+
+            assertEquals(IngestionPipeline.DestinationMatch.AMBIGUOUS, IngestionPipeline.compareDestinations(asTenantA, asTenantB));
+            assertEquals(IngestionPipeline.DestinationMatch.SAME,
+                    IngestionPipeline.compareDestinations(asTenantA, pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_a", "docs"))),
+                    "the same login and the same bare name: the same table");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME,
+                    IngestionPipeline.compareDestinations(pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs(null, "docs")),
+                            pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("eddi", "docs"))),
+                    "no user is the factory's default login");
+            assertEquals(IngestionPipeline.DestinationMatch.SAME,
+                    IngestionPipeline.compareDestinations(pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_a", "public.docs")),
+                            pipeline.destinationOf(KB_RESOURCE_ID, pgvectorAs("tenant_b", "public.docs"))),
+                    "a schema-qualified table is that table for every login");
+        }
+
+        @Test
+        @DisplayName("Qdrant and Chroma collections keep their case: Facts and facts are two destinations (#1179)")
+        void caseSensitiveCollectionsAreTwoDestinations() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            for (String type : List.of("qdrant", "chroma", "mongodb-atlas")) {
+                var upper = knowledgeBase();
+                upper.setStoreType(type);
+                upper.setStoreParameters(Map.of("collectionName", "Facts"));
+                var lower = knowledgeBase();
+                lower.setStoreType(type);
+                lower.setStoreParameters(Map.of("collectionName", "facts"));
+
+                assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT,
+                        IngestionPipeline.compareDestinations(pipeline.destinationOf(KB_RESOURCE_ID, upper),
+                                pipeline.destinationOf(KB_RESOURCE_ID, lower)),
+                        type);
+            }
+            var upper = knowledgeBase();
+            upper.setStoreType("elasticsearch");
+            upper.setStoreParameters(Map.of("indexName", "Facts"));
+            var lower = knowledgeBase();
+            lower.setStoreType("elasticsearch");
+            lower.setStoreParameters(Map.of("indexName", "facts"));
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(
+                    pipeline.destinationOf(KB_RESOURCE_ID, upper), pipeline.destinationOf(KB_RESOURCE_ID, lower)),
+                    "an Elasticsearch index name is lower case");
+        }
+
+        private RagConfiguration atlas(String connectionString) {
+            var config = knowledgeBase();
+            config.setStoreType("mongodb-atlas");
+            config.setStoreParameters(Map.of("connectionString", connectionString, "databaseName", "rag", "collectionName", "docs"));
+            return config;
+        }
+
+        @Test
+        @DisplayName("an Atlas collection reached with other credentials or driver options is the same destination (#1179)")
+        void atlasCredentialsDoNotMakeAnotherDestination() {
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenAnswer(invocation -> ((RagConfiguration) invocation.getArgument(0)).getStoreParameters());
+            var pipeline = uploadPipeline();
+            String asAlice = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://alice:pw-a@Cluster0.example.net/?retryWrites=true"));
+            String asBob = pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://bob:pw-b@cluster0.example.net/admin?w=majority"));
+
+            assertEquals(IngestionPipeline.DestinationMatch.SAME, IngestionPipeline.compareDestinations(asAlice, asBob));
+            assertFalse(asAlice.contains("pw-a"));
+            assertEquals(IngestionPipeline.DestinationMatch.DIFFERENT, IngestionPipeline.compareDestinations(asAlice,
+                    pipeline.destinationOf(KB_RESOURCE_ID, atlas("mongodb+srv://alice:pw-a@cluster1.example.net/"))), "another cluster");
+            assertEquals("mongodb://h1:27017,h2:27017", KnowledgeBaseStorage.mongoHosts("mongodb://u:p@w@H1:27017,h2:27017/db?x=1"));
+        }
+
         @Test
         @DisplayName("a run at another destination than its state was written at embeds everything again, under a new generation (#1179)")
         void aRunAtAnotherDestinationStartsANewGeneration() {
@@ -2125,6 +2214,53 @@ class IngestionPipelineTest {
             assertEquals(1, report.documentsIngested());
             assertEquals(0, report.documentsUnchanged());
             assertTrue(stateStore.stateGeneration(SOURCE_KEY).isPresent());
+        }
+
+        @Test
+        @DisplayName("the generation records the destination of the store the run acquired, not of a later expansion (#1179)")
+        void theGenerationDescribesTheAcquiredStore() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
+            var atB = Map.of("host", "qdrant-b.internal", "collectionName", "docs");
+            // The store was built from binding A; by the time anything else expands the
+            // parameters again, a variable points them at B.
+            when(storeFactory.bindingOf(embeddingStore)).thenReturn(atA);
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenReturn(atB);
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+            var pipeline = uploadPipeline();
+
+            pipeline.run(KB_RESOURCE_ID, config, uploadSource(), Mode.INGEST);
+
+            String recorded = stateStore.stateGeneration(SOURCE_KEY).orElseThrow().destination();
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atA), recorded);
+            assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atB), recorded);
+        }
+
+        @Test
+        @DisplayName("a conflicting removal owed where the acquired store is refuses the run before it writes (#1179)")
+        void theRemovalGateIsAskedForTheAcquiredStore() {
+            fileStore.store(SOURCE_KEY, "notes.md", "text/markdown", "Stable text".getBytes(StandardCharsets.UTF_8));
+            var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
+            when(storeFactory.bindingOf(embeddingStore)).thenReturn(atA);
+            when(storeFactory.credentialBinding(any(RagConfiguration.class)))
+                    .thenReturn(Map.of("host", "qdrant-b.internal", "collectionName", "docs"));
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+            var pipeline = uploadPipeline();
+            var asked = new AtomicReference<String>();
+            pipeline.useRemovalGate((ragConfigId, source, destination) -> {
+                asked.set(destination);
+                throw new SourceCleanupPendingException("a removal is owed there");
+            });
+
+            IngestionReport report = pipeline.run(KB_RESOURCE_ID, config, uploadSource(), Mode.INGEST);
+
+            assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atA), asked.get(), "the destination the run writes to");
+            assertTrue(embeddingStore.segments().isEmpty(), "nothing was written");
         }
 
         @Test

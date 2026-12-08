@@ -23,6 +23,7 @@ import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -125,6 +126,26 @@ class PinnedRemovalDestinationTest {
                 JSON.serialize(knowledgeBase()), JSON.serialize(source()), Instant.now(), destination, 0, null, false, "record-1", null));
     }
 
+    /**
+     * Store A holding one chunk of the removed source and one of another source:
+     * the removal must take the first and leave the second.
+     */
+    private RecordingEmbeddingStore seededAtA() {
+        var store = storesByHost.computeIfAbsent("qdrant-a.internal", h -> new RecordingEmbeddingStore());
+        store.add(null, TextSegment.from("removed source's chunk",
+                Metadata.from(IngestionPipeline.METADATA_SOURCE_KEY, IngestionPipeline.stateKey(KB_ID, source()))));
+        var other = new IngestionSource();
+        other.setId("src-other");
+        other.setName("other");
+        store.add(null, TextSegment.from("another source's chunk",
+                Metadata.from(IngestionPipeline.METADATA_SOURCE_KEY, IngestionPipeline.stateKey(KB_ID, other))));
+        return store;
+    }
+
+    private static List<String> texts(RecordingEmbeddingStore store) {
+        return store.segments().stream().map(TextSegment::text).toList();
+    }
+
     private List<PendingCleanup> owed() {
         return stateStore.pendingCleanups(KB_ID);
     }
@@ -133,13 +154,14 @@ class PinnedRemovalDestinationTest {
     @DisplayName("the variable repointed after the destination check: the removal still deletes where it checked")
     void aVariableRepointedAfterTheCheckDoesNotMoveTheRemoval() throws Exception {
         owedHere();
+        var atA = seededAtA();
         repointOnClaim = "qdrant-b.internal";
 
         service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
 
         assertEquals("qdrant-b.internal", host.get(), "the variable did move before the delete");
         assertEquals(List.of("qdrant-a.internal"), builtFor, "only the verified store was opened");
-        assertFalse(storesByHost.get("qdrant-a.internal").removeFilters().isEmpty(), "and the chunks were removed there");
+        assertEquals(List.of("another source's chunk"), texts(atA), "the removed source's chunk went there, and only it");
         assertTrue(owed().isEmpty(), "what was owed at A is gone, so the record is settled");
     }
 
@@ -147,11 +169,12 @@ class PinnedRemovalDestinationTest {
     @DisplayName("the variable unchanged: the removal deletes at its destination and settles")
     void anUnchangedVariableRemovesAtTheDestination() throws Exception {
         owedHere();
+        var atA = seededAtA();
 
         service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
 
         assertEquals(List.of("qdrant-a.internal"), builtFor);
-        assertFalse(storesByHost.get("qdrant-a.internal").removeFilters().isEmpty());
+        assertEquals(List.of("another source's chunk"), texts(atA));
         assertTrue(owed().isEmpty());
     }
 

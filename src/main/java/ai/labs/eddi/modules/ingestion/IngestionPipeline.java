@@ -507,6 +507,14 @@ public class IngestionPipeline {
             }
             return;
         }
+        RemovalGate gate = removalGate;
+        if (mode == Mode.INGEST && gate != null) {
+            // Against the destination of the store this run holds, before anything is
+            // written to it: the check at admission resolved the store parameters on
+            // its own, and a variable repointed between the two could admit the run at
+            // one store and let it write into another where a removal is owed (#1179).
+            gate.requireNoConflictAt(ragConfigId, source, destination);
+        }
         Optional<StateGeneration> recorded = stateStore.stateGeneration(sourceKey);
         boolean trusted = recorded.isPresent()
                 ? compareDestinations(recorded.get().destination(), destination) == DestinationMatch.SAME
@@ -527,6 +535,30 @@ public class IngestionPipeline {
             stateStore.invalidateContent(sourceKey);
         }
         stateStore.recordStateGeneration(sourceKey, new StateGeneration(UUID.randomUUID().toString(), destination));
+    }
+
+    /**
+     * Refuses a run at a destination where a removal it conflicts with is owed:
+     * {@code RagSourceIngestionService}'s rule, asked again under the run's claim
+     * for the destination of the store the run acquired.
+     */
+    @FunctionalInterface
+    public interface RemovalGate {
+        /**
+         * @throws SourceCleanupPendingException
+         *             when a conflicting removal is owed at {@code destination}
+         */
+        void requireNoConflictAt(String ragConfigId, IngestionSource source, String destination);
+    }
+
+    private volatile RemovalGate removalGate;
+
+    /**
+     * Installs the gate every run asks before it writes; see {@link RemovalGate}.
+     * Set once, by the service that owns the removals.
+     */
+    public void useRemovalGate(RemovalGate gate) {
+        this.removalGate = gate;
     }
 
     /**
@@ -1024,9 +1056,11 @@ public class IngestionPipeline {
      * {@code search_path} gives first; {@code docs} is {@code public.docs} only for
      * a login whose own schema has no {@code docs}. The schema is therefore kept as
      * written, not dropped as {@link KnowledgeBaseStorage#vectorSpaceLocation}
-     * drops {@code public.} — and the live connection is not asked, because the
-     * destination is decided before any store is opened, and opening one needs the
-     * very grant a removal waits for.
+     * drops {@code public.}, and a bare name carries the login it is resolved for:
+     * the same bare name under two logins is "possibly the same table", never "the
+     * same". The live connection is not asked, because the destination is decided
+     * before any store is opened, and opening one needs the very grant a removal
+     * waits for.
      */
     public String destinationOf(String ragConfigId, RagConfiguration knowledgeBase, Map<String, String> binding) {
         // Empty for in-memory, whose location does not depend on parameters.
@@ -1045,8 +1079,24 @@ public class IngestionPipeline {
             return DESTINATION_PREFIX + sha256(identity) + ":" + sha256(identity) + ":" + QUALIFIED;
         }
         String table = "space:" + address.server() + "|" + address.name();
-        String named = address.schema() == null ? table : "space:" + address.server() + "|" + address.schema() + "." + address.name();
+        // A bare pgvector name is the table in the first schema of the LOGIN's
+        // search_path: one name under two logins may be two tables, so the login is
+        // part of what names it. Two logins then share the table part and differ in
+        // the named part, which compareDestinations reads as AMBIGUOUS (#1179).
+        String named = address.schema() != null
+                ? "space:" + address.server() + "|" + address.schema() + "." + address.name()
+                : "pgvector".equals(knowledgeBase.getStoreType()) ? table + "|login=" + pgVectorLogin(expanded) : table;
         return DESTINATION_PREFIX + sha256(named) + ":" + sha256(table) + ":" + (address.schema() == null ? UNQUALIFIED : QUALIFIED);
+    }
+
+    /**
+     * The login a pgvector store connects as, as the factory reads it: the
+     * {@code user} parameter, else {@code eddi}. A reference, never a resolved
+     * value: the login is compared by what the configuration names.
+     */
+    private static String pgVectorLogin(Map<String, String> parameters) {
+        String user = parameters == null ? null : parameters.get("user");
+        return user == null || user.isBlank() ? "eddi" : user.trim();
     }
 
     private static final String DESTINATION_PREFIX = "sha256:";
@@ -1071,9 +1121,9 @@ public class IngestionPipeline {
         DIFFERENT,
         /**
          * Undecidable without the database: one table on one server, named once with a
-         * schema and once without — or a destination that is not known at all. A caller
-         * must neither delete as if they were different nor hand over as if they were
-         * the same.
+         * schema and once without, or named without a schema under two logins — or a
+         * destination that is not known at all. A caller must neither delete as if they
+         * were different nor hand over as if they were the same.
          */
         AMBIGUOUS
     }
