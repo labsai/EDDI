@@ -94,10 +94,26 @@ public class MongoHealthDailyStore implements IHealthDailyStore {
         return agentId + "|" + day;
     }
 
+    /**
+     * The claim as an update pipeline: the day's generation plus one, or
+     * {@code first} when the day has none yet (a new document, or one retention
+     * deleted and the claim recreates). {@code $inc} would start a recreated day at
+     * 1 again, equal to a generation a stalled rollup may still hold. The ids are
+     * {@code $literal}s so that no value is read as a field path.
+     */
+    static List<Bson> claimUpdate(String agentId, LocalDate day, long first) {
+        String generation = "$" + FIELD_GENERATION;
+        Document next = new Document("$cond",
+                List.of(new Document("$eq", List.of(new Document("$type", generation), "missing")), first,
+                        new Document("$add", List.of(generation, 1L))));
+        return List.of(new Document("$set",
+                new Document(FIELD_GENERATION, next).append(FIELD_AGENT, new Document("$literal", agentId)).append(FIELD_DAY,
+                        new Document("$literal", day.toString()))));
+    }
+
     @Override
     public long claimDay(String agentId, LocalDate day) {
-        Bson update = Updates.combine(Updates.inc(FIELD_GENERATION, 1L), Updates.setOnInsert(FIELD_AGENT, agentId),
-                Updates.setOnInsert(FIELD_DAY, day.toString()));
+        List<Bson> update = claimUpdate(agentId, day, IHealthDailyStore.newGeneration());
         FindOneAndUpdateOptions options = new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER);
         try {
             Document claimed;

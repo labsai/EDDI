@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * The Agent Health daily rows — MongoDB {@code healthdaily}, PostgreSQL
@@ -35,12 +36,24 @@ public interface IHealthDailyStore {
      * dirty entry was read, and its own mark (or, for a mark that never arrives,
      * the rollup's self-heal) makes the day dirty again for a later pass. The
      * generation outlives an empty day; {@link #deleteOlderThan} removes it with
-     * the day's rows, after which a claim of that day starts again.
+     * the day's rows. A day without a claim starts at a random generation
+     * ({@link #newGeneration}), not at 1, so a claim made after retention deleted
+     * the day's earlier one does not equal a generation a stalled rollup may still
+     * hold.
      *
      * @return the day's new generation, greater than any returned before for it
      *         since the day was last deleted by retention
      */
     long claimDay(String agentId, LocalDate day);
+
+    /**
+     * The first generation of a day without a claim: random in {@code [1, 2^62)},
+     * so increments never overflow and two claim rows of the same day, one deleted
+     * by retention and one created after it, collide with a negligible chance.
+     */
+    static long newGeneration() {
+        return ThreadLocalRandom.current().nextLong(1, 1L << 62);
+    }
 
     /**
      * Makes {@code rows} the daily rows of the agent's day — each is inserted or
@@ -73,7 +86,8 @@ public interface IHealthDailyStore {
 
     /**
      * Deletes the rows, and the claimed generations, of every day before
-     * {@code day} (retention).
+     * {@code day} (retention). A {@link #replaceDay} of such a day either completes
+     * before its rows are deleted or finds no claim and stores nothing.
      *
      * @return how many daily rows were deleted
      */

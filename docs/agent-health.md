@@ -266,7 +266,10 @@ They are recomputed, never incremented:
    retried every pass, with a WARN once it has failed five times.
 3. A dirty day older than the turn-row retention (`eddi.health.facts-retention`)
    is dropped from the queue without recomputing: its turns are gone, and the
-   daily rows it already has are kept. This also applies to a day a deletion
+   daily rows it already has are kept. The age is checked again after the
+   rollup has read the turn rows, so a day that crossed the cutoff (and lost
+   its rows to the retention sweep) while it was read keeps its daily rows
+   too. This also applies to a day a deletion
    (purge or erasure) marked while it was still inside the retention: if the
    day crosses the retention cutoff before a pass drains its entry (a backlog
    that outlasts the day, or the schedule not running), the mark is cleared
@@ -332,7 +335,11 @@ update filtered on the claimed generation, so a superseded rollup can neither
 overwrite the day nor leave a row of its own behind. PostgreSQL locks the
 day's claim row in the transaction that replaces the rows; a newer claim waits
 for that commit. The claim outlives a day with no rows, and the daily
-retention deletes it with the day.
+retention deletes it with the day — on PostgreSQL in one transaction, claims
+first, so a replace in flight either finishes before its rows are deleted or
+finds no claim and stores nothing. A day without a claim starts at a random
+generation, not at 1, so a claim made after retention never equals one a
+stalled rollup still holds.
 
 **Upgrading a MongoDB deployment that ran an earlier `main` build.** No release
 carries it, but `main` builds between the first Agent Health rollup (#1388)

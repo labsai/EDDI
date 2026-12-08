@@ -82,9 +82,12 @@ class PostgresHealthRollupStoresIT extends PostgresTestBase implements HealthRol
                 lock.executeQuery().close();
             }
             Future<Boolean> replaceA = pool.submit(() -> daily.replaceDay("agent", DAY, claimA, List.of(newer)));
-            awaitBlockedUpsert();
+            awaitLockWait("INSERT INTO health_daily %", "the replace never reached its upsert");
             Future<Long> claimB = pool.submit(() -> daily.claimDay("agent", DAY));
-            assertThrows(TimeoutException.class, () -> claimB.get(1, TimeUnit.SECONDS), "B's claim waits for A's replace to commit");
+            // B's claim reached PostgreSQL and waits on A's lock of the claim row, not on
+            // a slow worker or connection.
+            awaitLockWait("INSERT INTO health_daily_fence %", "B's claim never waited on A's claim lock");
+            assertThrows(TimeoutException.class, () -> claimB.get(200, TimeUnit.MILLISECONDS), "B's claim waits for A's replace to commit");
             blocker.rollback();
             assertTrue(replaceA.get(10, TimeUnit.SECONDS), "A held the latest claim when it checked it");
             assertEquals(claimA + 1, claimB.get(10, TimeUnit.SECONDS));
@@ -94,12 +97,16 @@ class PostgresHealthRollupStoresIT extends PostgresTestBase implements HealthRol
         }
     }
 
-    /** Waits until another session's upsert into health_daily waits on a lock. */
-    private static void awaitBlockedUpsert() throws Exception {
+    /**
+     * Waits until another session's statement matching {@code query} (a
+     * {@code LIKE} pattern) waits on a lock.
+     */
+    private static void awaitLockWait(String query, String failure) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         try (Connection watcher = DATA_SOURCE.getConnection();
                 PreparedStatement waiting = watcher.prepareStatement("SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                        + "AND query LIKE 'INSERT INTO health_daily %'")) {
+                        + "AND query LIKE ?")) {
+            waiting.setString(1, query);
             while (System.nanoTime() < deadline) {
                 try (ResultSet r = waiting.executeQuery()) {
                     if (r.next() && r.getLong(1) > 0) {
@@ -109,7 +116,7 @@ class PostgresHealthRollupStoresIT extends PostgresTestBase implements HealthRol
                 Thread.sleep(20);
             }
         }
-        throw new AssertionError("the replace never reached its upsert");
+        throw new AssertionError(failure);
     }
 
     @Override

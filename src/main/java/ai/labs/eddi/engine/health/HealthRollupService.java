@@ -58,7 +58,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * pass.</li>
  * <li>A day older than the turn-row retention is cleared without recomputing:
  * its turns are gone, and recomputing would wipe a daily row nothing can
- * rebuild.</li>
+ * rebuild. The age is checked again after the read, for a day that expired
+ * while it was read ({@link #rollUp}).</li>
  * <li>A day whose rollup fails is moved to the back of the queue
  * ({@link IHealthDirtyDayStore#defer}) so it cannot block the entries behind
  * it. It is never dropped — the day may have no later write to mark it again —
@@ -170,6 +171,10 @@ public class HealthRollupService {
                             rows += stored.getAsInt();
                             dirtyStore.clear(entry);
                             days++;
+                        } else if (expired(entry.day())) {
+                            // Its turn rows expired while it was read: nothing was stored.
+                            dirtyStore.clear(entry);
+                            skipped++;
                         } else {
                             // A newer rollup of the day claimed it meanwhile: its result stands, and
                             // the entry is its to clear — or, if it fails, the next pass's.
@@ -312,14 +317,37 @@ public class HealthRollupService {
      * see was written after its dirty entry was read, so that turn's mark — or the
      * self-heal, if the mark is lost — makes the day dirty again.
      *
-     * @return how many daily rows the day has now, or empty when a newer rollup of
-     *         the day superseded this one and nothing was stored
+     * <p>
+     * The turn-row retention runs on its own schedule, so the oldest retained day
+     * can expire while it is read: the read then sees part of its rows or none, and
+     * replacing the daily rows with that would wipe counts nothing can rebuild. So
+     * the day's age is checked again <em>after</em> the read, and an expired day is
+     * not stored. A retention sweep that deleted any of the rows read computed its
+     * cutoff before the delete, so before this check; the check therefore sees the
+     * day expired too (up to the clock skew between nodes). If the check finds the
+     * day still retained, the read finished before any sweep could delete it.
+     *
+     * @return how many daily rows the day has now, or empty when nothing was
+     *         stored: a newer rollup of the day superseded this one, or the day's
+     *         turn rows expired while they were read
      */
     public OptionalInt rollUp(String agentId, LocalDate day) {
         long generation = dailyStore.claimDay(agentId, day);
         HealthTurnAggregator aggregator = new HealthTurnAggregator(settings.apdexTMs());
         turnStore.forEachByAgentAndDay(agentId, day, aggregator);
+        if (expired(day)) {
+            LOGGER.debugf("Agent Health rollup of agent %s, day %s: its turn rows expired while they were read; the daily rows stay",
+                    sanitize(agentId), day);
+            return OptionalInt.empty();
+        }
         List<HealthTurnAggregate> result = aggregator.result();
         return dailyStore.replaceDay(agentId, day, generation, result) ? OptionalInt.of(result.size()) : OptionalInt.empty();
+    }
+
+    /**
+     * Whether the day's turn rows are past {@code eddi.health.facts-retention} now.
+     */
+    private boolean expired(LocalDate day) {
+        return day.isBefore(LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).minusDays(settings.factsRetentionDays()));
     }
 }

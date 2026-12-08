@@ -28,6 +28,7 @@ import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -95,6 +96,23 @@ public interface HealthRollupStoresContract {
 
         assertTrue(daily().find("agent", DAY.minusDays(1), DAY.minusDays(1)).isEmpty(), "another day is untouched");
         assertFalse(daily().replaceDay("agent", DAY.minusDays(1), 1, List.of(v1)), "a day never claimed takes no rows");
+    }
+
+    @Test
+    @DisplayName("a claim made after retention deleted the day's claim is not the stalled rollup's: the stale replace stores nothing")
+    default void dailyFenceAcrossRetention() {
+        HealthTurnAggregate stale = aggregate(1, "api", DAY, 10, Map.of());
+        HealthTurnAggregate fresh = aggregate(2, "api", DAY, 12, Map.of());
+
+        long stalled = daily().claimDay("agent", DAY);
+        daily().deleteOlderThan(DAY.plusDays(1));
+        assertFalse(daily().replaceDay("agent", DAY, stalled, List.of(stale)), "its claim is gone with the day");
+
+        long recreated = daily().claimDay("agent", DAY);
+        assertNotEquals(stalled, recreated, "the recreated claim does not restart where the deleted one began");
+        assertTrue(daily().replaceDay("agent", DAY, recreated, List.of(fresh)));
+        assertFalse(daily().replaceDay("agent", DAY, stalled, List.of(stale)), "the stalled rollup cannot overwrite the newer rows");
+        assertEquals(List.of(fresh), daily().find("agent", DAY, DAY));
     }
 
     @Test

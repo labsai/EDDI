@@ -4,16 +4,19 @@
  */
 package ai.labs.eddi.engine.health.postgres;
 
+import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
 import java.util.List;
@@ -21,11 +24,15 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -88,12 +95,69 @@ class PostgresHealthDailyStoreTest {
 
         assertTrue(store.replaceDay("agent", DAY, 4, List.of(row())));
 
-        var order = inOrder(connection, hold, upsert, delete);
+        var order = inOrder(connection, hold, held, upsert, delete);
         order.verify(connection).setAutoCommit(false);
         order.verify(hold).executeQuery();
+        order.verify(held).close();
         order.verify(upsert).executeBatch();
         order.verify(delete).executeUpdate();
         order.verify(connection).commit();
+    }
+
+    @Test
+    @DisplayName("a day without a claim starts at a random generation, so a claim made after retention cannot reuse an old one")
+    void claimSeedsRandomGeneration() throws Exception {
+        PreparedStatement claim = mock(PreparedStatement.class);
+        ResultSet claimed = mock(ResultSet.class);
+        when(connection.prepareStatement(PostgresHealthDailyStore.CLAIM)).thenReturn(claim);
+        when(claim.executeQuery()).thenReturn(claimed);
+        when(claimed.next()).thenReturn(true);
+        when(claimed.getLong(1)).thenReturn(7L);
+
+        assertEquals(7L, store.claimDay("agent", DAY));
+        assertEquals(7L, store.claimDay("agent", DAY));
+
+        ArgumentCaptor<Long> seeds = ArgumentCaptor.forClass(Long.class);
+        verify(claim, times(2)).setLong(eq(3), seeds.capture());
+        for (long seed : seeds.getAllValues()) {
+            assertTrue(seed >= 1 && seed < (1L << 62), "seed " + seed);
+        }
+        assertNotEquals(seeds.getAllValues().get(0), seeds.getAllValues().get(1), "a fresh random seed per claim");
+        assertTrue(PostgresHealthDailyStore.CLAIM.contains("VALUES (?, ?, ?)"));
+    }
+
+    @Test
+    @DisplayName("retention deletes the claims before the rows, in one transaction, so a replace in flight cannot outlive it")
+    void retentionDeletesClaimsFirstInOneTransaction() throws Exception {
+        PreparedStatement fences = mock(PreparedStatement.class);
+        PreparedStatement rows = mock(PreparedStatement.class);
+        when(connection.prepareStatement(PostgresHealthDailyStore.DELETE_FENCES)).thenReturn(fences);
+        when(connection.prepareStatement(PostgresHealthDailyStore.DELETE_ROWS)).thenReturn(rows);
+        when(rows.executeUpdate()).thenReturn(5);
+
+        assertEquals(5, store.deleteOlderThan(DAY));
+
+        var order = inOrder(connection, fences, rows);
+        order.verify(connection).setAutoCommit(false);
+        order.verify(fences).executeUpdate();
+        order.verify(rows).executeUpdate();
+        order.verify(connection).commit();
+        order.verify(connection).setAutoCommit(true);
+    }
+
+    @Test
+    @DisplayName("a failed retention rolls back: no claim is gone while its rows stay")
+    void retentionRollsBack() throws Exception {
+        PreparedStatement fences = mock(PreparedStatement.class);
+        PreparedStatement rows = mock(PreparedStatement.class);
+        when(connection.prepareStatement(PostgresHealthDailyStore.DELETE_FENCES)).thenReturn(fences);
+        when(connection.prepareStatement(PostgresHealthDailyStore.DELETE_ROWS)).thenReturn(rows);
+        when(rows.executeUpdate()).thenThrow(new SQLException("boom"));
+
+        assertThrows(HealthStoreException.class, () -> store.deleteOlderThan(DAY));
+
+        verify(connection).rollback();
+        verify(connection, never()).commit();
     }
 
     @Test

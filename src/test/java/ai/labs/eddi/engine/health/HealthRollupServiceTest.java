@@ -23,6 +23,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.HashMap;
@@ -320,6 +321,47 @@ class HealthRollupServiceTest {
         assertEquals(1, result.superseded());
         assertEquals(2, fenced.rows.get(TODAY).get(0).turns(), "B's newer count stands");
         verify(dirty, never()).clear(any());
+    }
+
+    @Test
+    @DisplayName("a day whose turn rows expire while they are read keeps its daily rows; the entry is cleared as too old")
+    void expiresDuringRead() {
+        Instant[] now = {NOW};
+        Clock moving = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now[0];
+            }
+        };
+        HealthRollupService movingService = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry),
+                moving);
+        // The oldest day the turn retention keeps when the pass starts.
+        LocalDate oldest = TODAY.minusDays(HealthSettings.defaults().factsRetentionDays());
+        doAnswer(inv -> {
+            // UTC midnight passes and the retention sweep deletes the day's rows while
+            // they are read: this read sees none.
+            now[0] = NOW.plus(Duration.ofDays(1));
+            return null;
+        }).when(turns).forEachByAgentAndDay(eq("agent"), eq(oldest), any());
+        HealthDirtyDay entry = new HealthDirtyDay("agent", oldest, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+
+        HealthRollupService.Result result = movingService.run();
+
+        verify(daily, never()).replaceDay(any(), any(), anyLong(), any());
+        assertEquals(1, result.skipped());
+        assertEquals(0, result.superseded());
+        verify(dirty).clear(entry);
     }
 
     /**

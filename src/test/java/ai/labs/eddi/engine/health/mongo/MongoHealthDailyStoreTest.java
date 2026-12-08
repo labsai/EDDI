@@ -27,7 +27,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("MongoHealthDailyStore — the day's claim fences replaceDay")
@@ -73,17 +72,26 @@ class MongoHealthDailyStoreTest {
     }
 
     @Test
-    @DisplayName("a claim increments the day's generation, creating the day if needed, and returns the new value")
+    @SuppressWarnings("unchecked")
+    @DisplayName("a claim is one upsert that adds one to the day's generation and returns the new value")
     void claim() {
-        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<List<Bson>> update = ArgumentCaptor.forClass(List.class);
         when(collection.findOneAndUpdate(any(Bson.class), update.capture(), any(FindOneAndUpdateOptions.class)))
                 .thenReturn(new Document("generation", 5L));
 
         assertEquals(5L, store.claimDay("agent", DAY));
 
-        String json = update.getValue().toBsonDocument().toJson();
-        assertTrue(json.contains("\"$inc\": {\"generation\": 1}"), json);
-        verify(collection).findOneAndUpdate(any(Bson.class), any(Bson.class), any(FindOneAndUpdateOptions.class));
+        String json = update.getValue().get(0).toBsonDocument().toJson();
+        assertTrue(json.contains("\"$add\": [\"$generation\", 1]"), json);
+        assertTrue(json.contains("\"agentId\": {\"$literal\": \"agent\"}"), json);
+    }
+
+    @Test
+    @DisplayName("a day without a generation (new, or recreated after retention) starts at the random first value, not at 1")
+    void claimStartsAtFirst() {
+        String json = MongoHealthDailyStore.claimUpdate("$agent", DAY, 123456789L).get(0).toBsonDocument().toJson();
+        assertTrue(json.contains("{\"$eq\": [{\"$type\": \"$generation\"}, \"missing\"]}, 123456789"), json);
+        assertTrue(json.contains("{\"$literal\": \"$agent\"}"), "an id is never read as a field path: " + json);
     }
 
     @Test

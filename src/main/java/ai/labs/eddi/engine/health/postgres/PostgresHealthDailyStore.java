@@ -75,7 +75,12 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
             "CREATE INDEX IF NOT EXISTS idx_health_daily_day ON health_daily (day)",
             "CREATE INDEX IF NOT EXISTS idx_health_daily_fence_day ON health_daily_fence (day)"};
 
-    static final String CLAIM = "INSERT INTO health_daily_fence (agent_id, day, generation) VALUES (?, ?, 1) ON CONFLICT (agent_id, day) "
+    /**
+     * A new claim row starts at a random generation
+     * ({@link IHealthDailyStore#newGeneration}), so a claim made after retention
+     * deleted the day's earlier claim cannot equal one handed out before.
+     */
+    static final String CLAIM = "INSERT INTO health_daily_fence (agent_id, day, generation) VALUES (?, ?, ?) ON CONFLICT (agent_id, day) "
             + "DO UPDATE SET generation = health_daily_fence.generation + 1 RETURNING generation";
     /** Locks the day's claim for the replace, if it is still {@code generation}. */
     static final String HOLD_CLAIM = "SELECT 1 FROM health_daily_fence WHERE agent_id = ? AND day = ? AND generation = ? FOR UPDATE";
@@ -127,6 +132,7 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(CLAIM)) {
             statement.setString(1, agentId);
             statement.setObject(2, day);
+            statement.setLong(3, IHealthDailyStore.newGeneration());
             try (ResultSet r = statement.executeQuery()) {
                 if (!r.next()) {
                     throw new HealthStoreException("Could not claim an agent's day for the health rollup", null);
@@ -268,17 +274,36 @@ public class PostgresHealthDailyStore implements IHealthDailyStore {
         }
     }
 
+    static final String DELETE_FENCES = "DELETE FROM health_daily_fence WHERE day < ?";
+    static final String DELETE_ROWS = "DELETE FROM health_daily WHERE day < ?";
+
+    /**
+     * Deletes the claims first and the rows second, in one transaction: the order
+     * {@link #replaceDay} locks them in. A replace that holds a claim the delete
+     * reaches commits first, and the delete then removes the rows it wrote; a
+     * replace that comes after waits for this commit, finds no claim and stores
+     * nothing.
+     */
     @Override
     public long deleteOlderThan(LocalDate day) {
         ensureSchema();
-        try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement rows = connection.prepareStatement("DELETE FROM health_daily WHERE day < ?");
-                PreparedStatement fences = connection.prepareStatement("DELETE FROM health_daily_fence WHERE day < ?")) {
-            rows.setObject(1, day);
-            long deleted = rows.executeUpdate();
-            fences.setObject(1, day);
-            fences.executeUpdate();
-            return deleted;
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try (PreparedStatement fences = connection.prepareStatement(DELETE_FENCES);
+                    PreparedStatement rows = connection.prepareStatement(DELETE_ROWS)) {
+                fences.setObject(1, day);
+                fences.executeUpdate();
+                rows.setObject(1, day);
+                long deleted = rows.executeUpdate();
+                connection.commit();
+                return deleted;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
         } catch (SQLException e) {
             throw new HealthStoreException("Could not delete expired daily health rows", e);
         }
