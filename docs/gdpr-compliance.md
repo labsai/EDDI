@@ -229,11 +229,18 @@ each of their conversations, and every node drains its asynchronous writers — 
    **Quota reservations** (`attachment_reservations`: quota held by a write still in
    flight, with the conversation and user it counts against) go with the same
    per-conversation delete, so an erasure during an upload leaves nothing reserved.
-   They are deleted before the files, so a write still in flight can no longer
-   convert its reservation and has to delete its file. They are not counted. One
-   that a racing write creates after the delete stops counting when it expires (at
-   most 24 hours), and the row is then removed by the next reservation anywhere on
-   the deployment, or on MongoDB by the TTL index.
+   They are deleted before the files, under the conversation's quota lock, which
+   taking and completing a reservation also need: a write still in flight can no
+   longer convert its reservation and has to delete its file, and a reservation
+   cannot be taken between that delete and the scan for the conversation's files.
+   One taken after the erasure belongs to a write that started after it, like any
+   upload after it. Reservations are not counted in `attachmentsDeleted`.
+
+   An expired reservation stops counting toward the quotas at once. Its row is
+   removed later: on PostgreSQL in batches of at most 100 by each later reservation
+   anywhere on the deployment and by each conversation erasure, so a backlog can take
+   several of those calls to clear; on MongoDB by the same sweep on each reservation,
+   with the TTL index as a backstop.
 3. HITL tool execution journal entries — **permanently deleted**
 4. Conversation descriptors — **permanently deleted**
 5. Conversation memory checkpoints — **permanently deleted**

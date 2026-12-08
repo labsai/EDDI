@@ -75,9 +75,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Reservations</b> ({@code attachment_reservations}) hold quota for writes
  * in flight. Usage is the bucket's rows plus its live reservations, read in one
- * statement; expiry is compared with the database's {@code NOW()}. A
- * reservation is written under the same advisory locks as an upload, and
- * deleted with its conversation.
+ * statement; expiry is compared with the database's
+ * {@code statement_timestamp()}, so a lock waited on does not make an expired
+ * reservation count. A reservation is written under the same advisory locks as
+ * an upload, and deleted with its conversation, under its conversation lock.
  *
  * @since 6.0.0
  */
@@ -681,13 +682,20 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             List<String> refs = new ArrayList<>();
             int held = inTransaction(conn, () -> {
+                // The conversation lock, which reserve and convert take too (reserve even
+                // with the quotas off), for the whole erasure: a reservation committed
+                // before it is seen by the DELETE below, a statement that starts once the
+                // lock is granted, so its write can no longer convert (and deletes its
+                // blob); a convert waiting on it then finds its reservation gone; and a
+                // reservation taken after the commit belongs to a write that began after
+                // the erasure. Every writer takes this lock before it locks an existing
+                // row, so it cannot deadlock with the root locks below.
+                lockAll(conn, List.of(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId)));
                 // The quota this conversation's writes in flight held, before the blobs.
                 // Deleted after them, a blob committed after the blob DELETE's snapshot
-                // could still be converted, and would survive the erasure. Deleted
-                // first, every later convert is refused and its writer deletes the
-                // blob; a convert that already holds the row commits before this
-                // statement returns, and the blob DELETE below, a new statement, sees
-                // its blob.
+                // could still be converted, and would survive the erasure. A convert
+                // that already holds the row committed before the lock above was
+                // granted, and the blob DELETE below sees its blob.
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachment_reservations WHERE conversation_id = ?")) {
                     ps.setString(1, conversationId);
                     ps.executeUpdate();
@@ -1244,7 +1252,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * converted meanwhile is seen either as itself or as its blob. The count is of
      * uploads (roots) only, the bytes are the uploads' plus their media views' —
      * the only derived bytes that count toward an owner's quota. A reservation
-     * counts until it expires by the database's clock.
+     * counts until it expires by the database's clock, read when this statement
+     * starts ({@code statement_timestamp()}): {@code NOW()} is when the transaction
+     * began, before its lock waits, and would still count a reservation that
+     * expired while the caller waited.
      *
      * @param where
      *            {@code conversation_id = ?} or {@code user_id = ?}: the columns
@@ -1257,7 +1268,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         + "COALESCE(SUM(size_bytes) FILTER (WHERE root_ref IS NULL OR kind IN " + MEDIA_KINDS_SQL + "), 0) AS bytes "
                         + "FROM attachments WHERE " + where + ") a, "
                         + "(SELECT COALESCE(SUM(count), 0) AS files, COALESCE(SUM(bytes), 0) AS bytes "
-                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > NOW()) r")) {
+                        + "FROM attachment_reservations WHERE " + where + " AND expires_at > statement_timestamp()) r")) {
             ps.setString(1, value);
             ps.setString(2, value);
             try (ResultSet rs = ps.executeQuery()) {
@@ -1278,16 +1289,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         boolean userQuota = userId != null && (maxPerUser > 0 || maxTotalBytesPerUser > 0);
         String id = UUID.randomUUID().toString();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
+            // In its own commit, before the locked transaction: a refused reservation
+            // rolls back, and would take the sweep with it. Expired rows count for
+            // nothing, so deleting them needs no bucket lock.
+            sweepExpired(conn);
             return inTransaction(conn, () -> {
+                // The conversation lock even with its quota off: it is what orders a
+                // reservation against the conversation's erasure (deleteByConversation)
                 List<Lock> locks = new ArrayList<>();
-                if (conversationQuota) {
-                    locks.add(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId));
-                }
+                locks.add(new Lock(AttachmentLockOrder.Scope.CONVERSATION, conversationId));
                 if (userQuota) {
                     locks.add(new Lock(AttachmentLockOrder.Scope.USER, userId));
                 }
                 lockAll(conn, locks);
-                sweepExpired(conn);
                 if (conversationQuota) {
                     long[] usage = usage(conn, "conversation_id = ?", conversationId);
                     AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_CONVERSATION, usage[0], usage[1], count, bytes,
@@ -1324,16 +1338,17 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Deletes up to {@value #SWEEP_BATCH} expired reservations of any bucket. An
-     * expired row no longer counts, so this only keeps the table from growing:
-     * every reserve sweeps, whether quotas are on or not, so the rows of writers
-     * that crashed are removed by the next writer anywhere. {@code SKIP LOCKED}
-     * leaves rows a concurrent sweep or {@code convert} holds to them, so two
-     * sweeps never wait on each other.
+     * Deletes up to {@value #SWEEP_BATCH} expired reservations of any bucket, in
+     * the caller's transaction or, outside one, in its own commit. An expired row
+     * no longer counts, so this only keeps the table from growing: every reserve
+     * sweeps, whether quotas are on or not, so the rows of writers that crashed are
+     * removed by the next writer anywhere. {@code SKIP LOCKED} leaves rows a
+     * concurrent sweep or {@code convert} holds to them, so two sweeps never wait
+     * on each other.
      */
     private static void sweepExpired(Connection conn) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM attachment_reservations WHERE id IN "
-                + "(SELECT id FROM attachment_reservations WHERE expires_at <= NOW() LIMIT " + SWEEP_BATCH
+                + "(SELECT id FROM attachment_reservations WHERE expires_at <= statement_timestamp() LIMIT " + SWEEP_BATCH
                 + " FOR UPDATE SKIP LOCKED)")) {
             ps.executeUpdate();
         }
@@ -1387,11 +1402,16 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 // clock_timestamp(), not NOW(): NOW() is when the transaction began, and
                 // the locks above may have been waited on for longer than the
                 // reservation had left.
-                "SELECT bytes FROM attachment_reservations WHERE id = ? AND expires_at > clock_timestamp() FOR UPDATE")) {
+                "SELECT bytes, count FROM attachment_reservations WHERE id = ? AND expires_at > clock_timestamp() FOR UPDATE")) {
             ps.setString(1, reservationId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     throw reservationGone();
+                }
+                // One reservation becomes one root: a hold of no file never had a file
+                // admitted against the file limit
+                if (rs.getInt(2) < 1) {
+                    throw noFileReserved();
                 }
                 reserved = rs.getLong(1);
             }
@@ -1415,6 +1435,11 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             ps.setString(1, reservationId);
             ps.executeUpdate();
         }
+    }
+
+    private static AttachmentQuotaExceededException noFileReserved() {
+        return new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
+                "The quota reservation for this upload holds no file, so it cannot cover an upload");
     }
 
     private static AttachmentQuotaExceededException reservationGone() {

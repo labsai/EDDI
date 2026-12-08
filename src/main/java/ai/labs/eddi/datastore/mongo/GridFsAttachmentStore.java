@@ -30,10 +30,12 @@ import com.mongodb.client.gridfs.model.GridFSUploadOptions;
 import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
@@ -106,7 +108,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Reservations</b> ({@value #RESERVATIONS_COLLECTION}) hold quota for writes
  * in flight and count as usage of their buckets until they expire by the
  * server's {@code $$NOW}; a TTL index removes stragglers. They are written
- * under the same lease locks as an upload, and deleted with their conversation.
+ * under the same lease locks as an upload, and deleted with their conversation,
+ * under its lock. A writer re-checks that it still holds its leases once its
+ * write is visible, and takes the write back if one was taken over.
  *
  * @since 6.0.0
  */
@@ -157,6 +161,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     static final long LOCK_WAIT_MILLIS = 15_000;
     private static final long LOCK_POLL_MILLIS = 25;
     static final long INDEX_TIMEOUT_SECONDS = 10;
+    /** How often an erasure scans again after losing its lock's lease part way. */
+    static final int ERASURE_SCAN_ATTEMPTS = 3;
     /** Matches roots only: a file with no {@code metadata.rootRef}. */
     private static final Bson ROOTS_ONLY = Filters.eq("metadata." + META_ROOT_REF, null);
 
@@ -457,10 +463,20 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 AttachmentQuotas.checkUsage(AttachmentQuotaExceededException.SCOPE_USER, usage(META_USER_ID, userId), bytes.length, maxPerUser,
                         maxTotalBytesPerUser);
             }
-            gridFSBucket.uploadFromStream(
+            ObjectId uploaded = gridFSBucket.uploadFromStream(
                     filename != null ? filename : "unnamed",
                     new ByteArrayInputStream(bytes),
                     options);
+            // Still the holder of every lock it checked the quotas under? An upload that
+            // stalled past its lease may have been taken over by another writer, which
+            // then checked the quotas without this blob; it must not stay. Checked after
+            // the blob is visible, as in storeDerived: a writer that took a lock over
+            // before it saw this blob is detected here, one that took it over later
+            // counts it.
+            if (!holdsAll(held)) {
+                deleteIfPresent(uploaded);
+                throw new AttachmentStoreException("Too many concurrent uploads for this conversation. Please retry.");
+            }
         } finally {
             releaseAll(held);
         }
@@ -781,13 +797,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
 
     private long deleteByConversation(String conversationId, List<String> deletedRefs, List<AttachmentRootDeleted> roots) {
         List<String> rootRefs = new ArrayList<>();
-        // The quota this conversation's writes in flight held, before the blobs:
-        // deleted after them, a blob stored after the scan below could still be
-        // converted and would survive the erasure. Deleted first, every later convert
-        // is refused and its writer deletes the blob, and a blob converted before
-        // this line was stored before it, so the scan sees it.
-        reservationsCollection.deleteMany(Filters.eq(META_CONVERSATION_ID, conversationId));
-        for (GridFSFile file : primaryReadBucket.find(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId))) {
+        for (GridFSFile file : deleteReservationsAndScan(conversationId)) {
             boolean removed = deleteIfPresent(file.getObjectId());
             String ref = canonicalRef(file);
             deletedRefs.add(ref);
@@ -818,6 +828,46 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     sanitize(conversationId));
         }
         return roots.size();
+    }
+
+    /**
+     * Deletes the conversation's reservations and lists its files as one step
+     * against {@link #reserve} and {@link #convert}, which both take the
+     * conversation's lock: under that lock, and again if its lease was lost on the
+     * way. A reservation written before it is deleted here, so its write can no
+     * longer convert and deletes its blob; one written after it belongs to a write
+     * that began after the erasure. A blob a convert accepted was stored before
+     * that convert, and so before this scan, which reads the primary. The files are
+     * deleted after the lock is released: the lock orders the scan, and a lease
+     * must not have to outlast a long delete.
+     */
+    private List<GridFSFile> deleteReservationsAndScan(String conversationId) {
+        for (int attempt = 1;; attempt++) {
+            List<String[]> held = new ArrayList<>();
+            try {
+                lockAll(bucketLocks(conversationId, null), held);
+                reservationsCollection.deleteMany(Filters.eq(META_CONVERSATION_ID, conversationId));
+                List<GridFSFile> files = new ArrayList<>();
+                for (GridFSFile file : primaryReadBucket.find(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId))) {
+                    files.add(file);
+                }
+                // Lost the lease part way (a stall past it): a reserve may have taken the
+                // lock over after the delete above, and been missed by it
+                if (holdsAll(held)) {
+                    return files;
+                }
+                if (attempt >= ERASURE_SCAN_ATTEMPTS) {
+                    throw new IllegalStateException("Lost the attachment quota lock while erasing conversation '%s'. Please retry."
+                            .formatted(sanitize(conversationId)));
+                }
+                LOGGER.warnf("Lost the attachment quota lock while erasing conversation '%s'; scanning again", sanitize(conversationId));
+            } catch (AttachmentStoreException e) {
+                throw new IllegalStateException("Could not erase the attachments of conversation '%s': %s"
+                        .formatted(sanitize(conversationId), e.getMessage()), e);
+            } finally {
+                releaseAll(held);
+            }
+        }
     }
 
     @Override
@@ -1261,7 +1311,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         String id = UUID.randomUUID().toString();
         List<String[]> held = new ArrayList<>();
         try {
-            lockAll(bucketLocks(conversationQuota ? conversationId : null, userQuota ? userId : null), held);
+            // The conversation lock even with its quota off: it is what orders a
+            // reservation against the conversation's erasure (deleteByConversation)
+            lockAll(bucketLocks(conversationId, userQuota ? userId : null), held);
             // Every reserve sweeps, whether quotas are on or not; the TTL index is only
             // the backstop, as its monitor runs once a minute. Expired reservations no
             // longer count, so this keeps the collection small, not the quota right.
@@ -1286,10 +1338,21 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     .append(RESERVATION_COUNT, literal(count))
                     .append(RESERVATION_CREATED_AT, "$$NOW")
                     .append(RESERVATION_EXPIRES_AT, new Document("$add", List.of("$$NOW", ttl.toMillis())));
-            reservationsCollection.updateOne(Filters.eq("_id", id), List.of(new Document("$set", fields)), new UpdateOptions().upsert(true));
-            Document stored = reservationsCollection.find(Filters.eq("_id", id)).first();
+            // One operation writes it and returns it with its server-stamped expiry: a
+            // separate read that failed would lose the id, and with it the release.
+            Document stored = reservationsCollection.findOneAndUpdate(Filters.eq("_id", id), List.of(new Document("$set", fields)),
+                    new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
             if (stored == null) {
                 throw new AttachmentStoreException("Failed to reserve attachment quota");
+            }
+            // Still the holder of every lock it checked the quotas under? One that
+            // stalled past its lease may have been taken over by another writer, which
+            // then checked the quotas without this reservation; it must not stay. The
+            // check runs after the write is visible, so a writer that took a lock over
+            // before it saw this reservation, and one that took it over later counts it.
+            if (!holdsAll(held)) {
+                reservationsCollection.deleteOne(Filters.eq("_id", id));
+                throw new AttachmentStoreException("Too many concurrent uploads for this conversation. Please retry.");
             }
             return new QuotaReservation(id, owner.ownerKey(), bytes, count, stored.getDate(RESERVATION_EXPIRES_AT).toInstant());
         } finally {
@@ -1331,20 +1394,28 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             if (blob == null) {
                 throw new AttachmentNotFoundException("No upload " + storageRef + " in the buckets of this quota reservation");
             }
+            if (((Number) live.get(RESERVATION_COUNT)).intValue() < 1) {
+                throw noFileReserved();
+            }
             long reserved = ((Number) live.get(RESERVATION_BYTES)).longValue();
             if (blob.getLength() > reserved) {
                 throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
                         "The upload (%d bytes) is larger than the %d bytes reserved for it".formatted(blob.getLength(), reserved));
             }
-            // Released, swept or erased since the check above: none of those takes the
-            // bucket locks, so the delete is what tells whether the reservation was still
-            // there to convert
-            if (reservationsCollection.deleteOne(Filters.eq("_id", reservationId)).getDeletedCount() == 0) {
+            // Released, swept or expired since the check above: neither a release nor a
+            // sweep takes the bucket locks, and expiry needs none, so the delete is what
+            // tells whether the reservation was still there, and still live, to convert
+            if (reservationsCollection.deleteOne(Filters.and(Filters.eq("_id", reservationId), LIVE_RESERVATION)).getDeletedCount() == 0) {
                 throw reservationGone();
             }
         } finally {
             releaseAll(held);
         }
+    }
+
+    private static AttachmentQuotaExceededException noFileReserved() {
+        return new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_RESERVATION,
+                "The quota reservation for this upload holds no file, so it cannot cover an upload");
     }
 
     private static AttachmentQuotaExceededException reservationGone() {
