@@ -258,7 +258,14 @@ They are recomputed, never incremented:
    retried every pass, with a WARN once it has failed five times.
 3. A dirty day older than the turn-row retention (`eddi.health.facts-retention`)
    is dropped from the queue without recomputing: its turns are gone, and the
-   daily rows it already has are kept.
+   daily rows it already has are kept. This also applies to a day a deletion
+   (purge or erasure) marked while it was still inside the retention: if the
+   day crosses the retention cutoff before a pass drains its entry (a backlog
+   that outlasts the day, or the schedule not running), the mark is cleared
+   without a correction, and the daily rows keep the deleted rows' counts
+   until `eddi.health.daily-retention`. The deleted turn rows themselves are
+   gone either way; the daily rows hold counts only, no user or conversation
+   ids.
 
 The rollup is idempotent for passes that run one after another: recomputing a
 day from unchanged turn rows writes the same rows, so a retried pass does no
