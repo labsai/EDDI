@@ -777,19 +777,34 @@ public class Conversation implements IConversation {
         if (!parsedAttachments.isEmpty()) {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
-                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn());
+                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
+                    propertiesHandler.getAttachmentPartResolver());
 
-            if (!extraction.errors().isEmpty()) {
+            // Supplied attachments replace a rerun's earlier ones, even when every one is
+            // refused: a refused replacement must not leave the previous run's file, or its
+            // notes, readable by this run's tasks. Overwritten by exact key, since
+            // removeData is a prefix match and would also drop attachments:shared etc.
+            boolean replacesEarlier = currentStep.getData(MemoryKeys.ATTACHMENTS.key()) != null
+                    || currentStep.getData(MemoryKeys.ATTACHMENT_ERRORS.key()) != null;
+            if (!extraction.errors().isEmpty() || replacesEarlier) {
                 extraction.errors().forEach(err -> LOGGER.warnv("Attachment issue in conversation {0}: {1}",
-                        conversationMemory.getConversationId(), err));
+                        conversationMemory.getConversationId(), sanitize(err)));
                 var errorData = new Data<>(MemoryKeys.ATTACHMENT_ERRORS.key(), extraction.errors());
                 errorData.setPublic(false);
                 currentStep.storeData(errorData);
             }
-            if (!extraction.attachments().isEmpty()) {
+            if (!extraction.attachments().isEmpty() || replacesEarlier) {
                 var data = new Data<>(MemoryKeys.ATTACHMENTS.key(), extraction.attachments());
                 data.setPublic(true);
                 currentStep.storeData(data);
+            }
+            // The text extracted from the earlier run's files goes with them: the history
+            // and the conversation log read it from this step, so a replacement whose files
+            // are refused (or yield no text) would otherwise still hand it to the model.
+            if (currentStep.getData(MemoryKeys.ATTACHMENT_EXTRACTS.key()) != null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of());
+                extracts.setPublic(false);
+                currentStep.storeData(extracts);
             }
         }
 
