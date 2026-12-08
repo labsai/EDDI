@@ -104,9 +104,12 @@ public interface HealthOutcomeStoreContract {
         // by another evaluation.
         store().markDue("c1", List.of(1), T0.plusSeconds(5));
         store().upsert(List.of(closed("c1", 2, T0, "FAILED", "structural")), Map.of(2, observed.get(2)));
+        // And session 3, which the observation did not see, is stored by another node.
+        assertEquals(Set.of(), store().upsert(List.of(closed("c1", 3, T0, "SUCCEEDED", "structural")), store().revisions("c1")));
 
         assertEquals(1, store().deleteObservedSessions("c1", List.of(0, 1, 2, 3), observed));
-        assertEquals(List.of(1, 2), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
+        assertEquals(List.of(1, 2, 3), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList(),
+                "an existing session that was not observed is not deleted");
         assertEquals(0, store().deleteObservedSessions("c1", List.of(1, 2), Map.of()), "nothing observed: nothing deleted");
     }
 
@@ -229,6 +232,56 @@ public interface HealthOutcomeStoreContract {
         store().deleteSessions("c1", List.of(0));
         assertEquals(Set.of(0), store().upsert(List.of(judged(T0.plusSeconds(300))), observed));
         assertTrue(store().findByConversation("c1").isEmpty(), "the delete is newer than the observation");
+    }
+
+    @Test
+    @DisplayName("a session key deleted and inserted again starts at a fresh revision: an evaluation that observed the deleted row can "
+            + "neither replace nor delete the new one")
+    default void recreatedKeyDoesNotReuseTheRevision() {
+        upsert(List.of(closed("c1", 0, T0, "SUCCEEDED", "structural")));
+        Map<Integer, HealthOutcomeRevision> stale = store().revisions("c1");
+        store().deleteSessions("c1", List.of(0));
+        assertEquals(Set.of(), store().upsert(List.of(closed("c1", 0, T0, "FAILED", "structural")), Map.of()));
+        assertNotEquals(stale.get(0).number(), store().revisions("c1").get(0).number());
+
+        assertEquals(Set.of(0), store().upsert(List.of(closed("c1", 0, T0, "ABANDONED", "inferred")), stale), "a stale replace loses");
+        assertEquals(0, store().deleteObservedSessions("c1", List.of(0), stale), "a stale delete deletes nothing");
+        assertEquals("FAILED", store().findByConversation("c1").get(0).outcome());
+    }
+
+    @Test
+    @DisplayName("an evaluation whose observed session lost inserts none of its new sessions: they were drawn from an outdated view")
+    default void lostUpdateWithholdsTheInserts() {
+        upsert(List.of(closed("c1", 0, T0, "SUCCEEDED", "structural")));
+        Map<Integer, HealthOutcomeRevision> observedByA = store().revisions("c1");
+        // B rewinds and stores session 0 again and a new session at step 8.
+        assertEquals(Set.of(), store().upsert(List.of(closed("c1", 0, T0, "FAILED", "structural"), closed("c1", 8, T0, "OPEN", "none")),
+                store().revisions("c1")));
+
+        // A resumes with its view: session 0 and a session at step 10.
+        assertEquals(Set.of(0, 10),
+                store().upsert(List.of(closed("c1", 0, T0, "ABANDONED", "inferred"), closed("c1", 10, T0, "OPEN", "none")), observedByA));
+        assertEquals(List.of(0, 8), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
+    }
+
+    @Test
+    @DisplayName("a session stored meanwhile that the evaluation did not observe withholds its inserts and makes the conversation due; "
+            + "an uncontended evaluation still inserts")
+    default void unobservedSessionWithholdsTheInserts() {
+        Map<Integer, HealthOutcomeRevision> none = store().revisions("c1");
+        // Another evaluation stores sessions 0 and 8.
+        assertEquals(Set.of(), store().upsert(List.of(closed("c1", 0, T0, "FAILED", "structural"), closed("c1", 8, T0, "OPEN", "none")), none));
+
+        Instant evaluatedAt = T0.plusSeconds(100);
+        assertEquals(Set.of(10), store().upsert(List.of(new HealthOutcome("c1", 10, "agent", 1, "u", "api", true, T0, T0, 1, 0.0, 0, "OPEN",
+                "none", true, LocalDate.ofInstant(T0, ZoneOffset.UTC), null, 0, List.of(), evaluatedAt)), none));
+        assertEquals(List.of(0, 8), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
+        assertTrue(store().findByConversation("c1").stream().allMatch(o -> o.dueAt() != null && !o.dueAt().isAfter(evaluatedAt)),
+                "every stored session is due by the withheld evaluation's start");
+
+        assertEquals(Set.of(), store().upsert(List.of(closed("c1", 10, T0, "OPEN", "none")), store().revisions("c1")),
+                "observed as it is now: inserted");
+        assertEquals(List.of(0, 8, 10), store().findByConversation("c1").stream().map(HealthOutcome::sessionNo).toList());
     }
 
     @Test

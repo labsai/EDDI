@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.health.model;
 
 import java.time.Instant;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * What an outcome evaluation observed of one stored session before it read
@@ -20,4 +21,15 @@ import java.time.Instant;
  *            too, so a mark of a node that predates revisions is caught
  */
 public record HealthOutcomeRevision(long number, Instant ratingMarkAt) {
+
+    /**
+     * The revision a newly inserted row starts at: a random value, so a session key
+     * deleted and inserted again never repeats a revision an evaluation may still
+     * hold from before the delete — its fenced write or delete then cannot match
+     * the new row. Never {@code 0} (a row that predates revisions), and far enough
+     * below {@link Long#MAX_VALUE} that the increments of every later write fit.
+     */
+    public static long firstOfNewRow() {
+        return ThreadLocalRandom.current().nextLong(1L << 32, 1L << 62);
+    }
 }

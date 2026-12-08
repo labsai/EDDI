@@ -275,6 +275,10 @@ class HealthOutcomeEvaluatorPendingMarksTest {
     @Test
     @DisplayName("after the keep, the stored marks are trimmed to their bound across shutdowns; what is trimmed is counted")
     void keptMarksAreTrimmed() throws Exception {
+        // A grace long enough that scheduling delay after the keep cannot leave the
+        // worker without time for the trim (hangingTrimIsBounded keeps the short one).
+        Duration grace = Duration.ofSeconds(5);
+        evaluator.shutdownGrace(grace);
         deferWhileTheStoreIsDown(1);
         when(outcomes.trimPendingMarks(eq(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL), any())).thenReturn(7L);
 
@@ -287,7 +291,7 @@ class HealthOutcomeEvaluatorPendingMarksTest {
         ArgumentCaptor<Duration> budget = ArgumentCaptor.forClass(Duration.class);
         order.verify(outcomes).trimPendingMarks(eq(HealthOutcomeEvaluator.MAX_PENDING_MARKS_TOTAL), budget.capture());
         assertTrue(budget.getValue().compareTo(Duration.ZERO) > 0, "what is left of the grace: " + budget.getValue());
-        assertTrue(budget.getValue().compareTo(HealthOutcomeEvaluator.SHUTDOWN_GRACE) <= 0, "never more than the grace: " + budget.getValue());
+        assertTrue(budget.getValue().compareTo(grace) <= 0, "never more than the grace: " + budget.getValue());
         assertEquals(7.0, overflow(HealthMetrics.RESULT_TRIMMED));
         assertEquals(Map.of("c0", NOW), kept());
     }

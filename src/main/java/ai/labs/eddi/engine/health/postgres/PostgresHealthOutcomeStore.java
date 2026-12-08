@@ -32,6 +32,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -195,10 +197,23 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             + ", rating_mark_ms = NULL, revision = revision + 1 WHERE conversation_id = ? AND session_no = ? AND revision = ? "
             + "AND rating_mark_ms IS NOT DISTINCT FROM CAST(? AS BIGINT)";
     /**
-     * Inserts a new session: only where none is stored. Binds the {@link #COLUMNS}.
+     * Inserts a new session: only where none is stored. Binds the {@link #COLUMNS},
+     * then the row's first revision ({@link HealthOutcomeRevision#firstOfNewRow}).
      */
     static final String INSERT_NEW = "INSERT INTO health_outcomes (" + String.join(", ", COLUMNS) + ", revision) VALUES ("
-            + COLUMNS.stream().map(c -> "?").collect(Collectors.joining(", ")) + ", 1) ON CONFLICT (conversation_id, session_no) DO NOTHING";
+            + COLUMNS.stream().map(c -> "?").collect(Collectors.joining(", ")) + ", ?) ON CONFLICT (conversation_id, session_no) DO NOTHING";
+    /**
+     * Serialises the writes of one conversation's sessions ({@link #upsert}) for
+     * the rest of the transaction. Binds the key {@link #upsertLockKey} builds.
+     */
+    static final String CONVERSATION_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))";
+    /** The sessions stored for a conversation. */
+    static final String SESSION_NOS = "SELECT session_no FROM health_outcomes WHERE conversation_id = ?";
+    /**
+     * Makes every session of a conversation due at the earlier of its due time and
+     * the given one.
+     */
+    static final String CONVERSATION_DUE = "UPDATE health_outcomes SET due_at_ms = LEAST(due_at_ms, ?) WHERE conversation_id = ?";
     /**
      * Makes a session whose write lost due at the earlier of its due time and the
      * given one (LEAST skips a NULL).
@@ -365,9 +380,16 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     /**
-     * The observed sessions in one batch of conditional updates, the new ones in
-     * one of inserts that skip a stored row; each update count tells whether its
-     * session was written. The losers are then made due in a third batch.
+     * One transaction, holding a per-conversation advisory lock that every upsert
+     * of the conversation takes: the observed sessions in one batch of conditional
+     * updates, each update count telling whether its session was written. The new
+     * sessions are inserted only when the conversation is still as observed — no
+     * observed session lost, and no session stored that the evaluation did not
+     * observe (another evaluation drew the boundaries since; then every session of
+     * the conversation is made due, so the due pass judges them from what is
+     * stored) — in session order, each at a fresh revision, stopping at the first
+     * one a row stored meanwhile refuses (a writer that does not take the lock).
+     * The losers are then made due in a last batch.
      */
     @Override
     public Set<Integer> upsert(Collection<HealthOutcome> rows, Map<Integer, HealthOutcomeRevision> observed) {
@@ -383,48 +405,118 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             }
             (observed != null && observed.containsKey(row.sessionNo()) ? replaces : inserts).add(row);
         }
+        inserts.sort(Comparator.comparingInt(HealthOutcome::sessionNo));
         try (Connection connection = connection()) {
-            Set<Integer> lost = new TreeSet<>();
-            if (!replaces.isEmpty()) {
-                try (PreparedStatement s = connection.prepareStatement(REPLACE)) {
-                    for (HealthOutcome row : replaces) {
-                        HealthOutcomeRevision seen = observed.get(row.sessionNo());
-                        int i = bindValues(connection, s, row, 1);
-                        s.setString(i++, row.conversationId());
-                        s.setInt(i++, row.sessionNo());
-                        s.setLong(i++, seen.number());
-                        setLong(s, i, millis(seen.ratingMarkAt()));
-                        s.addBatch();
-                    }
-                    collectLost(s.executeBatch(), replaces, lost);
-                }
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                Set<Integer> lost = upsertLocked(connection, conversationId, rows, replaces, inserts, observed);
+                connection.commit();
+                return lost;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
             }
-            if (!inserts.isEmpty()) {
-                try (PreparedStatement s = connection.prepareStatement(INSERT_NEW)) {
-                    for (HealthOutcome row : inserts) {
-                        bind(connection, s, row);
-                        s.addBatch();
-                    }
-                    collectLost(s.executeBatch(), inserts, lost);
-                }
-            }
-            if (!lost.isEmpty()) {
-                try (PreparedStatement s = connection.prepareStatement(DUE_AFTER_LOSS)) {
-                    for (HealthOutcome row : rows) {
-                        if (lost.contains(row.sessionNo())) {
-                            s.setLong(1, (row.evaluatedAt() == null ? Instant.now() : row.evaluatedAt()).toEpochMilli());
-                            s.setString(2, row.conversationId());
-                            s.setInt(3, row.sessionNo());
-                            s.addBatch();
-                        }
-                    }
-                    s.executeBatch();
-                }
-            }
-            return lost;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not store health outcomes", e);
         }
+    }
+
+    /** The lock key of a conversation's upserts. */
+    static String upsertLockKey(String conversationId) {
+        return "eddi-health-outcomes|" + conversationId;
+    }
+
+    private Set<Integer> upsertLocked(Connection connection, String conversationId, Collection<HealthOutcome> rows, List<HealthOutcome> replaces,
+                                      List<HealthOutcome> inserts, Map<Integer, HealthOutcomeRevision> observed)
+            throws SQLException {
+        try (PreparedStatement s = connection.prepareStatement(CONVERSATION_LOCK)) {
+            s.setString(1, upsertLockKey(conversationId));
+            s.execute();
+        }
+        Set<Integer> lost = new TreeSet<>();
+        if (!replaces.isEmpty()) {
+            try (PreparedStatement s = connection.prepareStatement(REPLACE)) {
+                for (HealthOutcome row : replaces) {
+                    HealthOutcomeRevision seen = observed.get(row.sessionNo());
+                    int i = bindValues(connection, s, row, 1);
+                    s.setString(i++, row.conversationId());
+                    s.setInt(i++, row.sessionNo());
+                    s.setLong(i++, seen.number());
+                    setLong(s, i, millis(seen.ratingMarkAt()));
+                    s.addBatch();
+                }
+                collectLost(s.executeBatch(), replaces, lost);
+            }
+        }
+        if (!inserts.isEmpty()) {
+            boolean updateLost = !lost.isEmpty();
+            boolean unobserved = !updateLost && !(observed == null ? Set.<Integer>of() : observed.keySet())
+                    .containsAll(sessionNos(connection, conversationId));
+            if (updateLost || unobserved) {
+                inserts.forEach(row -> lost.add(row.sessionNo()));
+                if (unobserved) {
+                    try (PreparedStatement s = connection.prepareStatement(CONVERSATION_DUE)) {
+                        s.setLong(1, earliestEvaluatedAt(rows).toEpochMilli());
+                        s.setString(2, conversationId);
+                        s.executeUpdate();
+                    }
+                }
+            } else {
+                try (PreparedStatement s = connection.prepareStatement(INSERT_NEW)) {
+                    boolean refused = false;
+                    for (HealthOutcome row : inserts) {
+                        if (refused) {
+                            lost.add(row.sessionNo());
+                            continue;
+                        }
+                        bind(connection, s, row);
+                        s.setLong(COLUMNS.size() + 1, HealthOutcomeRevision.firstOfNewRow());
+                        if (s.executeUpdate() == 0) {
+                            refused = true;
+                            lost.add(row.sessionNo());
+                        }
+                    }
+                }
+            }
+        }
+        if (!lost.isEmpty()) {
+            try (PreparedStatement s = connection.prepareStatement(DUE_AFTER_LOSS)) {
+                for (HealthOutcome row : rows) {
+                    if (lost.contains(row.sessionNo())) {
+                        s.setLong(1, (row.evaluatedAt() == null ? Instant.now() : row.evaluatedAt()).toEpochMilli());
+                        s.setString(2, row.conversationId());
+                        s.setInt(3, row.sessionNo());
+                        s.addBatch();
+                    }
+                }
+                s.executeBatch();
+            }
+        }
+        return lost;
+    }
+
+    /**
+     * The sessions stored for a conversation, read inside the upsert's transaction.
+     */
+    private static Set<Integer> sessionNos(Connection connection, String conversationId) throws SQLException {
+        Set<Integer> found = new HashSet<>();
+        try (PreparedStatement s = connection.prepareStatement(SESSION_NOS)) {
+            s.setString(1, conversationId);
+            try (ResultSet r = s.executeQuery()) {
+                while (r.next()) {
+                    found.add(r.getInt(1));
+                }
+            }
+        }
+        return found;
+    }
+
+    /** The earliest {@code evaluatedAt} of the rows (now, when none has one). */
+    private static Instant earliestEvaluatedAt(Collection<HealthOutcome> rows) {
+        return rows.stream().map(HealthOutcome::evaluatedAt).filter(Objects::nonNull).min(Comparator.naturalOrder()).orElseGet(Instant::now);
     }
 
     /** The sessions whose statement changed no row. */

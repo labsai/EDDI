@@ -52,18 +52,20 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * (and it stops at its deadline) another node's pass may evaluate at the same
  * time; that is harmless, as the evaluation is idempotent and resumes from its
  * stored cursor.</li>
- * <li><b>Self-heal</b>: re-marks dirty the (agent, day) pairs of turn rows
- * written, or discarded by an undo, since the last pass (a durable watermark in
- * the dirty store, minus a {@link #SELF_HEAL_GRACE} so a row whose own mark is
- * still on its way is covered next time). A mark lost on a node — killed before
- * its debounced flush — therefore never leaves a day stale; the re-mark of a
- * day already dirty only gives its entry a new token. At most
- * {@link #SELF_HEAL_MAX} pairs per pass: a window holding more is halved until
- * one fits, and the watermark moves only to the end of what was marked; a
- * window already {@link #SELF_HEAL_MIN_WINDOW} wide that still holds more is
- * streamed whole, in chunks, rather than cut — so the watermark never passes a
- * pair it did not mark. A row that reaches the store after the grace has passed
- * its capture time is written with the time of its write as well
+ * <li><b>Self-heal</b> — run <em>after</em> the drain below, and only while the
+ * pass's bound has not passed, so it never takes from the drain's reserve; the
+ * days it marks are rolled up by the next pass: re-marks dirty the (agent, day)
+ * pairs of turn rows written, or discarded by an undo, since the last pass (a
+ * durable watermark in the dirty store, minus a {@link #SELF_HEAL_GRACE} so a
+ * row whose own mark is still on its way is covered next time). A mark lost on
+ * a node — killed before its debounced flush — therefore never leaves a day
+ * stale; the re-mark of a day already dirty only gives its entry a new token.
+ * At most {@link #SELF_HEAL_MAX} pairs per pass: a window holding more is
+ * halved until one fits, and the watermark moves only to the end of what was
+ * marked; a window already {@link #SELF_HEAL_MIN_WINDOW} wide that still holds
+ * more is streamed whole, in chunks, rather than cut — so the watermark never
+ * passes a pair it did not mark. A row that reaches the store after the grace
+ * has passed its capture time is written with the time of its write as well
  * ({@link IHealthTurnStore}'s {@code lateWrittenAt}), and this scan matches
  * that too: the watermark may already be past the row's capture time, never
  * past its write.</li>
@@ -89,22 +91,26 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * wedged store call) and then finishes after a newer rollup of the same day
  * overwrites that day's rows with what it read earlier; the newer rollup
  * already cleared the dirty entry, so the day keeps the older counts until it
- * is next marked. A pass stops after {@link #TIME_BUDGET} and leaves the rest
- * for the next — but the drain gets {@link #DRAIN_MIN_BUDGET} from its own
- * start, so an outcome evaluation (bounded by the wait above) or a slow
- * self-heal delays the pass's end instead of starving the drain. The whole pass
- * stays within {@code eddi.schedule.fire-timeout} (the poller interrupts a fire
- * after it plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}. The wait for the
- * outcome evaluation always ends {@link #DRAIN_MIN_BUDGET} before that bound —
- * or half of the pass before it, when the pass is shorter than twice that
+ * is next marked. A pass aims to stop {@link #TIME_BUDGET} after it started and
+ * leaves the rest for the next — but the drain gets {@link #DRAIN_MIN_BUDGET}
+ * from its own start, so an outcome evaluation that used its wait slack
+ * (bounded by the wait above) moves the pass's end later (up to 95 seconds with
+ * the defaults) instead of starving the drain. The self-heal runs after the
+ * drain and takes nothing from it. The drain's deadline never passes
+ * {@code eddi.schedule.fire-timeout} (the poller interrupts a fire after it
+ * plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}. The wait for the outcome
+ * evaluation always ends {@link #DRAIN_MIN_BUDGET} before that bound — or half
+ * of the pass before it, when the pass is shorter than twice that
  * ({@link #outcomeWaitUntil}) — so the drain keeps that much however the
- * evaluation blocks, less only what the self-heal takes; with a fire timeout
- * too short for both budgets the outcome evaluation gets half of the pass and
- * the wait loses its slack. The bound is a deadline the drain checks between
- * store calls, not a guaranteed end: the self-heal before the drain is
- * synchronous and a daily-row store call is not interrupted, so a single
- * blocked call of either can run past it, up to the poller's interrupt. The
- * evaluation's own thread bounds only the wait for the outcome evaluation.
+ * evaluation blocks; with a fire timeout too short for both budgets the outcome
+ * evaluation gets half of the pass and the wait loses its slack. The bound is a
+ * deadline the drain checks between store calls, not a guaranteed end: a
+ * daily-row store call, or the self-heal after the drain, is synchronous and
+ * not interrupted by this class, so a single blocked call can run past it. Nor
+ * is the poller's fire timeout an end bound: its interrupt is a best-effort
+ * cancellation, and a store call that ignores interruption keeps running past
+ * the timeout and the schedule's lease. The evaluation's own thread bounds only
+ * the wait for the outcome evaluation.
  */
 @ApplicationScoped
 public class HealthRollupService {
@@ -138,7 +144,7 @@ public class HealthRollupService {
 
     /**
      * How long the drain may run from its own start, however long the outcome
-     * evaluation and the self-heal took before it — unless the fire timeout's bound
+     * evaluation took before it — unless the fire timeout's bound
      * ({@link #FIRE_TIMEOUT_MARGIN}) comes first: the part of {@link #TIME_BUDGET}
      * the outcome evaluation does not get. The pass stops waiting for an evaluation
      * past its deadline, so a blocked outcome store call cannot use up the drain's
@@ -273,12 +279,24 @@ public class HealthRollupService {
                 return new Result(0, 0, 0, 0, 0, 0);
             }
         }
-        selfHeal(clock.instant());
-        // The drain gets drainMinBudget of its own: an outcome evaluation or a
-        // self-heal that ran long must not leave the dirty days unrolled pass after
-        // pass. The fire timeout's bound still ends the pass; the wait above stopped
-        // early enough to leave the drain its reserve before it.
+        // The drain gets drainMinBudget of its own: an outcome evaluation that ran long
+        // must not leave the dirty days unrolled pass after pass. The fire timeout's
+        // bound still ends the pass; the wait above stopped early enough to leave the
+        // drain its reserve before it. The self-heal runs after the drain, so however
+        // long it takes it cannot eat into that reserve; the days it marks are the
+        // next pass's.
         Instant deadline = drainDeadline(started, clock.instant(), outcomeBudget, drainMinBudget, bound);
+        Result drained = drain(started, deadline);
+        if (clock.instant().isBefore(bound)) {
+            selfHeal(clock.instant());
+        } else {
+            LOGGER.debugf("The Agent Health rollup pass reached its bound %s in the drain; the self-heal runs in the next pass", bound);
+        }
+        return new Result(drained.days(), drained.rows(), drained.skipped(), drained.failed(), drained.pending(), sessions);
+    }
+
+    /** The drain of the dirty-day queue, until {@code deadline}. */
+    private Result drain(Instant started, Instant deadline) {
         LocalDate oldestRollable = LocalDate.ofInstant(started, ZoneOffset.UTC).minusDays(settings.factsRetentionDays());
         int days = 0;
         int rows = 0;
@@ -327,7 +345,7 @@ public class HealthRollupService {
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not count dirty Agent Health days: %s", e.getMessage());
         }
-        return new Result(days, rows, skipped, failed, pending, sessions);
+        return new Result(days, rows, skipped, failed, pending);
     }
 
     /**

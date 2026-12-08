@@ -55,7 +55,20 @@ public interface IHealthOutcomeStore {
      * stores the row's {@code dueAt} as given (none when it has none), clears the
      * rating mark — the evaluation read the ratings after observing it — and moves
      * the revision on.</li>
-     * <li>A session without one is inserted only where none is stored.</li>
+     * <li>A session without one is inserted only where none is stored, and only
+     * while the conversation is still as observed: not when an observed session of
+     * the same call lost, and not when a session the evaluation did not observe is
+     * stored now (another evaluation drew the session boundaries since — every
+     * session of the conversation is then made due at the earliest
+     * {@code evaluatedAt}). New sessions go in session order and stop at the first
+     * one refused; it and every one after it are not written. A new row starts at a
+     * fresh revision, never one a deleted row of the same key held, so a fenced
+     * write or delete of an evaluation that observed the deleted row cannot match
+     * it. On PostgreSQL this is exact (the call holds a per-conversation lock);
+     * MongoDB has no such lock, so it reads the sessions again after inserting and
+     * makes the conversation due when one appeared meanwhile — what two inserts
+     * from different views at once leave behind is judged again by the due pass,
+     * unless the node stops in between.</li>
      * <li>A session that loses — the row changed since it was observed (a rating
      * mark, another evaluation's write, a row inserted meanwhile) — is not written:
      * the stored row becomes due at the earlier of its due time and the session's
@@ -194,12 +207,16 @@ public interface IHealthOutcomeStore {
      * {@code max} stay), so repeated shutdowns cannot grow the table without bound.
      * A mark kept again while the trim runs is never removed by it. PostgreSQL
      * holds other writers off for the trim, so it is exact. MongoDB has no such
-     * lock: it counts the surplus afresh before every delete and removes at most
-     * half of it per round (the last one alone), so a mark another writer removes
-     * meanwhile shortens the trim instead of costing a mark — except between the
-     * last count and the last delete, where it still can: one mark more than needed
-     * per mark removed in that window. Either store may leave more than {@code max}
-     * when a writer keeps marks while it runs; the next trim takes them.
+     * lock: trims and replay removals ({@link #deletePendingMarks}) hold an
+     * expiring removal lease instead, so two trims never count the same surplus,
+     * and it counts the surplus afresh before every delete and removes at most half
+     * of it per round (the last one alone), so a conversation delete meanwhile
+     * shortens the trim instead of costing a mark — except between the last count
+     * and the last delete, where it still can: one mark more than needed per
+     * conversation deleted in that window. A trim that does not get the lease
+     * within its budget removes nothing. Either store may leave more than
+     * {@code max} when a writer keeps marks while it runs; the next trim takes
+     * them.
      * <p>
      * {@code budget} bounds the trim's own time ({@code null}: only the store's own
      * bounds): MongoDB starts no round after it, PostgreSQL waits for its lock (5 s
@@ -223,7 +240,9 @@ public interface IHealthOutcomeStore {
      * the given one. A mark kept again meanwhile by a node of this version has a
      * new revision, even when its clock was behind and the time stayed; one kept
      * again by an older node, which leaves the revision alone, has a later time.
-     * Either way it stays for the next pass.
+     * Either way it stays for the next pass. On MongoDB the removal is skipped
+     * while a trim holds the removal lease ({@link #trimPendingMarks}); the marks
+     * stay, and the next pass replays them again.
      */
     void deletePendingMarks(Collection<PendingMark> marks);
 

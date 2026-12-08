@@ -4,19 +4,31 @@
  */
 package ai.labs.eddi.engine.health.mongo;
 
+import ai.labs.eddi.engine.health.HealthStoreException;
+import ai.labs.eddi.engine.health.IHealthOutcomeStore.PendingMark;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
 import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
+import com.mongodb.MongoBulkWriteException;
+import com.mongodb.MongoWriteException;
+import com.mongodb.WriteError;
+import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
+import com.mongodb.ServerAddress;
+import com.mongodb.bulk.WriteConcernError;
+import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.DeleteOneModel;
+import com.mongodb.client.model.InsertOneModel;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.UpdateOneModel;
 import com.mongodb.client.model.WriteModel;
+import com.mongodb.client.result.UpdateResult;
+import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.DisplayName;
@@ -35,6 +47,7 @@ import java.util.Set;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -137,59 +150,148 @@ class MongoHealthOutcomeStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("observed sessions are replaced in one bulk write; when every update matched, nothing is read back and nothing lost")
-    void observedUpsertsAreOneBulkWrite() {
+    @DisplayName("each observed session is one conditional update whose own matched count decides: a later replacement of a written row "
+            + "cannot turn it into a loss, and only the session whose update matched nothing is made due")
+    void observedUpsertsAreDecidedPerOperation() {
         MongoCollection<Document> collection = mock(MongoCollection.class);
-        BulkWriteResult all = mock(BulkWriteResult.class);
-        when(all.getMatchedCount()).thenReturn(2);
-        when(collection.bulkWrite(any(List.class), any(BulkWriteOptions.class))).thenReturn(all);
-        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
-
-        Set<Integer> lost = store.upsert(List.of(session(0), session(1)),
-                Map.of(0, new HealthOutcomeRevision(3, null), 1, new HealthOutcomeRevision(1, null)));
-
-        assertTrue(lost.isEmpty());
+        when(collection.updateOne(any(Bson.class), any(List.class))).thenAnswer(inv -> {
+            String filter = ((Bson) inv.getArgument(0)).toBsonDocument().toJson();
+            return UpdateResult.acknowledged(filter.contains("c1|0") ? 1 : 0, filter.contains("c1|0") ? 1L : 0L, null);
+        });
         ArgumentCaptor<List<WriteModel<Document>>> writes = ArgumentCaptor.forClass(List.class);
-        verify(collection, times(1)).bulkWrite(writes.capture(), any(BulkWriteOptions.class));
-        assertEquals(2, writes.getValue().size());
-        String update = ((UpdateOneModel<Document>) writes.getValue().getFirst()).getUpdatePipeline().getFirst().toBsonDocument().toJson();
-        assertTrue(update.contains("\"writeId\""), "each update stamps the call's write id: " + update);
-        verify(collection, never()).withReadPreference(any());
-        verify(collection, never()).updateOne(any(Bson.class), any(List.class));
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    @DisplayName("when fewer updates matched than were sent, the rows holding this call's write id are the written ones; the rest lost "
-            + "and are made due in one more bulk write")
-    void unmatchedObservedUpsertsAreFoundByTheirWriteId() {
-        MongoCollection<Document> collection = mock(MongoCollection.class);
-        MongoCollection<Document> primary = mock(MongoCollection.class);
-        BulkWriteResult one = mock(BulkWriteResult.class);
-        when(one.getMatchedCount()).thenReturn(1);
-        ArgumentCaptor<List<WriteModel<Document>>> writes = ArgumentCaptor.forClass(List.class);
-        when(collection.bulkWrite(writes.capture(), any(BulkWriteOptions.class))).thenReturn(one);
-        when(collection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
-        FindIterable<Document> found = mock(FindIterable.class);
-        when(primary.find(any(Bson.class))).thenReturn(found);
-        when(found.projection(any())).thenReturn(found);
-        Iterator<Document> rows = List.of(new Document("_id", "c1|0")).iterator();
-        MongoCursor<Document> cursor = mock(MongoCursor.class);
-        when(cursor.hasNext()).thenAnswer(inv -> rows.hasNext());
-        when(cursor.next()).thenAnswer(inv -> rows.next());
-        when(found.iterator()).thenReturn(cursor);
+        when(collection.bulkWrite(writes.capture(), any(BulkWriteOptions.class))).thenReturn(mock(BulkWriteResult.class));
         MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
 
         Set<Integer> lost = store.upsert(List.of(session(0), session(1)),
                 Map.of(0, new HealthOutcomeRevision(3, null), 1, new HealthOutcomeRevision(1, null)));
 
         assertEquals(Set.of(1), lost);
-        ArgumentCaptor<Bson> readBack = ArgumentCaptor.forClass(Bson.class);
-        verify(primary).find(readBack.capture());
-        assertTrue(readBack.getValue().toBsonDocument().toJson().contains("\"writeId\""), readBack.getValue().toBsonDocument().toJson());
-        List<WriteModel<Document>> due = writes.getAllValues().get(1);
+        verify(collection, times(2)).updateOne(any(Bson.class), any(List.class));
+        verify(collection, never()).withReadPreference(any());
+        List<WriteModel<Document>> due = writes.getValue();
         assertEquals(1, due.size(), "only the session that lost is made due");
         assertEquals(eq("_id", "c1|1").toBsonDocument(), ((UpdateOneModel<Document>) due.getFirst()).getFilter().toBsonDocument());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("when an observed session lost, the evaluation's new sessions are not inserted: its view of the boundaries is outdated")
+    void insertsFollowOnlyAnUncontendedUpdate() {
+        MongoCollection<Document> collection = mock(MongoCollection.class);
+        when(collection.updateOne(any(Bson.class), any(List.class))).thenReturn(UpdateResult.acknowledged(0, 0L, null));
+        ArgumentCaptor<List<WriteModel<Document>>> writes = ArgumentCaptor.forClass(List.class);
+        when(collection.bulkWrite(writes.capture(), any(BulkWriteOptions.class))).thenReturn(mock(BulkWriteResult.class));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
+
+        assertEquals(Set.of(0, 10), store.upsert(List.of(session(0), session(10)), Map.of(0, new HealthOutcomeRevision(3, null))));
+
+        assertTrue(writes.getAllValues().stream().flatMap(List::stream).noneMatch(w -> w instanceof InsertOneModel), "nothing inserted");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a session stored meanwhile that the evaluation did not observe refuses its inserts and makes the conversation due")
+    void unobservedSessionRefusesTheInserts() {
+        MongoCollection<Document> collection = committedSessions(List.of(0, 8));
+        when(collection.updateOne(any(Bson.class), any(List.class))).thenReturn(UpdateResult.acknowledged(1, 1L, null));
+        ArgumentCaptor<List<WriteModel<Document>>> writes = ArgumentCaptor.forClass(List.class);
+        when(collection.bulkWrite(writes.capture(), any(BulkWriteOptions.class))).thenReturn(mock(BulkWriteResult.class));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
+
+        assertEquals(Set.of(10), store.upsert(List.of(session(0), session(10)), Map.of(0, new HealthOutcomeRevision(3, null))));
+
+        assertTrue(writes.getAllValues().stream().flatMap(List::stream).noneMatch(w -> w instanceof InsertOneModel), "nothing inserted");
+        verify(collection).updateMany(any(Bson.class), any(List.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("an uncontended evaluation inserts its new sessions in session order, each at a fresh revision, in one ordered write")
+    void uncontendedInsertsAreOrdered() {
+        MongoCollection<Document> collection = committedSessions(List.of());
+        ArgumentCaptor<List<WriteModel<Document>>> writes = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<BulkWriteOptions> options = ArgumentCaptor.forClass(BulkWriteOptions.class);
+        when(collection.bulkWrite(writes.capture(), options.capture())).thenReturn(mock(BulkWriteResult.class));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
+
+        assertEquals(Set.of(), store.upsert(List.of(session(3), session(0)), Map.of()));
+
+        List<Document> inserted = writes.getValue().stream().map(w -> ((InsertOneModel<Document>) w).getDocument()).toList();
+        assertEquals(List.of("c1|0", "c1|3"), inserted.stream().map(d -> d.getString("_id")).toList());
+        assertTrue(options.getValue().isOrdered());
+        long first = inserted.get(0).getLong(MongoHealthOutcomeStore.FIELD_REVISION);
+        assertTrue(first > 1, "not the 1 every insert used to start at: " + first);
+        verify(collection, never()).updateMany(any(Bson.class), any(List.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("an ordered insert stopped by a duplicate key loses that session and every one after it")
+    void duplicateStopsTheInserts() {
+        MongoCollection<Document> collection = committedSessions(List.of());
+        BulkWriteError duplicate = new BulkWriteError(11000, "duplicate key", new BsonDocument(), 1);
+        when(collection.bulkWrite(any(List.class), any(BulkWriteOptions.class)))
+                .thenThrow(new MongoBulkWriteException(BulkWriteResult.acknowledged(1, 0, 0, 0, List.of(), List.of()), List.of(duplicate), null,
+                        new ServerAddress(), Set.of()))
+                .thenReturn(mock(BulkWriteResult.class));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
+
+        assertEquals(Set.of(1, 2), store.upsert(List.of(session(0), session(1), session(2)), Map.of()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a write-concern error of the inserts is rethrown: unacknowledged rows are not a complete insert")
+    void writeConcernErrorIsNotSuccess() {
+        MongoCollection<Document> collection = committedSessions(List.of());
+        when(collection.bulkWrite(any(List.class), any(BulkWriteOptions.class)))
+                .thenThrow(new MongoBulkWriteException(BulkWriteResult.acknowledged(1, 0, 0, 0, List.of(), List.of()), List.of(),
+                        new WriteConcernError(64, "", "waiting for replication timed out", new BsonDocument()), new ServerAddress(), Set.of()));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(collection, mock(MongoCollection.class), mock(MongoCollection.class));
+
+        assertThrows(HealthStoreException.class, () -> store.upsert(List.of(session(0)), Map.of()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("while another node holds the removal lease, a trim removes nothing within its budget and a replay leaves its marks")
+    void removalLeaseHeldElsewhere() {
+        MongoCollection<Document> state = mock(MongoCollection.class);
+        MongoCollection<Document> pending = mock(MongoCollection.class);
+        when(state.updateOne(any(Bson.class), any(Bson.class), any(UpdateOptions.class)))
+                .thenThrow(new MongoWriteException(new WriteError(11000, "duplicate key", new BsonDocument()), new ServerAddress(), Set.of()));
+        MongoHealthOutcomeStore store = new MongoHealthOutcomeStore(mock(MongoCollection.class), state, pending);
+
+        assertEquals(0, store.trimPendingMarks(3, Duration.ofMillis(150)));
+        store.deletePendingMarks(List.of(new PendingMark("c1", Instant.parse("2026-11-10T10:00:00Z"), "r1")));
+
+        verify(pending, never()).countDocuments();
+        verify(pending, never()).bulkWrite(any(List.class), any(BulkWriteOptions.class));
+    }
+
+    /**
+     * A collection whose committed read of a conversation's revisions answers these
+     * sessions.
+     */
+    @SuppressWarnings("unchecked")
+    private static MongoCollection<Document> committedSessions(List<Integer> sessions) {
+        MongoCollection<Document> collection = mock(MongoCollection.class);
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        MongoCollection<Document> committed = mock(MongoCollection.class);
+        when(collection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.withReadConcern(ReadConcern.MAJORITY)).thenReturn(committed);
+        FindIterable<Document> found = mock(FindIterable.class);
+        when(committed.find(any(Bson.class))).thenReturn(found);
+        when(found.projection(any())).thenReturn(found);
+        when(found.iterator()).thenAnswer(inv -> {
+            Iterator<Document> rows = sessions.stream().map(n -> new Document(MongoHealthOutcomeStore.FIELD_SESSION, n)
+                    .append(MongoHealthOutcomeStore.FIELD_REVISION, 5L)).iterator();
+            MongoCursor<Document> cursor = mock(MongoCursor.class);
+            when(cursor.hasNext()).thenAnswer(i -> rows.hasNext());
+            when(cursor.next()).thenAnswer(i -> rows.next());
+            return cursor;
+        });
+        return collection;
     }
 
     @Test

@@ -41,6 +41,7 @@ import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bson.Document;
+import org.jboss.logging.Logger;
 import org.bson.conversions.Bson;
 
 import java.time.Duration;
@@ -50,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -87,6 +89,8 @@ import static com.mongodb.client.model.Filters.ne;
 @ApplicationScoped
 @DefaultBean
 public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
+
+    private static final Logger LOGGER = Logger.getLogger(MongoHealthOutcomeStore.class);
 
     static final String COLLECTION = "healthoutcomes";
     static final String STATE_COLLECTION = "healthrollupstate";
@@ -136,12 +140,6 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      * wrote.
      */
     static final String FIELD_REVISION = "revision";
-    /**
-     * The id of the {@link IHealthOutcomeStore#upsert} call that last replaced the
-     * row: how a bulk write that matched fewer rows than it sent tells which ones
-     * it wrote. Store-internal; never read into a row.
-     */
-    static final String FIELD_WRITE = "writeId";
     static final String FIELD_AT = "at";
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
@@ -195,17 +193,21 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     }
 
     /**
-     * The observed sessions: one unordered bulk write of conditional updates, each
-     * on its id, revision and rating mark — never an upsert (a row deleted
-     * meanwhile stays deleted) — and each stamping the row with this call's write
-     * id ({@value #FIELD_WRITE}). A bulk write reports only how many matched, so
-     * when fewer did than were sent, one read by id tells which rows hold this
-     * call's write id; the others lost. (A row this call wrote and another writer
-     * rewrote before that read counts as lost: it is made due, which a row that
-     * changed is anyway.) The new sessions: inserts, which a row stored meanwhile
-     * refuses with a duplicate key. The sessions that lost are made due by a third
-     * bulk write. One round trip each in the usual case, whatever the number of
-     * sessions.
+     * The observed sessions: one conditional update each, on its id, revision and
+     * rating mark — never an upsert (a row deleted meanwhile stays deleted) — whose
+     * own matched count tells whether it was written. (An evaluation observes the
+     * sessions of one range, usually one.) The new sessions are inserted only when
+     * the conversation is still as observed: not when an observed session lost (the
+     * evaluation judged from an outdated view, and the boundaries it drew may no
+     * longer hold), and not when a session the evaluation did not observe is stored
+     * now — another evaluation drew the boundaries since. Inserts are ordered by
+     * session number and stop at the first one a row stored meanwhile refuses (a
+     * duplicate key): the rest are this evaluation's view of what follows a session
+     * it no longer decides. After inserting, the sessions are read again: one that
+     * appeared meanwhile, neither observed nor inserted here, means two evaluations
+     * inserted from different views at once, and every session of the conversation
+     * is made due, so the due pass judges them from what is stored and removes what
+     * no longer fits. The sessions that lost are made due in a bulk write.
      */
     @Override
     public Set<Integer> upsert(Collection<HealthOutcome> rows, Map<Integer, HealthOutcomeRevision> observed) {
@@ -213,18 +215,40 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
             return Set.of();
         }
         oneConversation(rows);
+        String conversationId = rows.iterator().next().conversationId();
+        Map<Integer, HealthOutcomeRevision> seen = observed == null ? Map.of() : observed;
         try {
             List<HealthOutcome> updates = new ArrayList<>();
             List<HealthOutcome> inserts = new ArrayList<>();
             for (HealthOutcome row : rows) {
-                if (observed != null && observed.get(row.sessionNo()) != null) {
+                if (seen.get(row.sessionNo()) != null) {
                     updates.add(row);
                 } else {
                     inserts.add(row);
                 }
             }
-            Set<Integer> lost = new TreeSet<>(updateObserved(updates, observed));
-            lost.addAll(insertNew(inserts));
+            inserts.sort(Comparator.comparingInt(HealthOutcome::sessionNo));
+            Set<Integer> lost = new TreeSet<>(updateObserved(updates, seen));
+            if (!inserts.isEmpty()) {
+                Instant evaluatedAt = earliestEvaluatedAt(rows);
+                boolean updateLost = !lost.isEmpty();
+                boolean unobserved = !updateLost && !seen.keySet().containsAll(revisions(conversationId).keySet());
+                if (updateLost || unobserved) {
+                    inserts.forEach(row -> lost.add(row.sessionNo()));
+                    if (unobserved) {
+                        // Another evaluation stored sessions this one did not see: judged again.
+                        makeConversationDue(conversationId, evaluatedAt);
+                    }
+                } else {
+                    Set<Integer> refused = insertNew(inserts);
+                    lost.addAll(refused);
+                    Set<Integer> expected = new HashSet<>(seen.keySet());
+                    inserts.forEach(row -> expected.add(row.sessionNo()));
+                    if (!expected.containsAll(revisions(conversationId).keySet())) {
+                        makeConversationDue(conversationId, evaluatedAt);
+                    }
+                }
+            }
             makeLostDue(rows, lost);
             return lost;
         } catch (MongoException e) {
@@ -232,29 +256,29 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         }
     }
 
-    /** Replaces the observed sessions; returns those that lost. */
+    /** The earliest {@code evaluatedAt} of the rows (now, when none has one). */
+    private static Instant earliestEvaluatedAt(Collection<HealthOutcome> rows) {
+        return rows.stream().map(HealthOutcome::evaluatedAt).filter(Objects::nonNull).min(Comparator.naturalOrder()).orElseGet(Instant::now);
+    }
+
+    /**
+     * Makes every session of a conversation due at the earlier of its due time and
+     * {@code at}, without touching its rating mark or revision.
+     */
+    private void makeConversationDue(String conversationId, Instant at) {
+        outcomes.updateMany(eq(FIELD_CONVERSATION, conversationId),
+                List.of(new Document("$set", new Document(FIELD_DUE, new Document("$min", List.of("$" + FIELD_DUE, date(at)))))));
+    }
+
+    /**
+     * Replaces the observed sessions, one conditional update each; returns those
+     * that lost.
+     */
     private Set<Integer> updateObserved(List<HealthOutcome> rows, Map<Integer, HealthOutcomeRevision> observed) {
-        if (rows.isEmpty()) {
-            return Set.of();
-        }
-        String writeId = UUID.randomUUID().toString();
-        List<WriteModel<Document>> writes = new ArrayList<>(rows.size());
-        for (HealthOutcome row : rows) {
-            writes.add(new UpdateOneModel<>(and(eq("_id", id(row.conversationId(), row.sessionNo())), unchangedSince(observed.get(row.sessionNo()))),
-                    replacePipeline(row, writeId)));
-        }
-        if (outcomes.bulkWrite(writes, new BulkWriteOptions().ordered(false)).getMatchedCount() == rows.size()) {
-            return Set.of();
-        }
-        List<String> ids = rows.stream().map(row -> id(row.conversationId(), row.sessionNo())).toList();
-        Set<String> written = new HashSet<>();
-        for (Document d : outcomes.withReadPreference(ReadPreference.primary()).find(and(in("_id", ids), eq(FIELD_WRITE, writeId)))
-                .projection(Projections.include("_id"))) {
-            written.add(String.valueOf(d.get("_id")));
-        }
         Set<Integer> lost = new TreeSet<>();
         for (HealthOutcome row : rows) {
-            if (!written.contains(id(row.conversationId(), row.sessionNo()))) {
+            Bson filter = and(eq("_id", id(row.conversationId(), row.sessionNo())), unchangedSince(observed.get(row.sessionNo())));
+            if (outcomes.updateOne(filter, replacePipeline(row)).getMatchedCount() == 0) {
                 lost.add(row.sessionNo());
             }
         }
@@ -281,7 +305,12 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         outcomes.bulkWrite(writes, new BulkWriteOptions().ordered(false));
     }
 
-    /** Inserts the new sessions; returns those a row stored meanwhile refused. */
+    /**
+     * Inserts the new sessions in session order, each starting at a fresh revision
+     * ({@link HealthOutcomeRevision#firstOfNewRow}); an ordered write stops at the
+     * first one a row stored meanwhile refuses. Returns that one and every one
+     * after it.
+     */
     private Set<Integer> insertNew(List<HealthOutcome> rows) {
         if (rows.isEmpty()) {
             return Set.of();
@@ -290,19 +319,27 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         for (HealthOutcome row : rows) {
             Document d = toDocument(row);
             d.put("_id", id(row.conversationId(), row.sessionNo()));
-            d.put(FIELD_REVISION, 1L);
+            d.put(FIELD_REVISION, HealthOutcomeRevision.firstOfNewRow());
             writes.add(new InsertOneModel<>(d));
         }
         try {
-            outcomes.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+            outcomes.bulkWrite(writes, new BulkWriteOptions().ordered(true));
             return Set.of();
         } catch (MongoBulkWriteException e) {
-            Set<Integer> refused = new TreeSet<>();
+            if (e.getWriteConcernError() != null) {
+                // Rows may not be acknowledged: not the same as a complete insert.
+                throw e;
+            }
+            int first = rows.size();
             for (BulkWriteError error : e.getWriteErrors()) {
                 if (ErrorCategory.fromErrorCode(error.getCode()) != ErrorCategory.DUPLICATE_KEY) {
                     throw e;
                 }
-                refused.add(rows.get(error.getIndex()).sessionNo());
+                first = Math.min(first, error.getIndex());
+            }
+            Set<Integer> refused = new TreeSet<>();
+            for (int i = first; i < rows.size(); i++) {
+                refused.add(rows.get(i).sessionNo());
             }
             return refused;
         }
@@ -335,7 +372,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      * it) and the revision moves on. One {@code $set} stage: every expression reads
      * the stored document as it was before the update.
      */
-    static List<Bson> replacePipeline(HealthOutcome row, String writeId) {
+    static List<Bson> replacePipeline(HealthOutcome row) {
         Document set = new Document();
         toDocument(row).forEach((field, value) -> {
             if (!FIELD_DUE.equals(field)) {
@@ -345,9 +382,6 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         set.put(FIELD_DUE, row.dueAt() == null ? "$$REMOVE" : new Document("$literal", date(row.dueAt())));
         set.put(FIELD_RATING_MARK, "$$REMOVE");
         set.put(FIELD_REVISION, nextRevision());
-        if (writeId != null) {
-            set.put(FIELD_WRITE, new Document("$literal", writeId));
-        }
         return List.of(new Document("$set", set));
     }
 
@@ -629,10 +663,104 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
      * or, kept by an older node, a later time) and waits for the next round's
      * count. Stops at {@link #TRIM_ROUNDS} rounds, when a round removes nothing, or
      * when {@code budget} has run out.
+     * <p>
+     * Trims, and the replay's removals ({@link #deletePendingMarks}), hold a
+     * removal lease ({@value #REMOVAL_LEASE_ID} in the state collection, for at
+     * most {@link #REMOVAL_LEASE}): two shutdowns trimming at once would each count
+     * the same surplus and delete different marks, and a replay removing newer
+     * marks between a round's count and its delete would leave fewer than
+     * {@code max}. A trim waits for the lease within its budget (5 s at most) and
+     * leaves the work to the next trim when it does not get it. What the lease does
+     * not cover: a conversation delete (one mark, absorbed by the half margin but
+     * in the last round), and a holder blocked past the lease's expiry, judged by
+     * the clocks of the nodes involved.
      */
     @Override
     public long trimPendingMarks(int max, Duration budget) {
         long deadline = budget == null ? Long.MAX_VALUE : System.nanoTime() + Math.max(0, budget.toNanos());
+        if (budget != null && System.nanoTime() - deadline >= 0) {
+            return 0;
+        }
+        String lease;
+        try {
+            lease = awaitRemovalLease(deadline);
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not trim the pending health rating marks", e);
+        }
+        if (lease == null) {
+            return 0;
+        }
+        try {
+            return trimHoldingTheLease(max, budget, deadline);
+        } finally {
+            releaseRemovalLease(lease);
+        }
+    }
+
+    /**
+     * Pending-mark removals are serialised by this document in the state
+     * collection.
+     */
+    static final String REMOVAL_LEASE_ID = "pendingmarks.removal";
+    /** How long a removal lease holds before another node may take it over. */
+    static final Duration REMOVAL_LEASE = Duration.ofSeconds(60);
+    /** The longest a trim waits for the removal lease, whatever its budget. */
+    static final Duration REMOVAL_LEASE_WAIT = Duration.ofSeconds(5);
+    static final String FIELD_HOLDER = "holder";
+    static final String FIELD_UNTIL = "until";
+
+    /**
+     * Takes the removal lease when it is free or expired.
+     *
+     * @return the holder token, or {@code null} when another holds it
+     */
+    String tryRemovalLease() {
+        String holder = UUID.randomUUID().toString();
+        Date now = new Date();
+        try {
+            state.updateOne(and(eq("_id", REMOVAL_LEASE_ID), Filters.or(Filters.exists(FIELD_UNTIL, false), lt(FIELD_UNTIL, now))),
+                    Updates.combine(Updates.set(FIELD_HOLDER, holder), Updates.set(FIELD_UNTIL, new Date(now.getTime() + REMOVAL_LEASE.toMillis()))),
+                    new UpdateOptions().upsert(true));
+            return holder;
+        } catch (MongoWriteException e) {
+            if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                // Held: the filter did not match, and the upsert hit the existing id.
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Waits for the removal lease until {@code deadline} (and at most
+     * {@link #REMOVAL_LEASE_WAIT}).
+     */
+    private String awaitRemovalLease(long deadline) {
+        long until = Math.min(deadline, System.nanoTime() + REMOVAL_LEASE_WAIT.toNanos());
+        while (true) {
+            String lease = tryRemovalLease();
+            if (lease != null || System.nanoTime() - until >= 0) {
+                return lease;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    /** Releases the removal lease, if it is still this holder's. Never throws. */
+    void releaseRemovalLease(String holder) {
+        try {
+            state.deleteOne(and(eq("_id", REMOVAL_LEASE_ID), eq(FIELD_HOLDER, holder)));
+        } catch (MongoException e) {
+            // It expires on its own.
+        }
+    }
+
+    private long trimHoldingTheLease(int max, Duration budget, long deadline) {
         try {
             int keep = Math.max(0, max);
             long removed = 0;
@@ -715,7 +843,20 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         List<WriteModel<Document>> writes = new ArrayList<>(marks.size());
         marks.forEach(mark -> writes.add(new DeleteOneModel<>(unchanged(mark))));
         try {
-            pending.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+            // Under the removal lease, so a trim counting its surplus meanwhile does not
+            // remove marks on a count this delete makes stale. While a trim holds it,
+            // the replayed marks stay and are replayed again by the next pass — a replay
+            // is idempotent.
+            String lease = tryRemovalLease();
+            if (lease == null) {
+                LOGGER.debug("A trim of the pending health rating marks is running; the replayed marks are removed by a later pass");
+                return;
+            }
+            try {
+                pending.bulkWrite(writes, new BulkWriteOptions().ordered(false));
+            } finally {
+                releaseRemovalLease(lease);
+            }
         } catch (MongoException e) {
             throw new HealthStoreException("Could not remove replayed health rating marks", e);
         }

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.time.Clock;
 import java.time.ZoneId;
@@ -39,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -254,6 +256,57 @@ class HealthRollupServiceTest {
 
         service.run();
         assertEquals(total, marks[0], "the second pass marks nothing again");
+    }
+
+    @Test
+    @DisplayName("a slow self-heal cannot take the drain's reserve: the drain runs first, and the self-heal after it while the bound has "
+            + "not passed")
+    void slowSelfHealKeepsTheDrainReserve() {
+        MovingClock clock = new MovingClock(NOW);
+        HealthRollupService shortPass = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry), clock);
+        // Bound: 8 s less a quarter = 6 s after the start; the evaluation takes its
+        // half (3 s), and a self-heal of 4 s would have run the drain's start past it.
+        shortPass.fireTimeout(Duration.ofSeconds(8));
+        HealthOutcomeEvaluator evaluator = mock(HealthOutcomeEvaluator.class);
+        when(evaluator.run(any())).thenAnswer(inv -> {
+            clock.advance(Duration.ofSeconds(3));
+            return new HealthOutcomeEvaluator.Result(1, 1, 0);
+        });
+        shortPass.outcomeEvaluator = evaluatorInstance(evaluator);
+        when(dirty.selfHealWatermark()).thenAnswer(inv -> {
+            clock.advance(Duration.ofSeconds(4));
+            return Optional.of(NOW);
+        });
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(dirty.clear(entry)).thenReturn(true);
+        try {
+            HealthRollupService.Result result = shortPass.run();
+
+            assertEquals(1, result.days(), "the drain rolled the dirty day");
+            InOrder order = inOrder(dirty);
+            order.verify(dirty).clear(entry);
+            order.verify(dirty).selfHealWatermark();
+        } finally {
+            shortPass.stop();
+        }
+    }
+
+    @Test
+    @DisplayName("a drain that reaches the pass's bound leaves the self-heal to the next pass")
+    void selfHealWaitsWhenTheDrainUsedThePass() {
+        MovingClock clock = new MovingClock(NOW);
+        HealthRollupService shortPass = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry), clock);
+        shortPass.fireTimeout(Duration.ofSeconds(8));
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(dirty.clear(entry)).thenAnswer(inv -> {
+            clock.advance(Duration.ofSeconds(7));
+            return true;
+        });
+
+        assertEquals(1, shortPass.run().days());
+        verify(dirty, never()).selfHealWatermark();
     }
 
     @Test

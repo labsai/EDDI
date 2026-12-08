@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -77,5 +78,29 @@ class MongoHealthOutcomeStoreTrimIT extends MongoTestBase {
         store.trimPendingMarks(2, null);
 
         assertEquals(List.of("c9", "c0"), left());
+    }
+
+    @Test
+    @DisplayName("a second trim and a replay's removal wait for the removal lease: a concurrent trim removes nothing, a replay leaves "
+            + "its marks, and the bound is kept exactly")
+    void removalsTakeTurns() {
+        MongoHealthOutcomeStore otherNode = new MongoHealthOutcomeStore(getDatabase());
+        long[] concurrent = {-1};
+        AtomicBoolean once = new AtomicBoolean();
+        store.afterTrimRead(() -> {
+            if (once.compareAndSet(false, true)) {
+                // Another shutdown trims, and a pass replays the newest marks, during the
+                // first round.
+                concurrent[0] = otherNode.trimPendingMarks(2, Duration.ofMillis(300));
+                otherNode.deletePendingMarks(otherNode.pendingMarks(20).subList(7, 10));
+            }
+        });
+
+        store.trimPendingMarks(2, null);
+
+        assertEquals(0, concurrent[0], "the concurrent trim did not get the lease");
+        assertEquals(List.of("c8", "c9"), left(), "exactly the newest two are left");
+        otherNode.deletePendingMarks(otherNode.pendingMarks(20));
+        assertEquals(List.of(), left(), "once the lease is free, a replay's removal goes through");
     }
 }

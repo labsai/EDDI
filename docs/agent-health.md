@@ -219,8 +219,10 @@ They are recomputed, never incremented:
    `eddi.health.daily-retention`.
 2. The `health-rollup` system schedule (a heartbeat, every
    `eddi.health.rollup-interval`, default 5 minutes; created at startup, run by
-   one node at a time under the schedule store's claim) first **self-heals** —
-   it re-marks dirty the (agent, day) pairs of turn rows written, or discarded
+   one node at a time under the schedule store's claim) **self-heals** — after
+   its drain (below), while the pass's deadline has not passed, so a slow
+   self-heal never takes from the drain's time and the days it marks are rolled
+   up by the next pass. It re-marks dirty the (agent, day) pairs of turn rows written, or discarded
    by an undo, since its last pass. A discard leaves the row's write time
    alone, so the time a row was first discarded is stored with it for this
    (a watermark kept in `healthrollupstate` / `health_rollup_state`, one
@@ -247,14 +249,17 @@ They are recomputed, never incremented:
    — the capture for an on-time row, the start of the write for a late one —
    less the clock skew between nodes. A write that takes longer than that, on
    a node that then stops before its flush, can still be missed, for late and
-   on-time rows alike. Then it drains the
-   queue: for
+   on-time rows alike. The **drain** of the
+   queue, which runs before the self-heal: for
    each entry it streams that agent-day's turn rows, **replaces** the day's
    daily rows with the result, and clears the entry **only if it was not marked
    again meanwhile** (a token per mark). A turn written while its day was being
-   recomputed therefore keeps the day dirty for the next pass. A pass stops after
-   90 seconds and leaves the rest for the next — but the drain gets 45 seconds
-   from its own start, as far as the pass's deadline below leaves room. The
+   recomputed therefore keeps the day dirty for the next pass. A pass aims to
+   stop 90 seconds after it started and leaves the rest for the next — but the
+   drain gets 45 seconds from its own start, as far as the pass's deadline
+   below leaves room, so the 90 seconds can stretch: with the defaults, an
+   evaluation that uses its 5 seconds of wait slack starts the drain 50 seconds
+   in, and the drain may run until 95 seconds. The
    outcome evaluation runs on its own thread, and the pass stops waiting for it
    5 seconds after its deadline, and never later than 45 seconds before the
    pass's deadline, so one blocked store call cannot starve the drain; no new
@@ -262,12 +267,15 @@ They are recomputed, never incremented:
    short fire timeout**: when the pass is shorter than 90 seconds
    (`eddi.schedule.fire-timeout` under two minutes) the drain keeps half of the
    pass instead of 45 seconds, the evaluation gets the other half, and the wait
-   for it loses its 5 seconds of slack. Only the self-heal, which runs just
-   before the drain, takes from the drain's share. The pass's deadline is
+   for it loses its 5 seconds of slack. The self-heal runs after the drain and
+   takes nothing from its share. The pass's deadline is
    30 seconds (at most a quarter of the timeout) before
    `eddi.schedule.fire-timeout` — a deadline the drain checks **between store
-   calls, not a guaranteed end**: a daily-row store call (or the self-heal) that
-   blocks runs past it, up to the scheduler's own timeout. The evaluation's
+   calls, not a guaranteed end**: a daily-row store call (or the self-heal after
+   the drain) that blocks runs past it. Nor does the scheduler's fire timeout
+   end the pass for certain: its interrupt is a best-effort cancellation, and a
+   store call that ignores interruption keeps running past the timeout and the
+   schedule's lease. The evaluation's
    separate thread bounds only the wait for the outcome evaluation. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
@@ -1020,9 +1028,17 @@ that are removed (`trimmed`, with a WARN), so repeated shutdowns with no pass
 in between cannot grow the table without bound. A trim runs within what is left
 of the shutdown's grace, or of the pass's time (at most 30 s); one cut short
 leaves the rest to the next. On PostgreSQL it holds other writers of the table
-off and is exact; on MongoDB it counts the surplus before every round and
-removes at most half of it per round, so a mark another writer removes meanwhile
-shortens the trim — except in the last round, where it can still cost one mark.
+off and is exact. On MongoDB, trims and the replay's removals take turns under
+an expiring lease (`pendingmarks.removal` in `healthrollupstate`, 60 s): without
+it, three shutdowns that each counted a surplus of 100 before any deleted could
+each remove 50 different marks and leave 50 marks fewer than the cap. A trim
+waits for the lease up to 5 s within its budget and otherwise leaves the work
+to the next trim; a replay that finds it held leaves its marks for the next
+pass, which replays them again. Under the lease the trim counts the surplus
+before every round and removes at most half of it per round, so a conversation
+delete meanwhile shortens the trim — except in the last round, where it can
+still cost one mark. A lease holder blocked past the 60 s (judged by the clocks
+of the nodes involved) no longer keeps the others out.
 All should stay at zero.
 
 `eddi_health_dropped_total` should stay at zero for `queue_full`, `store_error`
