@@ -26,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -64,10 +66,10 @@ class ImapMailTransportLoginTest {
     @DisplayName("a MAILBOX connection logs in with the integration's own mailbox grant, never the generic token path")
     void mailboxUsesMailboxToken() throws Exception {
         when(resolver.bindingOf(REFERENCE)).thenReturn(Optional.of(Binding.MAILBOX));
-        when(resolver.resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example")).thenReturn("ya29.mailbox");
+        when(resolver.resolveMailboxAccessToken(eq(REFERENCE), eq(IMAP), eq("support@company.example"), any())).thenReturn("ya29.mailbox");
 
         assertArrayEquals(new String[]{"support@company.example", "ya29.mailbox", "XOAUTH2"}, transport.login(settings));
-        verify(resolver, never()).resolveAccessToken(anyString(), any(), any());
+        verify(resolver, never()).resolveAccessToken(anyString(), any(), any(), any());
     }
 
     @Test
@@ -75,10 +77,10 @@ class ImapMailTransportLoginTest {
     void serviceOAuthUnchanged() throws Exception {
         when(resolver.authTypeOf(REFERENCE)).thenReturn(Optional.of(AuthType.OAUTH2_CLIENT_CREDENTIALS));
         when(resolver.bindingOf(REFERENCE)).thenReturn(Optional.of(Binding.SERVICE));
-        when(resolver.resolveAccessToken(REFERENCE, IMAP, null)).thenReturn("eyJ.service");
+        when(resolver.resolveAccessToken(eq(REFERENCE), eq(IMAP), isNull(), any())).thenReturn("eyJ.service");
 
         assertArrayEquals(new String[]{"support@company.example", "eyJ.service", "XOAUTH2"}, transport.login(settings));
-        verify(resolver, never()).resolveMailboxAccessToken(anyString(), any(), anyString());
+        verify(resolver, never()).resolveMailboxAccessToken(anyString(), any(), anyString(), any());
     }
 
     @Test
@@ -86,7 +88,7 @@ class ImapMailTransportLoginTest {
     void notConnectedOnServiceIsCredential() {
         when(resolver.authTypeOf(REFERENCE)).thenReturn(Optional.of(AuthType.OAUTH2_CLIENT_CREDENTIALS));
         when(resolver.bindingOf(REFERENCE)).thenReturn(Optional.of(Binding.SERVICE));
-        when(resolver.resolveAccessToken(REFERENCE, IMAP, null))
+        when(resolver.resolveAccessToken(eq(REFERENCE), eq(IMAP), isNull(), any()))
                 .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_CONNECTED, "grant disappeared mid-refresh"));
 
         assertEquals(MailboxException.Category.CREDENTIAL, assertThrows(MailboxException.class, () -> transport.login(settings)).getCategory());
@@ -113,13 +115,13 @@ class ImapMailTransportLoginTest {
     @DisplayName("an unlinked mailbox fails NOT_CONNECTED; any other credential failure stays CREDENTIAL")
     void notConnectedCategory() {
         when(resolver.bindingOf(REFERENCE)).thenReturn(Optional.of(Binding.MAILBOX));
-        when(resolver.resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example"))
+        when(resolver.resolveMailboxAccessToken(eq(REFERENCE), eq(IMAP), eq("support@company.example"), any()))
                 .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_CONNECTED, "not linked"));
 
         assertEquals(MailboxException.Category.NOT_CONNECTED, assertThrows(MailboxException.class, () -> transport.login(settings)).getCategory());
 
         doThrow(new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "blip")).when(resolver)
-                .resolveMailboxAccessToken(REFERENCE, IMAP, "support@company.example");
+                .resolveMailboxAccessToken(eq(REFERENCE), eq(IMAP), eq("support@company.example"), any());
         assertEquals(MailboxException.Category.CREDENTIAL, assertThrows(MailboxException.class, () -> transport.login(settings)).getCategory());
     }
 }

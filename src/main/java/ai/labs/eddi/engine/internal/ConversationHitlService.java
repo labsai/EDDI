@@ -1076,6 +1076,13 @@ class ConversationHitlService {
                         // Runs on every exit; a no-op when nothing was deferred.
                         ConversationState committed = committedResumeState.get();
                         resumeDelivery.deliver(committed != null ? committed : conversationService.committedStateOrError(conversationId));
+                        // The resumed turn ended the conversation (STOP_CONVERSATION) and that
+                        // end is stored: its standalone sub-agents go with it, as after a say
+                        // turn that ends it. Set only when the write landed, so a failed
+                        // write, a cancelled resume or a re-pause tears nothing down.
+                        if (committed == ConversationState.ENDED) {
+                            conversationService.tearDownSubAgentsOfCommittedEnd(conversationId, memory);
+                        }
                     }
                 }
 

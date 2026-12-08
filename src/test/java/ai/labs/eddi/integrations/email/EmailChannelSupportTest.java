@@ -175,7 +175,8 @@ class EmailChannelSupportTest {
         @SuppressWarnings("unchecked")
         void certificate(String issuedTo) throws Exception {
             String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(issuedTo)));
-            when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+            when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any(), any()))
+                    .thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
             Instance<EmailSmimeSigning> signing = mock(Instance.class);
             when(signing.isResolvable()).thenReturn(true);
             EmailSmimeSigning real = new EmailSmimeSigning(mockResolvers());

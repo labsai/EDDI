@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
@@ -31,6 +32,7 @@ import ai.labs.eddi.integrations.email.EmailChannelSupport;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
@@ -92,6 +94,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private final RestVersionInfo<ChannelIntegrationConfiguration> restVersionInfo;
     private final Instance<EmailChannelSupport> emailSupport;
     private final SecretResolver secretResolver;
+
+    /** The save-time length check of a webhook signing secret. */
+    private static final SecretAccess CHANNEL_SECRET_ACCESS = SecretAccess.outsideAgentGrants("channel integration (signing secret check)");
     private final ChannelTargetRouter channelTargetRouter;
 
     /**
@@ -240,7 +245,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         String resolved;
         try {
-            resolved = secretResolver.resolveValue(reference.trim());
+            // A channel integration is not an agent and the agent grant has never
+            // governed its credentials (see SecretAccess); the value is only measured.
+            resolved = secretResolver.resolveValue(reference.trim(), CHANNEL_SECRET_ACCESS);
         } catch (RuntimeException e) {
             return;
         }
@@ -672,6 +679,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
             Integer newVersion = location == null ? null : location.getVersion();
+            // This is a POST answering 200, which DocumentDescriptorFilter does not treat
+            // as an update: the descriptor is moved, and the update recorded, here.
+            advanceDescriptor(id, saved.getLocation());
             List<String> warnings = new ArrayList<>();
             if (change.allowlistEmptied()) {
                 warnings.add(EmailSenderLists.WARNING_ALLOWLIST_EMPTIED);
@@ -1417,10 +1427,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // Stamped like any newly created resource, or the channel is left unowned.
             resourceAccessGuard.stampNewDescriptor(descriptor);
             try {
-                documentDescriptorStore.createDescriptor(resourceId, version, descriptor);
+                documentDescriptorStore.createDescriptor(resourceId, version, descriptor, ChangeKind.CREATE);
             } catch (IResourceStore.ResourceStoreException raced) {
                 // The descriptor filter created it between our lookup and this write.
-                documentDescriptorStore.setDescriptor(resourceId, version, descriptor);
+                // NONE: whoever created it first recorded the CREATE.
+                documentDescriptorStore.setDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
             }
             return;
         }
@@ -1438,7 +1449,25 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
         if (changed) {
             descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
-            documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor);
+            // NONE: mirrors the integration's own name onto its descriptor; the save itself
+            // is recorded by DocumentDescriptorFilter as the version's UPDATE.
+            documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
+        }
+    }
+
+    /**
+     * Moves the descriptor to the version a sender-list edit wrote and records it
+     * as an {@code UPDATE}. A failure is logged, not thrown: the version is written
+     * and the edit succeeded.
+     */
+    private void advanceDescriptor(String id, URI written) {
+        if (written == null) {
+            return;
+        }
+        try {
+            documentDescriptorStore.advanceDescriptor(id, written, ChangeKind.UPDATE);
+        } catch (Exception e) {
+            LOG.warnf(e, "Saved the sender lists of channel %s but could not move its descriptor to the new version", sanitize(id));
         }
     }
 

@@ -11,6 +11,8 @@ import {
   grantsIngestionStatusReads,
   grantsIngestionRunReads,
   grantsIngestionFileReads,
+  grantsVectorSpaceReads,
+  grantsReembed,
   grantsKnowledgeBaseAuthoring,
   grantsKnowledgeBaseBinding,
   grantsRatingReads,
@@ -21,6 +23,7 @@ import {
   grantsTeamLessonReads,
   grantsTeamBudgetReads,
   grantsOversightReads,
+  grantsHealthReads,
   type OperatorScope,
 } from "./tool-scopes";
 import { escapeQuteLiterals } from "./qute-literal";
@@ -194,6 +197,10 @@ You can:
   restricted vault keys it uses but is not granted. A deploy refused for that
   reason answers \`status: ERROR\` with a \`failure\` (code
   \`VAULT_GRANT_MISSING\`) naming each key and the grant call that fixes it.
+  Other codes: STEP_TYPE_UNKNOWN (a workflow step this server lacks),
+  CONFIG_INVALID, REFERENCE_MISSING (a referenced document was deleted),
+  DEPLOYMENT_FAILED. Every failure reason, VAULT_GRANT_MISSING included, is
+  kept in memory only: gone after a restart, recomputed by the next deploy.
   You cannot grant keys, and must not try to work around a refusal: granting is
   an administrator's decision. Name the key and the agent, and point them at
   the grant dialog in the manager (or the grant call, dry run first). Never
@@ -398,6 +405,26 @@ const BODY_CAPACITY = `Turn capacity — "why was my turn refused?", "why do my 
   A node an administrator DRAINED from the Cluster screen answers differently:
   HTTP 409 with \`Retry-After\` ("Conversation is processing another turn"),
   not 503. That is not a capacity limit; retrying reaches an undrained node.
+- Decide by \`error.code\`, not by status. \`TURN_NOT_STORED\` (REST: its kind in
+  \`errorType\`; a stream instead ends with an \`error\` event, code
+  turn_not_stored, the kind in \`reason\`) means the turn RAN but is not, or not
+  verifiably, in the conversation: its answer was withheld, and other surfaces
+  see the turn as ERROR. A missing turn is not a rollback: every kind RAN the
+  turn, so any tool call it made (a message sent, a record created) already
+  happened, and resending repeats it. For EVERY kind, check the affected
+  system before advising a resend; resend only if repeating those calls is
+  harmless. \`retryable\` (only conflict / fenced, 409) says just that the turn
+  is certainly not stored, so a resend cannot store it twice.
+  store_failure / outcome_unknown (503): the turn MAY have been stored, and a
+  first read that shows it missing does not rule out a late commit — read the
+  conversation AND check the affected system before anyone sends it again.
+  conversation_too_large (507): storing the turn would exceed
+  eddi.conversations.max-document-bytes; the stored conversation is unchanged,
+  but the turn's effects stand. Only an admission refusal means "never ran":
+  \`CONVERSATION_TOO_LARGE\` (also 507: the stored conversation is already over
+  that limit — start a new conversation) and the 503 / 409 refusals above.
+  Every kind and status: docs "conversation-memory", "When a turn is not
+  stored".
 - HTTP 408 Request Timeout (empty body, no \`Retry-After\`) is not a refusal:
   the turn was accepted but its caller's time ran out. 503 means "refused at
   the door, retry shortly"; 408 means "too slow". The time is
@@ -544,7 +571,8 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   gate works. Report which call it stopped on. You cannot approve on another
   agent's behalf — say so and let the admin decide.
 - If the reply is empty or an error, report it verbatim with the conversation id
-  rather than re-sending. A failing agent is a finding, not something to retry.
+  rather than re-sending (a \`TURN_NOT_STORED\` error: see Turn capacity). A
+  failing agent is a finding, not something to retry.
 - If the START itself answers HTTP 422 with \`"error": "agent_misconfigured"\`,
   no conversation was created: the agent's own CONVERSATION_START turn hit a
   configuration it cannot run. Quote the \`message\` — it names the call and the
@@ -555,7 +583,9 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   is not classified by this: an unresolved LLM parameter or a runtime host
   refusal can also answer 500, so read the available diagnostic (the log line,
   the error text) before deciding whether it is the agent's configuration or
-  the server.`;
+  the server. \`"error": "agent_start_failed"\` (also 422, no conversation) is
+  a start turn that failed otherwise; its text is fixed, the cause is in the
+  platform log.`;
 
 /**
  * Groups, gated on their OWN endpoint rather than bundled with the agent
@@ -667,6 +697,24 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 
+const BODY_KNOWLEDGE_BASES_VECTOR_SPACE = `- After the embedding provider, model or size of a knowledge base on an
+  external store changed, search, /ingest and source runs are refused with 409
+  VECTOR_SPACE_MISMATCH (a failed run's error, and an ingestion status
+  "failed: …", name both spaces). An agent just retrieves NO context from it,
+  with no visible error. The vector-space read (id AND version) compares the
+  stored and configured space: \`matches\`, \`rebuilding\` (a re-embed is running
+  or did not finish), \`tracked: false\` (in-memory, not checked) and an
+  \`action\` — quote it, it names the fix. The usual fix is a re-embed
+  (\`POST …/reembed?version=<latest>\`, EDIT; an older version answers 409
+  NOT_LATEST_VERSION): it removes every vector and re-runs every enabled
+  source; documents sent to /ingest must be sent again. When the location
+  already holds vectors of another size, the action is instead to configure
+  that size or give the knowledge base a location of its own. Codes
+  (REEMBED_*, SHARED_TABLE_SIZE): docs "rag", "Changing the embedding model".`;
+
+const BODY_KNOWLEDGE_BASES_NO_REEMBED = `- You cannot start a re-embed, and unlike other knowledge-base changes the
+  manager has no button for it: an editor calls it over the REST API.`;
+
 const BODY_KNOWLEDGE_BASES_NO_SOURCES = `- A knowledge base with no \`sources\` is filled by direct uploads through its
   ingest call, which leave no history you can read. There, say plainly that you
   cannot tell whether anything was ingested.`;
@@ -681,9 +729,10 @@ const BODY_KNOWLEDGE_BASES_INGESTION = `- An ingestion id (from a direct ingest 
  * write later cannot leave the prompt claiming the opposite.
  */
 const BODY_KNOWLEDGE_BASES_READ_ONLY = `- You CANNOT create or edit a knowledge base, and you cannot ingest a document
-  into one, delete a document from one or start a source's run — you have no
-  tool for any of it. Point the user at the knowledge base under Resources in
-  the manager, and offer to read the current configuration for them first.`;
+  into one, delete a document from one, re-embed one or start a source's
+  run — you have no tool for any of it. Point the user at the knowledge base
+  under Resources in the manager, and offer to read the current configuration
+  for them first.`;
 
 /**
  * Shown INSTEAD of the section above when the reads are not granted.
@@ -750,6 +799,19 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   \`canOpenTranscript\` says whether the conversation itself can be read.
 - You cannot mark ratings reviewed, write review notes or export them: triage
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
+
+/**
+ * Agent Health — gated on {@link grantsHealthReads}: it names all five health
+ * reads, so the section is absent rather than wrong when they are not granted.
+ * Kept short for the cost budget; the diagnosis routine is in the docs page.
+ * Self-contained on purpose (many changes touch this file).
+ */
+const BODY_HEALTH = `Agent Health (docs page "agent-health", section "Diagnosing a worse agent"):
+- \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
+  \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\`.
+- GREY = informational (no thresholds) or too little data. Null \`status\` and
+  effectiveness are expected.
+- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert
@@ -1285,6 +1347,10 @@ function buildKnowledgeBaseSection(endpoints: readonly string[]): string {
   const lines = [BODY_KNOWLEDGE_BASES];
   if (grantsIngestionRunReads(endpoints)) lines.push(BODY_KNOWLEDGE_BASES_RUNS);
   if (grantsIngestionFileReads(endpoints)) lines.push(BODY_KNOWLEDGE_BASES_FILES);
+  if (grantsVectorSpaceReads(endpoints)) {
+    lines.push(BODY_KNOWLEDGE_BASES_VECTOR_SPACE);
+    if (!grantsReembed(endpoints)) lines.push(BODY_KNOWLEDGE_BASES_NO_REEMBED);
+  }
   // Only meaningful once there is SOME source-based check to contrast it with.
   if (grantsIngestionRunReads(endpoints)) lines.push(BODY_KNOWLEDGE_BASES_NO_SOURCES);
   if (grantsIngestionStatusReads(endpoints)) lines.push(BODY_KNOWLEDGE_BASES_INGESTION);
@@ -1627,8 +1693,19 @@ your tool schemas do not cover it, not as a routine first step:
   valueList. Set one per instruction — a typed field overwrites valueString. An
   mcpcalls entry can cap how much of its tool result is stored with
   maxResponseSizeInBytes (characters, default 2,000,000).
+  A context entry named properties* of type expressions sent by a CLIENT is
+  ignored unless the property config sets acceptClientProperties: true
+  (default false) — the answer to "my integration stopped setting
+  properties" after an upgrade. Docs "agent-config-authoring".
 - Groups seat each agent once: a member repeated by agentId, whatever its member
   type, is refused on save with 400 — a second seat needs a second agent.
+- A group discussion's \`outcome\` (ANSWERED, NO_ANSWER, FAILED; null while it
+  runs, is paused, or after a cancel) and \`outcomeReason\` (e.g.
+  NO_MEMBER_ANSWERED = members undeployed or failing, TURN_LIMIT_REACHED,
+  COST_CEILING_REACHED, SYNTHESIS_FAILED, NO_DECISION, REJECTED_BY_HUMAN)
+  describe its LATEST round: COMPLETED alone does not mean it answered. A
+  cancel answers 202 while the running turn finishes, 200 once stopped (read
+  \`state\`). Docs "group-conversations", "Discussion outcomes".
 - Rejected rule pauses: an agent's hitlConfig.onRejection is "SKIP" (default:
   the rest of the turn is skipped and the note shown) or "REVISE": a rejection
   WITH a note has the same model revise the answer it gave before the pause (one
@@ -1730,6 +1807,13 @@ your tool schemas do not cover it, not as a routine first step:
   refused before the approval gate with NOT_EXECUTED and one line per
   violation (tool trace error argument_schema), so no approver ever sees it.
   Docs "httpcalls".
+- Model-supplied arguments in an httpcall tool's JSON body are escaped as data
+  (ApiCall escapeToolArguments, default true; false turns these guards off for
+  that call). A body or header the arguments would break is refused and NOT
+  sent, with a reason; usually the fix is the template, e.g. text in an
+  unquoted slot. A refused retry is not sent and
+  the result of the attempt that was carries \`retryNotSent\`. Docs
+  "httpcalls", "Exception: arguments the model supplies as an LLM tool".
 - Streaming one field of a JSON answer: an LLM task's streamTextField (engine
   6.7+, convertToObject "true") streams only that top-level string field; the
   whole reply is still parsed and validated. An answer that still arrives in
@@ -1809,10 +1893,25 @@ your tool schemas do not cover it, not as a routine first step:
   fireAndForget and discards responses.
 - Deployment: per environment (production/test/unrestricted); an agent version
   must be deployed there before it serves conversations.
+- A refused delete: 409 RESOURCE_IN_USE (a workflow or config version a
+  current or deployed version still names — the body says which) or 409
+  AGENT_HAS_OPEN_CONVERSATIONS (a deployed agent with active conversations;
+  endAllActiveConversations=true ends them), or 503 IN_USE_CHECK_FAILED (the
+  check could not run; retry after Retry-After). You delete nothing; recommend
+  \`force=true\` only when the admin accepts breaking what uses it. Docs
+  "deployment-management-of-agents", "Delete guards (409)".
 - Schedule: a disabled schedule's \`disabledReason\` says why the system switched
-  it off — "agent-undeployed" (the next successful deploy re-enables it) or
+  it off — "agent-undeployed" (the next successful deploy re-enables it),
   "access-revoked" (its creator can no longer use the agent; it stays off until
-  someone re-enables it). No reason means a person disabled it. A FAILED fire's
+  someone re-enables it) or "no-next-fire" (its cron has no future match; fix
+  the expression, then enable). No reason means a person disabled it. A create
+  or enable refused with 429 SCHEDULE_LIMIT hit eddi.schedule.max-per-owner
+  (not applied with authorization off) or max-total: disable or delete one
+  first. A
+  persistent schedule whose every fire fails because its conversation grew too
+  large is fixed by \`POST /schedulestore/schedules/{id}/reset-conversation\`
+  (EDIT; 409 while a fire or retry may still land) — not a tool you hold and
+  no manager button: name the call. Docs "scheduling". A FAILED fire's
   \`errorMessage\` carries the cause, including "exceeded
   eddi.schedule.fire-timeout" for a run that was cut off.
 - Self-continuation (long jobs): a behavior rule emitting the reserved action
@@ -1986,7 +2085,12 @@ const BODY_MAKING_CHANGES = `When you change something:
   never get, a secret's actual value: refer to a stored secret by its NAME in
   the field that takes one, as "Credentials in tool-call bodies" says — never
   by writing a reference into a request. If a value is genuinely unknown, say
-  so and ask; a guess is never acceptable.`;
+  so and ask; a guess is never acceptable.
+- A config save is validated: a 400 names what it refused (an LLM parameter
+  outside its range, a cascade step of another provider without its own
+  apiKey, a behavior, httpcalls, llm, mcpcalls or rag step without a config
+  uri, a behavior rule dependency cycle or unknown dependency, an undeclared
+  key). Fix that and send again; never retry the same body.`;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Batched changes — plan, then batch the independent writes, then cascade.
@@ -2093,6 +2197,7 @@ export function buildOperatorPromptBody(endpoints: readonly string[]): string {
     ...(grantsTeamLessonReads(endpoints) ? [BODY_TEAM_LESSONS] : []),
     ...(grantsTeamBudgetReads(endpoints) ? [BODY_TEAM_BUDGETS] : []),
     ...(grantsOversightReads(endpoints) ? [BODY_OVERSIGHT] : []),
+    ...(grantsHealthReads(endpoints) ? [BODY_HEALTH] : []),
     BODY_APP_CONTEXT,
     buildModelCatalogueSection(),
     BODY_STYLE,
