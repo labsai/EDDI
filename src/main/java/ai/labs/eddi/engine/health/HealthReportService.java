@@ -328,7 +328,9 @@ public class HealthReportService {
                     return new Check("goldenSuite", "Golden conversations", run.status() == AgentTestRun.Status.PASSED ? "PASS" : "FAIL",
                             at == null ? null : at.toString(), stale, run.agentVersion());
                 }
-                if (page.size() < TEST_RUNS_SCANNED) {
+                // Empty, not short: the store omits runs it cannot read, so a short page
+                // is not the last one.
+                if (page.isEmpty()) {
                     break;
                 }
             }
@@ -693,18 +695,19 @@ public class HealthReportService {
         }
         if (!missing.isEmpty()) {
             // Published inside the shared read, as in dailyRows.
-            Map<String, HealthPortfolioSessions> read = cache.shared(List.of("portfolioSessionsBatch", List.copyOf(missing), window), () -> {
-                Map<String, HealthPortfolioSessions> counted = turnStore.portfolioSessions(missing, readFrom, window.from(), window.to(),
-                        HealthOrigins.INTERACTIVE, all);
-                Map<String, HealthPortfolioSessions> published = new LinkedHashMap<>();
-                for (String agentId : missing) {
-                    HealthPortfolioSessions agentCounted = counted.getOrDefault(agentId, HealthPortfolioSessions.NONE);
-                    HealthPortfolioSessions agentSessions = baselineCountable ? agentCounted : agentCounted.withoutBaseline();
-                    cache.put(List.of("portfolioSessions", agentId, window, readFrom), agentSessions);
-                    published.put(agentId, agentSessions);
-                }
-                return published;
-            });
+            Map<String, HealthPortfolioSessions> read = cache.shared(List.of("portfolioSessionsBatch", List.copyOf(missing), window, readFrom),
+                    () -> {
+                        Map<String, HealthPortfolioSessions> counted = turnStore.portfolioSessions(missing, readFrom, window.from(), window.to(),
+                                HealthOrigins.INTERACTIVE, all);
+                        Map<String, HealthPortfolioSessions> published = new LinkedHashMap<>();
+                        for (String agentId : missing) {
+                            HealthPortfolioSessions agentCounted = counted.getOrDefault(agentId, HealthPortfolioSessions.NONE);
+                            HealthPortfolioSessions agentSessions = baselineCountable ? agentCounted : agentCounted.withoutBaseline();
+                            cache.put(List.of("portfolioSessions", agentId, window, readFrom), agentSessions);
+                            published.put(agentId, agentSessions);
+                        }
+                        return published;
+                    });
             sessions.putAll(read);
         }
         return sessions;

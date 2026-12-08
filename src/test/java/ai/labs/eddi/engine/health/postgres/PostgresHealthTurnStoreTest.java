@@ -29,8 +29,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -242,7 +244,10 @@ class PostgresHealthTurnStoreTest {
         verify(upsert, times(2)).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
         verify(insert).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
         verify(discard, times(2)).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
-        assertTrue(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS < 30, "well inside half the one-minute self-heal grace");
+        assertEquals(15, PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS, "the bound the self-heal grace is sized for");
+        // The first write's schema DDL is bounded too: each statement carries a
+        // timeout.
+        verify(ddl, atLeastOnce()).setQueryTimeout(anyInt());
 
         Instant since = Instant.parse("2026-11-10T11:00:00Z");
         Instant until = Instant.parse("2026-11-10T11:10:00Z");

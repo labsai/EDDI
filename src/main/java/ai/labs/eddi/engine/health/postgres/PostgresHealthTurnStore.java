@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -192,8 +193,10 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
      * the grace would commit a row whose time the self-heal had already scanned
      * past, and if the node then stopped before its dirty mark was flushed, the
      * day's counts would stay stale. Bounded here, such a write fails instead
-     * (counted in {@code eddi_health_dropped_total}), so a row is either visible in
-     * time or not stored at all.
+     * (counted in {@code eddi_health_dropped_total}). The first write after a start
+     * also runs the schema DDL, which has its own budget of the same length, so
+     * such a write is bounded at twice that (plus a wait on another thread's DDL):
+     * still inside the rest of the grace.
      */
     static final int WRITE_TIMEOUT_SECONDS = 15;
 
@@ -213,12 +216,13 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
             return;
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS);
+            executeDdl(statement, CREATE_TABLE, deadline);
             for (String column : ADD_COLUMNS) {
-                statement.execute(column);
+                executeDdl(statement, column, deadline);
             }
             for (String index : CREATE_INDEXES) {
-                statement.execute(index);
+                executeDdl(statement, index, deadline);
             }
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -226,6 +230,19 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
             // schemaInitialized stays false so the next call retries the DDL.
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
         }
+    }
+
+    /**
+     * One schema statement, bounded by what is left of the schema budget, so a lock
+     * wait in the first write's DDL cannot outlast {@link #WRITE_TIMEOUT_SECONDS}.
+     */
+    private static void executeDdl(Statement statement, String sql, long deadlineNanos) throws SQLException {
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            throw new SQLException("The " + TABLE + " schema setup exceeded " + WRITE_TIMEOUT_SECONDS + "s");
+        }
+        statement.setQueryTimeout((int) Math.max(1, TimeUnit.NANOSECONDS.toSeconds(remaining)));
+        statement.execute(sql);
     }
 
     @Override

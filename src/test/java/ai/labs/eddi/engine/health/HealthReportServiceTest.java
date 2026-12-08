@@ -38,6 +38,7 @@ import org.mockito.ArgumentCaptor;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -46,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -219,6 +221,26 @@ class HealthReportServiceTest {
     }
 
     @Test
+    @DisplayName("golden suite: a page short because the store omitted an unreadable run is not the last page")
+    void goldenSuiteShortPageIsNotTheLast() throws Exception {
+        DeploymentInfo info = new DeploymentInfo();
+        info.setAgentId("agent");
+        info.setAgentVersion(8);
+        info.setEnvironment(Deployment.Environment.production);
+        when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+        long recent = NOW.minusSeconds(3600).toEpochMilli();
+        List<AgentTestRun> shortPage = new ArrayList<>();
+        for (int i = 0; i < HealthReportService.TEST_RUNS_SCANNED - 1; i++) {
+            shortPage.add(run(9, AgentTestRun.Status.PASSED, recent));
+        }
+        when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(shortPage);
+        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+                .thenReturn(List.of(run(8, AgentTestRun.Status.PASSED, recent - 1000)));
+
+        assertEquals("PASS", service.goldenSuite("agent").state());
+    }
+
+    @Test
     @DisplayName("golden suite: a failed deployment lookup is UNKNOWN, never a pass of whatever version ran last")
     void goldenSuiteDeploymentLookupFails() throws Exception {
         when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenThrow(new IllegalStateException("store down"));
@@ -276,6 +298,67 @@ class HealthReportServiceTest {
         HealthPortfolioSessions old = service.portfolioSessions(List.of("b"), new Window(TODAY.minusDays(120), TODAY.minusDays(100))).get("b");
         assertNull(old.interactiveNow());
         assertNull(old.allBefore());
+    }
+
+    @Test
+    @DisplayName("portfolio traffic: a baseline that falls out of retention at UTC midnight is not served from the batch read made the day before")
+    void portfolioSessionsBatchKeyCarriesTheReadRange() throws Exception {
+        AtomicReference<Instant> now = new AtomicReference<>(NOW);
+        Clock moving = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+        service = new HealthReportService(turns, daily, dirty, markers, ratings, testRuns, deployments, HealthSettings.defaults(), moving);
+        CountDownLatch lookingUp = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Map<String, HealthPortfolioSessions> slow = new HashMap<>(Map.of("a", new HealthPortfolioSessions(5, 6, 3, 4))) {
+            @Override
+            public HealthPortfolioSessions getOrDefault(Object key, HealthPortfolioSessions defaultValue) {
+                lookingUp.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.getOrDefault(key, defaultValue);
+            }
+        };
+        when(turns.portfolioSessions(any(), any(), any(), any(), any(), any())).thenReturn(slow);
+        // [TODAY-44, TODAY]: its baseline starts on the retention cutoff today, and is
+        // past it tomorrow.
+        Window window = new Window(TODAY.minusDays(44), TODAY);
+        AtomicReference<HealthPortfolioSessions> today = new AtomicReference<>();
+        AtomicReference<HealthPortfolioSessions> tomorrow = new AtomicReference<>();
+        Thread first = new Thread(() -> today.set(service.portfolioSessions(List.of("a"), window).get("a")));
+        first.start();
+        assertTrue(lookingUp.await(5, TimeUnit.SECONDS));
+        // UTC midnight passes while the first read is still in flight.
+        now.set(NOW.plusSeconds(24 * 3600));
+        Thread second = new Thread(() -> tomorrow.set(service.portfolioSessions(List.of("a"), window).get("a")));
+        second.start();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (second.getState() != Thread.State.WAITING && second.getState() != Thread.State.TIMED_WAITING
+                && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
+        }
+        release.countDown();
+        first.join(5_000);
+        second.join(5_000);
+
+        assertEquals(3L, today.get().interactiveBefore());
+        assertNull(tomorrow.get().interactiveBefore(), "the baseline is past the retention tomorrow, so it is not counted");
     }
 
     @Test

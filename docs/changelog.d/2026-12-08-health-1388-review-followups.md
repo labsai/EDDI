@@ -108,3 +108,5 @@ the four delete callers, [`agent-health.md`](../agent-health.md).
 ```decision-log
 | 2026-12-08 | Agent Health keeps 403 for a refused caller even when the agent id does not exist | CodeRabbit asked for 404 on unknown agents (#1593 review body) | A 404/403 split, which would reveal which ids exist |
 ```
+
+**Review round 2 (PR #1641):** the golden-suite scan stops on an empty page, not a short one (the run store omits unreadable runs); the portfolio traffic batch key carries the read range, so a request after UTC midnight does not reuse a batch whose baseline was still countable; `PostgresHealthTurnStore` bounds its first-write schema DDL with its own 15 s budget; the timeout test asserts the value instead of an always-true comparison.
