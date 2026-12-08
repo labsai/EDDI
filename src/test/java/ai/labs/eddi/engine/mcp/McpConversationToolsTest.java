@@ -130,7 +130,7 @@ class McpConversationToolsTest {
         String result = tools.listAgents("production");
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Service down"));
+        assertFalse(result.contains("Service down"), "an internal failure is not echoed to the caller");
     }
 
     // --- listAgentConfigs ---
@@ -198,7 +198,7 @@ class McpConversationToolsTest {
         when(jsonSerialization.serialize(any(LinkedHashMap.class)))
                 .thenReturn("{\"conversationState\":\"READY\",\"response\":{\"conversationSteps\":[]}}");
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello agent!", "production");
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello agent!", "production", null);
 
         assertNotNull(result);
         assertTrue(result.contains("conversationState"));
@@ -218,7 +218,7 @@ class McpConversationToolsTest {
             return null;
         }).when(conversationService).say(any(), anyBoolean(), anyBoolean(), anyList(), any(), anyBoolean(), any(ConversationResponseHandler.class));
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertTrue(result.contains("error"));
         assertTrue(result.contains("null response"));
@@ -229,10 +229,11 @@ class McpConversationToolsTest {
         doThrow(new RuntimeException("Connection lost")).when(conversationService).say(any(), anyBoolean(), anyBoolean(), anyList(), any(),
                 anyBoolean(), any());
 
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, "Hello!", null, null);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Connection lost"));
+        assertFalse(result.contains("Connection lost"), "an internal failure is not echoed to the caller");
+        assertTrue(result.contains("reference"), result);
     }
 
     // --- chatWithAgent (composite) ---
@@ -253,7 +254,7 @@ class McpConversationToolsTest {
 
         when(jsonSerialization.serialize(any(Map.class))).thenReturn("{\"conversationId\":\"test-conv-id\",\"response\":{}}");
 
-        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, "production");
+        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, "production", null);
 
         assertNotNull(result);
         assertTrue(result.contains("test-conv-id"));
@@ -272,7 +273,7 @@ class McpConversationToolsTest {
 
         when(jsonSerialization.serialize(any(Map.class))).thenReturn("{\"conversationId\":\"test-conv-id\"}");
 
-        tools.chatWithAgent(AGENT_ID, "Follow-up", CONV_ID, null);
+        tools.chatWithAgent(AGENT_ID, "Follow-up", CONV_ID, null, null);
 
         // Should NOT create a new conversation
         verify(conversationService, never()).startConversation(any(), any(), any(), anyMap());
@@ -347,7 +348,7 @@ class McpConversationToolsTest {
 
     @Test
     void readConversationLog_returnsText() throws Exception {
-        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), isNull()))
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50)))
                 .thenReturn(new IConversationService.ConversationLogResult("User: Hi\nAgent: Hello!", "text/plain"));
 
         String result = tools.readConversationLog(CONV_ID, null);
@@ -357,47 +358,47 @@ class McpConversationToolsTest {
 
     @Test
     void readConversationLog_handlesException() throws Exception {
-        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), isNull())).thenThrow(new RuntimeException("Conversation not found"));
+        when(conversationService.readConversationLog(eq(CONV_ID), eq("text"), eq(50))).thenThrow(new RuntimeException("Conversation not found"));
 
         String result = tools.readConversationLog(CONV_ID, null);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Conversation not found"));
+        assertFalse(result.contains("Conversation not found"), "an internal failure is not echoed to the caller");
     }
 
     // --- input validation ---
 
     @Test
     void talkToAgent_nullAgentId_returnsError() {
-        String result = tools.talkToAgent(null, CONV_ID, "Hello!", null);
+        String result = tools.talkToAgent(null, CONV_ID, "Hello!", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("agentId is required"));
     }
 
     @Test
     void talkToAgent_nullConversationId_returnsError() {
-        String result = tools.talkToAgent(AGENT_ID, null, "Hello!", null);
+        String result = tools.talkToAgent(AGENT_ID, null, "Hello!", null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("conversationId is required"));
     }
 
     @Test
     void talkToAgent_nullMessage_returnsError() {
-        String result = tools.talkToAgent(AGENT_ID, CONV_ID, null, null);
+        String result = tools.talkToAgent(AGENT_ID, CONV_ID, null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("message is required"));
     }
 
     @Test
     void chatWithAgent_nullAgentId_returnsError() {
-        String result = tools.chatWithAgent(null, "Hello!", null, null);
+        String result = tools.chatWithAgent(null, "Hello!", null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("agentId is required"));
     }
 
     @Test
     void chatWithAgent_nullMessage_returnsError() {
-        String result = tools.chatWithAgent(AGENT_ID, null, null, null);
+        String result = tools.chatWithAgent(AGENT_ID, null, null, null, null);
         assertTrue(result.contains("error"));
         assertTrue(result.contains("message is required"));
     }
@@ -407,7 +408,7 @@ class McpConversationToolsTest {
         when(conversationService.startConversation(any(), eq(AGENT_ID), isNull(), anyMap()))
                 .thenThrow(new IConversationService.AgentNotReadyException("Agent not deployed"));
 
-        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, null);
+        String result = tools.chatWithAgent(AGENT_ID, "Hello!", null, null, null);
 
         assertTrue(result.contains("error"));
         assertTrue(result.contains("Agent not deployed"));
@@ -451,7 +452,7 @@ class McpConversationToolsTest {
         String result = tools.readAgentLogs(AGENT_ID, null, null, 10);
 
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Ring buffer error"));
+        assertFalse(result.contains("Ring buffer error"), "an internal failure is not echoed to the caller");
     }
 
     // --- readAuditTrail ---
@@ -802,7 +803,7 @@ class McpConversationToolsTest {
         verify(userConversationStore, never()).deleteUserConversationIfMatches(any(), any(), any());
         verify(conversationService, never()).startConversation(any(), any(), any(), anyMap());
         assertTrue(result.contains("error"));
-        assertTrue(result.contains("Database connection timeout"));
+        assertFalse(result.contains("Database connection timeout"), "an internal failure is not echoed to the caller");
     }
 
     @Test

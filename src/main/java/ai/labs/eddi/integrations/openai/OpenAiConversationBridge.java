@@ -1179,8 +1179,11 @@ public class OpenAiConversationBridge {
      * <p>
      * Every exit ends a stateless turn's conversation. A turn that is prepared but
      * never streamed must be handed to {@link #abandon} instead.
+     *
+     * @return whether the turn ended with its own answer or pause; {@code false}
+     *         for a timeout, an error, a refusal or a client that left
      */
-    public void stream(PreparedTurn turn, OpenAiSseWriter writer) {
+    public boolean stream(PreparedTurn turn, OpenAiSseWriter writer) {
         long start = System.nanoTime();
         AtomicBoolean anyToken = new AtomicBoolean();
         AtomicReference<String> outcomeTag = new AtomicReference<>("ok");
@@ -1352,7 +1355,15 @@ public class OpenAiConversationBridge {
             turnTimer.record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
             countTurn("stream", outcomeTag.get());
         }
+        return STREAM_COMPLETED_OUTCOMES.contains(outcomeTag.get());
     }
+
+    /**
+     * The {@code stream} outcomes that ended with the turn's own answer (or its
+     * pause): everything else (a timeout, an error, a client that left, a busy
+     * refusal) is a failed stream in the slot's close reason.
+     */
+    private static final Set<String> STREAM_COMPLETED_OUTCOMES = Set.of("ok", "paused");
 
     /**
      * Release a prepared turn that will never run.

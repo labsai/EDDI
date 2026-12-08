@@ -352,8 +352,17 @@ public interface IConversationMemoryStore {
      * @param revision
      *            as {@link #getRevision}: {@code null} means "unknown", never
      *            "changed"
+     * @param fence
+     *            the stored {@code _fence}, or {@code null} when there is none or
+     *            the store does not report it — so a queued single-node turn writes
+     *            with a fence raised over an abandoned write even when this node no
+     *            longer remembers the raise
      */
-    record StateAndRevision(ConversationState state, Long revision) {
+    record StateAndRevision(ConversationState state, Long revision, Long fence) {
+        /** Without a fence, as a store that does not report one answers. */
+        public StateAndRevision(ConversationState state, Long revision) {
+            this(state, revision, null);
+        }
     }
 
     /**
@@ -431,6 +440,40 @@ public interface IConversationMemoryStore {
      */
     boolean compareAndSetState(String conversationId, ConversationState expected, ConversationState target)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #compareAndSetState} to {@code ENDED}, and only while the conversation
+     * carries no HITL pause bookmark ({@code hitlPausedAt}), as one atomic write.
+     * The bookmark outlives the {@code AWAITING_HUMAN} state while a resume runs
+     * ({@code IN_PROGRESS}, before it commits or puts the pause back) and after a
+     * resume crashed: the approval is still pending then, and an end must not
+     * resolve it as a side effect.
+     *
+     * @return true if the conversation was ended
+     */
+    boolean endIfStateAndNotPaused(String conversationId, ConversationState expected) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * A conversation's state and whether it carries a HITL pause bookmark
+     * ({@code hitlPausedAt}).
+     *
+     * @param paused
+     *            the bookmark is set: an approval is pending even when the state no
+     *            longer says {@code AWAITING_HUMAN} (a resume running or crashed)
+     */
+    record StateAndPause(ConversationState state, boolean paused) {
+    }
+
+    /**
+     * The state and the pause bookmark, read together from the authoritative copy:
+     * on MongoDB the replica-set primary, whatever the client's read preference
+     * (nearest). What {@link #endIfStateAndNotPaused} decides against, so a caller
+     * that has to tell a pending approval from a state that moved reads the same
+     * document it writes, never a lagging secondary.
+     *
+     * @return null when the conversation does not exist
+     */
+    StateAndPause getStateAndPauseFromPrimary(String conversationId);
 
     /**
      * Cluster mode: record that the lease holder carrying {@code fence} has started

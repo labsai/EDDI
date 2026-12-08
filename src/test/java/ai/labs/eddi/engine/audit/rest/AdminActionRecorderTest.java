@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -15,6 +16,8 @@ import org.mockito.ArgumentCaptor;
 
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Handler;
@@ -80,6 +83,63 @@ class AdminActionRecorderTest {
     }
 
     @Test
+    @DisplayName("a configuration write links to the change log: the version it produced and its changeset")
+    void aConfigurationWriteCarriesItsResultAndChangeset() {
+        recorder.record("PUT", "/llmstore/llms/abc123", Map.of(), "RestLlmStore#updateLlm", 200, "eddi://ai.labs.llm/llmstore/llms/abc123?version=5",
+                "cs-1");
+
+        assertEquals(Map.of("method", "PUT", "path", "/llmstore/llms/abc123", "resource", "RestLlmStore#updateLlm", "resultUri",
+                "eddi://ai.labs.llm/llmstore/llms/abc123?version=5", "changesetId", "cs-1"), recorded().input());
+    }
+
+    @Test
+    @DisplayName("a configuration write signs its note as the ledger's keyed digest, bound to the changeset, never as text")
+    void aConfigurationWriteCarriesTheDigestOfItsNote() {
+        when(ledger.noteDigest("cheaper model", "cs-1")).thenReturn("v1:key:digest");
+
+        recorder.record("PUT", "/llmstore/llms/abc123", Map.of(), "RestLlmStore#updateLlm", 200, "eddi://ai.labs.llm/llmstore/llms/abc123?version=5",
+                "cs-1", "cheaper model");
+
+        Map<String, Object> input = recorded().input();
+        assertEquals("v1:key:digest", input.get("noteDigest"));
+        assertFalse(input.containsValue("cheaper model"));
+    }
+
+    @Test
+    @DisplayName("a note without a changeset has no change-log rows to sign, so no digest is computed")
+    void noDigestWithoutAChangeset() {
+        recorder.record("PUT", "/admin/thing", Map.of(), "RestAdmin#thing", 200, null, null, "a reason");
+
+        assertFalse(recorded().input().containsKey("noteDigest"));
+        verify(ledger, never()).noteDigest(any(), any());
+    }
+
+    @Test
+    @DisplayName("only a configuration URI is recorded as the result, never a conversation or another location")
+    void onlyAConfigurationUriIsAResult() {
+        assertNull(AdminActionRecorder.configUri("eddi://ai.labs.conversation/conversationstore/conversations/c1?version=1"));
+        assertNull(AdminActionRecorder.configUri("https://example.com/agents/x"));
+        assertNull(AdminActionRecorder.configUri(null));
+        assertEquals("eddi://ai.labs.agent/agentstore/agents/a1?version=2",
+                AdminActionRecorder.configUri("eddi://ai.labs.agent/agentstore/agents/a1?version=2"));
+    }
+
+    @Test
+    @DisplayName("the change-log links are signed: rewriting resultUri breaks the entry's HMAC")
+    void theChangeLogLinksAreSigned() {
+        byte[] key = new byte[32];
+        AuditEntry entry = AuditHmac.withStorablePrecision(AdminActionRecorder.buildEntry("PUT", "/llmstore/llms/abc123", "RestLlmStore#updateLlm",
+                200, "admin-ann", "eddi://ai.labs.llm/llmstore/llms/abc123?version=5", "cs-1"));
+        AuditEntry signed = entry.withHmac(AuditHmac.computeHmac(entry, key));
+        assertTrue(AuditHmac.verifyHmac(signed, key));
+
+        var rewritten = new LinkedHashMap<>(signed.input());
+        rewritten.put("resultUri", "eddi://ai.labs.llm/llmstore/llms/abc123?version=4");
+        AuditEntry tampered = signed.withPayload(rewritten, signed.output(), signed.llmDetail(), signed.toolCalls());
+        assertFalse(AuditHmac.verifyHmac(tampered, key));
+    }
+
+    @Test
     @DisplayName("the id of the person an action is about is pseudonymised — no raw id enters the immutable ledger")
     void pseudonymisesTheSubjectOfTheAction() {
         recorder.record("DELETE", "/admin/gdpr/alice@example.com", Map.of("userId", List.of("alice@example.com")), "RestGdprAdmin#deleteUserData",
@@ -138,6 +198,23 @@ class AdminActionRecorderTest {
         String path = (String) recorded().input().get("path");
         assertFalse(path.contains("alice") || path.contains("tenant"), path);
         verify(ledger).pseudonymOf("tenant/alice");
+    }
+
+    @Test
+    @DisplayName("tool-call targets are recorded as single, unambiguous, bounded path segments")
+    void toolCallTargetsAreSafeSegments() {
+        recorder.recordToolCall("delete_schedule", "alice", Arrays.asList("a/b", null, " ", "x%2Fy", "line\nbreak", "z".repeat(500)),
+                "McpAdminTools#deleteSchedule", 200);
+
+        String path = (String) recorded().input().get("path");
+        String[] segments = path.split("/");
+        // "", "mcp", tool, 4 targets (null and blank dropped), the subject's pseudonym
+        assertEquals(8, segments.length, path);
+        assertEquals("a%2Fb", segments[3]);
+        assertEquals("x%252Fy", segments[4], "an id that contains %2F stays distinguishable from one that contained /");
+        assertEquals("line?break", segments[5]);
+        assertEquals(128, segments[6].length());
+        assertFalse(path.contains("alice"), path);
     }
 
     @Test

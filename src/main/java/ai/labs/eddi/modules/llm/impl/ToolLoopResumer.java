@@ -4,9 +4,10 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
-import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
@@ -49,6 +50,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -140,6 +142,33 @@ class ToolLoopResumer {
             entry.put("arguments", SecretRedactionFilter.redact(c.getArgumentsRaw()));
         }
         return entry;
+    }
+
+    /**
+     * Reports a call the journal already holds an attempt of: an {@code EXECUTED}
+     * entry's stored result is replayed (never re-executed); anything else — a
+     * claim left {@code EXECUTING} by a crash inside the tool, or no entry where
+     * one was expected — is the honest at-most-once outcome: unknown.
+     */
+    private void reportPriorAttempt(Optional<IHitlToolJournalStore.JournalEntry> prior, PendingToolCallBatch.PendingToolCall c,
+                                    String amended, IConversationMemory memory, LlmConfiguration.Task task,
+                                    Map<String, String> toolCanonicalNames, List<ChatMessage> currentMessages,
+                                    List<Map<String, Object>> trace, ClearedToolCalls clearedCalls) {
+        if (prior.isPresent() && prior.get().status() == IHitlToolJournalStore.Status.EXECUTED) {
+            // Replay the stored result — NEVER re-execute (no checkpoint re-fire).
+            currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), prior.get().resultCapped()));
+            trace.add(Map.of("type", "hitl_replayed", "tool", c.getToolName(), "callId", c.getCallId()));
+            emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_OK);
+        } else {
+            // EXECUTING (crash inside the tool) — honest at-most-once outcome.
+            currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
+                    "{\"status\":\"EXECUTION_OUTCOME_UNKNOWN\",\"message\":\"a previous execution attempt was interrupted; "
+                            + "it may or may not have taken effect — verify externally before retrying\"}"));
+            auditOutcomeUnknown(memory, c);
+            trace.add(Map.of("type", "hitl_outcome_unknown", "tool", c.getToolName(), "callId", c.getCallId()));
+            emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_ERROR);
+        }
+        clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());
     }
 
     /**
@@ -341,12 +370,25 @@ class ToolLoopResumer {
                 continue;
             }
 
-            // Truncated raw args can't be honestly executed (the approver never saw the
-            // full args and the raw bytes are incomplete). Validation already blocks
-            // amendments on these — approving yields an honest non-execution.
-            if (c.isArgsTruncated()) {
+            // Truncated args can't be honestly executed: either the raw bytes are
+            // incomplete, or the copy the approver was shown was cut to the display cap
+            // (ToolApprovalGateSupport#buildPendingBatch sets the flag for both).
+            // Validation
+            // already blocks amendments on these — approving yields an honest
+            // non-execution. A pause written before the flag covered the shown copy is
+            // judged again from its raw arguments (HitlToolCallPreview#argsTruncated).
+            if (HitlToolCallPreview.argsTruncated(c)) {
+                // A pause the old writer persisted with a cut shown copy and the flag
+                // false let that call run: if the journal holds an attempt of it, that
+                // recorded outcome stands (replayed, or reported as unknown) rather than
+                // being reported as never executed. With no entry, it is refused here.
+                var priorAttempt = journalStore.find(conversationId, pauseEpoch, c.getCallId());
+                if (priorAttempt.isPresent()) {
+                    reportPriorAttempt(priorAttempt, c, amended, memory, task, toolCanonicalNames, currentMessages, trace, clearedCalls);
+                    continue;
+                }
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
-                        "{\"status\":\"NOT_EXECUTED\",\"reason\":\"arguments exceeded the persistable size cap\"}"));
+                        "{\"status\":\"NOT_EXECUTED\",\"reason\":\"arguments exceeded the size an approver can be shown in full\"}"));
                 trace.add(Map.of("type", "hitl_not_executed", "tool", c.getToolName(), "callId", c.getCallId()));
                 emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_NOT_EXECUTED);
                 continue;
@@ -451,23 +493,8 @@ class ToolLoopResumer {
                 clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());
             } else {
                 // Duplicate claim — a prior attempt already ran (or crashed mid-tool).
-                var prior = journalStore.find(conversationId, pauseEpoch, c.getCallId());
-                if (prior.isPresent() && prior.get().status() == IHitlToolJournalStore.Status.EXECUTED) {
-                    // Replay the stored result — NEVER re-execute (no checkpoint re-fire).
-                    currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), prior.get().resultCapped()));
-                    trace.add(Map.of("type", "hitl_replayed", "tool", c.getToolName(), "callId", c.getCallId()));
-                    emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_OK);
-                    clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());
-                } else {
-                    // EXECUTING (crash inside the tool) — honest at-most-once outcome.
-                    currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
-                            "{\"status\":\"EXECUTION_OUTCOME_UNKNOWN\",\"message\":\"a previous execution attempt was interrupted; "
-                                    + "it may or may not have taken effect — verify externally before retrying\"}"));
-                    auditOutcomeUnknown(memory, c);
-                    trace.add(Map.of("type", "hitl_outcome_unknown", "tool", c.getToolName(), "callId", c.getCallId()));
-                    emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_ERROR);
-                    clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());
-                }
+                reportPriorAttempt(journalStore.find(conversationId, pauseEpoch, c.getCallId()), c, amended, memory, task,
+                        toolCanonicalNames, currentMessages, trace, clearedCalls);
             }
         }
 
@@ -488,10 +515,13 @@ class ToolLoopResumer {
         // toolHitlEnabled
         // here keeps the resume path from re-arming an approval flow an operator
         // disabled.
+        // …and with the agent's earned-autonomy suspensions on top, exactly as
+        // LlmTask does (AutonomyOverlayService#resolveEffective): under mode=replace a
+        // task-level config replaces the overlaid agent carrier, so resolving alone
+        // would let a suspended pattern run ungated after the approval.
         ToolApprovalsConfig effectiveToolApprovals = null;
         if (toolHitlEnabled) {
-            effectiveToolApprovals = TaskToolApprovalsResolver.resolve(
-                    memory.getAgentToolApprovalsConfig(), task.getToolApprovals());
+            effectiveToolApprovals = AutonomyOverlayService.resolveEffective(orchestrator.autonomyOverlay, memory, task.getToolApprovals());
         }
         int llmTaskIndex = batch.getLlmTaskIndex();
 
@@ -550,10 +580,17 @@ class ToolLoopResumer {
         if (activatedToolNames == null || activatedToolNames.isEmpty()) {
             return ToolLoopRunner.computeInitialActiveSpecs(setup, true);
         }
-        Set<String> names = new HashSet<>(activatedToolNames);
-        List<ToolSpecification> restored = new ArrayList<>();
+        // In the recorded order, not the catalog's: under LAZY that order is the
+        // recency the maxToolsInContext ceiling unloads by (LazyToolCeiling).
+        Map<String, ToolSpecification> byName = new HashMap<>();
         for (ToolSpecification spec : setup.toolSpecs()) {
-            if (names.contains(spec.name())) {
+            byName.putIfAbsent(spec.name(), spec);
+        }
+        Set<String> added = new HashSet<>();
+        List<ToolSpecification> restored = new ArrayList<>();
+        for (String name : activatedToolNames) {
+            ToolSpecification spec = byName.get(name);
+            if (spec != null && added.add(name)) {
                 restored.add(spec);
             }
         }

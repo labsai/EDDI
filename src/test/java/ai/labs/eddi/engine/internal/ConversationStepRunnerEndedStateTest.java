@@ -41,11 +41,12 @@ class ConversationStepRunnerEndedStateTest {
     private IConversationMemoryStore store;
     private ICache<String, ConversationState> stateCache;
     private ConversationStepRunner runner;
+    private ConversationService service;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
-        ConversationService service = mock(ConversationService.class);
+        service = mock(ConversationService.class);
         Field logger = ConversationService.class.getDeclaredField("contextLogger");
         logger.setAccessible(true);
         logger.set(service, mock(IContextLogger.class));
@@ -65,7 +66,7 @@ class ConversationStepRunnerEndedStateTest {
 
         assertTrue(runner.waitForExecutionFinishOrTimeout(Map.of(), ID, memory, new CompletableFuture<>()));
 
-        verify(memory).setCancelled(true);
+        verify(memory).abandon();
         verify(store, never()).setConversationState(anyString(), any());
         verify(store, never()).compareAndSetState(anyString(), any(), any());
         verify(stateCache).put(ID, ConversationState.ENDED);
@@ -106,5 +107,68 @@ class ConversationStepRunnerEndedStateTest {
         verify(store).compareAndSetState(eq(ID), eq(ConversationState.READY), eq(ConversationState.ERROR));
         verify(store, never()).setConversationState(anyString(), any());
         verify(stateCache).put(ID, ConversationState.ENDED);
+    }
+
+    @Test
+    @DisplayName("a cancelled turn of an ended conversation tears down its sub-agents from the live memory; a plain cancel does not")
+    void cancelledTurnOfEndedConversationTearsDownSubAgents() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(ConversationState.ENDED);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+        verify(service).tearDownStandaloneSubAgents(ID, memory);
+
+        IConversationMemory other = mock(IConversationMemory.class);
+        when(store.getConversationState("other")).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+        runner.tearDownSubAgentsIfEnded("other", other);
+        verify(service, never()).tearDownStandaloneSubAgents("other", other);
+    }
+
+    @Test
+    @DisplayName("a turn settling while an end is under way here, before ENDED is stored, hands its memory to that end")
+    void endUnderWayBeforeEndedIsStored() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        // The end has signalled the cancel but not stored ENDED yet.
+        when(service.handOverToEnd(ID, memory)).thenReturn(true);
+        when(store.getConversationState(ID)).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service).handOverToEnd(ID, memory);
+        verify(service, never()).tearDownStandaloneSubAgents(anyString(), any(IConversationMemory.class));
+    }
+
+    @Test
+    @DisplayName("no end under way here and ENDED not stored (a plain cancel, or an end running on another node): nothing is torn down")
+    void notEndedHereTearsNothingDown() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(ConversationState.EXECUTION_INTERRUPTED);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service, never()).tearDownStandaloneSubAgents(anyString(), any(IConversationMemory.class));
+    }
+
+    @Test
+    @DisplayName("an end that finished between the state read and the hand-over: the second read sees ENDED and tears down")
+    void endFinishedDuringTheHandOver() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(ConversationState.READY, ConversationState.ENDED);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service).tearDownStandaloneSubAgents(ID, memory);
+    }
+
+    @Test
+    @DisplayName("a conversation purged while the turn ran counts as ended: the sub-agents the turn created are torn down")
+    void purgedConversationTearsDown() {
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(store.getConversationState(ID)).thenReturn(null);
+        when(service.standaloneConversationEndedOrGone(ID)).thenReturn(true);
+
+        runner.tearDownSubAgentsIfEnded(ID, memory);
+
+        verify(service).tearDownStandaloneSubAgents(ID, memory);
     }
 }

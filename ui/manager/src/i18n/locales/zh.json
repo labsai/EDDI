@@ -33,11 +33,23 @@
     "license": "EDDI 是开源软件，采用 Apache License 2.0 许可。",
     "licenseLink": "阅读许可证"
   },
-  "auth": {
-    "logout": "退出",
-    "userMenu": "用户菜单",
-    "signedIn": "已登录"
+  "access": {
+    "title": "您的角色无法使用此功能",
+    "body": "您当前以{{held}}身份登录。此页面需要{{needed}}角色。",
+    "role": {
+      "admin": "管理员",
+      "editor": "编辑者",
+      "user": "用户",
+      "viewer": "查看者",
+      "approver": "审批者",
+      "none": "无角色"
+    },
+    "guidedSetup": "引导式设置会将 API 密钥存入密钥库，因此需要管理员。作为编辑者，您可以在“智能体”页面使用快速创建来创建智能体，之后再进行配置。",
+    "quickCreate": "打开智能体（快速创建）",
+    "goTo": "前往{{page}}",
+    "openWorkforce": "打开 Workforce"
   },
+  "auth": {},
   "nav": {
     "health": "智能体健康",
     "dashboard": "仪表盘",
@@ -220,7 +232,8 @@
       "forbidden": "您无权查看此内容。",
       "notFound": "未找到——可能已被删除。"
     },
-    "rename": "重命名"
+    "rename": "重命名",
+    "versionLookupFailed": "找不到当前版本。"
   },
   "agents": {
     "confirmDeleteDescription": "此操作无法撤销。该智能体及其所有数据将被永久删除。",
@@ -268,7 +281,13 @@
     "deployFailedIn": "在 {{environment}} 中部署失败",
     "undeployCompatibleHint": "可由兼容的已部署版本继续的会话不会被结束：它们会在下一轮切换到该版本。",
     "sortLoadingAll": "正在加载所有智能体，以便完整排序…",
-    "createNamingFailed": "智能体已创建，但无法保存其名称。请在其页面中重命名。"
+    "createNamingFailed": "智能体已创建，但无法保存其名称。请在其页面中重命名。",
+    "deleted": "已删除 {{name}}",
+    "confirmDeleteNamed": "删除 {{name}}？",
+    "deleteReload": "重新加载当前版本",
+    "deleteOpenConversations": "未删除：该智能体已部署，有 {{n}} 个活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
+    "deleteOpenConversationsNoCount": "未删除：该智能体已部署且有活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
+    "deleteEndConversationsConfirm": "结束会话并删除"
   },
   "agentDetail": {
     "a2aDescHint": "显示在智能体名片中——帮助其他智能体了解此智能体的功能",
@@ -512,6 +531,7 @@
     "removeWorkflow": "从智能体中移除工作流",
     "a2aAddSkill": "添加技能",
     "saveConflict": "自你打开后，此智能体已在别处被修改。你的编辑已保留：请检查后再次保存。",
+    "saveWaitForVersion": "最新版本仍在加载——请稍后再保存。",
     "saveBeforeDeploy": "部署前请保存或放弃你的更改",
     "reviewChanges": "查看更改",
     "unsavedSections": "有未保存更改的部分：{{count}}",
@@ -525,7 +545,8 @@
     "hitlNotifyRecipients": "收件人（用逗号分隔或每行一个）",
     "hitlNotifyPlaceholder": "approvers@example.com, ops-lead@example.com",
     "hitlNotifyHint": "每次暂停发送一封邮件，通过本部署的系统邮件发送器发出（eddi.mail.smtp.*，由运维人员配置），且只发往运维人员允许的域。邮件链接到“审批”页面，无法批准任何操作。邮件不包含用户消息或智能体回复；对于工具调用暂停，会列出待处理的工具及其经过脱敏和截短的参数。",
-    "hitlNotifyFixBeforeSave": "保存前，请修正审批邮件的收件人，或关闭邮件通知。",
+    "reviewPendingHitl": "有一个无法保存的 Human-in-the-Loop 值尚未处理（见标出的字段）。它不属于下方的文档。",
+    "hitlNotifyFixBeforeSave": "保存前，请修正标出的 Human-in-the-Loop 设置（审批邮件收件人、Slack 集成名称、审批上下文），或将其关闭。",
     "hitlNotifyEmpty": "请至少添加一个地址，或关闭电子邮件通知。",
     "hitlNotifyTooMany": "最多 {{max}} 个地址——更多收件人请使用通讯组列表。",
     "hitlNotifyInvalid": "第 {{position}} 项不是 name@example.com 这样的普通地址。",
@@ -693,7 +714,11 @@
     "step_llm": "模型",
     "step_apispec": "API 规范",
     "step_features": "功能",
-    "step_review": "检查"
+    "step_review": "检查",
+    "providerResetNote": "切换提供商已重置：{{fields}}。它们属于之前的提供商，切换回去即可恢复。",
+    "resetModel": "模型名称",
+    "resetApiKey": "API 密钥",
+    "resetBaseUrl": "基础 URL"
   },
   "packages": {
     "confirmDeleteDescription": "此操作无法撤销。该工作流及其所有数据将被永久删除。",
@@ -786,6 +811,8 @@
     "monitorActive": "监控活跃",
     "filterByAgent": "按 Agent 筛选",
     "filterByVersion": "按 Agent 版本筛选",
+    "agentFilterActive": "Agent 筛选：{{agent}}",
+    "clearAgentFilter": "清除 Agent 筛选",
     "allVersions": "所有版本",
     "version": "v{{version}}",
     "showingRange": "显示 {{from}}–{{to}}",
@@ -846,7 +873,10 @@
     "endReasonRetired": "已结束：该智能体版本已被停用",
     "waitingForPause": "正在等待暂停状态保存…",
     "searchTranscriptLabel": "搜索对话记录",
-    "matchCount": "匹配的步骤：{{matches}}"
+    "matchCount": "匹配的步骤：{{matches}}",
+    "errorTitle": "此对话处于错误状态",
+    "errorNoDetail": "引擎没有记录原因。失败回合的服务器日志中有详细信息。",
+    "errorStep": "步骤 {{step}}"
   },
   "resources": {
     "backToWorkflow": "返回工作流",
@@ -964,7 +994,12 @@
     "updateAgentAndSave": "更新智能体并保存",
     "keepEditing": "继续编辑",
     "discardChanges": "放弃更改",
-    "deployDone": "已部署 — 更改已生效"
+    "deployDone": "已部署 — 更改已生效",
+    "loadingEditor": "正在加载编辑器…",
+    "saveErrorReason": "未保存：{{reason}}",
+    "savedWithWarnings": "已保存，但有警告",
+    "documentCheckFailed": "此文档的结构无法由编辑器检查——请先在 JSON 选项卡中修正再保存。",
+    "dismissWarnings": "关闭"
   },
   "rulesEditor": {
     "condCapabilityMatch": "capabilityMatch",
@@ -1100,6 +1135,25 @@
     "defaultMaxChars": "默认最大字符数",
     "defaultMaxCharsHint": "（50000 时约为 12k tokens）",
     "enableSummary": "启用滚动摘要",
+    "toolContext": "工具上下文（之前的轮次）",
+    "toolContextDesc": "模型的历史记录只保留消息，因此之前工具调用的 ID 和结果在下一轮就会丢失。启用后，会在系统消息中加入此任务之前工具调用的简短摘要（参数、结果状态和精简后的结果）。修改类调用会被固定并保留最久。",
+    "enableToolContext": "向模型展示之前的工具调用",
+    "toolContextMaxTurns": "显示的之前轮次数",
+    "toolContextMaxTokens": "Token 预算",
+    "toolContextMaxPinned": "固定调用的最大数量",
+    "toolContextIncludeFailed": "包括失败、被拒绝和被驳回的调用",
+    "toolContextPin": "固定的工具（在轮次窗口之外保留）",
+    "toolContextExclude": "排除的工具",
+    "toolContextArgumentsOnly": "仅参数（不显示结果）",
+    "toolContextPatternPlaceholder": "例如 http.post:* 或 mcp:create_*",
+    "toolContextResult": "结果摘要",
+    "toolContextMaxChars": "每个结果的字符数",
+    "toolContextMaxArrayItems": "每个数组的条目数",
+    "toolContextMaxStringChars": "每个值的字符数",
+    "toolContextMaxDepth": "嵌套深度",
+    "toolContextItemFields": "数组条目中保留的字段",
+    "toolContextDropFields": "所有位置都删除的字段",
+    "toolContextFieldPlaceholder": "例如 *Id",
     "enableWorkflowRag": "自动发现工作流 RAG",
     "excludeProps": "从摘要中排除属性",
     "excludePropsDesc": "跳过已作为持久属性捕获的事实——专注于推理和隐含上下文",
@@ -1603,6 +1657,11 @@
     "grAdd": "添加防护栏",
     "grStreamingBuffered": "此任务已关闭流式传输：会拦截、脱敏或重新提示的输出防护栏会让任务先扣留回答，筛查后客户端才一次性收到。使用警告可保持流式传输。",
     "grStreamingNote": "已流出的 token 无法收回，因此会拦截、脱敏或重新提示的输出防护栏会让任务先扣留回答，筛查后再发出。仅警告的防护栏会保持流式传输。",
+    "grStreaming": "回答流式输出时",
+    "grStreamingHint": "缓冲会在此护栏检查完成前暂留回答。撤回会让回答先流式输出，若此护栏修改或拦截它则将其撤回：用户已经看到过该文本。撤回仅用于质量、语气或格式检查，切勿用于安全、合规或个人数据。",
+    "grStreamingBuffer": "缓冲（默认）",
+    "grStreamingRetract": "流式输出，更改时撤回",
+    "grRetractSafety": "此护栏用于不让用户看到某些文本，而撤回会先显示它。安全、合规和个人数据检查请使用缓冲。",
     "toolQuotasTitle": "工具配额",
     "toolQuotasHint": "限制工具的运行频率：按用户在时间窗口内计数（跨对话累计），或按单次运行计数（一次计划触发、一次群组讨论或一次对话）。超出上限的调用不会执行，并会告知模型该上限为最终限制。同一池中的工具共用一个计数器，必须使用相同的上限和窗口。",
     "toolQuotasSubject": "计数对象",
@@ -1635,7 +1694,11 @@
     "agentOpsFollowUpDesc": "为智能体自己的对话或新对话预约、列出和取消一次性回访。每次触发都有费用上限。",
     "agentOpsMaxPending": "同时等待数量",
     "agentOpsHorizon": "时间范围（天，最多 90）",
-    "agentOpsCostPerFire": "每次触发的费用上限（$）"
+    "agentOpsCostPerFire": "每次触发的费用上限（$）",
+    "temperatureBlocksSave": "温度必须是不小于 0 的数字——请先修正再保存。",
+    "grPatternBlocksSave": "regex-filter 护栏中有无效的模式（第 {{line}} 行）——请先修正再保存。",
+    "grPatternInvalid": "第 {{line}} 行不是有效的正则表达式：{{detail}}",
+    "grPatternUnchecked": "第 {{lines}} 行使用了本页面无法检查的语法。服务器在保存或部署时不会检查模式：它无法编译的行会在运行时被忽略。"
   },
   "outputEditor": {
     "labelPlaceholder": "链接标签...",
@@ -1957,7 +2020,9 @@
     "noMatchesHint": "搜索仅覆盖此处已加载的条目。请加载更早的条目或调整筛选条件以查看更早的内容。",
     "searchLogsLabel": "搜索已加载的日志条目",
     "errorCount_one": "{{count}} 个错误",
-    "warnCount_one": "{{count}} 个警告"
+    "warnCount_one": "{{count}} 个警告",
+    "filteredCountLoaded": "已加载的 {{total}} 条中的 {{shown}} 条",
+    "filterLoadedOnly": "级别过滤和计数仅涵盖目前已加载的条目；更早的条目仍可能匹配。请加载更早的条目以向前搜索。"
   },
   "secrets": {
     "loadError": "无法加载密钥",
@@ -2639,7 +2704,15 @@
       "title": "测试检索",
       "saveFirst": "请先保存此知识库再进行搜索。"
     },
-    "legacyIngestionNote": "用于一次性文本。在此添加的文档之后无法列出、更新或删除——对于需要维护的文档，请改为在“摄取来源”下添加一个文件来源。"
+    "legacyIngestionNote": "用于一次性文本。在此添加的文档之后无法列出、更新或删除——对于需要维护的文档，请改为在“摄取来源”下添加一个文件来源。",
+    "statusTooLarge": "失败：{{name}} 大于 {{max}} MB，此处未读取。“摄取源”下的文件源可接收更大的文件。",
+    "statusUploadRejected": "失败：服务器拒绝了上传（{{detail}}）",
+    "reembedWarning": "此知识库已有摄取的文档，而你修改了{{what}}。保存不会重新嵌入这些文档：已存储的向量保持不变，因此在重新摄取文档（或创建新的知识库）之前，搜索可能结果很差或没有结果。",
+    "reembedWarningUnknown": "你更改了{{what}}。如果此知识库已包含文档（本页面无法判断，例如之前手动导入的文本），保存不会重新嵌入它们，在重新导入之前，搜索可能返回较差的结果或没有结果。",
+    "reembedProvider": "嵌入提供商",
+    "reembedModel": "嵌入模型",
+    "reembedDimension": "向量维度",
+    "reembedChunking": "分块设置"
   },
   "onboarding": {
     "welcome": {
@@ -2847,7 +2920,8 @@
     "quickCreateDesc": "定义名称和描述，稍后配置详细信息。",
     "guidedSetup": "配置向导",
     "guidedSetupDesc": "使用分步向导设置LLM模型、提示词及默认规则。",
-    "guidedSetupDescGroup": "按步骤设置团队、讨论方式和可选审批的向导，也可以一并创建成员智能体。"
+    "guidedSetupDescGroup": "按步骤设置团队、讨论方式和可选审批的向导，也可以一并创建成员智能体。",
+    "guidedSetupAdminOnly": "引导式设置会将 API 密钥存入密钥库，因此需要管理员。请使用快速创建，之后再配置智能体。"
   },
   "groups": {
     "actionConflict": "另一个操作仍在进行中，或此讨论不再接受该操作。请重试。",
@@ -2997,7 +3071,8 @@
     "discardEditsDescription": "配置中的某一部分仍在编辑。关闭面板会放弃你在其中所做的更改。",
     "discardEditsConfirm": "放弃",
     "keepEditing": "继续编辑",
-    "streamInterrupted": "实时连接已断开。正在显示已保存的讨论，讨论运行期间会持续更新。"
+    "streamInterrupted": "实时连接已断开。正在显示已保存的讨论，讨论运行期间会持续更新。",
+    "inputDisabledNoMembers": "请至少为该群组添加一名成员以开始讨论"
   },
   "memories": {
     "title": "用户记忆",
@@ -3421,7 +3496,9 @@
     "presetsNote": "这些是用于填充本向导的入门预设。如要使用经过调优的打包讨论，并把现有智能体分配到其角色，请参阅",
     "presetsLink": "群组模板",
     "agentNotDeployed": "智能体已创建但未部署",
-    "deployingAgents": "正在部署智能体..."
+    "deployingAgents": "正在部署智能体...",
+    "blockerCreateNeedsAdmin": "{{member}}：创建新智能体需要管理员。请改选现有智能体。",
+    "createNewAdminOnly": "创建新智能体需要管理员。请使用现有智能体。"
   },
   "groupTemplates": {
     "assignRoles": "分配角色",
@@ -3475,7 +3552,8 @@
     "targetsCol": "目标",
     "type": "类型",
     "unnamed": "未命名频道",
-    "version": "版本"
+    "version": "版本",
+    "duplicated": "已复制频道"
   },
   "channelDetail": {
     "saveSuccess": "频道已保存",
@@ -3526,7 +3604,11 @@
     "selectGroup": "选择群组…",
     "unknownGroup": "{{id}}（未找到）",
     "plaintextSecret": "请将 {{fields}} 存入密钥保险库，并以 ${vault:…} 引用 — 明文凭据不会被保存。",
-    "plaintextStored": "此渠道以明文存储 {{fields}}。请将其移入密钥保险库并保存，以替换为引用。"
+    "plaintextStored": "此渠道以明文存储 {{fields}}。请将其移入密钥保险库并保存，以替换为引用。",
+    "triggerReserved": "“help”是保留词：机器人会用目标列表回应它，因此不能用作触发词。",
+    "triggerDuplicate": "此触发词已在该目标上。",
+    "channelIdEmpty": "没有频道 ID，路由器会忽略此集成：没有任何 Slack 消息会到达它。",
+    "routerRefreshNote": "消息路由器会在大约一分钟内应用更改。"
   },
   "health": {
     "title": "健康度",
@@ -4301,7 +4383,7 @@
       "safetyPreamble": "安全规则（不可编辑）",
       "safetyPreambleHint": "始终置于最前。它要求操作员将工具返回的一切内容视为不可信数据。",
       "promptBody": "操作员指令",
-      "promptBodyHint": "编辑操作员如何自我介绍以及如何工作。",
+      "promptBodyHint": "编辑操作员如何自我介绍以及如何工作。文本将按原样发送：花括号视为字面字符，但屏幕上下文表达式（例如 {context.screen} 和 {#if context.screen}）会在每一轮被填充。",
       "tools": "将授予它的工具（{{toolCount}} 个）",
       "activate": "启用并部署",
       "callerIdentityNote": "{{productName}} 在发起调用时才代入你的令牌。它不会存入会话，也只会发回本部署。",
@@ -4804,7 +4886,10 @@
       "missingCode": "服务商没有返回授权码。未关联任何内容 —— 请重新开始。",
       "connectionRemoved": "该连接已不存在 —— 在你关联期间被管理员删除了。",
       "exchangeFailed": "服务商未能完成关联。请重试；若持续失败，需要管理员检查此连接的设置。",
-      "unknown": "关联未完成。没有任何改动 —— 请重新开始。"
+      "unknown": "关联未完成。没有任何改动 —— 请重新开始。",
+      "mailboxAccountMismatch": "您登录的账户不是该邮箱，因此未关联任何内容。请重新开始，并以该邮箱本身登录。",
+      "mailboxAccountUnverified": "无法通过 Gmail API 读取邮箱的账户（API 返回了错误或未响应），因此未关联任何内容。请确认 OAuth 客户端所在项目已启用 Gmail API 并已授予 https://mail.google.com/ 范围，然后重新关联。",
+      "mailboxIsOwn": "这是您自己的邮箱，不能关联您自己的地址。请改为关联一个专用邮箱。"
     },
     "validation": {
       "nameRequired": "必须填写名称 —— 它正是 ${connection:name} 所指向的对象。",
@@ -4835,7 +4920,9 @@
       "paramValueTooLong": "参数值最多 512 个字符。",
       "paramValueCredentialShaped": "其中一个值看起来像密钥或令牌。此映射以明文存储并通过 URL 发送——这里只应放非机密的协议参数。",
       "thumbprintFormat": "指纹长度不正确：x5t#S256 需要 SHA-256 指纹，x5t 需要 SHA-1 指纹——以十六进制或 base64url 表示。",
-      "thumbprintRequiredEntra": "Microsoft Entra 仅通过证书指纹识别密钥。请粘贴您上传到应用注册中的证书的指纹。"
+      "thumbprintRequiredEntra": "Microsoft Entra 仅通过证书指纹识别密钥。请粘贴您上传到应用注册中的证书的指纹。",
+      "accountCheckRequired": "专用邮箱连接必须说明如何验证关联的账户就是该邮箱。",
+      "accountCheckOriginRequired": "请将 https://gmail.googleapis.com 添加到允许的来源：邮箱的账户通过 Gmail API 读取。"
     },
     "backToList": "返回连接列表",
     "headerSecret": "已存密钥",
@@ -4847,7 +4934,9 @@
     "bindingChooser": "密钥的来源",
     "bindingChoice": {
       "serviceBody": "保险库中的一把密钥，为所有人发送。简单——但代理可以访问该密钥能访问的一切。",
-      "callerSuppliedBody": "{{productName}} 不存储任何内容。调用 {{productName}} 的系统在每个请求中发送各用户自己的凭据，因此代理只能做该用户能做的事——目标系统自身的权限即是边界。"
+      "callerSuppliedBody": "{{productName}} 不存储任何内容。调用 {{productName}} 的系统在每个请求中发送各用户自己的凭据，因此代理只能做该用户能做的事——目标系统自身的权限即是边界。",
+      "perUserBody": "每个人关联自己的账户，代理以其身份执行操作。",
+      "mailboxBody": "管理员为邮件集成关联专用邮箱（Google Workspace）。仅用于读取和回复该邮箱的邮件——工具永远无法使用。"
     },
     "callerSuppliedHeaderTitle": "调用系统需要发送的内容",
     "callerSuppliedHeaderBody": "每个请求一个标头：连接名称、一个空格，然后是作为 {{header}} 发送的完整值——包含方案，因此“Bearer abc”无需转义。凭据仅在该请求期间存在，从不存储。",
@@ -4881,6 +4970,31 @@
         "label": "Google 服务账号（JSON 密钥）",
         "description": "以服务账号身份调用 Google API，并用其私钥签名（RFC 7523 JWT 持有者）。将下载的 JSON 密钥文件作为保险库中的一个条目存储，并将其作为私钥引用；签发者和密钥 ID 从中读取。将 https://oauth2.googleapis.com 添加到凭据端点允许列表。未启用全网域委派时，该账号只能看到与其共享的内容。"
       }
+    },
+    "readOnlyForRole": "只读：修改连接需要管理员角色。",
+    "bindingChooserOAuth": "关联谁的账户",
+    "bindingMailboxTitle": "以专用邮箱身份解析",
+    "bindingMailboxBody": "管理员以每个专用邮箱的身份登录来关联它。只有邮件渠道的 IMAP 和 SMTP 登录可以使用这些授权——httpcalls、MCP、A2A 和工具均被拒绝。",
+    "accountCheck": "账户校验",
+    "accountCheckNone": "选择邮箱的验证方式",
+    "accountCheckGoogle": "google-gmail-profile —— Gmail 资料必须是该邮箱",
+    "accountCheckHint": "关联邮箱时以及每次刷新令牌后，{{productName}} 会通过 Gmail API 读取账户，并拒绝账户不是该邮箱的授权。请将 https://gmail.googleapis.com 添加到允许的来源。",
+    "mailbox": {
+      "title": "邮箱授权",
+      "description": "邮件集成通过此连接读取的每个专用邮箱都必须关联一次：以该邮箱本身（而不是您自己）登录 Google。如果账户不是该地址，授权将被拒绝。",
+      "loadFailed": "无法加载已关联的邮箱。",
+      "empty": "尚未关联任何邮箱。",
+      "relink": "提供方拒绝了此授权。请重新关联该邮箱。",
+      "unlink": "取消关联",
+      "address": "邮箱地址",
+      "link": "关联邮箱",
+      "saveFirst": "请先保存或放弃您的更改：关联会离开此页面。",
+      "linkStartFailed": "无法开始关联邮箱。",
+      "unlinkFailed": "无法取消关联邮箱。",
+      "unlinked": "{{address}} 已不再关联。在重新关联之前，其邮件集成将停止读取邮件。",
+      "unlinkTitle": "取消关联此邮箱？",
+      "unlinkBody": "将无法再通过此连接读取 {{address}}，在重新关联该邮箱之前，其邮件集成会以未连接状态失败。",
+      "linked": "邮箱已关联到\"{{name}}\"。其邮件集成将从下一次轮询起读取邮件。"
     }
   },
   "workspaces": {
@@ -5792,7 +5906,7 @@
     "modeNote": "触发模式：邮件会启动智能体轮次；永远不会发送任何回复。",
     "openTriggerWarning": "互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未通过 DKIM/DMARC 对齐的邮件也会被处理。请添加允许的发件人或要求身份验证。",
     "connection": "连接",
-    "connectionHint": "必填。一个 OAUTH2_CLIENT_CREDENTIALS（XOAUTH2）或 BASIC（应用密码）连接的名称，其允许列表须包含 imaps://<host> 或 imap://<host>:143。",
+    "connectionHint": "必填。OAUTH2_CLIENT_CREDENTIALS（XOAUTH2）或 BASIC（应用密码）连接的名称，或已关联此地址的、绑定为 MAILBOX 的 OAUTH2_AUTHORIZATION_CODE 连接的名称（Google Workspace）。其允许列表必须包含 imaps://<host> 或 imap://<host>:143。",
     "address": "邮箱地址",
     "addressHint": "必填。每个邮箱只能属于一个集成。",
     "host": "IMAP 主机",
@@ -5864,13 +5978,26 @@
       "fromNameInvalid": "发件人名称最多 {{max}} 个字符，且不能包含换行。",
       "replyTemplateTooLong": "回复模板最多 {{max}} 个字符。",
       "aiDisclosureTooLong": "AI 声明最多 {{max}} 个字符。",
-      "maxRepliesPerThreadPerHour": "回复上限必须是 1 到 1000 之间的整数。"
+      "maxRepliesPerThreadPerHour": "回复上限必须是 1 到 1000 之间的整数。",
+      "aliasesTooMany": "最多填写 {{max}} 个别名。",
+      "aliasesInvalid": "每个别名都必须是有效的电子邮件地址。",
+      "aliasIsAddress": "邮箱地址本身不是别名；只填写其他地址。",
+      "mentionInvalid": "提及由 1–40 个字母、数字、_ 或 - 组成，以字母或数字开头，不带 @。",
+      "mentionsTooMany": "每个目标最多可有 {{max}} 个提及。",
+      "mentionDuplicate": "每个提及只能对应一个目标。",
+      "targetAddressInvalid": "每个目标地址都必须是有效的电子邮件地址。",
+      "targetAddressNotReceived": "目标地址必须是某个别名或邮箱地址的加号地址，这样邮箱才能收到。",
+      "targetAddressDuplicate": "每个目标地址只能对应一个目标。",
+      "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
       "toolsWithoutApprovals": "已保存，但此集成指向的某个智能体有工具却没有工具审批。邮件内容是不可信的输入：请为会更改内容的工具添加 hitlConfig.toolApprovals。",
       "aiDisclosureDisabled": "已保存，但回复不再说明由 AI 撰写。欧盟《人工智能法案》等透明度规则要求人们知道自己在与 AI 交流。",
-      "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。"
+      "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。",
+      "allowlistEmptied": "已保存，但允许列表现在为空：任何发件人都能让该代理运行，仅受发件人认证的限制。",
+      "allowlistBroad": "已保存，但某个允许列表条目接纳了整个公共后缀（如 *@*.co.uk）或此集成自己的域名。请优先使用精确地址。",
+      "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
     "triggerLabel": "加号标签或主题词",
@@ -5903,7 +6030,43 @@
     "replyTemplate": "回复模板",
     "replyTemplateHint": "包裹智能体的回答；回答作为文本插入，绝不会作为模板执行。变量：",
     "noteDkim": "回复需要一台为邮箱所在域使用 DKIM 签名外发邮件的邮件服务器，以及该域的 DMARC 记录——{{productName}} 不签名。缺少它们，回复会进入垃圾邮件或被拒收。为该域启用 DKIM 后，Exchange Online 和大多数托管商都会对提交的邮件签名。",
-    "noteBounces": "永久退信的回复会把该地址加入此集成的抑制列表，在管理员清除之前，{{productName}} 不会再向其发送任何内容（POST /channelstore/channels/<id>/email-suppressions/clear）。"
+    "noteBounces": "永久退信的回复会把该地址加入此集成的抑制列表，在管理员清除之前，{{productName}} 不会再向其发送任何内容（POST /channelstore/channels/<id>/email-suppressions/clear）。",
+    "addressingSection": "寻址",
+    "actWhen": "处理范围",
+    "actWhenAddressed": "仅处理发给 {{productName}} 的邮件",
+    "actWhenAlways": "所有邮件",
+    "actWhenHint": "已寻址：回复 {{productName}} 发出的邮件、发件人本人正文中提及某个目标（@finance），或邮箱新近出现在“收件人”中。其他情况（例如邮箱只在别人会话的“抄送”中）会被记录为未寻址，不执行任何操作。这只是噪音过滤：谁能让代理执行操作，仍由发件人设置决定。",
+    "aliases": "别名",
+    "aliasesHint": "投递到此邮箱的其他地址（别名、通讯组），用逗号分隔，最多 20 个。它们视为邮箱自身的地址：发往它们的邮件即为寻址此邮箱，来自它们的邮件会被忽略。",
+    "targetMentions": "提及",
+    "targetMentionsHint": "在发件人本人正文中写 @finance 会把邮件路由到这里——引用的历史、转发的邮件或签名中的提及不算。每个目标最多 10 个，在所有目标中唯一。",
+    "targetAddresses": "地址",
+    "targetAddressesHint": "“收件人”或“抄送”中含有其中某个地址的邮件会优先路由到这里。每个地址必须是此集成的别名，或其邮箱的加号地址（invoices+finance@…）。",
+    "targetAllowedSenders": "此目标允许的发件人",
+    "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。",
+    "mailboxLinked": "此邮箱已关联到该连接。",
+    "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。"
+  },
+  "emailSenders": {
+    "loading": "正在加载发件人列表…",
+    "invalidEntry": "请使用 user@domain、*@domain 或 *@*.domain。",
+    "onBothLists": "该发件人在另一个列表中，请先从那里移除。",
+    "saved": "发件人列表已保存为版本 {{version}}。",
+    "nothingChanged": "没有变化：这些条目已经是该状态。",
+    "conflict": "在此期间有人修改了此集成。列表已重新加载，请检查后再次应用。",
+    "emptyAllowlist": "无 — 允许所有发件人（受发件人认证约束）。",
+    "emptyBlocklist": "无。",
+    "keep": "保留 {{entry}}",
+    "remove": "移除 {{entry}}",
+    "addLabel": "添加到{{list}}",
+    "add": "添加",
+    "hint": "建议使用精确地址。每次应用的更改都是此集成的新版本，并尽可能连同原因记录在审计日志中。由邮件发起的对话永远无法更改这些列表。",
+    "saveFirst": "请先保存或放弃其他更改；发件人列表会单独应用。",
+    "reason": "原因（用于审计日志）",
+    "reasonPlaceholder": "例如：新供应商，合同 2026-114",
+    "confirmOpen": "我了解：允许列表为空时，任何发件人都能让该代理运行。",
+    "apply": "应用发件人更改",
+    "discard": "放弃"
   },
   "feedback": {
     "title": "反馈",

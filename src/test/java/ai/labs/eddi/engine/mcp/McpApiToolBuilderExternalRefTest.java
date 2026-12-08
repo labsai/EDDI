@@ -133,6 +133,24 @@ class McpApiToolBuilderExternalRefTest {
     }
 
     @Test
+    @DisplayName("a downloaded root checks its structure only: a $ref-shaped example value is data, a structural file: ref is refused")
+    void downloadedRootChecksStructuralRefsOnly() {
+        String spec = """
+                {"openapi":"3.0.3","info":{"title":"T","version":"1"},
+                 "paths":{"/items":{"post":{"operationId":"create",
+                   "requestBody":{"content":{"application/json":{"schema":{"type":"object"},
+                     "example":{"$ref":"customer-record:42"}}}},
+                   "responses":{"200":{"description":"ok"}}}}}}
+                """;
+        assertDoesNotThrow(() -> McpApiToolBuilder.rejectUnsafeRefs(spec, true));
+        // an inline document keeps the raw-text gate and the full decoded walk
+        assertThrows(IllegalArgumentException.class, () -> McpApiToolBuilder.rejectUnsafeRefs(spec, false));
+        // a structural reference with a local scheme is still refused
+        assertThrows(IllegalArgumentException.class,
+                () -> McpApiToolBuilder.rejectUnsafeRefs(spec.replace("{\"type\":\"object\"}", "{\"$ref\":\"file:///etc/passwd\"}"), true));
+    }
+
+    @Test
     @DisplayName("a spec the scan cannot read is refused, not waved through")
     void unreadableSpecFailsClosed() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,

@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
@@ -34,6 +35,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
@@ -348,9 +350,14 @@ public class MemberTurnExecutor {
         // asked a human for an automated turn — those contexts cannot pause, so
         // the turn is skipped, mirroring handleMemberPause's SKIP precedent.
         if (member.memberType() == AgentGroupConfiguration.MemberType.HUMAN) {
+            // GDPR export evidence that this id is a person
+            // (GroupConversation#humanMemberIds)
+            if (gc != null) {
+                gc.recordHumanMember(member.agentId());
+            }
             return new TranscriptEntry(member.agentId(), member.displayName(), null, phaseIdx, phase.name(),
                     TranscriptEntryType.SKIPPED, Instant.now(),
-                    "Human member does not take automated turns in this context — skipped", targetAgentId);
+                    HumanTurnSkipReasons.AUTOMATED_TURN, targetAgentId);
         }
 
         // Check agent availability
@@ -769,6 +776,11 @@ public class MemberTurnExecutor {
         // STANDALONE dynamic-agent default — creation enabled though the group
         // forbids it.
         putDynamicAgentContext(gc, groupContext);
+        // A discussion a mail started taints every member conversation (email plan v3
+        // §5.3); the member's later turns read it from its own memory.
+        if (gc.getOrigin() != null) {
+            groupContext.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
+        }
         var result = conversationService.startConversation(DEFAULT_ENV, member.agentId(), gc.getUserId(), groupContext);
         String conversationId = result.conversationId();
         gc.getMemberConversationIds().put(convKey, conversationId);
@@ -1027,6 +1039,7 @@ public class MemberTurnExecutor {
                                                   DiscussionPhase phase, TranscriptEntryType entryType, String targetAgentId,
                                                   GroupDiscussionEventListener listener)
             throws GroupDiscussionException {
+        GroupConversation subConversation = null;
         try {
             // member.agentId() is actually a groupId for GROUP members
             String subGroupId = member.agentId();
@@ -1071,11 +1084,13 @@ public class MemberTurnExecutor {
             }
             // gc.getId() names where the shared attachments' storageRefs came from: the
             // child accepts a reference only if this discussion can read it.
-            GroupConversation subConversation;
+            // The child discussion is created on this thread, which runs no turn: the
+            // parent's taint is bound for it explicitly.
             int childTurns = claimedTurns != null ? claimedTurns : 0;
             try {
-                subConversation = groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                        gc.getAttachments(), remainingBudget, gc.getId(), parentToken, claimedTurns);
+                subConversation = TurnOrigin.callWith(gc.getOrigin(),
+                        () -> groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                gc.getAttachments(), remainingBudget, gc.getId(), parentToken, claimedTurns));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {
@@ -1175,6 +1190,30 @@ public class MemberTurnExecutor {
                     Instant.now(), REASON_SUB_GROUP_DEPTH, targetAgentId);
         } catch (Exception e) {
             return handleAgentFailure(member, phaseIdx, phase, protocol, e, REASON_SUB_GROUP_FAILED, targetAgentId);
+        } finally {
+            closeNestedDiscussion(subConversation);
+        }
+    }
+
+    /**
+     * Closes a nested discussion once its answer has been read. Each GROUP-member
+     * turn starts a fresh child and the parent keeps no record of it, so nothing
+     * else would ever close it: a COMPLETED child defers its ephemeral-agent
+     * cleanup to a close, so the agents its members created stayed deployed, and
+     * the child stayed open to a continuation that spends outside the team budget
+     * (team admission and charging apply at depth 0 only). Best-effort: a child
+     * that cannot be closed (still pausing, already closed) is logged, never fails
+     * the parent's turn.
+     */
+    private void closeNestedDiscussion(GroupConversation subConversation) {
+        if (subConversation == null || subConversation.getId() == null) {
+            return;
+        }
+        try {
+            groupConversationService.closeGroupConversation(subConversation.getId());
+        } catch (Exception e) {
+            LOGGER.warnf("Could not close nested group conversation %s: %s", LogSanitizer.sanitize(subConversation.getId()),
+                    e.getMessage());
         }
     }
 

@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { TeamBuilder, type MemberSlot } from "@eddi/app-kit/components/workforce/wizard/team-builder";
 import { INITIAL_LLM_DEFAULTS } from "@eddi/app-kit/components/workforce/wizard/member-validation";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 /**
  * A board is normally one provider and one credential across every member, and
@@ -97,5 +98,50 @@ describe("TeamBuilder — advisor slots", () => {
     expect(next).toHaveLength(2);
     expect(next[0]).toBe(first);
     expect(next[1]!.id).not.toBe(first.id);
+  });
+});
+
+describe("TeamBuilder — the shared key and the setup permission", () => {
+  const advisor: MemberSlot = {
+    id: "a1",
+    displayName: "Finance",
+    role: "",
+    mode: "new",
+    agentId: "",
+    createdAgentId: "",
+    systemPrompt: "You advise on finance.",
+    provider: "",
+    model: "",
+    apiKey: "",
+  };
+
+  function renderWithRoles(roles: string[]) {
+    renderWithProviders(
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles }}>
+        <TeamBuilder
+          boardName="Board"
+          onBoardNameChange={vi.fn()}
+          boardDescription=""
+          onBoardDescriptionChange={vi.fn()}
+          members={[advisor]}
+          onMembersChange={vi.fn()}
+          llmDefaults={INITIAL_LLM_DEFAULTS}
+          onLlmDefaultsChange={vi.fn()}
+          showErrors
+        />
+      </AuthContext.Provider>,
+    );
+  }
+
+  it("flags the missing shared key for an administrator", () => {
+    renderWithRoles(["eddi-admin"]);
+    expect(screen.getByTestId("apikey-defaults")).toHaveAttribute("data-invalid", "true");
+  });
+
+  it("does not flag the shared key for an editor, whom a key would not help", () => {
+    // For an editor a new advisor's problem is "needs an administrator"; marking
+    // the shared key as missing (and moving focus there) pointed at a fix that is none.
+    renderWithRoles(["eddi-editor"]);
+    expect(screen.getByTestId("apikey-defaults")).not.toHaveAttribute("data-invalid");
   });
 });

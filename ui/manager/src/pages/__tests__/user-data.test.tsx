@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
 import { UserDataPage } from "@/pages/user-data";
 import userEvent from "@testing-library/user-event";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 function renderPage(initialRoute = "/manage/userdata") {
   const queryClient = new QueryClient({
@@ -118,5 +119,28 @@ describe("UserDataPage", () => {
   it("defaults to memories for invalid tab query parameter", () => {
     renderPage("/manage/userdata?tab=invalid");
     expect(screen.getByTestId("user-memory-page")).toBeInTheDocument();
+  });
+  it("drops the Conversations panel with its tab when the permission goes away", () => {
+    const tree = (roles: string[]) => (
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles }}>
+        <MemoryRouter initialEntries={["/manage/userdata?tab=conversations"]}>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test-userdata">
+              <UserDataPage />
+            </ThemeProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+    const { rerender } = render(tree(["eddi-admin"]));
+    expect(screen.getByTestId("user-conversations-page")).toBeInTheDocument();
+
+    // A refreshed token without the admin role: the tab goes, and so must its panel.
+    rerender(tree(["eddi-user"]));
+
+    expect(screen.queryByTestId("tab-conversations")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("user-conversations-page")).not.toBeInTheDocument();
+    expect(screen.getByTestId("user-memory-page")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-memories").getAttribute("aria-selected")).toBe("true");
   });
 });

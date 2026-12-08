@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ConnectionDetailPage } from "@/pages/connection-detail";
+import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
 
 const toastError = vi.spyOn(toast, "error");
 beforeEach(() => toastError.mockClear());
@@ -156,6 +157,36 @@ describe("ConnectionDetailPage — opened from a primed cache", () => {
   });
 });
 
+describe("ConnectionDetailPage — a bare link whose version lookup fails", () => {
+  it("shows the retry state instead of opening a version cached from an earlier visit", async () => {
+    // An earlier visit left version 2 in the cache; the lookup on this visit fails.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    queryClient.setQueryData(["connections", "conn1", "currentVersion"], 2);
+    let lookups = 0;
+    const versionsRead: (string | null)[] = [];
+    server.use(
+      http.get("*/connectionstore/connections/:id/currentversion", () => {
+        lookups += 1;
+        return lookups === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(3);
+      }),
+      http.get("*/connectionstore/connections/:id", ({ request }) => {
+        versionsRead.push(new URL(request.url).searchParams.get("version"));
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage("/manage/connections/conn1", <ConnectionDetailPage />, "/manage/connections/:id", queryClient);
+
+    const error = await screen.findByTestId("connection-version-error");
+    expect(versionsRead).toEqual([]);
+
+    await user.click(within(error).getByTestId("error-state-retry"));
+    await screen.findByTestId("connection-name-input");
+    expect(versionsRead).toContain("3");
+    expect(versionsRead).not.toContain("2");
+  });
+});
+
 describe("ConnectionDetailPage", () => {
   it("loads the connection into an editable draft", async () => {
     renderDetail();
@@ -181,6 +212,41 @@ describe("ConnectionDetailPage", () => {
     // couples them both ways, leaving exactly one legal value per type.
     expect(screen.getByTestId("connection-auth-type-select")).toBeInTheDocument();
     expect(screen.queryByTestId("connection-binding-select")).not.toBeInTheDocument();
+  });
+
+  it("is read-only for an editor: fields disabled, linked accounts and raw view still open", async () => {
+    // connections.manage is admin-only. Without Save, an editable field only
+    // built a draft the editor could not keep, and armed the unsaved-changes guard.
+    renderPage(
+      "/manage/connections/conn1?version=1",
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-editor"] }}>
+        <ConnectionDetailPage />
+      </AuthContext.Provider>,
+      "/manage/connections/:id",
+    );
+
+    expect(await screen.findByTestId("connection-description-input")).toBeDisabled();
+    expect(screen.getByTestId("connection-auth-type-select")).toBeDisabled();
+    expect(screen.getByTestId("allow-unverified-principal")).toBeDisabled();
+    // The composite fields too: their inputs and buttons are native controls.
+    expect(screen.getByTestId("connection-scopes-input")).toBeDisabled();
+    expect(screen.getByTestId("connection-add-param")).toBeDisabled();
+    expect(screen.queryByTestId("save-connection-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("connection-linked-accounts-link")).toHaveAttribute("href", "/manage/linked-accounts");
+    expect(screen.getByRole("button", { name: /Raw configuration/ })).toBeEnabled();
+  });
+
+  it("keeps the fields editable for an administrator", async () => {
+    renderPage(
+      "/manage/connections/conn1?version=1",
+      <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-admin"] }}>
+        <ConnectionDetailPage />
+      </AuthContext.Provider>,
+      "/manage/connections/:id",
+    );
+
+    expect(await screen.findByTestId("connection-description-input")).toBeEnabled();
+    expect(screen.getByTestId("save-connection-btn")).toBeEnabled();
   });
 
   it("offers the unverified-principal flag only for a per-user connection", async () => {
@@ -351,6 +417,100 @@ describe("ConnectionDetailPage", () => {
     await user.click(screen.getByTestId("save-connection-btn"));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.allowUnverifiedPrincipal).toBe(true);
+  });
+
+  it("restores a stored proxy-trust flag after a detour through the MAILBOX binding", async () => {
+    const user = userEvent.setup();
+    const sent = captureSave();
+    server.use(
+      http.get("*/connectionstore/connections/:id", ({ request }) => {
+        if (new URL(request.url).pathname.endsWith("/descriptors")) return;
+        return HttpResponse.json({
+          name: "google-drive",
+          authType: "OAUTH2_AUTHORIZATION_CODE",
+          binding: "PER_USER",
+          allowUnverifiedPrincipal: true,
+          staticAuth: null,
+          oauth: {
+            authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+            tokenUrl: "https://oauth2.googleapis.com/token",
+            clientId: "id",
+            clientSecret: "${vault:google-client-secret}",
+            scopes: [],
+            extraAuthParams: {},
+            usePkce: true,
+            clientAuthMethod: "client_secret_basic",
+            discoveryUrl: null,
+          },
+          baseUrlAllowlist: ["https://www.googleapis.com"],
+          timeoutMs: null,
+        });
+      }),
+    );
+    renderDetail("proxied");
+    await screen.findByTestId("connection-name-input");
+    expect(screen.getByTestId("allow-unverified-principal")).toBeChecked();
+
+    await user.click(screen.getByTestId("connection-binding-choice-MAILBOX"));
+    await confirmAuthChange(user);
+    await user.click(screen.getByTestId("connection-binding-choice-PER_USER"));
+
+    expect(screen.getByTestId("allow-unverified-principal")).toBeChecked();
+    await user.click(screen.getByTestId("save-connection-btn"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.binding).toBe("PER_USER");
+    expect(sent[0]!.allowUnverifiedPrincipal).toBe(true);
+  });
+
+  it("keeps a MAILBOX connection's account check across a type detour and back", async () => {
+    // The check is dropped on any other binding (the backend refuses it there);
+    // coming back to the stored MAILBOX binding must bring it back, or the draft
+    // would be refused for the field it lost on the way.
+    const user = userEvent.setup();
+    const sent = captureSave();
+    server.use(
+      http.get("*/connectionstore/connections/:id", ({ request }) => {
+        if (new URL(request.url).pathname.endsWith("/descriptors")) return;
+        return HttpResponse.json({
+          name: "gws-support-mailbox",
+          authType: "OAUTH2_AUTHORIZATION_CODE",
+          binding: "MAILBOX",
+          allowUnverifiedPrincipal: false,
+          staticAuth: null,
+          oauth: {
+            authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+            tokenUrl: "https://oauth2.googleapis.com/token",
+            clientId: "id",
+            clientSecret: "${vault:gws-mailbox-client-secret}",
+            scopes: ["https://mail.google.com/"],
+            extraAuthParams: {},
+            usePkce: true,
+            clientAuthMethod: "client_secret_basic",
+            discoveryUrl: null,
+            accountCheck: "google-gmail-profile",
+          },
+          baseUrlAllowlist: ["imaps://imap.gmail.com", "https://gmail.googleapis.com"],
+          timeoutMs: null,
+        });
+      }),
+      http.get("*/connections/gws-support-mailbox/mailbox-grants", () => HttpResponse.json([])),
+    );
+    renderDetail("mailbox");
+    await screen.findByTestId("connection-name-input");
+    expect(screen.getByTestId("connection-account-check")).toHaveValue("google-gmail-profile");
+
+    await user.selectOptions(screen.getByTestId("connection-auth-type-select"), "OAUTH2_CLIENT_CREDENTIALS");
+    await confirmAuthChange(user);
+    await user.selectOptions(
+      screen.getByTestId("connection-auth-type-select"),
+      "OAUTH2_AUTHORIZATION_CODE",
+    );
+
+    expect(screen.getByTestId("connection-account-check")).toHaveValue("google-gmail-profile");
+    await user.click(screen.getByTestId("save-connection-btn"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.binding).toBe("MAILBOX");
+    expect((sent[0]!.oauth as { accountCheck?: string }).accountCheck).toBe("google-gmail-profile");
   });
 
   it("asks before the auth type of an existing connection is changed", async () => {

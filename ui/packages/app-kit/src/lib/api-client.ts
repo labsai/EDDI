@@ -380,7 +380,9 @@ class ApiClient {
    * `ApiClientError` with status 0. Unlike them it returns any status — the
    * caller decides what a non-2xx means — and it leaves an abort an
    * `AbortError`, which a stream reader stopping on purpose relies on. Caller
-   * headers are kept; no `Content-Type` is added.
+   * headers are kept except `Authorization`, which is always this client's, read
+   * at send time: a bearer the caller captured before sign-out is dropped once
+   * {@link clearAuthToken} ran. No `Content-Type` is added.
    */
   async authorizedFetch(url: string, init: RequestInit = {}): Promise<Response> {
     await this.refreshToken(false);
@@ -389,6 +391,7 @@ class ApiClient {
       const headers = new Headers(init.headers);
       const auth = this.headers["Authorization"];
       if (auth) headers.set("Authorization", auth);
+      else headers.delete("Authorization");
       try {
         return await fetch(url, { ...init, headers });
       } catch (networkError) {
@@ -414,7 +417,33 @@ class ApiClient {
     return response;
   }
 
-  /** Get current auth header (if set). Used by modules that need raw fetch (SSE, text/plain). */
+  /**
+   * Renew the token if it is about to expire — for the one transport that cannot
+   * go through {@link authorizedFetch} (an XMLHttpRequest upload with progress).
+   */
+  async ensureFreshToken(): Promise<void> {
+    await this.refreshToken(false);
+  }
+
+  /** Report a 401 that survived a fresh token (raises the "session expired" state). */
+  reportUnauthorized(): void {
+    this.unauthorizedHandler?.();
+  }
+
+  /**
+   * A request was answered 401: force one token refresh, as every `ApiClient`
+   * call and {@link authorizedFetch} do. Resolves true when the caller should
+   * send the request once more. Without a refresher (auth disabled) nothing is
+   * reported, as there; a refresh that fails reports the session as expired.
+   */
+  async recoverFromUnauthorized(): Promise<boolean> {
+    if (!this.tokenRefresher) return false;
+    const refreshed = await this.refreshToken(true);
+    if (!refreshed) this.unauthorizedHandler?.();
+    return refreshed;
+  }
+
+  /** Get current auth header (if set). Prefer {@link authorizedFetch}: this one never renews the token. */
   getAuthHeader(): Record<string, string> {
     const auth = this.headers["Authorization"];
     return auth ? { Authorization: auth } : {};
