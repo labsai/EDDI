@@ -1975,6 +1975,12 @@ your tool schemas do not cover it, not as a routine first step:
   A MAILBOX grant serves only the channel's IMAP/SMTP login.
   Senders: GET/POST /channelstore/channels/{id}/email-senders; 409:
   reread; confirmOpen only if asked. Docs "email-integration".
+  A whole-integration PUT that empties a non-empty allowlist needs
+  ?confirmOpen=true. A conversation an email started (or led to) can never
+  change channel integrations, sender lists, approvals, shares, secrets,
+  connections or workspace settings (errorCode EMAIL_ORIGIN); it changes agent
+  configuration or deploys only in a call a person approved through
+  hitlConfig.toolApprovals.
   When a helpdesk (Zendesk, Freshdesk, Front, Help Scout, ServiceNow) already
   owns the mailbox, do NOT use the email channel: the helpdesk's trigger calls
   a platform "webhook" channel, and answers go through httpcalls against the
