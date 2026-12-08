@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.mcpcalls.impl;
 
+import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
 import ai.labs.eddi.engine.lifecycle.ResourceUris;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
@@ -308,7 +309,7 @@ public class McpCallsTask implements ILifecycleTask {
         // Match actions and execute calls
         for (McpCall mcpCall : config.getMcpCalls()) {
             if (isTriggered(mcpCall, actions)) {
-                executeMcpCall(memory, currentStep, config, mcpCall, mcpTools, allowedToolNames, templateDataObjects);
+                executeMcpCall(memory, currentStep, config, mcpCall, mcpTools, allowedToolNames, templateDataObjects, null);
             }
         }
     }
@@ -334,6 +335,10 @@ public class McpCallsTask implements ILifecycleTask {
         LOGGER.warnf("Tool discovery failed for MCP server '%s' (%s) — the calls it triggers fail", forLog(config.getMcpServerUrl()),
                 failure.kind());
         Map<String, Object> templateDataObjects = null;
+        // An agent test conversation whose suite also lets unmocked calls run live
+        // discovered for those: a call the suite mocks is still answered by its mock,
+        // as it would be had discovery not been needed, and only the others fail.
+        boolean testConversation = AgentTestConversations.isTestUserId(memory.getUserId());
         for (McpCall mcpCall : config.getMcpCalls()) {
             if (!isTriggered(mcpCall, actions)) {
                 continue;
@@ -346,12 +351,17 @@ public class McpCallsTask implements ILifecycleTask {
             // may carry userinfo or a token) or the provider's diagnostics.
             var discoveryFailed = new LifecycleException("Tool discovery failed for MCP server '" + serverLabel(config) + "' ("
                     + failure.kind() + "). See the server log for details.");
-            handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
+            if (testConversation) {
+                executeMcpCall(memory, currentStep, config, mcpCall, null, null, templateDataObjects, discoveryFailed);
+            } else {
+                handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
+            }
         }
     }
 
     private void executeMcpCall(IConversationMemory memory, IWritableConversationStep currentStep, McpCallsConfiguration config, McpCall mcpCall,
-                                McpToolProviderManager.McpToolsResult mcpTools, Set<String> allowedToolNames, Map<String, Object> templateDataObjects)
+                                McpToolProviderManager.McpToolsResult mcpTools, Set<String> allowedToolNames, Map<String, Object> templateDataObjects,
+                                LifecycleException discoveryFailed)
             throws LifecycleException {
         try {
             String callName = mcpCall.getName() != null ? mcpCall.getName() : mcpCall.getToolName();
@@ -421,6 +431,10 @@ public class McpCallsTask implements ILifecycleTask {
             // Agent test harness: the suite's mock (or NOT_EXECUTED) instead of the call.
             var mocked = ToolMockRegistry.interceptRuleCall(memory, toolName, argumentsJson, "mcpcall");
             if (mocked == null && executor == null) {
+                if (discoveryFailed != null) {
+                    // Not mocked, and the tools it would run on could not be discovered.
+                    throw discoveryFailed;
+                }
                 return; // unreachable: no discovery happens only when every call is answered
             }
             String toolResult = mocked != null
