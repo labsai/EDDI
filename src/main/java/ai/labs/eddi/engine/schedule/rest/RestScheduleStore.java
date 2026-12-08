@@ -904,12 +904,13 @@ public class RestScheduleStore implements IRestScheduleStore {
                 if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
                     return notDeadLettered(attempt == 1 ? schedule.getFireStatus() : null);
                 }
-                // A dismissed schedule fires again at its next regular time: a tainted
-                // turn's dismissal taints it first, as its retry would (email plan v3
-                // §5.3). Idempotent, so the repeated attempts stamp once.
-                stampTurnOrigin(scheduleId);
                 if (scheduleStore.dismissDeadLetterIfTimingUnchanged(scheduleId, computeNextFireForSchedule(schedule),
                         ScheduleTiming.of(schedule))) {
+                    // A dismissed schedule fires again at its next regular time: a tainted
+                    // turn's dismissal taints it (email plan v3 §5.3), as its retry would.
+                    // Stamped once the dismissal is written, never before it: a dismissal
+                    // that ends in a 409 leaves the stored taint as it was.
+                    stampTurnOrigin(scheduleId);
                     return Response.ok().build();
                 }
             }
@@ -1837,12 +1838,12 @@ public class RestScheduleStore implements IRestScheduleStore {
                     }
                 }
                 Instant nextFire = computeRearmNextFire(schedule);
-                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
-                // (email plan v3 §5.3), as its edit or retry would — after the checks that
-                // can refuse the enable, so a refused one changes nothing, and before the
-                // switch, so a stamp that fails leaves the schedule disabled.
-                stampTurnOrigin(scheduleId);
                 if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule))) {
+                    // Enabling re-arms the schedule's fires: a tainted turn's enable taints
+                    // it (email plan v3 §5.3), as its edit or retry would. Stamped once the
+                    // enable is written, never before it: an enable that ends in a 409
+                    // leaves the stored taint as it was.
+                    stampTurnOrigin(scheduleId);
                     return Response.ok().build();
                 }
             }
