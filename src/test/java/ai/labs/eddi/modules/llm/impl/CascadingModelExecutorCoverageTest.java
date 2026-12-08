@@ -24,6 +24,7 @@ import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.ChatResponseMetadata;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.TokenUsage;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 import java.net.ConnectException;
 import static org.junit.jupiter.api.Assertions.*;
@@ -277,7 +279,8 @@ class CascadingModelExecutorCoverageTest {
             StreamingChatResponseHandler h = inv.getArgument(1);
             h.onPartialResponse("Hello ");
             h.onPartialResponse("world");
-            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("Hello world")).build());
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("Hello world"))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             return null;
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
@@ -315,7 +318,8 @@ class CascadingModelExecutorCoverageTest {
         doAnswer(inv -> {
             StreamingChatResponseHandler h = inv.getArgument(1);
             h.onPartialResponse("I'm not sure, I don't know."); // hedging → heuristic ~0.4
-            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("I'm not sure, I don't know.")).build());
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("I'm not sure, I don't know."))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             return null;
         }).when(expensiveStream).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
@@ -348,7 +352,8 @@ class CascadingModelExecutorCoverageTest {
             StreamingChatResponseHandler h = inv.getArgument(1);
             Thread.sleep(120); // slower than the 5ms per-step timeout
             h.onPartialResponse("streamed answer");
-            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("streamed answer")).build());
+            h.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("streamed answer"))
+                    .metadata(ChatResponseMetadata.builder().finishReason(FinishReason.STOP).build()).build());
             return null;
         }).when(streaming).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
 
@@ -462,87 +467,99 @@ class CascadingModelExecutorCoverageTest {
         assertEquals("timeout", result.trace().get(0).get("status"));
     }
 
+    // The duration-ceiling tests drive the cascade's clock by hand: each model
+    // advances it as it answers, so the ceiling depends on the steps' simulated
+    // durations alone and never on how fast a CI runner schedules a thread. The
+    // budgets are seconds, so the real-time bound on each step's future (capped to
+    // the remaining budget) is far longer than any instantly-answering mock needs.
+    // A 50-60 ms real budget used to cap step 0's own timeout and time it out on a
+    // loaded runner.
+
+    private static ChatModel modelAdvancing(AtomicLong clock, long elapseMs, String text) {
+        ChatModel model = mock(ChatModel.class);
+        when(model.chat(anyList())).thenAnswer(inv -> {
+            clock.addAndGet(elapseMs);
+            return ChatResponse.builder().aiMessage(AiMessage.from(text)).build();
+        });
+        return model;
+    }
+
     @Test
     @DisplayName("duration ceiling — a slow first step exhausts the budget, best is returned")
     void durationCeiling_returnsBest() throws Exception {
+        var clock = new AtomicLong(1_000_000L);
+
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);
         cascade.setEvaluationStrategy("heuristic");
-        cascade.setMaxTotalDurationMs(60L);
+        cascade.setMaxTotalDurationMs(10_000L);
 
         var step1 = new CascadeStep();
         step1.setType("a");
         step1.setConfidenceThreshold(0.99); // escalate
-        step1.setTimeoutMs(5000L);
+        step1.setTimeoutMs(30_000L);
 
         var step2 = new CascadeStep();
         step2.setType("b");
-        step2.setTimeoutMs(5000L);
+        step2.setTimeoutMs(30_000L);
         cascade.setSteps(List.of(step1, step2));
 
-        // step0 completes but takes ~40ms; step1's remaining budget is tiny → its
-        // model sleeps and times out, so the best (step0) is returned either via the
-        // duration ceiling or the last-step timeout fallback → stepUsed stays 0.
-        ChatModel a = mock(ChatModel.class);
-        when(a.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(40);
-            return ChatResponse.builder().aiMessage(AiMessage.from("A decent first answer with enough length to score well.")).build();
-        });
-        ChatModel b = mock(ChatModel.class);
-        when(b.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(500);
-            return ChatResponse.builder().aiMessage(AiMessage.from("late")).build();
-        });
+        // step0 answers, but takes 15 s of the 10 s budget → the ceiling fires
+        // before step1 and the best (step0) is returned; step1 is never called.
+        ChatModel a = modelAdvancing(clock, 15_000L, "A decent first answer with enough length to score well.");
+        ChatModel b = modelReturning("never used");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
         when(registry.getOrCreate(eq("a"), anyMap())).thenReturn(a);
         when(registry.getOrCreate(eq("b"), anyMap())).thenReturn(b);
 
-        var result = executor(registry, null).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
+        var executor = executor(registry, null);
+        executor.setClock(clock::get);
+        var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
 
         assertEquals(0, result.stepUsed(), "best (step 0) is returned once the duration budget is spent");
+        assertEquals("A decent first answer with enough length to score well.", result.response());
+        assertEquals(15_000L, ((Number) result.trace().get(0).get("durationMs")).longValue(), "the step is timed on the cascade's clock");
+        verify(b, never()).chat(anyList());
     }
 
     @Test
     @DisplayName("duration ceiling — deterministic: budget spent by a slow middle step, best (step 0) returned; metric recorded")
     void durationCeiling_deterministicReturnsBestAndRecordsMetric() throws Exception {
         var meter = new SimpleMeterRegistry();
+        var clock = new AtomicLong(1_000_000L);
 
         var cascade = new ModelCascadeConfig();
         cascade.setEnabled(true);
         cascade.setEvaluationStrategy("heuristic");
-        cascade.setMaxTotalDurationMs(50L);
+        cascade.setMaxTotalDurationMs(20_000L);
 
-        // step0: completes instantly, but its confidence is forced below threshold so
-        // it
-        // escalates and becomes the best-so-far result (stepUsed == 0).
+        // step0: answers after 12 s, but its threshold forces an escalation, so it
+        // becomes the best-so-far result (stepUsed == 0).
         var step0 = new CascadeStep();
         step0.setType("a");
         step0.setConfidenceThreshold(0.99);
-        step0.setTimeoutMs(5000L);
+        step0.setTimeoutMs(30_000L);
 
-        // step1: a slow call whose per-step timeout is capped to the REMAINING duration
-        // budget. future.get() blocks the entire remaining budget before timing out, so
-        // by
-        // the time the loop reaches step2's pre-step check, elapsed >=
-        // maxTotalDurationMs is
-        // guaranteed — the duration ceiling fires deterministically (no timing race).
+        // step1: its 30 s timeout is capped to the 8 s left of the budget; it spends
+        // exactly those 8 s and fails, so elapsed == maxTotalDurationMs at step2's
+        // pre-step check — the boundary the ceiling must treat as spent.
         var step1 = new CascadeStep();
         step1.setType("b");
         step1.setConfidenceThreshold(0.99);
-        step1.setTimeoutMs(5000L);
+        step1.setTimeoutMs(30_000L);
 
         // step2: never reached — the duration ceiling returns before it starts.
         var step2 = new CascadeStep();
         step2.setType("c");
-        step2.setTimeoutMs(5000L);
+        step2.setTimeoutMs(30_000L);
         cascade.setSteps(List.of(step0, step1, step2));
 
-        ChatModel a = modelReturning("A confident and complete first answer to the question.");
+        ChatModel a = modelAdvancing(clock, 12_000L, "A confident and complete first answer to the question.");
         ChatModel b = mock(ChatModel.class);
         when(b.chat(anyList())).thenAnswer(inv -> {
-            Thread.sleep(500); // >> the remaining budget → blocks the whole budget, then times out
-            return ChatResponse.builder().aiMessage(AiMessage.from("late")).build();
+            clock.addAndGet(8_000L);
+            throw new IllegalStateException("provider stalled");
         });
         ChatModel c = modelReturning("never used");
         ChatModelRegistry registry = mock(ChatModelRegistry.class);
@@ -550,13 +567,19 @@ class CascadingModelExecutorCoverageTest {
         when(registry.getOrCreate(eq("b"), anyMap())).thenReturn(b);
         when(registry.getOrCreate(eq("c"), anyMap())).thenReturn(c);
 
-        var result = executor(registry, meter).execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
+        var executor = executor(registry, meter);
+        executor.setClock(clock::get);
+        var result = executor.execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(), memory(null),
                 mock(AgentOrchestrator.class), Map.of(), false, false, false);
 
         assertEquals(0, result.stepUsed(), "duration ceiling returns the best (step 0)");
         assertEquals("A confident and complete first answer to the question.", result.response());
-        assertTrue(meter.find("eddi.llm.cascade.ceiling.exceeded").tag("kind", "duration").counter().count() >= 1.0,
-                "the duration ceiling metric must be recorded");
+        assertEquals(1.0, meter.find("eddi.llm.cascade.ceiling.exceeded").tag("kind", "duration").counter().count(), 0.001,
+                "the duration ceiling metric must be recorded once");
+        // step1's model timeout was clamped to the 8 s the budget had left, not its
+        // own 30 s (step0 had the full 20 s).
+        assertEquals(20_000L, result.trace().get(0).get("modelTimeoutClampedMs"));
+        assertEquals(8_000L, result.trace().get(1).get("modelTimeoutClampedMs"));
         verify(c, never()).chat(anyList());
     }
 
@@ -806,6 +829,129 @@ class CascadingModelExecutorCoverageTest {
                 "sys", Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of("context", Map.of()), false, false,
                 false));
         verify(registry, never()).getOrCreate(eq("judgeProvider"), anyMap());
+    }
+
+    private ModelCascadeConfig cascadeJudgedThroughVariable(Boolean fallbackWhenJudgeUnavailable) {
+        var cascade = new ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("judge_model");
+        var judge = new LlmConfiguration.JudgeModelConfig();
+        judge.setType("${vars:judgeProvider}");
+        cascade.setJudgeModel(judge);
+        if (fallbackWhenJudgeUnavailable != null) {
+            var heuristic = new LlmConfiguration.HeuristicConfig();
+            heuristic.setFallbackWhenJudgeUnavailable(fallbackWhenJudgeUnavailable);
+            cascade.setHeuristic(heuristic);
+        }
+        var step = new CascadeStep();
+        step.setType("openai");
+        cascade.setSteps(List.of(step));
+        return cascade;
+    }
+
+    private CascadingModelExecutor executorWithJudgeVariable(ChatModelRegistry registry, String judgeProvider) {
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(resolver.resolveValue("${vars:judgeProvider}")).thenReturn(judgeProvider);
+        return new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+    }
+
+    @Test
+    @DisplayName("a judge whose type reaches a restricted provider only through a variable fails the cascade instead of leaving every answer unjudged")
+    void judgeTypeRefusedThroughVariable_failsTheCascade() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        var failure = assertThrows(LifecycleException.class,
+                () -> executorWithJudgeVariable(registry, "bedrock").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+
+        assertTrue(failure.getMessage().contains("restricted provider"), failure.getMessage());
+        // Refused before any step ran: no answer was produced to go out unjudged.
+        verify(model, never()).chat(anyList());
+    }
+
+    @Test
+    @DisplayName("with heuristic.fallbackWhenJudgeUnavailable the operator chose the heuristic for an unavailable judge, so the refused judge does not fail the cascade")
+    void judgeTypeRefusedThroughVariable_heuristicFallbackRuns() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        // The refused judge's type reaches the registry unresolved, which rejects it as
+        // an unsupported type — so no judge is built and the heuristic scores.
+        when(registry.getOrCreate(eq("${vars:judgeProvider}"), anyMap()))
+                .thenThrow(new ChatModelRegistry.UnsupportedLlmTaskException("Type \"${vars:judgeProvider}\" is not supported"));
+        ModelCascadeConfig cascade = cascadeJudgedThroughVariable(true);
+
+        var result = executorWithJudgeVariable(registry, "bedrock").execute(cascade, messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        assertEquals("answer", result.response());
+        assertEquals(ConfidenceEvaluator.evaluateHeuristic("answer", cascade.getHeuristic()).confidence(), result.confidence(), 1e-9,
+                "scored by the heuristic");
+        // The step's one call; no judge call.
+        verify(model, times(1)).chat(anyList());
+        verify(registry, never()).getOrCreate(eq("bedrock"), anyMap());
+    }
+
+    private CascadingModelExecutor executorWithJudgeVariableReading(ChatModelRegistry registry, GlobalVariableResolver resolver) {
+        return new CascadingModelExecutor(registry, resolver, null, new LegacyChatExecutor(), new StreamingLegacyChatExecutor(), null,
+                new CallerIdentityContext(null, null));
+    }
+
+    private static GlobalVariableResolver resolverReadingJudgeProvider(String first, String then) {
+        GlobalVariableResolver resolver = mock(GlobalVariableResolver.class);
+        when(resolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(resolver.resolveValue("${vars:judgeProvider}")).thenReturn(first, then);
+        return resolver;
+    }
+
+    @Test
+    @DisplayName("the judge's variable is read once: a value written after the refusal check is not the one built")
+    void judgeType_readOnce_buildUsesTheCheckedValue() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        GlobalVariableResolver resolver = resolverReadingJudgeProvider("ollama", "bedrock");
+
+        executorWithJudgeVariableReading(registry, resolver).execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        verify(resolver, times(1)).resolveValue("${vars:judgeProvider}");
+        verify(registry).getOrCreate(eq("ollama"), anyMap());
+        verify(registry, never()).getOrCreate(eq("${vars:judgeProvider}"), anyMap());
+    }
+
+    @Test
+    @DisplayName("the judge's variable is read once: a refusal is not undone by a value written after the check")
+    void judgeType_readOnce_refusalStands() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+        GlobalVariableResolver resolver = resolverReadingJudgeProvider("bedrock", "ollama");
+
+        assertThrows(LifecycleException.class,
+                () -> executorWithJudgeVariableReading(registry, resolver).execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+
+        verify(resolver, times(1)).resolveValue("${vars:judgeProvider}");
+        verify(registry, never()).getOrCreate(eq("ollama"), anyMap());
+        verify(model, never()).chat(anyList());
+    }
+
+    @Test
+    @DisplayName("a judge whose variable names an ordinary provider is built as before")
+    void judgeTypeThroughVariableToOrdinaryProvider_isBuilt() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap())).thenReturn(model);
+
+        executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+
+        verify(registry).getOrCreate(eq("ollama"), anyMap());
     }
 
     @Test

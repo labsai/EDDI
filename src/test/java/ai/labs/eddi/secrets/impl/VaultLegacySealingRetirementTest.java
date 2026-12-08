@@ -154,6 +154,20 @@ class VaultLegacySealingRetirementTest {
     }
 
     @Test
+    @DisplayName("a value read with its metadata from a legacy row reports the keyed checksum the re-seal gave the row")
+    void resolveWithMetadataReportsTheUpgradedChecksum() throws Exception {
+        EncryptedSecret row = seedLegacy("old-checksum-2", "old-checksum-value-2");
+        row.setChecksum("5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8");
+
+        ISecretProvider.ResolvedSecret read = provider.resolveWithMetadata(new SecretReference("acme", "old-checksum-2"), null);
+
+        assertEquals("old-checksum-value-2", read.plaintext());
+        String stored = persistence.secrets.get("acme/old-checksum-2").getChecksum();
+        assertTrue(stored.startsWith(VaultChecksum.KEYED_PREFIX));
+        assertEquals(stored, read.metadata().checksum(), "a fingerprint taken over the read's checksum must match the row's from now on");
+    }
+
+    @Test
     @DisplayName("a rotation racing a delete is refused, never re-created with the wildcard default")
     void rotationRacingADeleteDoesNotRecreateTheRowOpen() throws Exception {
         var racing = new InMemorySecretPersistence();

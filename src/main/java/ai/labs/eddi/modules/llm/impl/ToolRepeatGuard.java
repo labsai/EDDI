@@ -9,6 +9,7 @@ import ai.labs.eddi.modules.llm.impl.ToolOutcomeClassifier.Outcome;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.ToolRepeatGuardConfig;
 import ai.labs.eddi.modules.llm.tools.ToolNameResolver;
+import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -132,7 +133,10 @@ final class ToolRepeatGuard {
                         "identical call already failed" + times + " (" + entry.failureDetail + ") and nothing has changed since; "
                                 + "do not repeat it. Report the failure to the user or try a different approach");
             }
-        } else if (entry.successes >= maxIdenticalCalls) {
+        } else if (entry.successes >= maxIdenticalCalls && !DiscoverToolsTool.NAME.equals(toolName)) {
+            // discover_tools is exempt: under the maxToolsInContext ceiling an identical
+            // discovery is how the model reloads tools that were unloaded
+            // (LazyToolCeiling).
             refusal = new Refusal(REASON_IDENTICAL_CALLS, Outcome.SUCCESS,
                     "identical call already succeeded " + entry.successes + " times this turn (maxIdenticalCalls); "
                             + "do not repeat it. Use the earlier result");

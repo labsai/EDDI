@@ -40,7 +40,6 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -259,13 +258,10 @@ class MongoHealthTurnStoreTest {
     }
 
     @Test
-    @DisplayName("unreadable days: the returning delete still deletes (days null); the if-known delete keeps the rows")
+    @DisplayName("unreadable days: the returning delete still deletes, with the days null")
     void unreadableDays() {
         when(collection.aggregate(anyList())).thenThrow(new MongoException("down"));
         when(collection.deleteMany(any(Bson.class))).thenReturn(DeleteResult.acknowledged(2));
-
-        assertNull(store.deleteConversationIfDaysKnown("conv"));
-        verify(collection, never()).deleteMany(any(Bson.class));
 
         HealthDeletedRows deleted = store.deleteConversationReturningDays("conv");
         assertEquals(2L, deleted.deleted());

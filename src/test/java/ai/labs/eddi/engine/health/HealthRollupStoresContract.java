@@ -344,8 +344,7 @@ public interface HealthRollupStoresContract {
         assertEquals(Map.of("agent", Set.of(DAY, DAY.minusDays(1))), deleted.agentDays());
         assertTrue(turns().agentDaysOfConversation("c1").isEmpty());
 
-        // With readable days the if-known delete deletes, like the returning one.
-        HealthDeletedRows second = turns().deleteConversationIfDaysKnown("c2");
+        HealthDeletedRows second = turns().deleteConversationReturningDays("c2");
         assertEquals(1L, second.deleted());
         assertEquals(Map.of("agent", Set.of(DAY)), second.agentDays());
 

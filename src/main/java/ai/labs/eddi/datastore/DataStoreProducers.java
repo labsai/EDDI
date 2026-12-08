@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.datastore;
 
+import ai.labs.eddi.configs.changes.IConfigChangeStore;
+import ai.labs.eddi.configs.changes.mongo.ConfigChangeStore;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.MongoConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.PostgresConnectionNameClaimStore;
@@ -30,6 +32,7 @@ import ai.labs.eddi.datastore.postgres.PostgresDatabaseLogs;
 import ai.labs.eddi.datastore.postgres.PostgresDeploymentStorage;
 import ai.labs.eddi.datastore.postgres.PostgresGlobalVariableStore;
 import ai.labs.eddi.datastore.postgres.PostgresAlertEventStore;
+import ai.labs.eddi.datastore.postgres.PostgresConfigChangeStore;
 import ai.labs.eddi.datastore.postgres.PostgresErasureTombstoneStore;
 import ai.labs.eddi.datastore.postgres.PostgresAlertRuleStore;
 import ai.labs.eddi.datastore.postgres.PostgresConversationRatingStore;
@@ -64,6 +67,7 @@ import ai.labs.eddi.engine.gdpr.erasure.IErasureTombstoneStore;
 import ai.labs.eddi.engine.gdpr.erasure.mongo.ErasureTombstoneStore;
 import ai.labs.eddi.engine.alerts.mongo.AlertRuleStore;
 import ai.labs.eddi.datastore.postgres.PostgresApprovalDecisionStore;
+import ai.labs.eddi.datastore.postgres.PostgresErasedSubjectStore;
 import ai.labs.eddi.datastore.postgres.PostgresAuditSampleStore;
 import ai.labs.eddi.datastore.postgres.PostgresLessonHistoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresOutcomeEventStore;
@@ -72,6 +76,8 @@ import ai.labs.eddi.engine.groups.lessons.mongo.MongoLessonHistoryStore;
 import ai.labs.eddi.engine.groups.outcomes.IOutcomeEventStore;
 import ai.labs.eddi.engine.groups.outcomes.mongo.MongoOutcomeEventStore;
 import ai.labs.eddi.datastore.postgres.PostgresAutonomyStateStore;
+import ai.labs.eddi.engine.gdpr.IErasedSubjectStore;
+import ai.labs.eddi.engine.gdpr.mongo.MongoErasedSubjectStore;
 import ai.labs.eddi.engine.hitl.oversight.analytics.IApprovalDecisionStore;
 import ai.labs.eddi.engine.hitl.oversight.analytics.mongo.MongoApprovalDecisionStore;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.IAutonomyStateStore;
@@ -108,6 +114,9 @@ import ai.labs.eddi.engine.spendcontrol.mongo.MongoSpendControlChangeStore;
 import ai.labs.eddi.engine.groups.budget.ITeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.MongoTeamBudgetStore;
 import ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.IPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.MongoPendingSubAgentDeleteStore;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PostgresPendingSubAgentDeleteStore;
 import ai.labs.eddi.modules.llm.tools.quota.IToolQuotaStore;
 import ai.labs.eddi.modules.llm.tools.quota.MongoToolQuotaStore;
 import ai.labs.eddi.modules.llm.tools.quota.PostgresToolQuotaStore;
@@ -180,7 +189,7 @@ public class DataStoreProducers {
     String datastoreType;
 
     private boolean isPostgres() {
-        return "postgres".equals(datastoreType);
+        return DatastoreType.isPostgres(datastoreType);
     }
 
     @Produces
@@ -226,6 +235,12 @@ public class DataStoreProducers {
 
     @Produces
     @ApplicationScoped
+    public IErasedSubjectStore erasedSubjectStore(Instance<MongoErasedSubjectStore> mongo, Instance<PostgresErasedSubjectStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
     public ILessonHistoryStore lessonHistoryStore(Instance<MongoLessonHistoryStore> mongo, Instance<PostgresLessonHistoryStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
@@ -257,6 +272,12 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IAlertEventStore alertEventStore(Instance<AlertEventStore> mongo, Instance<PostgresAlertEventStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IConfigChangeStore configChangeStore(Instance<ConfigChangeStore> mongo, Instance<PostgresConfigChangeStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 
@@ -328,6 +349,13 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IToolQuotaStore toolQuotaStore(Instance<MongoToolQuotaStore> mongo, Instance<PostgresToolQuotaStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IPendingSubAgentDeleteStore pendingSubAgentDeleteStore(Instance<MongoPendingSubAgentDeleteStore> mongo,
+                                                                  Instance<PostgresPendingSubAgentDeleteStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

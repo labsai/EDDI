@@ -613,12 +613,6 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     @Override
-    public HealthDeletedRows deleteConversationIfDaysKnown(String conversationId) {
-        // One statement: the days are known whenever the delete succeeds.
-        return deleteConversationReturningDays(conversationId);
-    }
-
-    @Override
     public HealthDeletedRows deleteByUserIdReturningDays(String userId) {
         return deleteReturning(DELETE_USER_RETURNING, userId, "Could not delete a user's health turns");
     }

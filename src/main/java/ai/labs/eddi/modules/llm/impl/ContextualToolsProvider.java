@@ -322,6 +322,22 @@ class ContextualToolsProvider implements ToolSourceProvider {
     }
 
     /**
+     * Whether this task is offered the conversation recall tool once a rolling
+     * summary exists: built-in tools are on, and either no whitelist is configured
+     * or it names {@code conversationRecall} — the gate {@link #contribute} and
+     * {@code AgentOrchestrator.collectAllBuiltInTools} apply. The system message
+     * advertises {@code recallConversationDetail} only when this holds; it used to
+     * name the tool to agents that could never call it.
+     */
+    static boolean offersRecallTool(LlmConfiguration.Task task) {
+        if (task == null || !Boolean.TRUE.equals(task.getEnableBuiltInTools())) {
+            return false;
+        }
+        List<String> whitelist = task.getBuiltInToolsWhitelist();
+        return whitelist == null || whitelist.isEmpty() || whitelist.contains("conversationRecall");
+    }
+
+    /**
      * Constructs and adds a ConversationRecallTool if a rolling summary is active.
      * The tool is created per-invocation with the conversation's output list and
      * the summary step boundary.
