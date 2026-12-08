@@ -19,8 +19,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * A grant store that models what the database guarantees, and nothing more.
  * <p>
  * The point of this double is the conditional writes. Both real stores make
- * {@code claimRefresh}, {@code storeRefreshedHoldingClaim},
- * {@code completeRefresh} and {@code updateSealedTokens} atomic — Mongo with a
+ * {@code claimRefresh}, {@code renewRefreshClaim},
+ * {@code storeRefreshedHoldingClaim}, {@code completeRefresh},
+ * {@code deleteIfClaimed} and {@code updateSealedTokens} atomic — Mongo with a
  * single {@code updateOne} under a document lock, Postgres with a single
  * {@code UPDATE … WHERE} under a row lock — so this one holds the map's monitor
  * for the whole read-decide-write, which is the same guarantee expressed in the
@@ -114,6 +115,23 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
+    public synchronized boolean renewRefreshClaim(String tenantId, String connectionName, String principal, String claimantId,
+                                                  long expectedVersion, Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        checkNotNull(claimantId, "claimantId");
+        ConnectionGrant existing = grants.get(key(tenantId, connectionName, principal));
+        if (existing == null || existing.getVersion() != expectedVersion || !claimantId.equals(existing.getRefreshInProgress())) {
+            return false;
+        }
+        // The lease only: no version bump, no token field, as in both real stores.
+        existing.setRefreshLeaseExpiresAt(Instant.now().plus(lease));
+        return true;
+    }
+
+    @Override
     public synchronized boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
         checkNotNull(lease, "lease");
         if (lease.isNegative() || lease.isZero()) {
@@ -177,6 +195,19 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
         String mapKey = key(tenantId, connectionName, principal);
         ConnectionGrant stored = grants.get(mapKey);
         if (accessTokenIv == null || stored == null || !accessTokenIv.equals(stored.getAccessTokenIv())) {
+            return false;
+        }
+        grants.remove(mapKey);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean deleteIfClaimed(String tenantId, String connectionName, String principal, String claimantId,
+                                                long expectedVersion, String accessTokenIv) {
+        String mapKey = key(tenantId, connectionName, principal);
+        ConnectionGrant stored = grants.get(mapKey);
+        if (claimantId == null || accessTokenIv == null || stored == null || !claimantId.equals(stored.getRefreshInProgress())
+                || stored.getVersion() != expectedVersion || !accessTokenIv.equals(stored.getAccessTokenIv())) {
             return false;
         }
         grants.remove(mapKey);

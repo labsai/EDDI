@@ -651,6 +651,69 @@ class MongoConnectionGrantStoreTest {
         assertTrue(update.getDocument("$unset").containsKey("refreshLeaseExpiresAt"));
     }
 
+    // ==================== renewRefreshClaim ====================
+
+    @Test
+    @DisplayName("renewRefreshClaim — renews only its own claim at the version it read, as $$NOW plus the lease, and writes nothing else")
+    void renewRefreshClaimIsFencedAndTouchesOnlyTheLease() {
+        pipelineUpdateMatches(1L);
+
+        assertTrue(store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, LEASE));
+
+        Map<String, BsonValue> filter = capturedPipelineFilter();
+        assertEquals(5, filter.size());
+        assertKeyedOnTheGrantTriple(filter);
+        assertEquals(9L, filter.get("version").asInt64().getValue());
+        assertEquals(CLAIM, filter.get("refreshInProgress").asString().getValue(),
+                "a claimant whose lease was taken over must not send the refresh token its successor sends");
+        BsonDocument set = capturedRefreshSet();
+        assertEquals(Set.of("refreshLeaseExpiresAt"), set.keySet(), "no token, no version: nothing the row holds changed");
+        BsonArray renewed = set.getDocument("refreshLeaseExpiresAt").getArray("$add");
+        assertEquals("$$NOW", renewed.get(0).asString().getValue(), "the store's clock, as the claim itself");
+        assertEquals(LEASE.toMillis(), renewed.get(1).asInt64().getValue());
+    }
+
+    @Test
+    @DisplayName("renewRefreshClaim — reports a lost claim, and refuses an unusable lease or a missing claim before touching the row")
+    void renewRefreshClaimMissesAndValidates() {
+        pipelineUpdateMatches(0L);
+        assertFalse(store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, LEASE));
+
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, null));
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIM, 9L, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, null, 9L, LEASE));
+        verify(grants, times(1)).updateOne(any(Bson.class), anyList());
+    }
+
+    // ==================== deleteIfClaimed ====================
+
+    @Test
+    @DisplayName("deleteIfClaimed — keyed on the triple, the claim, the version and the IV, in one delete")
+    void deleteIfClaimedMatchesTheClaimTheVersionAndTheIv() {
+        deleteOneRemoves(1L);
+
+        assertTrue(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIM, 10L, KEPT_IV));
+
+        Map<String, BsonValue> filter = capturedDeleteOneFilter();
+        assertEquals(6, filter.size());
+        assertKeyedOnTheGrantTriple(filter);
+        assertEquals(CLAIM, filter.get("refreshInProgress").asString().getValue(),
+                "the IV alone would delete the row a successor claimed and has not written yet");
+        assertEquals(10L, filter.get("version").asInt64().getValue());
+        assertEquals(KEPT_IV, filter.get("accessTokenIv").asString().getValue());
+    }
+
+    @Test
+    @DisplayName("deleteIfClaimed — reports a miss, and a null claim or IV names nothing and sends no delete")
+    void deleteIfClaimedMissesAndRefusesNulls() {
+        deleteOneRemoves(0L);
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIM, 10L, KEPT_IV));
+
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, null, 10L, KEPT_IV));
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIM, 10L, null));
+        verify(grants, times(1)).deleteOne(any(Bson.class));
+    }
+
     // ==================== delete ====================
 
     @Test

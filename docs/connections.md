@@ -939,11 +939,18 @@ already attach an integration to a `SERVICE` connection's shared mailbox. The gr
 *who* may configure such an integration. Restrict integration authoring where that matters.
 
 **Refresh re-checks the account.** Every refresh that mints a new access token runs the
-account check before the token is used. A mismatch deletes the grant, logs `[SECURITY]`,
-counts `eddi.connection.token.refresh.count{outcome="account_mismatch"}`, and the poll fails
-`NOT_CONNECTED`. A profile that cannot be read is not proof of anything: the grant and a
-rotated refresh token are kept, but the new access token is stored already expired, so it is
-never served unverified and the next request refreshes and checks again.
+account check before the token is used. Until the check passes, the new tokens are stored
+unbound and with an expiry at the Unix epoch, so no replica serves them, a replica of an
+earlier version included, whatever its clock says. A mismatch deletes the grant, logs
+`[SECURITY]`, counts `eddi.connection.token.refresh.count{outcome="account_mismatch"}`, and the
+poll fails `NOT_CONNECTED`. The delete is fenced by the refresh's claim as well as by the
+version and the access token it stored: if the check stalled past the claim's lease and
+another replica claimed the grant meanwhile, or the mailbox was linked again, nothing is
+deleted, the token is withheld (`503`, still logged `[SECURITY]` and counted), and the claimant
+that holds the grant checks the account itself. A profile that cannot be read is not proof of
+anything: the grant and a rotated refresh token are kept, but the new access token stays
+stored expired, so it is never served unverified and the next request refreshes and checks
+again.
 
 **When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
 grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
@@ -972,7 +979,15 @@ The fix is a claim taken **before** the network call:
    generation: the claimant reads the row after claiming, and every later write
    of its refresh is guarded by the version it read.
 2. The claimant refreshes; non-claimants poll for its result rather than
-   refreshing blind.
+   refreshing blind. Immediately before it sends the refresh token, the claimant
+   **renews its lease**, in one conditional write that lands only while the claim
+   is still its own at the version it read. Reading the grant, opening the refresh
+   token and resolving the client credential from the vault all happen after the
+   claim and can stall; a claimant whose lease was taken over meanwhile sends
+   nothing (`503`, the grant unchanged), because its successor presents the same
+   refresh token, and a rotating provider would reject one of the two or revoke
+   the grant. A renewal that lands leaves a lease longer than the longest
+   token-endpoint timeout, so nobody can claim before the request has finished.
 3. **Keep** the provider's answer at once — the new refresh token, unbound — guarded
    by a version CAS, holding the claim and renewing its lease. A provider that
    rotates refresh tokens has retired the stored one by the time it answers, so the
@@ -1086,8 +1101,8 @@ link and stores the grant unbound, provided the provider issued a refresh token:
 unbound grant is renewed on its first use, and without a refresh token it could not
 be, so the link is refused instead (`error=exchange_failed`) and the user links again.
 A refreshed mailbox grant whose account could not be verified is stored unbound as
-well as already expired, so no replica serves it before it is checked again, whatever
-its clock says.
+well as expired (at the Unix epoch), so no replica serves it before it is checked again,
+whatever its clock says and whatever its version.
 
 The secret's `allowedHosts` is checked on the same record, before its value is
 decrypted: nothing is decrypted for a token endpoint the list refuses, and the list
@@ -1140,15 +1155,56 @@ old one while the vault already reports the new revision, and the token minted w
 it would be stored as the new revision's.
 
 **Upgrading.** A grant stored before this release has no binding (MongoDB: no
-`credentialBinding` field; PostgreSQL: `credential_binding` is `NULL` — the column
-is added to an existing `connection_grants` table at startup with
-`ADD COLUMN IF NOT EXISTS`). Each such grant is renewed **once**, on its next use: a
-service account mints a new token, a per-user grant refreshes. Nothing has to be
-re-linked, except a per-user grant that holds no refresh token, which could not have
-been renewed at its expiry either, and one whose renewal the provider rejects: if the
-connection now uses another client credential than the one the grant was obtained
-with, the provider can refuse the refresh (`invalid_client`, `invalid_grant`), the
-grant is marked `REFRESH_FAILED`, and the user authorizes again. A DEK rotation sweep that upgrades a secret's
+`credentialBinding` field; PostgreSQL: `credential_binding` is `NULL`). On PostgreSQL
+the column is added to an existing `connection_grants` table on the store's first use
+(`ALTER TABLE … ADD COLUMN IF NOT EXISTS`), **when the database role EDDI runs as may
+run DDL**. A role without DDL rights is served only while the table already has every
+column the store needs, so the schema owner adds this one **before** a replica of this
+release serves traffic:
+
+```sql
+ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+```
+
+Until then every grant read and write of the new replicas fails (`Failed to create the
+connection_grants schema`), and every connection call with them. Replicas of the
+previous release name their columns explicitly and are unaffected by the added column,
+so it can be added while they still serve traffic. MongoDB needs nothing.
+
+Each grant stored before this release is renewed **once**, on its next use: a service
+account mints a new token, a per-user grant refreshes. Nothing has to be re-linked,
+except:
+
+- **An authorization-code grant that holds no refresh token.** Its access token cannot
+  be served (nothing says which client credential obtained it), cannot be bound to the
+  current credential for the same reason, and cannot be renewed under it. On its
+  **first use after the upgrade**, even while its access token is still valid, it is
+  marked `REFRESH_FAILED` and the user (or, for a mailbox, the administrator) links the
+  account again. Find these grants before the upgrade, so their users can re-link right
+  after it and the workflows that depend on them do not stop unannounced:
+
+  ```sql
+  -- PostgreSQL
+  SELECT tenant_id, connection_name, principal, expires_at FROM connection_grants
+   WHERE encrypted_refresh_token IS NULL AND status = 'ACTIVE';
+  ```
+
+  ```javascript
+  // MongoDB
+  db.connection_grants.find({ encryptedRefreshToken: null, status: "ACTIVE" },
+                            { tenantId: 1, connectionName: 1, principal: 1, expiresAt: 1 })
+  ```
+
+  Keep the rows whose connection is `OAUTH2_AUTHORIZATION_CODE`; a service account
+  (`OAUTH2_CLIENT_CREDENTIALS`, `OAUTH2_JWT_BEARER`) has no refresh token by design and
+  simply mints again. The same happens after the upgrade to a grant without a refresh
+  token whose client credential changes.
+- **A grant whose renewal the provider rejects.** If the connection now uses another
+  client credential than the one the grant was obtained with, the provider can refuse
+  the refresh (`invalid_client`, `invalid_grant`), the grant is marked `REFRESH_FAILED`,
+  and the user authorizes again.
+
+A DEK rotation sweep that upgrades a secret's
 legacy checksum changes its fingerprint the same way, and costs the same one renewal.
 A binding written by an earlier build of this release, before it was tied to its
 access token, reads as unbound and costs the same one renewal.
@@ -1395,7 +1451,7 @@ who can read the endpoint.
 | `eddi.connection.grant.missing.count` | `binding` | — (incremented alongside a `not_connected` resolve: the per-user "not connected yet" signal) |
 | `eddi.connection.oauth.authorize.count` | `outcome`, `authType` | `issued` |
 | `eddi.connection.oauth.callback.count` | `outcome`, `authType` | `success`, `bad_state`, `binding_mismatch`, `provider_error`, `exchange_failed`, and for mailbox links `account_mismatch`, `account_unverified`, `own_mailbox` |
-| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `credential_changed` (the client credential changed while a token was obtained with it), `account_mismatch` (a refreshed mailbox grant of another account, deleted) |
+| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `credential_changed` (the client credential changed while a token was obtained with it), `account_mismatch` (a refreshed mailbox grant of another account: deleted, or its token withheld when the refresh no longer held the grant) |
 | `eddi.connection.token.refresh.claim.count` | `outcome` | `claimed`, `awaited`, `lease_released`, `lease_expired` |
 
 All seven carry the `eddi.` prefix (scraped as `eddi_connection_…_total`), which is

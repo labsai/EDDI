@@ -274,6 +274,39 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
+    public boolean renewRefreshClaim(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                                     Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        checkNotNull(claimantId, "claimantId");
+        if (!storable(principal)) {
+            return false;
+        }
+        createSchema();
+        // The claim's own holder at the version it read, or nothing (see the
+        // interface); renewed on the database's clock, as the claim was taken, and
+        // without advancing the version.
+        String sql = """
+                UPDATE connection_grants
+                   SET refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')
+                 WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ? AND refresh_in_progress = ?
+                """;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, lease.toMillis());
+            statement.setString(2, tenantId);
+            statement.setString(3, connectionName);
+            statement.setString(4, principal);
+            statement.setLong(5, expectedVersion);
+            statement.setString(6, claimantId);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to renew a refresh lease", e);
+        }
+    }
+
+    @Override
     public boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
         checkNotNull(lease, "lease");
         if (lease.isNegative() || lease.isZero()) {
@@ -415,6 +448,33 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             statement.setString(2, connectionName);
             statement.setString(3, principal);
             statement.setString(4, accessTokenIv);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to delete a connection grant", e);
+        }
+    }
+
+    @Override
+    public boolean deleteIfClaimed(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                                   String accessTokenIv) {
+        if (!storable(principal) || claimantId == null || accessTokenIv == null) {
+            return false;
+        }
+        createSchema();
+        // One statement, so the claim, the version and the sealed token are judged
+        // on the row it removes (see the interface).
+        String sql = """
+                DELETE FROM connection_grants
+                 WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND refresh_in_progress = ? AND version = ?
+                   AND access_token_iv = ?
+                """;
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenantId);
+            statement.setString(2, connectionName);
+            statement.setString(3, principal);
+            statement.setString(4, claimantId);
+            statement.setLong(5, expectedVersion);
+            statement.setString(6, accessTokenIv);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete a connection grant", e);

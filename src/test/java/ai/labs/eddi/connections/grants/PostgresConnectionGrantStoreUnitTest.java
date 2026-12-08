@@ -621,6 +621,72 @@ class PostgresConnectionGrantStoreUnitTest {
     }
 
     @Test
+    @DisplayName("renewRefreshClaim renews only its own claim at the version it read, on the database clock, and writes nothing else")
+    void renewRefreshClaimIsFencedAndTouchesOnlyTheLease() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 7L, LEASE));
+
+        verify(preparedStatement).setLong(1, 60_000L);
+        verify(preparedStatement).setString(2, TENANT);
+        verify(preparedStatement).setString(3, CONNECTION);
+        verify(preparedStatement).setString(4, PRINCIPAL);
+        verify(preparedStatement).setLong(5, 7L);
+        verify(preparedStatement).setString(6, CLAIMANT);
+        String sql = capturedSql();
+        assertTrue(sql.contains("SET refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')"), sql);
+        assertTrue(sql.contains("AND version = ? AND refresh_in_progress = ?"),
+                "a claimant whose lease was taken over must not send the refresh token its successor sends: " + sql);
+        assertFalse(sql.contains("version = version + 1"), "nothing the row holds changed: " + sql);
+        verify(preparedStatement, never()).setTimestamp(anyInt(), any());
+        verify(preparedStatement, never()).setTimestamp(anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("renewRefreshClaim reports a lost claim, refuses an unusable lease and wraps a database failure")
+    void renewRefreshClaimMissesValidatesAndWraps() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+        assertFalse(store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 7L, LEASE));
+
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 7L, null));
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 7L, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, null, 7L, LEASE));
+
+        var boom = new SQLException("lock timeout");
+        when(preparedStatement.executeUpdate()).thenThrow(boom);
+        assertWraps("Failed to renew a refresh lease", boom, () -> store.renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 7L, LEASE));
+    }
+
+    @Test
+    @DisplayName("deleteIfClaimed deletes only under the claim, at the version, with the IV, in one statement")
+    void deleteIfClaimedMatchesTheClaimTheVersionAndTheIv() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 8L, "iv-kept"));
+
+        verify(preparedStatement).setString(1, TENANT);
+        verify(preparedStatement).setString(2, CONNECTION);
+        verify(preparedStatement).setString(3, PRINCIPAL);
+        verify(preparedStatement).setString(4, CLAIMANT);
+        verify(preparedStatement).setLong(5, 8L);
+        verify(preparedStatement).setString(6, "iv-kept");
+        String sql = capturedSql();
+        assertTrue(sql.contains("refresh_in_progress = ? AND version = ?") && sql.contains("AND access_token_iv = ?"),
+                "the IV alone would delete the row a successor claimed and has not written yet: " + sql);
+    }
+
+    @Test
+    @DisplayName("deleteIfClaimed reports a miss, and a null claim or IV sends no statement")
+    void deleteIfClaimedMissesAndRefusesNulls() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 8L, "iv-kept"));
+
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, null, 8L, "iv-kept"));
+        assertFalse(store.deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, CLAIMANT, 8L, null));
+        verify(preparedStatement, times(1)).executeUpdate();
+    }
+
+    @Test
     @DisplayName("find reads every timestamp back as the UTC wall clock it was written in")
     void findReadsEveryTimestampAsUtc() throws Exception {
         stubFullRow();

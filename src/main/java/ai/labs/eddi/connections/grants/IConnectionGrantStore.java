@@ -12,9 +12,10 @@ import java.util.Optional;
  * Persistence for {@link ConnectionGrant}s, keyed
  * {@code (tenantId, connectionName, principal)}.
  * <p>
- * Four of these methods carry the concurrency design and are not ordinary CRUD:
- * {@link #claimRefresh}, {@link #storeRefreshedHoldingClaim},
- * {@link #completeRefresh} and {@link #updateSealedTokens}. Read their comments
+ * Six of these methods carry the concurrency design and are not ordinary CRUD:
+ * {@link #claimRefresh}, {@link #renewRefreshClaim},
+ * {@link #storeRefreshedHoldingClaim}, {@link #completeRefresh},
+ * {@link #deleteIfClaimed} and {@link #updateSealedTokens}. Read their comments
  * before changing any of them.
  * <p>
  * <b>The version is the claim generation.</b> Every write that replaces a
@@ -73,6 +74,37 @@ public interface IConnectionGrantStore {
      *         claimant reads the row again before it writes
      */
     boolean claimRefresh(String tenantId, String connectionName, String principal, String claimantId, Duration lease);
+
+    /**
+     * Renews the refresh claim's lease to {@code lease} from now (the store's
+     * clock) and writes nothing else: only while the row is still at the version
+     * the claimant read after its claim and the claim is still
+     * {@code claimantId}'s.
+     * <p>
+     * For the claimant immediately before it sends the stored refresh token to the
+     * provider. Between taking the claim and that request the claimant reads the
+     * grant, opens its refresh token and resolves the client credential from the
+     * vault, and any of those can stall. A lease that ran out meanwhile can be
+     * taken over at any moment, and the successor would present the same refresh
+     * token: a provider that rotates refresh tokens then rejects one of the two, or
+     * revokes the grant. The write fences cannot prevent that, since they act after
+     * the provider has seen both requests. One conditional write settles it
+     * instead: either the claim is still this claimant's, and its lease now
+     * outlasts the token request (the lease exceeds the longest token-endpoint
+     * timeout), or a successor holds it and nothing is sent.
+     * <p>
+     * A lease that expired with nobody claiming is still this claim, and is
+     * renewed, as by {@link #storeRefreshedHoldingClaim}: no other claimant exists
+     * to send anything. The version is not advanced: the row's tokens did not
+     * change, and the claimant's later writes are guarded by the version it read.
+     *
+     * @param expectedVersion
+     *            the version the claimant read after its claim landed
+     * @param lease
+     *            positive; validated as by {@link #claimRefresh}
+     * @return true if the lease was renewed and the claim is still this one's
+     */
+    boolean renewRefreshClaim(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion, Duration lease);
 
     /**
      * Writes the tokens a token request just returned, at once, and keeps the
@@ -167,6 +199,33 @@ public interface IConnectionGrantStore {
      * @return true if that exact grant was removed
      */
     boolean deleteIfSealedWith(String tenantId, String connectionName, String principal, String accessTokenIv);
+
+    /**
+     * Deletes one grant, but only while the refresh claim is still
+     * {@code claimantId}'s, the row is at {@code expectedVersion} and its access
+     * token is the one sealed with {@code accessTokenIv}, all judged in one
+     * conditional delete.
+     * <p>
+     * For a refresh claimant that proved the tokens it just stored belong to
+     * another account (a mailbox grant's account check). The IV alone does not
+     * protect a successor: a claimant that stalled in the check past its lease can
+     * be replaced by one that claimed but has not written yet, so the row still
+     * holds the IV the stalled claimant stored. Deleting it then would remove the
+     * row the successor is refreshing, and the successor's answer (a refresh token
+     * the provider may just have rotated) would have nowhere to be stored. With the
+     * claim in the condition such a delete misses, and the successor checks the
+     * account itself. A lease that ran out with nobody claiming is still this
+     * claim, and the delete lands.
+     *
+     * @param expectedVersion
+     *            the version the claimant's own last write left
+     * @param accessTokenIv
+     *            the IV of the access token the claimant stored; {@code null}
+     *            matches nothing
+     * @return true if that grant was removed
+     */
+    boolean deleteIfClaimed(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                            String accessTokenIv);
 
     /**
      * Deletes every grant belonging to a connection. Called when the connection

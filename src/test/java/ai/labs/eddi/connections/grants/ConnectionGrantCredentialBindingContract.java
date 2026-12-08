@@ -323,4 +323,57 @@ public interface ConnectionGrantCredentialBindingContract {
         assertFalse(grants().completeRefresh(grant("b", null), read, "iv-a", "claim-1"));
         assertEquals("iv-relinked", stored().getAccessTokenIv());
     }
+
+    @Test
+    @DisplayName("the claimant renews its lease before the token request, and only while the claim is its own; the version stays")
+    default void renewalIsFencedByTheClaim() {
+        grants().upsert(grant("a", null));
+        claimAndLetExpire("claim-1");
+        long read = stored().getVersion();
+
+        assertTrue(grants().renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, "claim-1", read, LEASE),
+                "a lease that ran out with nobody claiming is still this claim");
+        assertEquals(read, stored().getVersion(), "a renewal changes no token, so it does not advance the version");
+        assertTrue(stored().getRefreshLeaseExpiresAt().isAfter(Instant.now().plusSeconds(30)), "the lease now outlasts the request");
+        assertFalse(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-2", LEASE), "so nobody can claim during it");
+        assertFalse(grants().renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, "claim-1", read - 1, LEASE), "not at another version");
+    }
+
+    @Test
+    @DisplayName("a former claimant cannot renew a lease a successor took over")
+    default void renewalAfterTakeoverMisses() {
+        grants().upsert(grant("a", null));
+        claimAndLetExpire("claim-late");
+        long readLate = stored().getVersion();
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-successor", LEASE));
+        List<Object> afterTakeover = refreshState(stored());
+
+        assertFalse(grants().renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, "claim-late", readLate, LEASE));
+        assertFalse(grants().renewRefreshClaim(TENANT, CONNECTION, PRINCIPAL, "claim-late", stored().getVersion(), LEASE),
+                "not even at the successor's version");
+
+        assertEquals(afterTakeover, refreshState(stored()));
+    }
+
+    @Test
+    @DisplayName("a claimant deletes the row it kept while the claim is its own, and never once a successor claimed")
+    default void claimedDeleteIsFencedByTheClaimTheVersionAndTheToken() {
+        grants().upsert(grant("a", null));
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-A", LEASE));
+        long readA = stored().getVersion();
+        keepAndLetExpire(grant("kept-by-A", null), readA, "claim-A");
+        assertTrue(grants().claimRefresh(TENANT, CONNECTION, PRINCIPAL, "claim-B", LEASE), "a successor takes the expired lease over");
+        List<Object> afterTakeover = refreshState(stored());
+
+        assertFalse(grants().deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, "claim-A", readA + 1, "iv-kept-by-A"),
+                "the row still holds A's token, but it is B's to refresh");
+        assertEquals(afterTakeover, refreshState(stored()));
+
+        long readB = stored().getVersion();
+        assertFalse(grants().deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, "claim-B", readB, "iv-other"), "not another token");
+        assertFalse(grants().deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, "claim-B", readB - 1, "iv-kept-by-A"), "not another version");
+        assertFalse(grants().deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, "claim-B", readB, null), "a null IV names nothing");
+        assertTrue(grants().deleteIfClaimed(TENANT, CONNECTION, PRINCIPAL, "claim-B", readB, "iv-kept-by-A"));
+        assertTrue(grants().find(TENANT, CONNECTION, PRINCIPAL).isEmpty());
+    }
 }

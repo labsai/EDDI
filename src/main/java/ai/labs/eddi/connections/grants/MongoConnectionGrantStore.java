@@ -147,6 +147,24 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
+    public boolean renewRefreshClaim(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                                     Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        checkNotNull(claimantId, "claimantId");
+        // The claim's own holder at the version it read, or nothing (see the
+        // interface). A pipeline update, the only form that can write $$NOW: the
+        // lease is renewed on the clock the claim was taken with. The version is
+        // left alone.
+        Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_VERSION, expectedVersion),
+                Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId));
+        Document set = new Document(FIELD_LEASE_EXPIRES, new Document("$add", List.of("$$NOW", lease.toMillis())));
+        return writeRefreshed(filter, set);
+    }
+
+    @Override
     public boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
         checkNotNull(lease, "lease");
         if (lease.isNegative() || lease.isZero()) {
@@ -229,6 +247,21 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_ACCESS_IV, accessTokenIv));
+        return grants.deleteOne(filter).getDeletedCount() > 0;
+    }
+
+    @Override
+    public boolean deleteIfClaimed(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                                   String accessTokenIv) {
+        if (claimantId == null || accessTokenIv == null) {
+            // eq(field, null) also matches a document without the field: a null here
+            // must name no claim and no write, not every row that lacks one.
+            return false;
+        }
+        // One filter, so the claim, the version and the sealed token are judged on
+        // the row the delete removes (see the interface).
+        Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId),
+                Filters.eq(FIELD_VERSION, expectedVersion), Filters.eq(FIELD_ACCESS_IV, accessTokenIv));
         return grants.deleteOne(filter).getDeletedCount() > 0;
     }
 

@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -489,5 +491,69 @@ class OAuthTokenServiceCredentialBindingTest {
             releaser.join();
         }
         assertEquals("binding-B", stored().boundFingerprint());
+    }
+
+    @Test
+    @DisplayName("a legacy authorization-code grant with no refresh token and no binding asks to be linked again, without claiming an expiry")
+    void legacyGrantWithoutARefreshTokenIsRelinkedNotReportedExpired() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        // Stored before tokens were bound: no binding, and its access token still has
+        // an hour left. It cannot be served (nothing says which credential obtained
+        // it), nor bound to the current credential, nor renewed under it.
+        seedUsableGrant("legacy-access", null, null);
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.GRANT_UNUSABLE, refused.getReason());
+        assertTrue(refused.getMessage().contains("not bound to the client credential"), refused.getMessage());
+        assertFalse(refused.getMessage().contains("expired access token"), "the access token had not expired: " + refused.getMessage());
+        assertEquals(ConnectionGrant.Status.REFRESH_FAILED, stored().getStatus(), "marked for re-linking, as the docs' cutover check says");
+        assertNull(stored().boundFingerprint(), "never bound to a credential its token may not have come from");
+        verify(tokenClient, never()).refresh(any(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a claimant whose lease is taken over while it resolves the client credential sends no refresh token")
+    void claimLostBeforeTheRequestSendsNothing() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        // doAnswer, not when(...): calling the stubbed method inside when() would run
+        // the answer from setUp, which calls other methods of the same mock.
+        doAnswer(i -> {
+            // The vault read stalls past the lease; another replica claims meanwhile and
+            // will present the same refresh token.
+            grantStore.takeOverClaim(TENANT, CONNECTION, PRINCIPAL, "successor", Duration.ofMinutes(1));
+            return new SecretResolver.BoundValue("client-secret-value", "binding-A");
+        }).when(secretResolver).resolveWithBinding(anyString(), any(), any());
+        ConnectionGrant beforeRequest = stored();
+
+        var refused = assertThrows(ConnectionException.class, () -> service.accessToken(connection, PRINCIPAL));
+
+        assertEquals(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, refused.getReason());
+        verify(tokenClient, never()).refresh(any(), anyString(), anyString());
+        ConnectionGrant after = stored();
+        assertEquals("successor", after.getRefreshInProgress(), "the successor's claim stays");
+        assertEquals(ConnectionGrant.Status.ACTIVE, after.getStatus(), "a lost claim is not a provider rejection");
+        assertEquals(beforeRequest.getEncryptedRefreshToken(), after.getEncryptedRefreshToken());
+    }
+
+    @Test
+    @DisplayName("a claimant whose lease ran out with nobody claiming renews it and refreshes")
+    void expiredLeaseNobodyTookIsRenewedBeforeTheRequest() {
+        var connection = connection(AuthType.OAUTH2_AUTHORIZATION_CODE);
+        seedUsableGrant("old-access", "old-refresh", null);
+        doAnswer(i -> {
+            grantStore.expireLease(TENANT, CONNECTION, PRINCIPAL);
+            return new SecretResolver.BoundValue("client-secret-value", "binding-A");
+        }).when(secretResolver).resolveWithBinding(anyString(), any(), any());
+        when(tokenClient.refresh(any(), anyString(), anyString())).thenAnswer(i -> {
+            // At the moment of the request the lease is live again: nobody can claim.
+            ConnectionGrant during = stored();
+            assertTrue(during.getRefreshLeaseExpiresAt().isAfter(Instant.now().plusSeconds(50)), "renewed before the request");
+            return token("new-access", "rotated-refresh");
+        });
+
+        assertEquals("new-access", service.accessToken(connection, PRINCIPAL));
+        assertEquals("sealed#rotated-refresh", stored().getEncryptedRefreshToken());
     }
 }

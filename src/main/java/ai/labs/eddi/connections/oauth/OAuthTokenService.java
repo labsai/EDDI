@@ -85,7 +85,9 @@ import java.util.function.Supplier;
  * again; the grant is never deleted for a changed credential, so a user's
  * consent is not thrown away for something a refresh can carry over. A row
  * written before the binding existed has none, and is renewed once on its next
- * use (#1179).
+ * use (#1179); an authorization-code row of that kind without a refresh token
+ * cannot be renewed, is marked {@code REFRESH_FAILED} on that first use, and
+ * the account is linked again.
  * <p>
  * The fingerprint a token is stored under comes from the same resolution as the
  * credential sent to the provider
@@ -106,7 +108,16 @@ import java.util.function.Supplier;
  * advances the grant's version, so a claimant whose lease was taken over writes
  * nothing at all after its successor claimed: neither its answer, nor a
  * binding, nor a {@code REFRESH_FAILED} mark, nor a release of the successor's
- * claim.
+ * claim, nor (for a mailbox of another account) a delete.
+ * <p>
+ * Fences on the writes cannot stop the request itself: by the time a write is
+ * refused, the provider has seen it. So the claimant renews its lease
+ * immediately before it sends a refresh token
+ * ({@link IConnectionGrantStore#renewRefreshClaim}), in one conditional write
+ * fenced by its claim and the version it read. A claimant that stalled, after
+ * claiming, long enough for a successor to take the lease over (reading the
+ * grant, opening its refresh token, resolving the client credential) sends
+ * nothing; one whose renewal lands holds a lease that outlasts the request.
  */
 @ApplicationScoped
 public class OAuthTokenService implements AccessTokenSupplier {
@@ -122,6 +133,15 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * {@link #effectiveMargin(ConnectionConfiguration, ConnectionGrant)}.
      */
     static final Duration EXPIRY_MARGIN = Duration.ofSeconds(30);
+
+    /**
+     * The expiry a refreshed mailbox grant is stored with until its account is
+     * proved. Not "now": expiry is judged by each reader's clock, and a node of an
+     * earlier version, which ignores the credential binding, would serve a token
+     * that expires "now" by the writer's clock if its own clock ran behind by more
+     * than the expiry margin. Nothing is that far behind the epoch.
+     */
+    static final Instant STAGED_EXPIRY = Instant.EPOCH;
 
     /** How long a claimant owns the refresh. Must exceed the endpoint timeout. */
     static final Duration REFRESH_LEASE = Duration.ofSeconds(60);
@@ -609,7 +629,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
                 throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The refresh claim on connection '"
                         + connection.getName() + "' was lost before the token request. The grant is unchanged; retry shortly.");
             }
-            RefreshResult refreshed = requestNewToken(connection, tenantId, grant);
+            RefreshResult refreshed = requestNewToken(connection, tenantId, principal, grant, claimId);
             // Stored at once, before anything else runs: a provider that rotates refresh
             // tokens has already retired the one stored, so a claimant that stalls or
             // dies past this point must leave its successor the new one. Unbound, and for
@@ -618,14 +638,14 @@ public class OAuthTokenService implements AccessTokenSupplier {
             // waiting rather than refresh again.
             kept = keepAnswer(connection, tenantId, principal, grant, refreshed, claimId);
             if (connection.getBinding() == Binding.MAILBOX) {
-                recheckMailboxAccount(connection, principal, grant, refreshed, kept);
+                recheckMailboxAccount(connection, tenantId, principal, refreshed, kept, claimId);
             }
             return confirmBinding(connection, tenantId, principal, refreshed, kept, claimId);
         } catch (MailboxAccountMismatch | CredentialChanged | BindingUnconfirmed e) {
-            // A mismatch has already deleted the grant, and a changed or unconfirmed
-            // credential has already left it unbound; none is a provider rejection to
-            // mark or a failure that left the grant unchanged, so handleRefreshFailure
-            // must not see them.
+            // A mismatch has deleted the grant (or left it, unservable, to the claimant
+            // that holds it now), and a changed or unconfirmed credential has already
+            // left it unbound; none is a provider rejection to mark or a failure that
+            // left the grant unchanged, so handleRefreshFailure must not see them.
             throw e;
         } catch (ConnectionException e) {
             if (kept != null) {
@@ -684,17 +704,17 @@ public class OAuthTokenService implements AccessTokenSupplier {
     /**
      * Stores the provider's answer unbound, holding the claim and renewing its
      * lease (see {@link IConnectionGrantStore#storeRefreshedHoldingClaim}). A
-     * mailbox grant's access token is stored already expired: it may be served only
-     * once {@link #recheckMailboxAccount} has proved the account, and an unbound
-     * grant alone is no bar to a node of an earlier version.
+     * mailbox grant's access token is stored expired at {@link #STAGED_EXPIRY}: it
+     * may be served only once {@link #recheckMailboxAccount} has proved the
+     * account, and an unbound grant alone is no bar to a node of an earlier
+     * version, which judges a token by its expiry only.
      */
     private KeptAnswer keepAnswer(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant,
                                   RefreshResult refreshed, String claimId) {
-        TokenResponse token = refreshed.token();
+        ConnectionGrant kept = buildGrant(connection, tenantId, principal, refreshed.token(), refreshed.refreshToken(), null);
         if (connection.getBinding() == Binding.MAILBOX) {
-            token = new TokenResponse(token.accessToken(), token.refreshToken(), Duration.ZERO, token.scopes());
+            kept.setExpiresAt(STAGED_EXPIRY);
         }
-        ConnectionGrant kept = buildGrant(connection, tenantId, principal, token, refreshed.refreshToken(), null);
         if (grantStore.storeRefreshedHoldingClaim(kept, grant.getVersion(), claimId, REFRESH_LEASE)) {
             return new KeptAnswer(kept, grant.getVersion() + 1);
         }
@@ -787,11 +807,14 @@ public class OAuthTokenService implements AccessTokenSupplier {
 
     /**
      * A refreshed {@code MAILBOX} grant whose provider account turned out not to be
-     * the mailbox. The grant has been deleted by the time this is thrown.
+     * the mailbox. {@code NOT_CONNECTED} when this refresh deleted the grant;
+     * {@code TOKEN_ENDPOINT_UNAVAILABLE} when it could not, because its claim was
+     * gone or the store failed, and the grant stays unservable for the claimant
+     * that checks it next.
      */
     static final class MailboxAccountMismatch extends ConnectionException {
-        MailboxAccountMismatch(String message) {
-            super(Reason.NOT_CONNECTED, message);
+        MailboxAccountMismatch(Reason reason, String message) {
+            super(reason, message);
         }
     }
 
@@ -804,24 +827,29 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * <li><b>Match</b> — nothing to do; the caller binds the grant as for any
      * other.</li>
      * <li><b>Mismatch</b> — proof the grant is somebody else's mailbox. It is
-     * deleted inside the lease, logged as a security event, and the caller gets
-     * {@code NOT_CONNECTED}, so the next poll fails the same way until an
-     * administrator links the right account.</li>
+     * deleted under this refresh's claim, logged as a security event, and the
+     * caller gets {@code NOT_CONNECTED}, so the next poll fails the same way until
+     * an administrator links the right account. The delete is fenced by the claim,
+     * the version this refresh's keep left and the access token it kept
+     * ({@link IConnectionGrantStore#deleteIfClaimed}): once a successor claimed, or
+     * the mailbox was linked again, the row is not this refresh's to delete, and
+     * the token is withheld while the claimant that holds the row checks the
+     * account itself.</li>
      * <li><b>Could not tell</b> — never a reason to delete: a Gmail API hiccup must
      * not unlink a mailbox. But the new access token must not be served unverified
      * either, and the refresh token the provider may just have rotated must not be
      * lost. The grant is already stored that way ({@link #keepAnswer}: unbound,
-     * with an access token that is already expired — the next request refreshes and
-     * checks again), so this request just fails transiently.</li>
+     * with an access token expired at {@link #STAGED_EXPIRY} — the next request
+     * refreshes and checks again), so this request just fails transiently.</li>
      * </ul>
      *
-     * @param read
-     *            the row as the claimant read it, before the refresh
      * @param kept
      *            the refreshed row as {@link #keepAnswer} stored it
+     * @param claimId
+     *            this refresh's claim, which a delete must still hold
      */
-    private void recheckMailboxAccount(ConnectionConfiguration connection, String principal, ConnectionGrant read, RefreshResult refreshed,
-                                       KeptAnswer kept) {
+    private void recheckMailboxAccount(ConnectionConfiguration connection, String tenantId, String principal, RefreshResult refreshed,
+                                       KeptAnswer kept, String claimId) {
         String address = MailboxGrants.addressOf(principal).orElse(null);
         MailboxAccountCheck.Outcome outcome;
         ConnectionException unverifiable = null;
@@ -849,26 +877,43 @@ public class OAuthTokenService implements AccessTokenSupplier {
             return;
         }
         if (outcome == MailboxAccountCheck.Outcome.MISMATCH) {
-            try {
-                // Only the row that was refreshed, as it is stored now: the one this refresh
-                // wrote, or, if its keep missed, the one it read. Deliberately not fenced by
-                // the claim: the proof is about the account behind these tokens, not about
-                // who holds the refresh. If a successor claimed but has not written yet, the
-                // row still holds the tokens this refresh read and they are deleted under
-                // its claim, which is right (they are the same mismatched account); once the
-                // successor wrote, or an administrator re-linked the mailbox, the IV differs
-                // and the delete misses, so a new, correct grant is never removed.
-                String iv = kept.stored() ? kept.grant().getAccessTokenIv() : read.getAccessTokenIv();
-                grantStore.deleteIfSealedWith(read.getTenantId(), connection.getName(), principal, iv);
-            } catch (RuntimeException e) {
-                LOGGER.errorf("[SECURITY] Could not delete the mismatched mailbox grant of connection '%s' (%s); it is refused on every "
-                        + "refresh until it is", sanitize(connection.getName()), e.getClass().getSimpleName());
-            }
             increment("eddi.connection.token.refresh.count", "outcome", "account_mismatch");
+            boolean deleted = false;
+            if (kept.stored()) {
+                try {
+                    // Only the row this refresh wrote, and only while it is still this
+                    // refresh's: its claim, the version its keep left and the access token it
+                    // kept, in one conditional delete. The IV alone would let a refresh whose
+                    // lease ran out delete the row under a successor that claimed and has not
+                    // written yet, whose answer (a refresh token the provider may just have
+                    // rotated) would then have nowhere to go. A keep that missed means the row
+                    // was already somebody else's, so nothing is deleted at all.
+                    deleted = grantStore.deleteIfClaimed(tenantId, connection.getName(), principal, claimId, kept.version(),
+                            kept.grant().getAccessTokenIv());
+                } catch (RuntimeException e) {
+                    LOGGER.errorf("[SECURITY] Could not delete the mismatched mailbox grant of connection '%s' (%s); it stays unservable "
+                            + "(stored expired and unbound) and is checked again on its next refresh", sanitize(connection.getName()),
+                            e.getClass().getSimpleName());
+                }
+            }
+            if (deleted) {
+                LOGGER.errorf("[SECURITY] A refreshed mailbox grant of connection '%s' belongs to a different provider account than the "
+                        + "mailbox it was linked for. The grant was deleted; an administrator must link the mailbox again.",
+                        sanitize(connection.getName()));
+                throw new MailboxAccountMismatch(ConnectionException.Reason.NOT_CONNECTED, "The mailbox grant of connection '"
+                        + connection.getName() + "' no longer belongs to the mailbox and was deleted. Link the mailbox again.");
+            }
+            // Not deleted by this refresh: its claim was taken over, the mailbox was
+            // linked again, or the store failed. The token it obtained is withheld; the
+            // row is either another claimant's, which checks the account itself, or this
+            // refresh's staged answer, which no replica serves (expired at the epoch and
+            // unbound) and which the next refresh checks again.
             LOGGER.errorf("[SECURITY] A refreshed mailbox grant of connection '%s' belongs to a different provider account than the mailbox "
-                    + "it was linked for. The grant was deleted; an administrator must link the mailbox again.", sanitize(connection.getName()));
-            throw new MailboxAccountMismatch("The mailbox grant of connection '" + connection.getName() + "' no longer belongs to the "
-                    + "mailbox and was deleted. Link the mailbox again.");
+                    + "it was linked for. This refresh no longer holds the grant (or could not delete it), so the token is withheld and "
+                    + "the grant is checked again by the refresh that holds it.", sanitize(connection.getName()));
+            throw new MailboxAccountMismatch(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The refreshed token of a mailbox "
+                    + "grant on connection '" + connection.getName() + "' belongs to another account and was withheld; the grant is "
+                    + "checked again on the next request.");
         }
         if (unverifiable != null && unverifiable.getReason() == ConnectionException.Reason.INVALID_CONFIGURATION) {
             // Not a blip: a document that predates save-time validation (no known
@@ -877,10 +922,10 @@ public class OAuthTokenService implements AccessTokenSupplier {
             LOGGER.errorf("The mailbox grant of connection '%s' cannot be verified because the connection is misconfigured: %s",
                     sanitize(connection.getName()), unverifiable.getMessage());
         }
-        // Already stored expired AND unbound (keepAnswer). Expiry alone is judged by
-        // each reader's clock, and a replica running behind the writer by more than the
-        // expiry margin would still serve the unverified token; an unbound grant is
-        // renewed, and checked again, on its next use whatever the clock says.
+        // Already stored expired at the epoch AND unbound (keepAnswer): a node of an
+        // earlier version, which judges by expiry alone, refuses it whatever its clock
+        // says, and this version renews, and checks again, an unbound grant on its
+        // next use.
         throw new ConnectionException(unverifiable != null ? unverifiable.getReason() : ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE,
                 "The refreshed token of a mailbox grant on connection '" + connection.getName() + "' could not be checked against the "
                         + "mailbox's account"
@@ -904,19 +949,79 @@ public class OAuthTokenService implements AccessTokenSupplier {
     private record MintedToken(TokenResponse token, String binding) {
     }
 
-    private RefreshResult requestNewToken(ConnectionConfiguration connection, String tenantId, ConnectionGrant grant) {
+    /**
+     * Obtains new tokens for {@code grant}, as the holder of {@code claimId}.
+     * <p>
+     * A refresh token is sent only after the claim's lease was renewed
+     * ({@link #holdClaimForTheRequest}), immediately before the request: the work
+     * in front of it (opening the refresh token, resolving the client credential
+     * from the vault) can stall past the lease, and a successor that took it over
+     * meanwhile presents the same refresh token.
+     */
+    private RefreshResult requestNewToken(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant,
+                                          String claimId) {
         String stored = storedRefreshToken(connection, tenantId, grant);
         if (connection.getAuthType().isServiceAccount()) {
             // A service account has no refresh token by design — it re-authenticates.
+            // Not held to the lease: client_credentials and the JWT bearer grant have no
+            // refresh token a second request could rotate away (see mintSingleFlight).
             MintedToken minted = mintServiceToken(connection);
             return carryForward(minted.token(), stored, minted.binding());
         }
         SecretResolver.BoundValue clientCredential = resolveClientCredential(connection);
         if (stored == null) {
-            throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
+            throw noRefreshToken(connection, grant);
+        }
+        holdClaimForTheRequest(connection, tenantId, principal, grant, claimId);
+        return carryForward(tokenClient.refresh(connection, clientCredential.value(), stored), stored, clientCredential.binding());
+    }
+
+    /**
+     * Renews this claim's lease, in one conditional write fenced by the claim and
+     * the version read after it ({@link IConnectionGrantStore#renewRefreshClaim}),
+     * or refuses to send anything. Renewal and a successor's claim are both
+     * conditional writes on the one row, so exactly one of them lands: a landed
+     * renewal leaves a lease ({@link #REFRESH_LEASE}) longer than the longest
+     * token-endpoint timeout ({@link OAuthTokenClient#MAX_TIMEOUT}, which bounds
+     * the whole exchange), so no successor can claim before the request has
+     * finished; a missed one means a successor holds the claim, and this refresh
+     * token must not be sent a second time.
+     */
+    private void holdClaimForTheRequest(ConnectionConfiguration connection, String tenantId, String principal, ConnectionGrant grant,
+                                        String claimId) {
+        if (!grantStore.renewRefreshClaim(tenantId, connection.getName(), principal, claimId, grant.getVersion(), REFRESH_LEASE)) {
+            LOGGER.warnf("The refresh claim on connection '%s' was taken over before the token request was sent; nothing was sent",
+                    sanitize(connection.getName()));
+            throw new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "The refresh claim on connection '"
+                    + connection.getName() + "' was lost before the token request was sent. Nothing was sent and the grant is unchanged; "
+                    + "retry shortly.");
+        }
+    }
+
+    /**
+     * A grant without a refresh token that is not servable: terminal, and the user
+     * reconnects. Two cases with one outcome and different reasons, told apart so
+     * neither the log nor the caller claims an expiry that did not happen: the
+     * access token expired, or it is still valid but not bound to the client
+     * credential the connection names now (a grant stored before tokens were bound,
+     * or one obtained under a credential that changed since). The second cannot be
+     * served, because nothing says which credential obtained it, and cannot be
+     * bound to the current credential for the same reason; without a refresh token
+     * it cannot be renewed under the current one either.
+     */
+    private ConnectionException noRefreshToken(ConnectionConfiguration connection, ConnectionGrant grant) {
+        if (!grant.isAccessTokenUsable(Instant.now(), effectiveMargin(connection, grant))) {
+            return new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
                     + "' has no refresh token, so its expired access token cannot be renewed. The user must reconnect.");
         }
-        return carryForward(tokenClient.refresh(connection, clientCredential.value(), stored), stored, clientCredential.binding());
+        LOGGER.warnf("A grant of connection '%s' holds no refresh token and an access token that is not bound to the current client "
+                + "credential (stored before tokens were bound to their credential, or obtained under a credential that changed since); "
+                + "it cannot be renewed under the current credential and is marked REFRESH_FAILED: the account must be linked again",
+                sanitize(connection.getName()));
+        return new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
+                + "' holds no refresh token, and its access token is not bound to the client credential the connection uses now (it "
+                + "was stored before an upgrade that binds tokens to their credential, or the credential changed since). It cannot "
+                + "be renewed under the current credential. The user must reconnect.");
     }
 
     /**
