@@ -239,7 +239,8 @@ public class TeamsActivityHandler {
         if (identity == ChannelConnectionCredentials.IdentityCheck.UNVERIFIED) {
             // The token endpoint could not be reached to prove the connection: an outage,
             // not a wrong connection. Dropped all the same (fail closed), but said so.
-            LOGGER.warnf("[TEAMS] Could not prove the connection of integration '%s' right now (the token endpoint is unavailable) — "
+            LOGGER.warnf("[TEAMS] Could not prove the connection of integration '%s' right now (the token endpoint is unavailable, or its credential "
+                    + "was being rotated) — "
                     + "ignoring this activity; the proof is retried within minutes", sanitize(integration.getName()));
             metrics.activity(TeamsMetrics.IDENTITY_UNVERIFIED);
             return;

@@ -220,6 +220,11 @@ class TeamsChannelTypeTest {
         assertEquals(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED, credentials.checkRequiredIdentity(type, integration));
         assertFalse(credentials.holdsRequiredIdentity(type, integration), "an unverified identity is still refused");
 
+        // A client credential rotated while the proof was minted is transient as well.
+        doThrow(new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "rotated")).when(resolver)
+                .requireProvenServiceIdentity(any(), any(), any(), any());
+        assertEquals(ChannelConnectionCredentials.IdentityCheck.UNVERIFIED, credentials.checkRequiredIdentity(type, integration));
+
         doThrow(new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "invalid_client")).when(resolver)
                 .requireProvenServiceIdentity(any(), any(), any(), any());
         assertEquals(ChannelConnectionCredentials.IdentityCheck.MISMATCH, credentials.checkRequiredIdentity(type, integration));

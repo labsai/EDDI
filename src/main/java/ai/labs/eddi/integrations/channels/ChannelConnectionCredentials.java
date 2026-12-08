@@ -219,8 +219,10 @@ public class ChannelConnectionCredentials {
         MISMATCH,
         /**
          * The identity could not be proven right now: the token endpoint was
-         * unreachable or failed transiently. Nothing says the connection is wrong; the
-         * proof is retried after {@code ConnectionResolver.FAILED_PROOF_TTL}.
+         * unreachable or failed transiently, or the connection's client credential
+         * changed while it was being used ({@code SECRET_CHANGING}). Nothing says the
+         * connection is wrong; the proof is retried after
+         * {@code ConnectionResolver.FAILED_PROOF_TTL}.
          */
         UNVERIFIED
     }
@@ -250,7 +252,10 @@ public class ChannelConnectionCredentials {
             connectionResolver.get().requireProvenServiceIdentity(reference, required.clientId(), required.tokenUrl(), required.scope());
             return IdentityCheck.HELD;
         } catch (ConnectionException e) {
-            if (e.getReason() == ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE) {
+            // A credential rotated during the proof is transient too: nothing says the
+            // connection is the wrong identity, and the proof is retried.
+            if (e.getReason() == ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE
+                    || e.getReason() == ConnectionException.Reason.SECRET_CHANGING) {
                 channelTypes.recordCredentialRefused(descriptor.id(), "identity_unverified");
                 return IdentityCheck.UNVERIFIED;
             }

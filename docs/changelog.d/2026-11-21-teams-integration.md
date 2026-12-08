@@ -217,6 +217,17 @@ group chats and channel threads, built on the Phase 0 channel-type core. No Bot 
   not cap agent turns that run on after a timeout; `eddi.conversation.max-in-flight-turns` is that ceiling. Same
   row in the configuration reference, plus the Teams claim under `eddi.cluster.degraded.nonces`.
 
+### Merging `main` with #1616 (agent secret grants, part 1)
+
+- `OAuthTokenService.freshServiceToken` now goes through #1616's `mintServiceToken` (vault-backed, checked against
+  the token host, resolved outside agent grants, as every channel credential is: the adapter uses the connection, not
+  an agent) and applies the same credential-binding check as a stored mint: a proof obtained while the client
+  credential changed under it is refused with `SECRET_CHANGING`. The stored-mint path keeps the branch's
+  `requireCurrentIdentity` check first, then #1616's binding check and bound `persistNew`.
+- `ChannelConnectionCredentials.checkRequiredIdentity` reads `SECRET_CHANGING` as `UNVERIFIED` (counted as
+  `identity_unverified`, the proof retried within minutes), not as a mismatch: a rotation during the proof says nothing about the connection being the wrong identity.
+- Operator revision 96 (main shipped 95); the prompt lineage is the union of both sides' lines.
+
 ### Design decisions
 
 - **Routing keys follow the Phase 0 default** (`conversationId`, else the app key), not "both": indexing both would

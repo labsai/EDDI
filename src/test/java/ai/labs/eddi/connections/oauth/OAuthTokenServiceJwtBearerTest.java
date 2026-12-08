@@ -29,6 +29,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -77,7 +78,14 @@ class OAuthTokenServiceJwtBearerTest {
         lenient().when(secretProvider.unseal(anyString(), any(), anyString()))
                 .thenAnswer(i -> ((ISecretProvider.SealedValue) i.getArgument(1)).ciphertext().substring("sealed:".length()));
         secretResolver = mock(SecretResolver.class);
-        lenient().when(secretResolver.resolveValue(anyString())).thenReturn(KEY_MATERIAL);
+        lenient().when(secretResolver.resolveValue(anyString(), any())).thenReturn(KEY_MATERIAL);
+        // The client credential fingerprint every grant obtained here is bound to
+        // (#1179).
+        lenient().when(secretResolver.credentialBinding(anyString(), anyBoolean())).thenReturn("binding-1");
+        // The key and its fingerprint come from one bound read, never from a
+        // resolveValue followed by a separate fingerprint read.
+        lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any()))
+                .thenReturn(new SecretResolver.BoundValue(KEY_MATERIAL, "binding-1"));
         GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
         service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
@@ -101,7 +109,8 @@ class OAuthTokenServiceJwtBearerTest {
         assertEquals("ya29.first", service.accessToken(connection, ConnectionResolver.SERVICE_PRINCIPAL));
 
         verify(tokenClient, times(1)).jwtBearer(any(), eq(KEY_MATERIAL));
-        verify(secretResolver).resolveValue("${vault:google-sa-key}");
+        verify(secretResolver).resolveWithBinding(eq("${vault:google-sa-key}"), any(), any());
+        verify(secretResolver, never()).resolveValue(anyString(), any());
         verify(tokenClient, never()).clientCredentials(any(), anyString());
     }
 
@@ -158,7 +167,7 @@ class OAuthTokenServiceJwtBearerTest {
         when(connectionStore.readByName(anyString(), anyString())).thenReturn(connection);
 
         assertEquals("eyJ.entra", service.accessToken(connection, ConnectionResolver.SERVICE_PRINCIPAL));
-        verify(secretResolver).resolveValue("${vault:entra-key}");
+        verify(secretResolver).resolveWithBinding(eq("${vault:entra-key}"), any(), any());
         verify(tokenClient).clientCredentials(any(), eq(KEY_MATERIAL));
     }
 }

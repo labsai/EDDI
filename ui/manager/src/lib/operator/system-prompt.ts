@@ -23,6 +23,7 @@ import {
   grantsTeamLessonReads,
   grantsTeamBudgetReads,
   grantsOversightReads,
+  grantsHealthReads,
   type OperatorScope,
 } from "./tool-scopes";
 import { escapeQuteLiterals } from "./qute-literal";
@@ -798,6 +799,19 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   \`canOpenTranscript\` says whether the conversation itself can be read.
 - You cannot mark ratings reviewed, write review notes or export them: triage
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
+
+/**
+ * Agent Health — gated on {@link grantsHealthReads}: it names all five health
+ * reads, so the section is absent rather than wrong when they are not granted.
+ * Kept short for the cost budget; the diagnosis routine is in the docs page.
+ * Self-contained on purpose (many changes touch this file).
+ */
+const BODY_HEALTH = `Agent Health (docs page "agent-health", section "Diagnosing a worse agent"):
+- \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
+  \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\`.
+- GREY = informational (no thresholds) or too little data. Null \`status\` and
+  effectiveness are expected.
+- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert
@@ -2186,6 +2200,7 @@ export function buildOperatorPromptBody(endpoints: readonly string[]): string {
     ...(grantsTeamLessonReads(endpoints) ? [BODY_TEAM_LESSONS] : []),
     ...(grantsTeamBudgetReads(endpoints) ? [BODY_TEAM_BUDGETS] : []),
     ...(grantsOversightReads(endpoints) ? [BODY_OVERSIGHT] : []),
+    ...(grantsHealthReads(endpoints) ? [BODY_HEALTH] : []),
     BODY_APP_CONTEXT,
     buildModelCatalogueSection(),
     BODY_STYLE,
