@@ -2059,7 +2059,7 @@ class GdprComplianceServiceTest {
     class ErasedSubjectRecord {
 
         @Test
-        @DisplayName("erasure records the user at the start and again just before the participants pseudonymise the stored rows")
+        @DisplayName("erasure records the user at the start, just before the participants pseudonymise the stored rows, and after them")
         void recordedBeforeParticipants() throws Exception {
             var erasedSubjects = mock(ErasedSubjects.class);
             service.erasedSubjects = erasedSubjects;
@@ -2079,7 +2079,9 @@ class GdprComplianceServiceTest {
             var order = inOrder(erasedSubjects, participant);
             order.verify(erasedSubjects, times(2)).record(eq("alice"), any(Instant.class));
             order.verify(participant).erase("alice");
-            verify(erasedSubjects, times(2)).record(anyString(), any());
+            // and once more after them, so a decision stamped while they ran is covered
+            order.verify(erasedSubjects).record(eq("alice"), any(Instant.class));
+            verify(erasedSubjects, times(3)).record(anyString(), any());
             assertTrue(result.complete(), result.failedSteps().toString());
         }
 

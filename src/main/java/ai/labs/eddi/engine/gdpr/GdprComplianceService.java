@@ -1176,6 +1176,13 @@ public class GdprComplianceService {
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
             }
         }
+        // 8b. And once more after the participants: they pseudonymise every stored row
+        // of the person whatever its time, so a decision stamped after 8a is rewritten
+        // here too. Recording the person only up to 8a left such a row out of the
+        // record, and a rebuild that re-inserts it would store the raw id the
+        // participant had just removed. (A decision stamped by a node whose clock runs
+        // ahead of this one by more than the cascade takes is still outside it.)
+        recordErasedSubject(userId, Instant.now(), failedSteps, pseudonym);
 
         // 9. The erasure guarantee's last check: no pending removal of the user is
         // left, whatever writer recorded it — also one of a writer that has no
@@ -1236,7 +1243,8 @@ public class GdprComplianceService {
         }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());
-        submitComplianceAuditEntry("GDPR_ERASURE", pseudonym, auditDetails);
+        // The record ErasedSubjects falls back on for an erasure it holds no row of.
+        submitComplianceAuditEntry(AuditLedgerService.GDPR_ERASURE_EVENT, pseudonym, auditDetails);
 
         return result;
     }

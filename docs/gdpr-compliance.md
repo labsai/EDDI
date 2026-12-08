@@ -95,7 +95,15 @@ the cascade actually finished:
 > follow the procedure below; re-running the same request does not help, because the
 > erasure removed the directory entry the address was read from. The procedure:
 >
-> 1. Look the address up in the user directory, or ask the data subject.
+> 1. Get the address. The erasure that raised `unverifiedDirectoryEmail` has already
+>    deleted the directory entry it was read from, and the notice does not repeat it
+>    (a notice is written to the audit ledger with the erasure, and an unverified
+>    address may be another person's), so afterwards the directory no longer has it:
+>    take it from your identity provider's own record of the user, or ask the data
+>    subject. To have it from EDDI, look the user up in the user directory **before**
+>    the erasure: `GET /admin/gdpr/{userId}/export` raises the same notice without
+>    erasing anything, so export first, and read the address from the directory when
+>    the export carries the notice.
 > 2. Confirm out of band that the address is theirs — for example a reply from that
 >    mailbox to a message you sent it.
 > 3. Check that **no user account uses the address itself as its user id** (search
@@ -322,11 +330,18 @@ each of their conversations, and every node drains its asynchronous writers — 
     conversations and keeps their approval-decision facts without them ([HITL Oversight](hitl-oversight.md#gdpr)).
     Before any of the steps above, erasure records the person in **`gdpr_erased_subjects`** (MongoDB collection or
     PostgreSQL table): a keyed one-way token (HMAC under the per-deployment pseudonym salt, never the raw id) and the
-    time of the latest erasure, written again just before the participants run. Without the salt the step fails
+    time of the latest erasure, written again just before the participants run and once more after them, so a
+    decision stamped while they ran is covered too. Without the salt the step fails
     closed rather than falling back to the unsalted hash. Projections rebuilt from the audit ledger consult
     it, so a rebuild of approval analytics cannot re-insert a row naming an erased decider from a ledger entry filed
     under someone else. The write is idempotent; a failure reports the step `erasedSubjectRecord` and the erasure as
-    incomplete. Rows are kept indefinitely — a few bytes each, no content. The token is derived with the pseudonym
+    incomplete. People erased by a release that kept no such record yet are found through the
+    `GDPR_ERASURE` compliance entry their erasure wrote to the audit ledger: the first time such a person is asked
+    about and the table has no row, the ledger is searched under their pseudonyms and the erasure's time is
+    recorded, so the first approval-analytics backfill or rebuild after the upgrade pseudonymises their decisions
+    as well. The one case this cannot find is an entry written under an audit signing key the deployment no longer
+    holds as a verification key; keep retired keys configured, or erase such a person again.
+    Rows are kept indefinitely — a few bytes each, no content. The token is derived with the pseudonym
     salt held in the vault's metadata store, so back up and restore that store together with
     `gdpr_erased_subjects`: a record restored without its salt (a new salt is then created) no longer matches anyone
 17. **Tool quota counters** (`toolQuotas`) — **permanently deleted** by the `toolQuotas`

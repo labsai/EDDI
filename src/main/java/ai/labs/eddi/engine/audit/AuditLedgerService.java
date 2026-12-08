@@ -2221,6 +2221,78 @@ public class AuditLedgerService implements UserErasureParticipant {
         return pseudonymForErasure(userId);
     }
 
+    /** The event type of the compliance record a GDPR erasure writes. */
+    public static final String GDPR_ERASURE_EVENT = "GDPR_ERASURE";
+
+    /** Compliance records read per page, and at most, when looking one up. */
+    static final int ERASURE_LOOKUP_PAGE_SIZE = 100;
+    static final int ERASURE_LOOKUP_LIMIT = 2_000;
+
+    /**
+     * When this ledger last recorded a GDPR erasure of {@code userId}: the time of
+     * the newest {@value #GDPR_ERASURE_EVENT} compliance record filed under one of
+     * the pseudonyms an erasure can have named them by — the keyed pseudonym under
+     * the signing key or any retired key still held, the unkeyed hash of earlier
+     * releases, and {@code otherPseudonyms} — or empty when there is none.
+     * <p>
+     * An erasure writes that record whatever else it kept, so the ledger knows of
+     * erasures no other record does: those run by a release that kept no
+     * erased-subject record yet ({@code ErasedSubjects}). A record written under a
+     * key this deployment no longer holds cannot be found.
+     *
+     * @param otherPseudonyms
+     *            pseudonyms of {@code userId} this ledger does not derive itself
+     *            (the per-deployment salted one, which erasure names the person by
+     *            when the ledger does not sign); may be null
+     * @throws RuntimeException
+     *             the store could not be read: the answer is unknown, not "never"
+     */
+    public Optional<Instant> lastRecordedErasure(String userId, Collection<String> otherPseudonyms) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        Set<String> pseudonyms = new LinkedHashSet<>();
+        for (String form : new LinkedHashSet<>(List.of(userId, erasureKey(userId)))) {
+            if (keyring != null) {
+                pseudonyms.addAll(keyring.keyedPseudonymsFor(form).values());
+            }
+            pseudonyms.add(AuditHmac.pseudonymFor(form));
+        }
+        if (otherPseudonyms != null) {
+            pseudonyms.addAll(otherPseudonyms);
+        }
+        pseudonyms.remove(null);
+        Instant latest = null;
+        for (String pseudonym : pseudonyms) {
+            Instant recorded = newestErasureRecord(pseudonym);
+            if (recorded != null && (latest == null || recorded.isAfter(latest))) {
+                latest = recorded;
+            }
+        }
+        return Optional.ofNullable(latest);
+    }
+
+    /**
+     * The time of the newest erasure record filed under {@code pseudonym}, or null.
+     * The store answers newest first, so the first one found is it.
+     */
+    private Instant newestErasureRecord(String pseudonym) {
+        for (int skip = 0; skip < ERASURE_LOOKUP_LIMIT; skip += ERASURE_LOOKUP_PAGE_SIZE) {
+            List<AuditEntry> page = auditStore.getEntriesByTask(COMPLIANCE_TASK_ID, pseudonym, skip, ERASURE_LOOKUP_PAGE_SIZE);
+            for (AuditEntry entry : page) {
+                boolean erasure = entry.actions() != null && entry.actions().contains(GDPR_ERASURE_EVENT)
+                        || entry.input() != null && GDPR_ERASURE_EVENT.equals(entry.input().get("eventType"));
+                if (erasure && entry.timestamp() != null) {
+                    return entry.timestamp();
+                }
+            }
+            if (page.size() < ERASURE_LOOKUP_PAGE_SIZE) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     /**
      * The keyed digest of a configuration change note for an administrative-action
      * record ({@link AuditHmac#noteDigest}), or {@code null} when there is no note
