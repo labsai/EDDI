@@ -266,10 +266,20 @@ final class ScriptedEngine {
             if (snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
                 return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
             }
+            // Bound to one pause, as the engine's contract says: a cancel decided for
+            // another (earlier) pause finds nothing to cancel.
+            String pauseId = inv.getArgument(2);
+            if (pauseId != null && !pauseId.equals(HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()))) {
+                return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+            }
+            cancelledPauseIds.add(String.valueOf(pauseId));
             snapshot.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
             return IConversationService.CancelOutcome.CANCELLED;
         });
     }
+
+    /** The pause id of every cancel that applied ("null" for an unbound one). */
+    final List<String> cancelledPauseIds = new CopyOnWriteArrayList<>();
 
     /** Context of every say, in order. */
     final List<Map<String, Context>> contexts = new CopyOnWriteArrayList<>();

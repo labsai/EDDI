@@ -224,6 +224,10 @@ class AgentTestRunnerHitlSafetyTest {
         assertEquals("ABORT", approval.timeoutPolicy());
         assertEquals("EXECUTION_INTERRUPTED", approval.stateAfter());
         assertNull(approval.error());
+        // The handler binds its cancel to the pause it was scheduled for, and the fixture
+        // only applies a cancel bound to the pause the conversation is on.
+        assertEquals(1, engine.cancelledPauseIds.size());
+        assertNotEquals("null", engine.cancelledPauseIds.getFirst(), "the ABORT cancel is bound to its pause");
     }
 
     @Test
@@ -401,7 +405,7 @@ class AgentTestRunnerHitlSafetyTest {
     @Test
     @DisplayName("a secret that straddles a field's limit leaves no fragment of 8 or more characters in the record (output, failure, argument, capture)")
     void secretStraddlingALimitLeavesNoFragment() throws Exception {
-        String secret = "Zq7Lm4Xv9Rk2Tw8N";
+        String secret = "QQQQwwwwZZZZjjjj";
         // Each secret starts 8 characters before the field's limit, so a cut-then-scrub
         // would keep its first 8 characters.
         String output = "o".repeat(AgentTestRunner.MAX_OUTPUT_CHARS - 8) + secret + " end";

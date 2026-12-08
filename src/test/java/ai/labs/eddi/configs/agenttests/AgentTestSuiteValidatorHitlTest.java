@@ -154,7 +154,7 @@ class AgentTestSuiteValidatorHitlTest {
                 assertFalse(message.contains(plain), "the value is never echoed: " + message);
             }
         }
-        for (String accepted : List.of("${vault:crm-test-key}", "${vault:acme/crm-test-key}", "fixture-test-token", "fixture_abc.1")) {
+        for (String accepted : List.of("${vault:crm-test-key}", "${vault:acme/crm-test-key}", "fixture_t.1", "fixture-test-token")) {
             var testCase = new TestCase("c", null, null, null, List.of(decided(null)), null, Map.of("token", accepted));
             assertDoesNotThrow(() -> AgentTestSuiteValidator.validate(suite(null, testCase)), accepted);
         }

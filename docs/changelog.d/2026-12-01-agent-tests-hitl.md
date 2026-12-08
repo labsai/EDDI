@@ -132,6 +132,12 @@ what was gated and what each call was sent with.
   recording helpers; `CapturedValues.read` answers empty if an index cannot be parsed;
   `AttachmentContextExtractor` no longer logs the caller-chosen context key (CodeQL
   `java/sensitive-log` flagged it once agent-test contexts could carry resolved secrets).
+  Two test literals that gitleaks' `generic-api-key` rule matched were rewritten so the tree no
+  longer looks like a credential (the straddle test's stand-in secret is now low-entropy; the
+  accepted `fixture_` marker no longer sits next to a `token` literal); the commits that
+  introduced them need `.gitleaksignore` fingerprints on main. `ScriptedEngine`'s cancel now
+  honours the `pauseId` it is bound to, as `IConversationService` specifies, and the ABORT test
+  asserts the handler binds its cancel to the pause.
 - A resumed turn whose wait is interrupted is not registered for late charging and
   post-settlement purge; an ordinary interrupted turn already behaves so at base. The attempt's
   cleanup still unregisters the mock session. Left as it is.
