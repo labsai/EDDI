@@ -140,6 +140,7 @@ public final class AuditHmac {
 
     private static final String KEY_ID_LABEL = "eddi-audit-key-id|v1";
     private static final String PSEUDONYM_KEY_LABEL = "eddi-audit-pseudonym|v1";
+    private static final String NOTE_KEY_LABEL = "eddi-config-change-note|v1";
 
     /**
      * Hex characters of the key id: 64 bits, plenty to tell a handful of keys
@@ -172,6 +173,62 @@ public final class AuditHmac {
         String id = hmacSha256(KEY_ID_LABEL, hmacKey).substring(0, KEY_ID_LENGTH);
         byte[] pseudonymKey = HexFormat.of().parseHex(hmacSha256(PSEUDONYM_KEY_LABEL, hmacKey));
         return new SigningKey(id, hmacKey.clone(), pseudonymKey);
+    }
+
+    /**
+     * Version prefix of a {@linkplain #noteDigest change-note digest}:
+     * {@code v1:<key id>:<64 hex chars>}.
+     */
+    public static final String NOTE_DIGEST_PREFIX = "v1:";
+
+    /**
+     * The keyed digest of a configuration change note that an administrative-action
+     * record carries in place of the note itself: HMAC-SHA256 under a key derived
+     * from the signing key with its own label (so a note never equals a pseudonym
+     * or a key id), over the length-prefixed {@code changesetId} and the note. The
+     * changeset binds the note to the request that made the change, and identical
+     * notes in different records do not match. The text stays in the change log,
+     * where it can be erased; the ledger keeps only this value, which cannot be
+     * reversed without the key, and which its HMAC signs.
+     */
+    public static String noteDigest(String note, String changesetId, SigningKey key) {
+        if (note == null || key == null) {
+            throw new IllegalArgumentException("note and key must not be null");
+        }
+        return NOTE_DIGEST_PREFIX + key.id() + ":" + hmacSha256(noteDigestInput(note, changesetId), noteKey(key));
+    }
+
+    /**
+     * Whether {@code digest} is the {@linkplain #noteDigest digest} of {@code note}
+     * in {@code changesetId} under the key it names, which must be one of
+     * {@code keys}. Compared in constant time.
+     */
+    public static boolean noteDigestMatches(String note, String changesetId, String digest, List<SigningKey> keys) {
+        if (note == null || digest == null || keys == null || !digest.startsWith(NOTE_DIGEST_PREFIX)) {
+            return false;
+        }
+        String rest = digest.substring(NOTE_DIGEST_PREFIX.length());
+        int colon = rest.indexOf(':');
+        if (colon <= 0) {
+            return false;
+        }
+        String keyId = rest.substring(0, colon);
+        for (SigningKey key : keys) {
+            if (key != null && key.id().equals(keyId)) {
+                return MessageDigest.isEqual(noteDigest(note, changesetId, key).getBytes(StandardCharsets.UTF_8),
+                        digest.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return false;
+    }
+
+    private static byte[] noteKey(SigningKey key) {
+        return HexFormat.of().parseHex(hmacSha256(NOTE_KEY_LABEL, key.hmacKey()));
+    }
+
+    static String noteDigestInput(String note, String changesetId) {
+        String changeset = nullSafe(changesetId);
+        return changeset.length() + ":" + changeset + "|" + note;
     }
 
     /**

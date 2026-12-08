@@ -73,6 +73,7 @@ public class ConversationMemoryUtilities {
         // exists to prevent (the next turn's baseline is taken from those very
         // properties, so an owed write would look "unchanged" forever).
         snapshot.getPendingLongTermWrites().addAll(conversationMemory.getPendingLongTermWrites());
+        snapshot.getPendingLongTermWritesSince().putAll(conversationMemory.getPendingLongTermWritesSince());
 
         return snapshot;
     }
@@ -105,6 +106,7 @@ public class ConversationMemoryUtilities {
         // (not verified) and skipping the write would let a re-store silently keep a
         // provenance the live memory no longer claims.
         snapshot.setResolutionProvenance(conversationMemory.getResolutionProvenance());
+        snapshot.setOrigin(conversationMemory.getOrigin());
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -181,6 +183,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setRevision(snapshot.getRevision());
         conversationMemory.setStoredFence(snapshot.getFence());
         conversationMemory.setResolutionProvenance(snapshot.getResolutionProvenance());
+        conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -193,6 +196,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
+        conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());
 
         var redoSteps = iterateRedoCache(snapshot.getRedoCache());
         for (var redoStep : redoSteps) {
@@ -309,6 +313,19 @@ public class ConversationMemoryUtilities {
         return combineCost(conversationCost(steps), conversationCost(redoCache));
     }
 
+    /**
+     * The total a snapshot of {@code snapshot} would report as its
+     * {@code conversationCost} — {@code 0.0} for a snapshot that is null or carries
+     * no cost.
+     */
+    public static double totalCost(ConversationMemorySnapshot snapshot) {
+        if (snapshot == null) {
+            return 0.0;
+        }
+        Double total = conversationCost(snapshot.getConversationSteps(), snapshot.getRedoCache());
+        return total != null && Double.isFinite(total) && total > 0.0 ? total : 0.0;
+    }
+
     /** The live and the undone spend added up — {@code null} only when both are. */
     static Double combineCost(Double live, Double undone) {
         if (live == null) {
@@ -339,7 +356,7 @@ public class ConversationMemoryUtilities {
     }
 
     private static boolean isSpendKey(String key) {
-        return AUDIT_COST.equals(key) || AUDIT_DISCARDED_COST.equals(key);
+        return AUDIT_COST.equals(key) || AUDIT_DISCARDED_COST.equals(key) || AUDIT_DELEGATED_COST.equals(key);
     }
 
     /**
@@ -541,6 +558,14 @@ public class ConversationMemoryUtilities {
                     }
                     newConversationOutput.put(key, redactDetailedValue(source.get(key), isCredentialValueKey(key)));
                 }
+                // The same normalisation as the default projection: "empty" is dropped once
+                // another task added an answer, so both modes report one completion.
+                String detailedReason = TurnFinishReason.of(conversationOutput);
+                if (detailedReason != null) {
+                    newConversationOutput.put(TURN_FINISH_REASON, detailedReason);
+                } else {
+                    newConversationOutput.remove(TURN_FINISH_REASON);
+                }
                 newConversationOutputs.add(newConversationOutput);
                 continue;
             }
@@ -560,6 +585,12 @@ public class ConversationMemoryUtilities {
                     newConversationOutput.put(key,
                             secretTurn ? maskedSecretTurnOutputValue(key, conversationOutput.get(key), needles) : conversationOutput.get(key));
                 }
+            }
+            // Why the answer is not a plain complete one (length, content_filter, or
+            // empty when the turn shows nothing) — the streamed done event reads it here.
+            String finishReason = TurnFinishReason.of(conversationOutput);
+            if (finishReason != null) {
+                newConversationOutput.put(TURN_FINISH_REASON, finishReason);
             }
         }
 
@@ -876,6 +907,11 @@ public class ConversationMemoryUtilities {
                 projectedCall.setSource(call.getSource());
                 projectedCall.setGateReason(call.getGateReason());
                 projectedCall.setArgsTruncated(call.isArgsTruncated());
+                // Why a mandatory call is asked and whose decision it needs — server-built,
+                // never model text, so as safe to show as the tool name.
+                projectedCall.setMandatoryReasonCode(call.getMandatoryReasonCode());
+                projectedCall.setMandatoryApprover(call.getMandatoryApprover());
+                projectedCall.setMandatorySummary(call.getMandatorySummary());
                 // Deliberately NOT copied: argumentsRaw, argumentsRedacted.
                 projectedCalls.add(projectedCall);
             }
@@ -1265,7 +1301,7 @@ public class ConversationMemoryUtilities {
         Double conversationCost() {
             double total = 0.0;
             boolean found = false;
-            for (String key : List.of(AUDIT_COST, AUDIT_DISCARDED_COST)) {
+            for (String key : List.of(AUDIT_COST, AUDIT_DISCARDED_COST, AUDIT_DELEGATED_COST)) {
                 for (IData<Object> data : steps.<Object>getExactDataPerStep(key)) {
                     if (data != null && data.getResult() instanceof Number cost && Double.isFinite(cost.doubleValue())
                             && cost.doubleValue() >= 0.0) {

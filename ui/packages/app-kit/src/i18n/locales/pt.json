@@ -31,7 +31,11 @@
     "initFailedBody": "O Manager não conseguiu concluir o login. O serviço de login pode estar inacessível ou sua sessão foi rejeitada.",
     "signInAgain": "Entrar novamente",
     "sessionExpiredTitle": "Sua sessão expirou.",
-    "sessionExpiredBody": "As alterações não salvas continuam nesta página — copie o que precisar antes de entrar novamente."
+    "sessionExpiredBody": "As alterações não salvas continuam nesta página — copie o que precisar antes de entrar novamente.",
+    "logout": "Sair",
+    "userMenu": "Menu do utilizador",
+    "signedIn": "Sessão iniciada",
+    "initFailedBodyWorkforce": "O Workforce não conseguiu concluir o início de sessão. O serviço de início de sessão pode estar inacessível ou a sua sessão pode ter sido rejeitada."
   },
   "nav": {
     "modeManager": "Gerenciador",
@@ -327,7 +331,9 @@
     "runSkipConflict": "{{codes}} também está na lista de ignorados, então esta instrução nunca é executada com ele.",
     "httpCodeFilterSkipSet": "Um \"Executar nos códigos\" vazio usa 200, 201; um \"Ignorar nos códigos\" vazio não ignora nada.",
     "useDefaultSkipCodes": "Usar lista de ignorados padrão",
-    "scope": "Escopo"
+    "scope": "Escopo",
+    "retryIdempotency": "{{method}} não é idempotente: uma requisição repetida pode já ter sido processada (pedido, cobrança ou mensagem duplicados). Ative novas tentativas apenas se o endpoint ignorar repetições, por exemplo com uma chave de idempotência.",
+    "bodyEscapeHelp": "Os valores são inseridos como estão, a menos que o servidor esteja configurado para escapá-los; assim, um valor com aspas pode sair de uma string JSON. Para escapar você mesmo, envolva-o em json:serialize sem aspas ao redor, por exemplo {json:serialize(memory.current.input)}."
   },
   "llmEditor": {
     "unknownType": "{{type}} (personalizado)"
@@ -778,7 +784,17 @@
     "finishEditingFirst": "Guarde ou cancele primeiro a secção que está a editar",
     "editBasics": "Editar nome, membros e definições",
     "hitlApprovalCompletesBacklogTask": "A aprovação conta como concluída no backlog",
-    "hitlApprovalCompletesBacklogTaskHelp": "Equipes permanentes: uma tarefa aprovada por uma pessoa permanece concluída quando a execução da cadência é gravada, em vez de voltar ao backlog e ser executada novamente. Aprovações automáticas por tempo limite não contam."
+    "hitlApprovalCompletesBacklogTaskHelp": "Equipes permanentes: uma tarefa aprovada por uma pessoa permanece concluída quando a execução da cadência é gravada, em vez de voltar ao backlog e ser executada novamente. Aprovações automáticas por tempo limite não contam.",
+    "endConversationsTitle": "Encerrar as conversas ativas?",
+    "endConversationsDesc": "Estes agentes membros estão implantados e têm conversas ativas, por isso não foram excluídos. Excluí-los encerra essas conversas; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "activeConversationsN": "conversas ativas: {{n}}",
+    "endConversationsConfirm": "Encerrar conversas e excluir",
+    "keepTheseAgents": "Manter estes agentes",
+    "endConversationsUnavailable": "Não foi possível carregar a pergunta sobre os membros com conversas ativas, provavelmente porque o EDDI foi atualizado. Esses membros não foram excluídos. Recarregue a página e exclua-os novamente.",
+    "reloadPage": "Recarregar página",
+    "deleteMembersKeptOpenConversations": "Estes agentes membros foram mantidos porque têm conversas ativas: {{names}}.",
+    "deleteGroupDeletedState": "O grupo foi excluído.",
+    "deleteGroupKeptState": "O grupo foi mantido."
   },
   "taskBoard": {
     "failed": "Falhou",
@@ -875,7 +891,16 @@
     "confirmCancelGroupButton": "Cancelar discussão",
     "noticeAutoApprove": "Aprovado automaticamente às {{time}}, a menos que alguém decida antes",
     "noticeAutoReject": "Rejeitado automaticamente às {{time}}, a menos que alguém decida antes",
-    "noticeAutoAbort": "Interrompido automaticamente às {{time}}, a menos que alguém decida antes"
+    "noticeAutoAbort": "Interrompido automaticamente às {{time}}, a menos que alguém decida antes",
+    "slackNotifyEmpty": "Indique uma integração do Slack ou desative esta opção para usar a padrão da implantação (se houver).",
+    "slackNotifyPipe": "O nome contém '|', que os botões de aprovação não conseguem transportar — renomeie a integração.",
+    "slackNotifyTooLong": "No máximo {{max}} caracteres.",
+    "slackNotifyEnableGroup": "Usar uma integração específica do Slack para os cartões de aprovação deste grupo",
+    "slackNotifyEnableAgent": "Usar uma integração específica do Slack para os cartões de aprovação deste agente",
+    "slackNotifyIntegration": "Nome da integração do Slack",
+    "slackNotifyPlaceholder": "ops-slack",
+    "slackNotifyOffHint": "Desativada, vale a integração padrão da implantação (eddi.slack.hitl.notify.default-integration); sem ela, só uma pausa iniciada por uma mensagem do Slack recebe cartão, pela integração de onde veio.",
+    "slackNotifyHint": "A integração de canal do Slack indicada publica o mesmo cartão de aprovação de uma pausa iniciada no Slack — também para execuções agendadas, cadências de equipe, webhooks, REST e MCP. As configurações dela decidem o canal (hitlApprovalChannel), quem pode pressionar os botões (hitlApproverUserIds) e se o contexto de aprovação é exibido. O cartão é atualizado quando a solicitação é decidida em outro lugar. Desativada, vale a integração padrão da implantação (eddi.slack.hitl.notify.default-integration); sem ela, só uma pausa iniciada por uma mensagem do Slack recebe cartão, pela integração de onde veio."
   },
   "chatDrawer": {
     "timeout": "Tempo limite de implantação esgotado"
@@ -914,7 +939,11 @@
     "restricted_other": "Restrita a {{count}} agentes",
     "restrictedTooltip": "Autorizada para: {{agents}}",
     "notGrantedAdmin": "Este agente ainda não tem acesso a esta chave. Será pedido que o adicione ao implantar.",
-    "notGrantedNonAdmin": "Este agente ainda não tem acesso a esta chave. Peça a um administrador que a autorize antes de implantar."
+    "notGrantedNonAdmin": "Este agente ainda não tem acesso a esta chave. Peça a um administrador que a autorize antes de implantar.",
+    "createAllAgents": "Este campo não sabe a qual agente pertence, então o segredo é criado para todos os agentes. Restrinja depois em Segredos.",
+    "literalNudge": "Isso parece um segredo digitado em texto simples. Ele seria salvo na configuração, no histórico de versões e nas exportações. Armazene-o no cofre e use uma referência.",
+    "literalStoreInVault": "Armazenar no cofre",
+    "literalKeepPlain": "Manter como texto simples"
   },
   "Workforce": {
     "advisor": {
@@ -959,7 +988,8 @@
       "useDefaultKey": "Chave predefinida da equipa",
       "useExisting": "Usar um agente existente",
       "useStarterPrompt": "Inserir um prompt inicial",
-      "yourAdvisors": "Seus consultores"
+      "yourAdvisors": "Seus consultores",
+      "createNeedsAdmin": "Criar um conselheiro novo exige um administrador. Use um agente existente."
     }
   },
   "connections": {
@@ -980,7 +1010,8 @@
     "binding": {
       "perUser": "Por pessoa",
       "service": "Compartilhada",
-      "callerSupplied": "Fornecido pelo chamador"
+      "callerSupplied": "Fornecido pelo chamador",
+      "mailbox": "Caixa de correio dedicada"
     },
     "status": {
       "active": "Conectada",

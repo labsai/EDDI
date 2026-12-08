@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import ai.labs.eddi.secrets.VaultReferencePlacement;
 import ai.labs.eddi.utils.EndpointParameters;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -46,7 +48,54 @@ public final class EmbeddingParameters {
             "gemini", Set.of(MODEL, MODEL_NAME, "apiKey", "baseUrl", "timeout", "maxRetries", "taskType", "outputDimensionality"),
             "vertex", Set.of(MODEL, MODEL_NAME, "project", "location", "endpoint", "maxRetries"));
 
+    /**
+     * The parameters of each provider that carry a credential — the only ones a
+     * {@code ${vault:…}} reference may sit in (see
+     * {@link VaultReferencePlacement}). Ollama, Bedrock and Vertex take none:
+     * Ollama is unauthenticated, Bedrock and Vertex authenticate through the cloud
+     * credential chain.
+     */
+    private static final Map<String, Set<String>> CREDENTIALS = Map.of(
+            "openai", Set.of("apiKey"),
+            "azure-openai", Set.of("apiKey"),
+            "ollama", Set.of(),
+            "mistral", Set.of("apiKey"),
+            "bedrock", Set.of(),
+            "cohere", Set.of("apiKey"),
+            "gemini", Set.of("apiKey"),
+            "vertex", Set.of());
+
+    /**
+     * The model each provider's builder uses when neither {@code model} nor
+     * {@code modelName} is set. One table, read by the model factory and by
+     * {@link VectorSpace}: an omitted model and the default written out are the
+     * same model, and must compare as such.
+     */
+    private static final Map<String, String> DEFAULT_MODELS = Map.of(
+            "openai", "text-embedding-3-small",
+            "ollama", "nomic-embed-text",
+            "mistral", "mistral-embed",
+            "bedrock", "amazon.titan-embed-text-v2:0",
+            "cohere", "embed-english-v3.0",
+            "gemini", "gemini-embedding-2",
+            "vertex", "text-embedding-005");
+
+    /**
+     * Azure OpenAI's {@code deploymentName} when it is omitted (Azure takes no
+     * {@code model}).
+     */
+    public static final String AZURE_DEFAULT_DEPLOYMENT = "text-embedding-3-small";
+
     private EmbeddingParameters() {
+    }
+
+    /**
+     * The model {@code provider}'s builder uses when none is configured; empty for
+     * an unknown provider and for {@code azure-openai}, which names a deployment
+     * instead ({@link #AZURE_DEFAULT_DEPLOYMENT}).
+     */
+    public static String defaultModel(String provider) {
+        return provider == null ? "" : DEFAULT_MODELS.getOrDefault(provider.trim().toLowerCase(Locale.ROOT), "");
     }
 
     /** The parameters {@code provider} honours; empty for an unknown provider. */
@@ -55,12 +104,44 @@ public final class EmbeddingParameters {
     }
 
     /**
+     * The parameters of {@code provider} that carry a credential; empty for an
+     * unknown provider, which therefore accepts no vault reference at all.
+     */
+    public static Set<String> credentialParameters(String provider) {
+        return provider == null ? Set.of() : CREDENTIALS.getOrDefault(provider.trim(), Set.of());
+    }
+
+    /**
      * Describes the first problem with these parameters that would make the
-     * provider send data somewhere other than configured, or {@code null}.
+     * provider send data somewhere other than configured, or {@code null} — a vault
+     * reference outside the credential parameters first, since every other
+     * description may quote a value.
      */
     public static String findProblem(String provider, Map<String, String> params) {
+        String misplaced = findMisplacedVaultReference(provider, params);
+        if (misplaced != null) {
+            return misplaced;
+        }
         String endpoint = findIgnoredEndpointParameter(provider, params);
         return endpoint != null ? endpoint : findModelNameConflict(params);
+    }
+
+    /**
+     * A vault reference in a parameter that does not carry a credential, described
+     * by its key (never its value), or {@code null}. Checked at save time by
+     * {@link RagConfiguration#validate()} and again, after global variables are
+     * expanded, before the model is built: a secret resolved into {@code model}
+     * comes back in the provider's error, which RAG search and the ingestion status
+     * return to the caller.
+     */
+    public static String findMisplacedVaultReference(String provider, Map<String, String> params) {
+        Set<String> credentials = credentialParameters(provider);
+        String key = VaultReferencePlacement.findMisplaced(params, credentials);
+        if (key == null) {
+            return null;
+        }
+        String name = provider == null ? "" : provider.trim();
+        return VaultReferencePlacement.describe("Embedding provider '" + name + "' (embeddingParameters)", key, credentials);
     }
 
     /**

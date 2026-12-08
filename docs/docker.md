@@ -91,8 +91,10 @@ The realm seeds three accounts, **none of them with a password**:
 | Username | Role |
 |----------|------|
 | `eddi` | `eddi-admin`, `eddi-editor`, `eddi-viewer` |
-| `viewer` | `eddi-viewer` (read-only) |
+| `viewer` | `eddi-viewer` (cluster console and documentation), plus the inherited `eddi-user` (Workforce, its own approvals and its own user data); no access to agents or configuration |
 | `user` | `eddi-user` |
+
+Every account also inherits `eddi-user` from the realm's default roles (`default-roles-eddi`).
 
 Set a password for the one you need in the admin console (Users → *name* →
 Credentials → Set password). `install.sh --with-auth` does it for `eddi` and
@@ -226,7 +228,7 @@ docker run --name eddi \
 | Variable                   | Default                                       | Description |
 | -------------------------- | --------------------------------------------- | ----------- |
 | `MONGODB_CONNECTIONSTRING` | `mongodb://mongodb:27017/eddi?...`            | MongoDB connection string |
-| `EDDI_DATASTORE_TYPE`      | `mongodb`                                     | `mongodb` or `postgres` |
+| `EDDI_DATASTORE_TYPE`      | `mongodb`                                     | `mongodb` or exactly `postgres` (other spellings such as `Postgres` or `postgresql` selected MongoDB in earlier releases and now stop EDDI at startup, as does anything else). `docker-compose.postgres-only.yml` defaults it to `postgres`; set there to a MongoDB type, EDDI refuses to start (the `postgres` profile and a MongoDB type conflict) |
 | `EDDI_VAULT_MASTER_KEY`    | *(empty)*                                     | Enables the [secrets vault](secrets-vault.md). Without it EDDI starts, but the vault is disabled, and the audit ledger is unsigned unless the independent `EDDI_AUDIT_HMAC_KEY` (`eddi.audit.hmac-key`) is set. Production refuses a weak key (under 16 characters, fewer than 6 distinct characters, or a known default/placeholder) unless `EDDI_VAULT_ALLOW_WEAK_MASTER_KEY=true` |
 | `POSTGRES_PASSWORD`        | *(required)*                                  | `docker-compose.postgres-only.yml` only: the database password for both PostgreSQL and EDDI. No default — the file used to ship `eddi`/`eddi`. The postgres image reads it at first init only, so keep it stable; `install.sh --db=postgres` generates one into `.env` |
 | `MONGO_INITDB_ROOT_USERNAME` / `MONGO_INITDB_ROOT_PASSWORD` | `eddi` / `changeme` | MongoDB's root user, created on first init. Only `mongod` and the one-shot `mongodb-app-user` service see it; EDDI does not connect with it |
