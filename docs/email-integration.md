@@ -46,6 +46,9 @@ provider's own documentation for every value, is on [Email Providers](email-prov
 
 #### Exchange Online (OAuth client credentials)
 
+[Microsoft 365 Setup](microsoft-365.md#mailbox-over-imap-and-smtp) covers the app registration, a certificate instead
+of a client secret, and the negative test; the steps below are the short version.
+
 Basic authentication is retired on Exchange Online; IMAP uses OAuth 2.0 client credentials and SASL `XOAUTH2`.
 
 1. In Microsoft Entra ID, register an application and create a client secret.
@@ -246,7 +249,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `connection` | — (required) | Name of the connection (or `${connection:name}`) |
 | `host` | — (required) | IMAP server, e.g. `outlook.office365.com` |
 | `port` | `993` | `993` (TLS) or `143` (STARTTLS, required — never a plaintext login) |
-| `address` | — (required) | The mailbox address. Unique per deployment. Mail **from** it is always refused |
+| `address` | — (required) | The mailbox address. Unique per deployment. Mail **from** it (or one of its `aliases`) is always refused |
 | `folder` | `INBOX` | The one folder that is polled. Poll the folder that comes *after* the server's spam filtering |
 | `processedAction` | `flag` | `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
 | `pollSeconds` | `60` | Poll interval, 60 – 86400 |
@@ -263,6 +266,8 @@ conversation integration, which always keeps a thread in one conversation.
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
 | `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) or a mail was lost to a crash |
+| `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. The Manager preselects `addressed` for new integrations; existing ones keep `always` |
+| `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
 | `smtpHost` | *(none; required in conversation mode)* | The SMTP submission server. In trigger mode it is optional and used **only** for the [self-test](#sending-health-self-test): a trigger-mode integration still never replies. The connection's `baseUrlAllowlist` must then also name `smtp://<smtpHost>:587` or `smtps://<smtpHost>` |
 | `smtpPort` | `587` | `587` (STARTTLS, required — never a plaintext login) or `465` (TLS) |
 | `fromName` | *(none)* | Display name of the mail the integration sends; the address is `address`. At most 100 characters |
@@ -273,12 +278,109 @@ approval policies of later phases join it). It is valid on email integrations on
 all optional with the defaults below, and a typo in it is refused like an unknown key. It is stored with the integration
 in both datastores. Channel integrations are not part of a ZIP export, so it travels the way the integration does.
 
-Targets: a target's `triggers` match the **plus-tag** of the address a mail was sent to (`invoices+urgent@contoso.com`
-→ `urgent`) or a **word of the subject** (letters and digits, case-insensitive). Plus-tags win over subject words, and
-nothing matching means the default target. `observeMode` targets are refused. A `GROUP` target starts a group
-discussion with the rendered input as its question (no attachments). For an authenticated mail only what its DKIM
-signature covers routes: an unsigned `Subject` routes nothing, and only the signed `To`/`Cc` instances carry a
-plus-tag ([Identity](#identity)).
+**Targets.** Besides `name`, `type`, `targetId` and `triggers`, an email target takes three optional lists — all
+email-only, refused on any other channel type:
+
+| Field | Meaning |
+|---|---|
+| `triggers` | Words matched against the **plus-tag** of the mailbox address (`invoices+urgent@contoso.com` → `urgent`) and against **words of the subject** (letters and digits, case-insensitive) |
+| `mentions` | Handles that address this target when written as `@handle` in the sender's own text ([Mentions](#mentions)): `[a-z0-9][a-z0-9_-]{0,39}`, without the `@`, case-insensitive, at most 10 per target, unique across the integration's targets. Unlike `triggers` they never match a subject word |
+| `addresses` | Full addresses that address this target in `To` or `Cc`, e.g. `finance-agent@contoso.com`. Each must be in `aliases` or be a plus-address of `address` — otherwise the mailbox never receives it — and may address one target only |
+| `allowedSenders` | Sender patterns (the `senderAllowlist` syntax). When set, only an **authenticated** sender matching one may start a conversation with this target, by any path, the default included ([Per-target senders](#per-target-senders)) |
+
+`observeMode` targets are refused. A `GROUP` target starts a group discussion with the rendered input as its question
+(no attachments). Which target a mail goes to is the [routing order](#routing-order).
+
+## Addressing EDDI
+
+A mailbox that people Cc on their own threads, or that sits on a distribution list, receives far more mail than it is
+asked to act on. With `actWhen: addressed` a mail runs a turn only when it **addresses** the integration — when any
+of these holds:
+
+1. **A reply to EDDI**: its `In-Reply-To` (that header only, not `References`) is the Message-ID of a reply this
+   integration sent.
+2. **A mention**: the sender's own text mentions one of the targets' `mentions` ([Mentions](#mentions)).
+3. **EDDI in `To`, newly**: the mailbox address, a plus-address of it, an alias or a target address is in **`To`**
+   (not `Cc`), and the mail either starts a thread (no `In-Reply-To`) or answers a mail that never reached this
+   integration — EDDI was just added.
+
+Anything else is refused `not_addressed`: recorded in the ledger with that reason, counted
+(`eddi_email_inbound_total{outcome="not_addressed"}`), audited like every refusal, and never answered. The check comes
+after the loop guard, the sender lists, authentication and replay detection — so their reasons win — and **before**
+the budgets: a mail EDDI was not asked into never uses up the sender's daily turns.
+
+**Reply-all.** Outlook keeps every `To` recipient in `To` on a reply-all, Gmail moves them to `Cc`. Either way, a
+human-to-human reply-all on a thread EDDI already received is **not** addressed by rule 3 — its parent reached EDDI —
+unless it mentions a target or answers EDDI's own mail. Rule 3 reads the ledger, whose rows expire after
+`eddi.email.ledger-retention` (30 days): a reply-all to a parent older than that looks new and counts as addressed.
+
+**A noise filter, not a security boundary.** Rules 1 and 3 read `In-Reply-To`, which Gmail does not sign, so an
+authenticated, allowed sender can make a mail look addressed. That is acceptable, because who may make an agent act
+at all is decided elsewhere — authentication, `senderAllowlist`/`senderBlocklist` and a target's `allowedSenders`.
+`actWhen` only keeps EDDI quiet on threads it was not asked into. Addressing reads the **signed** headers only
+([Identity](#identity)): a `To` instance the DKIM signature does not cover is not there, so it never makes a mail
+addressed — and a provider that does not sign `To` cannot address EDDI by rule 3 at all; its senders use a mention or
+reply to EDDI's mail.
+
+The agent sees the verdict as `mail.addressing` — `{addressed, why}`, `why` one of `reply_to_eddi`, `mention`,
+`to_new`, `to_thread_start`, `none` (with `actWhen: always` a mail that is not addressed still runs, with
+`addressed: false`).
+
+## Mentions
+
+`@finance` in a mail addresses the target whose `mentions` contain `finance` — the way people address a colleague
+in chat. Mentions are read strictly, because a mention read out of someone else's quoted words would route their
+mail to an agent nobody asked:
+
+- Only the **head** of the mail counts: from the top down to the first line that starts quoted history or someone
+  else's text — a `>` line, an attribution (`On … wrote:`, `Am … schrieb:`, and the French, Spanish, Italian and
+  Dutch forms), an Outlook header block (`From:`/`Von:`/`De:`… or any label followed by an address or a time), an
+  "Original Message" or forward separator, an underscore rule, or a signature delimiter (`-- `) — and at most 20
+  non-blank lines or 2,000 characters.
+- A forward is fine: the forwarder's own text above the forwarded message is the head.
+- The token is `@` at the start of a line or after a space, `(` or `[` (an Outlook mention in an HTML-only mail
+  becomes `[@Name](mailto:…)`), then the handle, ending at anything that is not a letter, digit, `_` or `-`.
+  `bob@finance.com`, `@finance.com` and URLs never match. Handles no target uses are ignored — they may be people.
+- When the plain-text and HTML parts of a mail say different things (`mail.anomalies` holds
+  `alternatives_diverge`), no mention counts at all. The same holds when the HTML was cut at the size limit
+  (`html_truncated`): the cut could shorten one handle into another.
+
+A missed mention costs the sender a re-send; a false one would route their mail elsewhere, so when in doubt the
+extractor stops early. It never changes the text the agent reads. The Workforce chat composer also uses `@` to pick an
+agent, but there it hands the message over as a **new** conversation; in a mail, a mention inside a running EDDI
+conversation does not move the conversation ([Threads in conversation mode](#threads-in-conversation-mode)).
+
+## Routing order
+
+Which target a mail goes to, first match wins:
+
+1. A target whose `addresses` contain a **`To`** recipient (in header order), then a **`Cc`** recipient.
+2. The **plus-tag** of the mailbox address (`To` before `Cc`) matched against `triggers`. A tag on some other
+   recipient routes nothing.
+3. A **mention**, in the order the mentions appear.
+4. A **word of the subject** matched against `triggers`.
+5. The default target.
+
+Where several targets match the same rule, the first in configuration order wins. Only signed headers route: for an
+authenticated mail an unsigned `Subject` is no subject and only the signed `To`/`Cc` instances count, so nobody
+holding a genuine signed mail can add a recipient or a subject word to steer it ([Identity](#identity)). The agent
+sees the decision as `mail.route`: `target` (its name), `source` (`address_to`, `address_cc`, `plus_tag`, `mention`,
+`subject` or `default`) and `alsoAddressed` — the other targets the mail named by address, plus-tag or mention.
+
+## Per-target senders
+
+A subject word, a plus-tag or a mention lets any sender who may write to the mailbox at all reach any target. To keep
+a target for some senders only, give it `allowedSenders`. Then a mail routed to it — by any rule, the default
+included — runs only when its sender is **authenticated** and matches one of the patterns; otherwise it is refused
+`blocked:target_not_allowed`. There is **no fallback** to the default target: that would turn a refusal into a
+silent reroute. The patterns apply on top of the integration's `senderAllowlist`, never instead of it.
+
+A mail that **continues** a conversation runs in that conversation, with its agent, whatever the route says. So the
+routed target does not decide; the conversation's agent does. The sender passes when any target of that agent admits
+it, because which of the agent's targets started the conversation is not recorded. A plain reply to EDDI goes to the
+integration's `address` and routes to the default target, and judging it by that target would lock out a partner who
+reached the agent through its own target. When no target names the agent any more, the routed target decides, as it
+would for a new conversation.
 
 ## What the agent sees
 
@@ -309,6 +411,8 @@ The context key **`mail`** holds what the mail says about itself — every field
 | `quotedHistoryRemoved` | Whether `stripQuotedHistory` removed anything |
 | `anomalies` | Parser findings, e.g. `alternatives_diverge` (the plain-text and HTML parts say different things — the agent reads the plain text) |
 | `attachments` | One entry per attachment: `filename`, `contentType`, `size`, `inline`, and `attachmentId` when stored or `skipped` (`executable`, `type_not_allowed`, `too_large`, `too_many`, …) when not |
+| `addressing` | EDDI's verdict, not the mail's claim: `addressed` and `why` ([Addressing EDDI](#addressing-eddi)) |
+| `route` | `target`, `source`, `alsoAddressed` ([Routing order](#routing-order)), and `redirectRefused` — the target a mail named while it continued another agent's conversation ([Threads in conversation mode](#threads-in-conversation-mode)) |
 
 `mail.text` is available to the template but not repeated in the context. Stored attachments also reach the turn as
 `attachment_<n>` context entries (`storageRef`), so the [multimodal pipeline](attachments-guide.md) hands them to a
@@ -339,7 +443,9 @@ never sees the connecting IP). Details: [security.md → Mail Sender Authenticat
 authenticated mail, the headers that choose where it goes count only when its signature covers them: an unsigned
 `Subject` is no subject (no trigger-word routing), an unsigned `Reply-To` is ignored (the reply goes to the `From`),
 and only the signed `To`/`Cc` instances carry a plus-tag. `In-Reply-To` and `References` are used unsigned — Gmail does
-not sign them, and a continuation only ever reaches a conversation of the same authenticated sender. A
+not sign them, and a continuation only ever reaches a conversation that its authenticated sender started or — with
+`threadParticipants: anyAuthenticatedParticipant` — one that sent a reply to that address (see
+[Threads in conversation mode](#threads-in-conversation-mode)). A
 `Content-Type`, `Content-Transfer-Encoding` or `MIME-Version` added above the signed ones makes the mail
 unauthenticated; an unsigned `multipart/*` `Content-Type` (Gmail does not sign it) is accepted only when the signed
 body begins with its boundary, and `eddi.email.dkim.require-signed-content-headers=true` refuses it altogether — the
@@ -350,9 +456,10 @@ refused as a duplicate, even under a new Message-ID when the Message-ID is unsig
 What remains (details in [security.md](security.md#mail-sender-authentication--dkim-and-dmarc)): a single-part mail from
 a signer that does not sign `Content-Type`, whose body begins at its first byte with text the attacker had the sender
 quote, can be re-labelled as a multipart with that text's boundary; the charset of an unsigned single-part type and an
-unsigned transfer encoding can be changed (the signed bytes are re-decoded, nothing is added); and the mailbox's own
-address is not required in the signed `To`/`Cc` — there is no `requireAddressed` setting, because distribution lists,
-aliases and BCC deliver mail that does not name it.
+unsigned transfer encoding can be changed (the signed bytes are re-decoded, nothing is added); and with
+`actWhen: always` (the default) the mailbox's own address is not required in the signed `To`/`Cc`, because
+distribution lists, aliases and BCC deliver mail that does not name it. `actWhen: addressed`
+([Addressing EDDI](#addressing-eddi)) is a noise filter on top, not a replacement for authentication.
 
 ## Threads
 
@@ -377,12 +484,18 @@ waiting for an approval waits in the mailbox and is retried.
    from the integration's own address or from another email integration's, mail EDDI itself sent, and replies to mail
    EDDI sent from another integration or the system mailer. Then the blocklist, the allowlist and
    `requireAuthentication`. Every refusal is recorded with its reason and counted — **none is ever answered**.
-4. **Budgets** ([below](#budgets-and-quotas)).
-5. **The claim**: the row moves from `RECEIVED` to `CLAIMED` by a conditional update. Nothing has left EDDI yet.
+4. **Addressed?** With `actWhen: addressed`, a mail that does not [address EDDI](#addressing-eddi) is refused
+   `not_addressed`.
+5. **Route** ([Routing order](#routing-order)) and the `allowedSenders`
+   ([Per-target senders](#per-target-senders)) of the routed target, or of the agent's targets for a mail that
+   continues a conversation: no target is `unroutable`, a sender that is not allowed is
+   `blocked:target_not_allowed`.
+6. **Budgets** ([below](#budgets-and-quotas)).
+7. **The claim**: the row moves from `RECEIVED` to `CLAIMED` by a conditional update. Nothing has left EDDI yet.
    Immediately before the first side effect — starting the conversation (its `CONVERSATION_START` turn may call tools),
    a group discussion, or the turn — it moves to `TURN_SUBMITTED`, the point of no return. A mail is marked (keyword,
    move) only once its row is past that point or refused, never before.
-6. The **turn** is queued, not awaited, so the poll moves on. A new conversation's `CONVERSATION_START` turn runs
+8. The **turn** is queued, not awaited, so the poll moves on. A new conversation's `CONVERSATION_START` turn runs
    inline — keep email agents' start rules light. When the turn completes, the row becomes `DONE` and its cost counts
    against the day.
 
@@ -477,8 +590,21 @@ curl -X POST "http://localhost:7070/channelstore/channels/$CHANNEL_ID/email-send
   change made by saving the whole integration as well, with no reason — with
   the actor, the integration, the old and new version, what was added and removed, and the `reason` (at most 500
   characters). An exact address is recorded as its keyed pseudonym — the token the inbound refusals and GDPR erasure
-  use for it — and only a domain pattern in clear, because a ledger entry can never be erased.
+  use for it — and only a domain pattern in clear, because a ledger entry can never be erased. **The entry is best
+  effort, not a guarantee:** it is written after the new version is stored, and a failed write never undoes the
+  change. With the ledger disabled (`eddi.audit.enabled=false`), unavailable, dropping the entry, or the node stopping
+  between the two steps, the change stands without its entry (a write that throws is logged as a warning; an entry the
+  ledger drops because its queue is full is not), and retrying
+  with the old `expectedVersion` gets a `409`, not the missing entry. The version history of the integration still
+  shows every change; who made it and why is in the ledger only.
 - Reading needs view access to the integration, changing it edit access.
+
+**Through the Platform Operator.** The operator reads the lists with the `GET` above and, with write scope, changes
+them only with the `POST` — never by saving the whole integration, whose `PUT` is not on its allow-list. It finds the
+integration's id with `GET /channelstore/channels/descriptors`, prefers exact addresses over `*@domain`, always sends a
+`reason` (it is what the audit entry records), reads the lists again after a `409`, and sends `"confirmOpen": true`
+only when the administrator asked for exactly that: letting every sender in. A conversation that a mail started, or
+led to, can never change channel integrations or sender lists or decide an approval ([below](#a-mail-cannot-change-its-own-rules)).
 
 ### A mail cannot change its own rules
 
@@ -488,6 +614,12 @@ and every member and nested discussion of it, a check-back it books (`schedule_f
 over A2A (the `X-Eddi-Turn-Origin` header). The taint is stored with the conversation, so a HITL resume next week or
 a self-continuation still carries it, and nothing clears it. A conversation of an `email:` or `email-anon:` user
 counts as tainted even when it predates the stored taint.
+
+The A2A header is accepted from any caller, without proof that a mail was involved, because it can only restrict. It
+is stored like any taint: when a peer reuses an A2A context, the conversation behind it stays tainted, and later turns
+in that context are refused the guarded operations below even if they did not send the header. That is a loss of
+availability for the peer, never a gain of privilege; a peer that mixes mail-started and other work under one
+principal should open a new context for the other work.
 
 **A team backlog carries it too.** A task a tainted turn files or changes — a team handoff (AUTO, or a REVIEW item a
 person later accepts), `POST /groupstore/groups/{id}/workspace/backlog`, the MCP `add_team_task`, a member's task
@@ -505,7 +637,7 @@ starts or continues is tainted too:
 |---|---|
 | `POST /agents/{id}/start`, `POST /agents/{conversationId}` (and the streaming, `/v1` and A2A variants); MCP `chat_with_agent`, `create_conversation`, `talk_to_agent`, `chat_managed` | the conversation, for good |
 | `POST`/`PUT /schedulestore/schedules`; MCP `create_schedule` | the schedule (`metadata.turnOrigin`), so every fire runs tainted; an edit never removes a stored taint |
-| `POST …/schedules/{id}/fire`, the dead-letter retry; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire; a retry also taints the schedule (setting `metadata.turnOrigin` alone, so a concurrent edit is kept) |
+| `POST …/schedules/{id}/fire`, the dead-letter retry and dismissal, enabling a schedule; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire, and the schedule itself (setting `metadata.turnOrigin` alone, so a concurrent edit is kept; only once the fire, retry or enable is allowed, so a refused one changes nothing); a fire also takes the taint of the stored row it claimed |
 | team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted |
 | `POST /groups/{id}/conversations` (and streaming); MCP `discuss_with_group`, `start_group_discussion` | the discussion and every member conversation |
 | a continuation or a follow-up of an existing discussion; MCP `continue_group_discussion`, `followup_with_member` | the discussion from then on, and every member turn, also of members an untainted round started |
@@ -578,7 +710,12 @@ This runtime check is the boundary. On top of it, saving an email integration is
 holds one of those tools by name (an LLM task's `tools` or `builtInToolsWhitelist`, an `mcpcalls` whitelist or call)
 or an `httpcalls` write to one of those paths. That check is best effort: it cannot see the tools an MCP server lists
 at runtime, skips GROUP targets and documents it cannot read, and does not run when the agent changes after the
-integration was saved.
+integration was saved. On an update it inspects only the targets the save adds or repoints: a target whose type and
+agent the stored version already had is not inspected again. So an edit that changes no target — tightening the sender
+lists, through the sender-list endpoint or a whole-document save — stays possible for exactly the integration whose
+agent gained such a tool after it was saved (the runtime refusal above still applies to its turns), while a save that
+points a target at another agent, or restores an older version that does, is checked as before. An update that turns
+another channel type into an email integration has every target inspected: none of them received mail before.
 
 ## Keeping an email agent in bounds
 
@@ -781,7 +918,8 @@ inbound sweep re-creates it.
 
 ### Metrics
 
-`eddi_email_inbound_total{integration,transport,mode,outcome}` (`mode` is `trigger` or `conversation`; `outcome=bounce`
+`eddi_email_inbound_total{integration,transport,mode,outcome}` (`mode` is `trigger` or `conversation`; `outcome=not_addressed`
+for a mail `actWhen: addressed` refused, `outcome=bounce`
 for a delivery report that applied to a reply), `eddi_email_poll_duration_seconds{…,outcome}`,
 `eddi_email_poll_cursor_resets_total`, `eddi_email_ledger_stranded_recovered_total{outcome}` (`requeued`, `lost`, `done`,
 `failed`, `awaiting_human`, `resubmitted`, `reply_rebuilt`), plus the deployment-wide `eddi_email_auth_total{result}`, `eddi_email_poll_marked_total{result}`, `eddi_email_dns_lookups_total` and the `eddi_email_ledger_pending` gauge (see [metrics.md](metrics.md) for the full list).
@@ -967,7 +1105,7 @@ Microsoft 365 tenant sends **unsigned** mail, which this mode refuses
 | `replyTemplate` | `{output}` | Wraps the agent's answer: Qute, with `{output}` and the answered mail's `{mail.subject}`, `{mail.from}`, `{mail.fromName}`, `{mail.date}`. The answer and the subject are data — a `{…}` the model writes is printed, never evaluated. At most 4000 characters |
 | `aiDisclosure` | `This reply was written by an AI assistant.` | Appended after a blank line to every reply. **An empty value switches it off**, and the save warns (`email.ai-disclosure-disabled`): transparency rules such as Art. 50 of the EU AI Act ([eu-ai-act-compliance.md](eu-ai-act-compliance.md)) expect people to know they are talking to an AI. At most 500 characters |
 | `threadParticipants` | `originalSenderOnly` | Who may continue a conversation ([Threads in conversation mode](#threads-in-conversation-mode)) |
-| `maxRepliesPerThreadPerHour` | `5` | At most this many replies per conversation per hour, counted cluster-wide from the ledger (1 – 1000) |
+| `maxRepliesPerThreadPerHour` | `5` | At most this many replies per mail thread per hour, across all of its conversations (several senders in one thread share it), counted cluster-wide from the ledger (1 – 1000) |
 | `honorReplyTo` | `false` | `true`: reply to the mail's `Reply-To` when it names exactly one valid address. **Only for a web-form relay** that sends on behalf of its visitors; the save warns (`email.honor-reply-to`) |
 
 ### Who gets a reply
@@ -1007,6 +1145,15 @@ conversation only when its authenticated sender is the one who started it, or, w
 `honorReplyTo` case). Anyone else falls back to the thread key, which holds their own address, and starts their own
 conversation. A mail for a conversation that is busy or waiting for an approval waits in the mailbox.
 
+**The conversation keeps its agent.** A reply in a thread EDDI answered continues that conversation even when the
+mail names another target — by address, plus-tag or mention (`@legal can you check?` in a reply to the finance
+agent). The turn runs in the owner's conversation, and `mail.route.redirectRefused` names the target it asked for
+(logged at INFO), so the agent can tell the sender to write to that target in a new mail. A subject word or the default
+never counts as asking. Who may continue is decided by the conversation's agent, not by the routed target: the
+sender passes when any target of that agent admits it, and only when no target names the agent any more does the routed
+target decide ([Per-target senders](#per-target-senders)). In trigger mode with `correlateThreads`, the thread key includes the routed agent, so a mail routed to another
+target starts that agent's own conversation instead.
+
 ### Delivery, retries, limits
 
 Each reply is an outbound `REPLY` row in the [message ledger](#the-message-ledger), keyed by conversation, the step it
@@ -1016,8 +1163,9 @@ accepted a reply but before the row was marked `SENT` leaves a claim whose lease
 reply again, under the same Message-ID. The first attempt starts as soon as the turn ends; a failure that may be transient is
 retried with backoff until `eddi.email.outbound.max-attempts`; a permanent refusal (5xx) or the last attempt ends the
 row `FAILED`, and the owners get the once-a-day `reply_failed` notice. The ledger holds no body: a retry re-reads the
-conversation and re-renders the reply under the Message-ID the row was given. A conversation over
-`maxRepliesPerThreadPerHour` gets no further reply that hour — the row is `SUPPRESSED` (`THREAD_BUDGET`) and the owners
+conversation and re-renders the reply under the Message-ID the row was given. A mail thread over
+`maxRepliesPerThreadPerHour` — counted over all of its conversations, and each conversation on its own as well — gets
+no further reply that hour — the row is `SUPPRESSED` (`THREAD_BUDGET`) and the owners
 hear once a day (`thread_throttled`) — usually a mail loop the loop guard did not catch. Auto-replies to a reply are
 dropped by the loop guard like any automated mail.
 

@@ -55,7 +55,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         for (LedgerEntry r : due) {
             LedgerEntry next = new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                     r.idempotencyKey(), r.recipient(), r.state(), r.attempts() + 1, leaseUntil, UUID.randomUUID().toString(), r.providerId(),
-                    r.lastError(), r.createdAt(), now, r.expiresAt(), r.signed()).withApprovalOf(r);
+                    r.lastError(), r.createdAt(), now, r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r);
             rows.put(r.id(), next);
             claimed.add(next);
         }
@@ -76,7 +76,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         }
         rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), terminal, r.attempts(), r.nextAttemptAt(), null, providerId, lastError, r.createdAt(), now,
-                r.expiresAt(), signed != null ? signed : r.signed()).withApprovalOf(r));
+                r.expiresAt(), r.threadKey(), signed != null ? signed : r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -88,7 +88,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         }
         rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), nextAttemptAt, null, r.providerId(), lastError, r.createdAt(), now,
-                r.expiresAt(), r.signed()).withApprovalOf(r));
+                r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -100,7 +100,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         }
         rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), r.state(), Math.max(0, r.attempts() - 1), nextAttemptAt, null, r.providerId(), reason,
-                r.createdAt(), now, r.expiresAt(), r.signed()).withApprovalOf(r));
+                r.createdAt(), now, r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -143,7 +143,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(),
                 conversationId != null ? conversationId : r.conversationId(), r.sourceRef(), r.idempotencyKey(), r.recipient(), to,
                 r.attempts() + (countAttempt ? 1 : 0), nextAttemptAt, r.claimToken(), r.providerId(), lastError, r.createdAt(), now, r.expiresAt(),
-                r.signed()).withApprovalOf(r));
+                r.threadKey(), r.signed()).withApprovalOf(r));
         return true;
     }
 
@@ -209,6 +209,15 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     public synchronized long countByConversationSince(String conversationId, Kind kind, Instant since) {
         return rows.values().stream().filter(r -> conversationId.equals(r.conversationId()) && r.kind() == kind && !r.createdAt().isBefore(since)
                 && r.state() != State.SUPPRESSED).count();
+    }
+
+    @Override
+    public synchronized long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since) {
+        if (threadKey == null) {
+            return 0;
+        }
+        return rows.values().stream().filter(r -> integrationId.equals(r.integrationId()) && threadKey.equals(r.threadKey()) && r.kind() == kind
+                && !r.createdAt().isBefore(since) && r.state() != State.SUPPRESSED).count();
     }
 
     /**

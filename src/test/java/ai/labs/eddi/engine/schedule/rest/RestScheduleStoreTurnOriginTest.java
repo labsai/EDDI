@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,7 +31,9 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -176,7 +179,9 @@ class RestScheduleStoreTurnOriginTest {
     @Test
     @DisplayName("a dead-letter retry for a tainted request taints the schedule before the poller may fire it")
     void retryFromTaintedRequestTaintsFirst() throws Exception {
-        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+        ScheduleConfiguration dead = schedule("s1");
+        dead.setFireStatus(FireStatus.DEAD_LETTERED);
+        when(scheduleStore.readSchedule("s1")).thenReturn(dead);
 
         try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
             assertEquals(200, rest.retryDeadLetter("s1").getStatus());
@@ -187,6 +192,67 @@ class RestScheduleStoreTurnOriginTest {
         order.verify(scheduleStore).setTurnOrigin("s1", TurnOrigin.EMAIL);
         order.verify(scheduleStore).requeueDeadLetter("s1");
         verify(scheduleStore, never()).updateSchedule(any(), any());
+    }
+
+    @Test
+    @DisplayName("a tainted retry of a schedule that is not dead-lettered is refused and leaves its taint untouched")
+    void refusedTaintedRetryDoesNotTaint() throws Exception {
+        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertThrows(NotFoundException.class, () -> rest.retryDeadLetter("s1"));
+        }
+
+        verify(scheduleStore, never()).setTurnOrigin(any(), any());
+        verify(scheduleStore, never()).requeueDeadLetter(any());
+    }
+
+    @Test
+    @DisplayName("a manual fire for a tainted request taints the stored schedule once claimed and before firing, so a recovered retry of the occurrence runs tainted too")
+    void fireNowFromTaintedRequestTaintsTheScheduleFirst() throws Exception {
+        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            rest.fireNow("s1");
+        }
+
+        InOrder order = inOrder(scheduleStore, pollerService, fireExecutor);
+        order.verify(pollerService).claimForManualFire(any());
+        order.verify(scheduleStore).setTurnOrigin("s1", TurnOrigin.EMAIL);
+        order.verify(fireExecutor).fire(any(), any(), anyInt());
+        verify(scheduleStore, never()).updateSchedule(any(), any());
+    }
+
+    @Test
+    @DisplayName("a tainted manual fire whose claim is refused leaves the taint untouched")
+    void refusedTaintedFireDoesNotTaint() throws Exception {
+        when(scheduleStore.readSchedule("s1")).thenReturn(schedule("s1"));
+        when(pollerService.claimForManualFire(any())).thenReturn(false);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertEquals(409, rest.fireNow("s1").getStatus());
+        }
+
+        verify(scheduleStore, never()).setTurnOrigin(any(), any());
+        verify(fireExecutor, never()).fire(any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a tainted enable refused by the schedule cap leaves the taint untouched")
+    void refusedTaintedEnableDoesNotTaint() throws Exception {
+        ScheduleConfiguration disabled = schedule("s1");
+        disabled.setEnabled(false);
+        disabled.setCreatedBy("someone");
+        when(scheduleStore.readSchedule("s1")).thenReturn(disabled);
+        when(scheduleStore.countEnabledSchedulesCreatedBy(null)).thenReturn(5);
+        set("maxSchedulesTotal", 1);
+
+        try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+            assertNotEquals(200, rest.enableSchedule("s1").getStatus());
+        }
+
+        verify(scheduleStore, never()).setTurnOrigin(any(), any());
+        verify(scheduleStore, never()).setScheduleEnabled(any(), eq(true), any());
     }
 
     @Test

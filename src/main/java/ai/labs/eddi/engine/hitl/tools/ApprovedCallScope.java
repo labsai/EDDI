@@ -45,13 +45,19 @@ public final class ApprovedCallScope {
     private static final ThreadLocal<Binding> ACTING_AGENT = new ThreadLocal<>();
 
     /**
-     * The conversation whose tool call runs on this thread
-     * ({@link #inConversation}), bound by {@code ToolExecutionService} around every
-     * tool it runs. A tool that starts or continues another conversation inline (a
-     * nested agent call) runs that conversation's tool calls on the same thread,
-     * under the approval binding of the outer call; this is what tells the two
-     * apart where an approval is stated to a receiving side
-     * ({@link #approvesHere}).
+     * The conversation whose work runs on this thread: bound for a whole turn
+     * ({@link #asTurnOf} and {@link #enterTurn}: around every turn
+     * {@code ConversationService} and the HITL resume run, and around the
+     * {@code CONVERSATION_START} turn, which runs inline on the starting thread)
+     * and again by {@code ToolExecutionService} around every tool it runs
+     * ({@link #inConversation}). A tool that starts another conversation runs that
+     * conversation's {@code CONVERSATION_START} turn on its own thread, under the
+     * approval binding of the outer call; this is what tells the two apart where an
+     * approval is stated to a receiving side ({@link #approvesHere}) — for the
+     * nested turn's tool calls and for its other requests (its pipeline httpcalls,
+     * say) alike. Later turns run on a runtime pool thread, where the approval
+     * binding is not carried at all; they are bound the same way all the same, so
+     * the rule does not rest on which thread a turn happens to run on.
      */
     private static final ThreadLocal<Executing> EXECUTING_CONVERSATION = new ThreadLocal<>();
 
@@ -161,12 +167,48 @@ public final class ApprovedCallScope {
         try {
             return work.get();
         } finally {
-            if (previous == null) {
-                EXECUTING_CONVERSATION.remove();
-            } else {
-                EXECUTING_CONVERSATION.set(previous);
-            }
+            restoreExecuting(previous);
         }
+    }
+
+    /**
+     * {@code work} as the turn of conversation {@code conversationId}: whichever
+     * thread runs it has that conversation bound as the executing one
+     * ({@link #inConversation}) for the whole turn, and the previous binding back
+     * afterwards. A turn of another conversation that ran on an approved call's
+     * thread would otherwise see the outer conversation as the executing one for
+     * its requests that are not tool calls, and {@link #approvesHere} would let
+     * them claim the outer approval.
+     */
+    public static <T> Callable<T> asTurnOf(String conversationId, Callable<T> work) {
+        return () -> {
+            try (TurnBinding ignored = enterTurn(conversationId)) {
+                return work.call();
+            }
+        };
+    }
+
+    /**
+     * Binds {@code conversationId} as the executing conversation on this thread
+     * until the returned binding is closed, which restores the previous one — for a
+     * turn that runs inline, such as the {@code CONVERSATION_START} turn, whose
+     * conversation id does not exist yet when it starts: {@code null} is bound as
+     * "no conversation", which an approval made for a conversation never covers.
+     */
+    public static TurnBinding enterTurn(String conversationId) {
+        Executing previous = EXECUTING_CONVERSATION.get();
+        EXECUTING_CONVERSATION.set(new Executing(conversationId));
+        return () -> restoreExecuting(previous);
+    }
+
+    /**
+     * An executing-conversation binding ({@link #enterTurn}); closing it never
+     * throws.
+     */
+    @FunctionalInterface
+    public interface TurnBinding extends AutoCloseable {
+        @Override
+        void close();
     }
 
     /**
@@ -187,9 +229,10 @@ public final class ApprovedCallScope {
     }
 
     /**
-     * Whether a tool call of some conversation ({@link #inConversation}) is
-     * executing on this thread — work inside a turn, where an approval is only ever
-     * the one {@link #approvesHere} states, never the inbound request's.
+     * Whether a turn ({@link #asTurnOf}) or a tool call ({@link #inConversation})
+     * of some conversation is executing on this thread — work inside a turn, where
+     * an approval is only ever the one {@link #approvesHere} states, never the
+     * inbound request's.
      */
     public static boolean inToolCall() {
         return EXECUTING_CONVERSATION.get() != null;
@@ -239,6 +282,14 @@ public final class ApprovedCallScope {
      */
     public static boolean targetsConversation(String candidate, String conversationId) {
         return GuardText.containsId(GuardText.haystack(candidate), conversationId);
+    }
+
+    private static void restoreExecuting(Executing previous) {
+        if (previous == null) {
+            EXECUTING_CONVERSATION.remove();
+        } else {
+            EXECUTING_CONVERSATION.set(previous);
+        }
     }
 
     private static void restore(Binding previous) {

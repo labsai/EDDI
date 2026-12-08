@@ -315,6 +315,50 @@ class RestConnectionStoreGrantLifecycleTest {
         verify(grantStore, never()).deleteByConnection(anyString(), anyString());
     }
 
+    private static ConnectionConfiguration serviceClient(String clientId, String tokenUrl, String scope) {
+        var connection = connection("teams-bot", "default");
+        connection.setAuthType(AuthType.OAUTH2_CLIENT_CREDENTIALS);
+        connection.setStaticAuth(null);
+        var oauth = new OAuthConfig();
+        oauth.setTokenUrl(tokenUrl);
+        oauth.setClientId(clientId);
+        oauth.setClientSecret("${vault:teams-secret}");
+        oauth.setScopes(List.of(scope));
+        connection.setOauth(oauth);
+        return connection;
+    }
+
+    @Test
+    @DisplayName("a SERVICE connection that changes its OAuth identity loses the tokens minted for the old one")
+    void serviceIdentityChangeDeletesGrants() {
+        String token = "https://login.microsoftonline.com/t/oauth2/v2.0/token";
+        String scope = "https://api.botframework.com/.default";
+        var before = serviceClient("app-a", token, scope);
+        var rest = rest();
+
+        rest.deleteGrantsOfAChangedServiceIdentity(before, serviceClient("app-b", token, scope));
+        verify(grantStore).deleteByConnection("default", "teams-bot");
+
+        rest.deleteGrantsOfAChangedServiceIdentity(before, serviceClient("app-a", token + "x", scope));
+        rest.deleteGrantsOfAChangedServiceIdentity(before, serviceClient("app-a", token, scope + "x"));
+        var otherKey = serviceClient("app-a", token, scope);
+        otherKey.getOauth().setPrivateKey("${vault:other-service-account}");
+        rest.deleteGrantsOfAChangedServiceIdentity(before, otherKey);
+        verify(grantStore, times(4)).deleteByConnection("default", "teams-bot");
+    }
+
+    @Test
+    @DisplayName("an edit that keeps the OAuth identity keeps a valid token")
+    void sameIdentityKeepsGrants() {
+        String token = "https://login.microsoftonline.com/t/oauth2/v2.0/token";
+        var before = serviceClient("app-a", token, "s");
+        var after = serviceClient("app-a", token, "s");
+        after.setBaseUrlAllowlist(List.of("https://smba.trafficmanager.net"));
+
+        rest().deleteGrantsOfAChangedServiceIdentity(before, after);
+        verify(grantStore, never()).deleteByConnection(any(), any());
+    }
+
     private static OAuthConfig oauth() {
         var oauth = new OAuthConfig();
         oauth.setAuthorizationUrl("https://auth.example.com/authorize");

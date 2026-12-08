@@ -204,6 +204,12 @@ public interface IEmailMessageLedger {
      *            when it last changed
      * @param expiresAt
      *            when retention removes it
+     * @param threadKey
+     *            for a {@link Kind#REPLY}, the thread it answers —
+     *            {@code sha256(integrationId + "\n" + threadRoot)}, see
+     *            {@code EmailThreads} — so a thread's replies are counted together
+     *            whoever they went to; null on every other row and on replies
+     *            written before it existed (email v2 plan §7.7)
      * @param approvalState
      *            inbound only: where the email approval gate's hold of the mail
      *            stands ({@code EmailApprovalNotes}), or null. Its own field, so
@@ -214,10 +220,14 @@ public interface IEmailMessageLedger {
      *            inbound only: SHA-256 (hex) of the raw mail the gate held, so the
      *            mail that runs after the approval is the mail that was approved;
      *            or null
+     * @param signed
+     *            for an OUT row, whether its message left S/MIME-signed; null when
+     *            not known (inbound rows, rows written before v3 phase C2)
      */
     record LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId, String sourceRef,
             String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken, String providerId,
-            String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState, String contentHash, Boolean signed) {
+            String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey, String approvalState, String contentHash,
+            Boolean signed) {
 
         /**
          * A row without an approval hold whose {@code signed} is not known (inbound
@@ -227,30 +237,59 @@ public interface IEmailMessageLedger {
                 String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
                 String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt) {
             this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
-                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, null, null, null);
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, (String) null, (String) null, (Boolean) null);
         }
 
-        /** A row without an approval hold. */
+        /** A row of a thread, without an approval hold. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, (String) null, (String) null, (Boolean) null);
+        }
+
+        /**
+         * A row of a thread, without an approval hold, whose {@code signed} is known.
+         */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String threadKey, Boolean signed) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, (String) null, (String) null, signed);
+        }
+
+        /** A row of no thread and no approval hold whose {@code signed} is known. */
         public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
                 String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
                 String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, Boolean signed) {
             this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
-                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, null, null, signed);
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, (String) null, (String) null, signed);
         }
 
-        /** A row with an approval hold whose {@code signed} is not known. */
+        /**
+         * A row of no thread with an approval hold whose {@code signed} is not known.
+         */
         public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
                 String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
                 String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState,
                 String contentHash) {
             this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
-                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, approvalState, contentHash, null);
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, approvalState, contentHash, (Boolean) null);
+        }
+
+        /** A row of no thread with an approval hold. */
+        public LedgerEntry(String id, String integrationId, Kind kind, Direction direction, String messageId, String conversationId,
+                String sourceRef, String idempotencyKey, String recipient, State state, int attempts, Instant nextAttemptAt, String claimToken,
+                String providerId, String lastError, Instant createdAt, Instant updatedAt, Instant expiresAt, String approvalState,
+                String contentHash, Boolean signed) {
+            this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
+                    claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, (String) null, approvalState, contentHash, signed);
         }
 
         /** This row with the approval hold of {@code other}. */
         public LedgerEntry withApprovalOf(LedgerEntry other) {
             return new LedgerEntry(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state,
-                    attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt,
+                    attempts, nextAttemptAt, claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey,
                     other == null ? null : other.approvalState(), other == null ? null : other.contentHash(), signed);
         }
 
@@ -439,6 +478,15 @@ public interface IEmailMessageLedger {
      * ({@code maxRepliesPerThreadPerHour}), counted cluster-wide.
      */
     long countByConversationSince(String conversationId, Kind kind, Instant since);
+
+    /**
+     * How many {@code kind} rows of {@code integrationId} with {@code threadKey}
+     * were created at or after {@code since} and not {@link State#SUPPRESSED} — the
+     * per-thread reply budget ({@code maxRepliesPerThreadPerHour}) across every
+     * conversation of one mail thread, counted cluster-wide. Rows without a thread
+     * key never count.
+     */
+    long countByThreadSince(String integrationId, String threadKey, Kind kind, Instant since);
 
     /** Rows addressed to {@code recipient} (normalised), for GDPR export. */
     List<LedgerEntry> findByRecipient(String recipient);

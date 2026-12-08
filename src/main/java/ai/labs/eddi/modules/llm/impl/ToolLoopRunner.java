@@ -13,7 +13,6 @@ import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolCallTrace;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.model.TokenCountEstimator;
 import ai.labs.eddi.engine.hitl.tools.AllowedToolCallObserver;
@@ -28,6 +27,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
+import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -49,6 +49,7 @@ import ai.labs.eddi.modules.llm.tools.ToolNameResolver;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
+import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
@@ -435,6 +436,12 @@ class ToolLoopRunner {
         ModelPrices prices = exchangeRecorder != null && exchangeRecorder.prices() != null ? exchangeRecorder.prices() : ModelPrices.ofTask(task);
         DoubleSupplier runSpend = () -> prices.cost(tokenHolder[0] != null ? ToolContextBudget.tokenUsageMap(tokenHolder[0]) : null)
                 + toolCostDelta(conversationId, toolCostBefore);
+        // The same figure for a delegation this loop's tools admit
+        // (MemoryDelegationBudget): without it a delegation could be handed money this
+        // run has already spent. Withdrawn when the run is over, on every exit — its
+        // spend is then recorded, or carried by its failure or pause.
+        SpendReservations reservations = memory.getSpendReservations();
+        SpendReservations.Unrecorded unrecorded = reservations != null ? reservations.trackUnrecorded(runSpend) : null;
         try {
             tokenHolder[0] = null;
             List<ChatMessage> currentMessages = new ArrayList<>(initialMessages);
@@ -464,6 +471,20 @@ class ToolLoopRunner {
                 }
                 answerToolChoice = AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null);
             }
+            // LAZY: the surface this run starts from (a carry-over, a resumed pause, a
+            // cascade step's activations, possibly recorded before the ceiling
+            // existed) is held to maxToolsInContext as well.
+            if (isLazy) {
+                // Recorded at once, so what is persisted matches what is sent. The model is
+                // not told separately: a call to an unloaded tool is refused with a
+                // message pointing it back to discover_tools.
+                if (!LazyToolCeiling.enforce(activeSpecs, builtInSpecs, Set.of(), LazyToolCeiling.cap(task)).isEmpty()) {
+                    LazyToolCatalog.remember(memory, task, builtInSpecs, activeSpecs);
+                }
+            }
+            // Gemini under a forced tool call: the tool choice is decided per request
+            // against the request's own surface (GeminiToolChoiceGuard).
+            var toolChoiceGuard = GeminiToolChoiceGuard.forRun(task, jsonPolicy != null ? jsonPolicy.provider() : null);
 
             // Repeat guard: stack-local on purpose (the runner is a shared singleton),
             // so a HITL resume, which is a new run of this method, starts a fresh one.
@@ -492,7 +513,6 @@ class ToolLoopRunner {
             // (LlmSpendGate.effectiveCeiling).
             OptionalDouble costCeiling = LlmSpendGate.effectiveCeiling(memory);
             boolean ceilingApplies = LlmSpendGate.ceilingApplies(costCeiling);
-            double costBeforeLoop = ceilingApplies ? LlmSpendGate.conversationCost(memory) : 0.0;
             // The live path's first request was gated by the task-level preflight, so
             // the check starts once the model has answered. A resume (startIteration
             // > 0) has already run the approved calls, whose cost no preflight saw:
@@ -501,7 +521,10 @@ class ToolLoopRunner {
 
             for (int i = startIteration; i < maxIterations; i++) {
                 if (ceilingApplies && (modelAnswered || resumed)) {
-                    double spent = costBeforeLoop + runSpend.getAsDouble();
+                    // Re-read every round, not once before the loop: a delegation tool
+                    // charges its callee's spend back onto this step mid-loop
+                    // (audit:delegated_cost), and that spend counts too.
+                    double spent = LlmSpendGate.conversationCost(memory) + runSpend.getAsDouble();
                     if (spent >= costCeiling.getAsDouble()) {
                         String detail = String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", costCeiling.getAsDouble(),
                                 spent);
@@ -553,8 +576,9 @@ class ToolLoopRunner {
                 // Not with the reply tool: the answer arrives as its arguments, which the
                 // provider's function calling already holds to the schema.
                 if (answerToolName != null) {
-                    if (answerToolChoice != null) {
-                        requestBuilder.toolChoice(answerToolChoice);
+                    ToolChoice requestToolChoice = toolChoiceGuard.choose(answerToolChoice, activeSpecs);
+                    if (requestToolChoice != null) {
+                        requestBuilder.toolChoice(requestToolChoice);
                     }
                 } else if (jsonPolicy != null) {
                     var responseFormat = jsonPolicy.resolve(toolsInRequest);
@@ -573,8 +597,8 @@ class ToolLoopRunner {
                 // tool results included, so the model continues where it stopped.
                 ChatResponse chatResponse;
                 try {
-                    chatResponse = AgentExecutionHelper.executeWithRetry(() -> chatModel.chat(chatRequest), task, "Agent execution",
-                            backoffSpentMs, memory.getTurnDeadline());
+                    chatResponse = AgentExecutionHelper.executeWithRetry(() -> toolChoiceGuard.chat(chatModel, chatRequest), task,
+                            "Agent execution", backoffSpentMs, memory.getTurnDeadline(), memory::isCancelled);
                 } catch (LifecycleException requestFailure) {
                     // Nothing has executed in this run until the first request is
                     // answered. Say so, so a caller that may retry the run (the cascade's
@@ -895,11 +919,16 @@ class ToolLoopRunner {
             throw e;
         } catch (LifecycleException.LifecycleInterruptedException e) {
             // Deliberately NOT unchanged: see wrapLoopFailure.
-            throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+            throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
         } catch (LifecycleException e) {
-            throw withRunSpend(e, tokenHolder, prices, runSpend);
+            // The calls that ran before the failure travel with it (UnrecordedToolTrace).
+            throw UnrecordedToolTrace.attach(withRunSpend(e, tokenHolder, prices, runSpend), trace);
         } catch (Exception e) {
-            throw withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend);
+            throw UnrecordedToolTrace.attach(withRunSpend(wrapLoopFailure(e), tokenHolder, prices, runSpend), trace);
+        } finally {
+            if (unrecorded != null) {
+                unrecorded.close();
+            }
         }
     }
 
@@ -2023,10 +2052,18 @@ class ToolLoopRunner {
             toolResult = "Error: Tool '" + toolRequest.name() + "' not found";
         }
 
-        // The untruncated result, for the LAZY activation below: discover_tools
-        // answers with a JSON catalogue, and truncating it first cut the JSON off
-        // mid-array whenever a response limit was configured, so the parse failed and
-        // NO discovered tool was ever activated.
+        // LAZY mode: discover_tools activates the tools it returns, within the
+        // maxToolsInContext ceiling (LazyToolCeiling). From the raw result: it is an
+        // EDDI-authored control message this loop parses itself, and truncating it
+        // first cut the JSON off mid-array whenever a response limit was configured,
+        // so NO discovered tool was ever activated. Done here, before redaction and
+        // truncation, so the note naming the tools unloaded for the ceiling is part
+        // of what the model is sent.
+        LazyToolCeiling.Activation lazyActivation = null;
+        if (isLazy && DiscoverToolsTool.NAME.equals(toolRequest.name())) {
+            lazyActivation = activateDiscoveredTools(toolResult, builtInSpecs, activeSpecs, LazyToolCeiling.cap(task));
+            toolResult = LazyToolCeiling.annotate(toolResult, lazyActivation);
+        }
         String untruncatedResult = toolResult;
 
         // Credentials out BEFORE anything leaves for a model. The result below is
@@ -2124,17 +2161,10 @@ class ToolLoopRunner {
         }
         trace.add(resultStep);
 
-        // LAZY mode: after discover_tools returns, activate the matching built-in
-        // specs.
-        //
-        // From the raw result: discover_tools' output is an EDDI-authored control
-        // message this loop parses itself, and the envelope or a cut would make that
-        // parse fail. The envelope is for the model's benefit, and the model still
-        // gets one.
-        if (isLazy && "discover_tools".equals(toolRequest.name())) {
-            int before = activeSpecs.size();
-            activateDiscoveredTools(untruncatedResult, builtInSpecs, activeSpecs);
-            LazyToolCatalog.countActivation(activeSpecs.size() - before);
+        // LAZY mode: the activation above is recorded for later runs of this turn
+        // and, with lazyRetention: conversation, later turns.
+        if (lazyActivation != null) {
+            LazyToolCatalog.countActivation(lazyActivation.activated());
             LazyToolCatalog.remember(memory, task, builtInSpecs, activeSpecs);
         }
 
@@ -2358,51 +2388,21 @@ class ToolLoopRunner {
     }
 
     /**
-     * Shared, because an ObjectMapper is expensive to build and was built anew for
-     * every discover_tools result; reading a tree is thread-safe.
-     */
-    private static final ObjectMapper DISCOVERY_MAPPER = new ObjectMapper();
-
-    /**
      * Parses the discover_tools JSON result and activates matching built-in tool
      * specs so the LLM can call them on subsequent iterations.
      */
     static void activateDiscoveredTools(String discoverResult,
                                         List<ToolSpecification> builtInSpecs,
                                         List<ToolSpecification> activeSpecs) {
-        try {
-            JsonNode root = DISCOVERY_MAPPER.readTree(discoverResult);
-            JsonNode toolsNode = root.get("tools");
-            if (toolsNode == null || !toolsNode.isArray()) {
-                return;
-            }
+        activateDiscoveredTools(discoverResult, builtInSpecs, activeSpecs, Integer.MAX_VALUE);
+    }
 
-            Set<String> discoveredNames = new HashSet<>();
-            for (JsonNode tool : toolsNode) {
-                if (tool.has("name")) {
-                    discoveredNames.add(tool.get("name").asText());
-                }
-            }
-
-            // Add matching specs (skip discover_tools itself and already-active specs)
-            Set<String> activeNames = new HashSet<>();
-            for (ToolSpecification spec : activeSpecs) {
-                activeNames.add(spec.name());
-            }
-
-            int activated = 0;
-            for (ToolSpecification spec : builtInSpecs) {
-                if (discoveredNames.contains(spec.name()) && !activeNames.contains(spec.name())) {
-                    activeSpecs.add(spec);
-                    activated++;
-                }
-            }
-
-            LOGGER.debugf("LAZY activation: %d tools activated from discovery (%s)",
-                    activated, discoveredNames);
-        } catch (Exception e) {
-            LOGGER.warnf("Failed to parse discover_tools result for LAZY activation: %s",
-                    e.getMessage());
-        }
+    /**
+     * As above, keeping at most {@code cap} lazily-managed tools active: the least
+     * recently activated others are unloaded (see {@link LazyToolCeiling}).
+     */
+    static LazyToolCeiling.Activation activateDiscoveredTools(String discoverResult, List<ToolSpecification> builtInSpecs,
+                                                              List<ToolSpecification> activeSpecs, int cap) {
+        return LazyToolCeiling.activate(discoverResult, builtInSpecs, activeSpecs, cap);
     }
 }

@@ -115,13 +115,17 @@ behalf, and the engine trusts them to decide what a turn may do:
 | `dynamicCreatedAgentIds` | Group conversations | The agents the discussion has created (and may tear down) |
 | `delegationDepth` | `converse_with_agent` | How many delegation hops led to this conversation |
 | `selfContinuation` | [Self-continuation](long-jobs.md) | Marks a turn the agent started itself with `CONTINUE_CONVERSATION`, with its `number` and `max` |
+| `delegationMaxCostUsd` | `converse_with_agent`, `create_sub_agent` | What the delegating conversation had left under its cost ceiling. The callee's turn is checked against it before each model call, so it is a spend gate, not a hard cap: a call that starts under it can finish over it, and a timed-out, paused or nested delegation can exceed it (see [Known limits of the ceiling](group-conversations.md#cost-ceilings-across-delegations)) |
+| `scheduleFireId` | [Schedules](scheduling.md) | The run a scheduled fire belongs to, which [`toolQuotas`](langchain.md) rules with `window: "RUN"` count per |
+| `scheduleMaxCostPerFire` | [Schedules](scheduling.md) | The fire's `maxCostPerFire` allowance |
 | `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail started (`email`), so its turns cannot change channel integrations or decide approvals |
+| `attachmentShareDepth` | `converse_with_agent` with [files](langchain.md#handing-files-to-a-delegated-agent) | How many hops the files handed to this conversation have travelled, which `documents.sharing.maxDepth` bounds. Its extension `attachmentShareDepthMax` carries the sender's hop limit and is reserved with it |
 | `emailApproval` | The [email channel](email-integration.md#keeping-an-email-agent-in-bounds) | The target's approval gate for a mail turn: its policy, read-only tools, whether the mail waits before the agent runs, the reply to a rejection |
 
 A client cannot set them. EDDI drops these keys from the context of every externally
 supplied request — `POST /agents/{agentId}/start`, `POST /agents/{conversationId}`
-(plain and streaming), managed conversations, and a trigger's initial context — before
-the conversation sees it. The request still succeeds; only the reserved entries are
+(plain and streaming), managed conversations, a trigger's initial context, and the
+context of an [agent test](agent-testing.md) case — before the conversation sees it. The request still succeeds; only the reserved entries are
 removed, so `{context.groupId}` in a template renders empty for a client-started turn.
 Group members, delegated sub-agent conversations and schedules still receive the values
 EDDI sets. Matching is case-sensitive and anchored at the start of the name:

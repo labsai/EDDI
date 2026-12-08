@@ -17,7 +17,9 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -69,12 +71,35 @@ public class AgentTestService {
     private final NodeIdentity nodeIdentity;
     private final Semaphore concurrentRuns;
     private final int maxConcurrentRuns;
+    /** Who may decide HITL approvals: the rule the resume endpoint applies. */
+    private final OwnershipValidator ownershipValidator;
+    /** Space-tenant membership for the vault references a suite names. */
+    private final SpaceReferenceGuard spaceReferenceGuard;
 
     @Inject
     public AgentTestService(IAgentTestSuiteStore suiteStore, IAgentTestRunStore runStore, AgentTestRunner runner,
             IRestAgentAdministration agentAdministration, IAgentFactory agentFactory, IAgentStore agentStore, ResourceAccessGuard accessGuard,
-            Instance<SecurityIdentity> identity, ClusterConfig clusterConfig, NodeIdentity nodeIdentity,
+            Instance<SecurityIdentity> identity, ClusterConfig clusterConfig, NodeIdentity nodeIdentity, OwnershipValidator ownershipValidator,
+            SpaceReferenceGuard spaceReferenceGuard,
             @ConfigProperty(name = "eddi.agent-tests.max-concurrent-runs", defaultValue = "2") int maxConcurrentRuns) {
+        this(suiteStore, runStore, runner, agentAdministration, agentFactory, agentStore, accessGuard, identity, clusterConfig, nodeIdentity,
+                maxConcurrentRuns, ownershipValidator, spaceReferenceGuard);
+    }
+
+    /** Without the HITL authority and space checks: no live approval, no check. */
+    AgentTestService(IAgentTestSuiteStore suiteStore, IAgentTestRunStore runStore, AgentTestRunner runner,
+            IRestAgentAdministration agentAdministration, IAgentFactory agentFactory, IAgentStore agentStore, ResourceAccessGuard accessGuard,
+            Instance<SecurityIdentity> identity, ClusterConfig clusterConfig, NodeIdentity nodeIdentity, int maxConcurrentRuns) {
+        this(suiteStore, runStore, runner, agentAdministration, agentFactory, agentStore, accessGuard, identity, clusterConfig, nodeIdentity,
+                maxConcurrentRuns, null, null);
+    }
+
+    AgentTestService(IAgentTestSuiteStore suiteStore, IAgentTestRunStore runStore, AgentTestRunner runner,
+            IRestAgentAdministration agentAdministration, IAgentFactory agentFactory, IAgentStore agentStore, ResourceAccessGuard accessGuard,
+            Instance<SecurityIdentity> identity, ClusterConfig clusterConfig, NodeIdentity nodeIdentity, int maxConcurrentRuns,
+            OwnershipValidator ownershipValidator, SpaceReferenceGuard spaceReferenceGuard) {
+        this.ownershipValidator = ownershipValidator;
+        this.spaceReferenceGuard = spaceReferenceGuard;
         this.suiteStore = suiteStore;
         this.runStore = runStore;
         this.runner = runner;
@@ -125,6 +150,18 @@ public class AgentTestService {
         if (suite == null || suite.cases() == null || suite.cases().isEmpty()) {
             throw new BadRequestException("The test suite has no cases.");
         }
+        // The vault references a suite's secretContext names are resolved with the
+        // server's authority, so the starter must belong to every space tenant they
+        // name — the rule deployment applies to an agent's own references. Checked
+        // before the deploy, so a refused run changes nothing.
+        if (spaceReferenceGuard != null) {
+            List<Map<String, String>> secretContexts = suite.cases().stream().filter(c -> c != null && c.secretContext() != null)
+                    .map(AgentTestSuite.TestCase::secretContext).toList();
+            if (!secretContexts.isEmpty()) {
+                spaceReferenceGuard.requireMayUse(secretContexts, "agent test suite");
+            }
+        }
+        RunAuthority authority = new RunAuthority(principal(), mayApprove());
 
         int resolvedAgentVersion = agentVersion != null ? agentVersion : currentVersion(agentStore, agentId, "Agent");
 
@@ -157,7 +194,7 @@ public class AgentTestService {
         try {
             Thread.ofVirtual().name("agent-test-run-" + started.id()).start(() -> {
                 try {
-                    TurnOrigin.callWith(origin, () -> runner.run(started, suite));
+                    TurnOrigin.callWith(origin, () -> runner.run(started, suite, authority));
                 } catch (Exception e) {
                     // run() never throws; callWith only declares it.
                     throw new IllegalStateException(e);
@@ -273,6 +310,27 @@ public class AgentTestService {
     /** The node and boot that execute runs started here. */
     private String owner() {
         return nodeIdentity != null ? nodeIdentity.toString() : null;
+    }
+
+    /**
+     * Whether the starter could decide an approval through the resume endpoint
+     * ({@code HitlAccessGuard}): an {@code eddi-admin} or an {@code eddi-approver},
+     * or anyone with authorization off. The test conversation's owner is the
+     * runner's synthetic user, so ownership never applies.
+     */
+    private boolean mayApprove() {
+        if (ownershipValidator == null) {
+            return false;
+        }
+        SecurityIdentity current = null;
+        try {
+            if (identity.isResolvable()) {
+                current = identity.get();
+            }
+        } catch (RuntimeException e) {
+            // no request-scoped identity
+        }
+        return ownershipValidator.isAdmin(current) || ownershipValidator.isApprover(current);
     }
 
     private String principal() {

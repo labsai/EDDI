@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.hitl.tools;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 
@@ -48,6 +49,55 @@ class ApprovedCallScopeTest {
         assertFalse(ApprovedCallScope.run(protection, "conv-a", () -> ApprovedCallScope.inConversation(null, ApprovedCallScope::approvesHere)));
         assertTrue(ApprovedCallScope.run(protection, "conv-a", () -> ApprovedCallScope.inConversation("conv-b", ApprovedCallScope::isActive)),
                 "isActive still restricts there");
+    }
+
+    /**
+     * A conversation an approved call of A runs inline binds itself for its whole
+     * turn: its requests that are not tool calls (a pipeline httpcall) do not state
+     * A's approval, and A's own call states it again once that turn returns.
+     */
+    @Test
+    void aNestedTurnDoesNotStateTheOuterApproval() {
+        var protection = SelfUngatingGuard.Protection.ofAgent(AGENT);
+        assertTrue(ApprovedCallScope.run(protection, "conv-a", () -> ApprovedCallScope.inConversation("conv-a", () -> {
+            boolean nestedNonToolRequest = call(ApprovedCallScope.asTurnOf("conv-b", ApprovedCallScope::approvesHere));
+            boolean nestedToolCall = call(
+                    ApprovedCallScope.asTurnOf("conv-b", () -> ApprovedCallScope.inConversation("conv-b", ApprovedCallScope::approvesHere)));
+            assertFalse(nestedNonToolRequest, "a nested turn's non-tool request");
+            assertFalse(nestedToolCall, "a nested turn's tool call");
+            assertTrue(call(ApprovedCallScope.asTurnOf("conv-b", ApprovedCallScope::isActive)), "isActive still restricts there");
+            return ApprovedCallScope.approvesHere();
+        })), "restored after the nested turn");
+        // A's own resumed turn: its approved tool call still states the approval
+        // inside A's turn binding.
+        assertTrue(call(ApprovedCallScope.asTurnOf("conv-a", () -> ApprovedCallScope.run(protection, "conv-a",
+                () -> ApprovedCallScope.inConversation("conv-a", ApprovedCallScope::approvesHere)))));
+        assertFalse(ApprovedCallScope.inToolCall(), "nothing bound afterwards");
+        assertTrue(call(ApprovedCallScope.asTurnOf("conv-a", ApprovedCallScope::inToolCall)), "a turn counts as work inside a turn");
+    }
+
+    /**
+     * The CONVERSATION_START turn of a conversation an approved call starts runs
+     * inline, before its id exists: bound as "no conversation", it never states the
+     * outer approval, and the outer call states it again once it is closed.
+     */
+    @Test
+    void anInlineStartTurnDoesNotStateTheOuterApproval() {
+        var protection = SelfUngatingGuard.Protection.ofAgent(AGENT);
+        assertTrue(ApprovedCallScope.run(protection, "conv-a", () -> ApprovedCallScope.inConversation("conv-a", () -> {
+            try (ApprovedCallScope.TurnBinding start = ApprovedCallScope.enterTurn(null)) {
+                assertFalse(ApprovedCallScope.approvesHere(), "the start turn's non-tool request");
+            }
+            return ApprovedCallScope.approvesHere();
+        })), "restored once the start turn is closed");
+    }
+
+    private static <T> T call(Callable<T> work) {
+        try {
+            return work.call();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

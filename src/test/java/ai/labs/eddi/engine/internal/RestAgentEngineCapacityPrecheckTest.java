@@ -49,7 +49,7 @@ class RestAgentEngineCapacityPrecheckTest {
     private ResourceAccessGuard resourceAccessGuard;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         descriptorStore = mock(IConversationDescriptorStore.class);
         var identity = mock(SecurityIdentity.class);
@@ -99,7 +99,7 @@ class RestAgentEngineCapacityPrecheckTest {
 
     @Test
     @DisplayName("rerun: refused before the descriptor is read")
-    void rerun() {
+    void rerun() throws Exception {
         assertThrows(RejectedExecutionException.class,
                 () -> restAgentEngine.rerunLastConversationStep(CONVERSATION_ID, "en", false, true, List.of(), mock(AsyncResponse.class)));
         verifyNoInteractions(descriptorStore);

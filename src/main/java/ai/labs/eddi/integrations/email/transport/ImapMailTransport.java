@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.mail.SmtpSubmitter;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.integrations.email.EmailSmimeSigning;
+import ai.labs.eddi.secrets.SecretAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -188,6 +189,13 @@ public class ImapMailTransport implements MailTransport {
         return new Sent(provider, prepared.signed());
     }
 
+    /**
+     * An email channel integration's mailbox login is the channel's, not the
+     * agent's it routes to; the agent grant has never governed channel credentials
+     * (see {@link SecretAccess}).
+     */
+    private static final SecretAccess EMAIL_CHANNEL = SecretAccess.outsideAgentGrants("email channel integration");
+
     /** The SMTP login from the integration's connection, for the SMTP origin. */
     private SmtpSubmitter.Login smtpLogin(EmailChannelSettings settings, SafeSocketConnector.Endpoint endpoint) throws MailSendException {
         if (connectionResolver == null || !connectionResolver.isResolvable()) {
@@ -199,7 +207,7 @@ public class ImapMailTransport implements MailTransport {
         ConnectionResolver resolver = connectionResolver.get();
         try {
             if (resolver.authTypeOf(reference).orElse(null) == AuthType.BASIC) {
-                ConnectionResolver.BasicLogin basic = resolver.resolveBasicLogin(reference, target);
+                ConnectionResolver.BasicLogin basic = resolver.resolveBasicLogin(reference, target, EMAIL_CHANNEL);
                 return new SmtpSubmitter.Login(basic.username(), basic.password(), "PLAIN LOGIN");
             }
             // XOAUTH2: the mailbox as the user, the token as the secret.
@@ -269,7 +277,7 @@ public class ImapMailTransport implements MailTransport {
         ConnectionResolver resolver = connectionResolver.get();
         try {
             if (resolver.authTypeOf(reference).orElse(null) == AuthType.BASIC) {
-                ConnectionResolver.BasicLogin basic = resolver.resolveBasicLogin(reference, target);
+                ConnectionResolver.BasicLogin basic = resolver.resolveBasicLogin(reference, target, EMAIL_CHANNEL);
                 return new String[]{basic.username(), basic.password(), "PLAIN LOGIN"};
             }
             // XOAUTH2 carries the mailbox as the user and the token as the secret; for a
@@ -309,9 +317,9 @@ public class ImapMailTransport implements MailTransport {
 
     private static String xoauth2Token(ConnectionResolver resolver, String reference, URI target, EmailChannelSettings settings) {
         if (resolver.bindingOf(reference).orElse(null) == Binding.MAILBOX) {
-            return resolver.resolveMailboxAccessToken(reference, target, settings.address());
+            return resolver.resolveMailboxAccessToken(reference, target, settings.address(), EMAIL_CHANNEL);
         }
-        return resolver.resolveAccessToken(reference, target, null);
+        return resolver.resolveAccessToken(reference, target, null, EMAIL_CHANNEL);
     }
 
     private static String rootMessage(Throwable e) {

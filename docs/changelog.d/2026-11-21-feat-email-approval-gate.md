@@ -207,3 +207,13 @@ turn carried.
 - Pre-push review: when a continued conversation's target is unknown, the strictest policy of the agent targets now
   applies. The earlier fallback to `actions` ran the agent on a mail that an `everyTurn` target would have held. This
   replaces the "fails closed with `actions`" statement above.
+
+## Email approval gate: merged with main after #1499 landed (2026-12-08)
+
+- Retargeted to `main` and merged `origin/main` (the squash of #1499 plus the email sender rules, `threadKey`, and the
+  attachment-share depth key). `LedgerEntry` now carries `threadKey`, `approvalState`, `contentHash` and `signed`
+  (MongoDB and PostgreSQL both store the four; PostgreSQL adds `approval_state` and `content_hash` beside `thread_key`).
+- In `EmailInboundProcessor` the approval gate is decided after the target sender rules and the budgets (steps 12 and
+  12a), and before the claim.
+- `ClientContextGuard.RESERVED_KEYS` holds 14 keys (`emailApproval` added to main's 13).
+- The operator revision is main's plus one; the prompt lineage is the union of both sides.
