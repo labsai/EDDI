@@ -136,10 +136,6 @@ turn carried.
 - The IMAP `findByMessageId` rethrows a too-large fetch only when no other folder yields the message.
 - A held start that fails mid-settle goes back on the held-start sweep instead of being stranded.
 - Switching a channel away from email clears the per-target approval fields.
-- Known limit: a scheduled check-back that opens a new conversation carries the turn origin but not the target's email gate, so
-  the email tool overlay and the rule-call refusal do not apply to that start at all (not only `everyTurn`). The agent's own
-  `toolApprovals` still apply. A fix must pass the recorded gate and request the pause explicitly, because
-  `EmailApprovalGate.preRunRequested` treats a recorded gate without `preRun` as fresh, and must keep the scheduled message if the start pauses.
 
 ## Email approval gate: fixes from the review of #1519 (2026-12-02)
 
@@ -217,3 +213,31 @@ turn carried.
   12a), and before the claim.
 - `ClientContextGuard.RESERVED_KEYS` holds 14 keys (`emailApproval` added to main's 13).
 - The operator revision is main's plus one; the prompt lineage is the union of both sides.
+
+## Email approval gate: a check-back that opens a new conversation carries the gate (2026-12-09)
+
+**Repo:** EDDI. **Branch:** `feat/email-approval-gate` (#1519). Closes the known limit of "CodeRabbit round 1".
+
+### What changed
+- `FollowUpTools` copies the gate its booking turn runs under (`EmailApprovalGate.carriedBy`: the sticky form, so no
+  `preRun`, no held mail) into the schedule metadata under `emailApprovalGate`, next to `turnOrigin`, and only when the
+  turn is tainted. `AgentOpsToolsProvider` passes it in through `FollowUpTools.Booker`.
+- `ScheduleFireExecutor.createNewConversation` puts it into the start context
+  (`EmailApprovalGate.startContextValue`), so the tool overlay and the rule-call refusal apply from `CONVERSATION_START`
+  on, and the new conversation records the gate. A value that is not a map, or whose policy is unknown, fails closed
+  (`actions`, nothing read-only). No tainted origin, no gate.
+- **Design: the scheduled message waits, the start does not.** The carried gate has no `preRun`. A paused start would
+  have lost the message: the fire sends it to a conversation that is already awaiting approval, which skips the fire and,
+  for a one-shot, dead-letters it. Instead the new conversation's recorded `everyTurn` gate makes the message turn pause
+  before the agent runs (`preRunRequested`, inherited) with the message on the held step, so it runs once after the
+  approval and a rejection answers `rejectedReply`. The start turn holds nothing a mail wrote. The turn input of the fire
+  carries no gate: a persistent check-back inherits the conversation's latest recorded gate, which a stale copy must not
+  overwrite.
+- `RestScheduleStore.updateSchedule` keeps the stored gate (`EmailApprovalGate.keepStoredGate`): an edit of a check-back
+  cannot drop it or set one.
+- Tests: `FollowUpToolsTest`, `ScheduleFireExecutorTest`, `ConversationEmailPreRunTest` (new conversation: start not
+  held, message held, delivered after approval, rejected), `EmailApprovalGateTest`, `RestScheduleStoreTurnOriginTest`.
+
+### What's next
+- A schedule a tainted turn creates through the schedule REST API or MCP (not `schedule_followup`) is stamped with the
+  origin but carries no gate; it still starts ungated.

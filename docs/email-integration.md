@@ -806,6 +806,14 @@ everything the one before it does.
   A tainted conversation that the email channel started but that has no recorded gate (one from before the gate was
   recorded) **fails closed**: every tool call waits and rule-driven calls are refused, as under `actions` with no
   `readOnlyTools`. A gate value that cannot be read fails closed the same way.
+- **A check-back that opens a new conversation.** `schedule_followup` with `target: agent` starts a fresh conversation, which
+  has no recorded gate to inherit. The booking turn's gate is therefore copied into the schedule
+  (`metadata.emailApprovalGate`, next to `metadata.turnOrigin`) and put into the new conversation's start context: the
+  tool overlay and the rule-call refusal apply from `CONVERSATION_START` on, and the conversation records the gate. Under
+  `everyTurn` the **scheduled message** waits for approval before the agent runs, like any later turn; the start turn
+  itself does not, because it holds nothing a mail wrote. The message stays on the held step and runs once, after the
+  approval. A gate that cannot be read fails closed. Editing the schedule keeps its gate. Schedules created through the
+  schedule API or MCP rather than `schedule_followup` are tainted but carry no gate.
 
 ### Waiting before the agent runs
 

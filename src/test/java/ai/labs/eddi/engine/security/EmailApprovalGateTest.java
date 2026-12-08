@@ -423,4 +423,51 @@ class EmailApprovalGateTest {
             when(memory.getAllSteps()).thenReturn(steps);
         }
     }
+
+    @Nested
+    @DisplayName("the gate a check-back carries to the conversation it opens")
+    class CheckBackCarry {
+
+        @Test
+        @DisplayName("startContextValue keeps policy, readOnlyTools and rejectedReply, and never preRun")
+        void startContextValueHasNoPreRun() {
+            Map<String, Object> carried = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"), "rejectedReply", "No.", "pauseReason",
+                    "r", "preRun", true);
+
+            Context context = EmailApprovalGate.startContextValue(carried);
+
+            EmailApprovalGate.Policy parsed = EmailApprovalGate.parse(context);
+            assertEquals("everyTurn", parsed.policy());
+            assertEquals(List.of("lookup"), parsed.readOnlyTools());
+            assertEquals("No.", parsed.rejectedReply());
+            assertFalse(parsed.preRun(), "a recorded gate without preRun is fresh and requests none: the message turn inherits instead");
+        }
+
+        @Test
+        @DisplayName("no gate, an empty one and policy none carry nothing; an unreadable one fails closed")
+        void startContextValueNoneAndFailClosed() {
+            assertNull(EmailApprovalGate.startContextValue(null));
+            assertNull(EmailApprovalGate.startContextValue(Map.of()));
+            assertNull(EmailApprovalGate.startContextValue(Map.of("policy", "none")));
+            EmailApprovalGate.Policy closed = EmailApprovalGate.parse(EmailApprovalGate.startContextValue(Map.of("policy", "unreadable")));
+            assertEquals("actions", closed.policy());
+            assertTrue(closed.readOnlyTools().isEmpty());
+        }
+
+        @Test
+        @DisplayName("keepStoredGate: the stored gate wins over a body's, and a body cannot add one")
+        void keepStoredGateIsSticky() {
+            Map<String, Object> stored = Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "everyTurn"));
+
+            assertEquals(Map.of("policy", "everyTurn"), EmailApprovalGate
+                    .keepStoredGate(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none")), stored)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertEquals(Map.of("policy", "everyTurn"),
+                    EmailApprovalGate.keepStoredGate(null, stored).get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertNull(EmailApprovalGate.keepStoredGate(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none")), Map.of())
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            Map<String, Object> plain = Map.of("note", "x");
+            assertSame(plain, EmailApprovalGate.keepStoredGate(plain, Map.of()), "nothing to keep: the body as it is");
+        }
+    }
 }

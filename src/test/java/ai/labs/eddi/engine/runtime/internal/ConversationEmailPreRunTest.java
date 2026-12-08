@@ -317,6 +317,84 @@ class ConversationEmailPreRunTest {
         assertEquals(ConversationState.READY, memory.getConversationState());
     }
 
+    /**
+     * The start context of a conversation a check-back opens
+     * ({@code ScheduleFireExecutor#createNewConversation}): the taint and the gate
+     * the booking turn carried, as {@code EmailApprovalGate#startContextValue}
+     * turns it - and no integration marker, no mail started this conversation.
+     */
+    private static Map<String, Context> checkBackStartContext(String policy) {
+        Map<String, Context> start = new LinkedHashMap<>();
+        start.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
+        start.put(EmailApprovalGate.CONTEXT_KEY,
+                EmailApprovalGate.startContextValue(Map.of("policy", policy, "readOnlyTools", List.of("lookup"), "rejectedReply", "No.")));
+        return start;
+    }
+
+    @Test
+    @DisplayName("a check-back's new conversation starts under the carried gate, and its start turn is not held")
+    void checkBackStartRunsUnderTheCarriedGate() throws Exception {
+        AtomicReference<EmailApprovalGate.Policy> seen = new AtomicReference<>();
+        doAnswer(invocation -> {
+            seen.set(EmailApprovalGate.of(memory));
+            return null;
+        }).when(lifecycleManager).executeLifecycle(any(), any());
+
+        conversation().init(checkBackStartContext("everyTurn"));
+
+        assertEquals(ConversationState.READY, memory.getConversationState(), "nothing a mail wrote is in the start turn");
+        verify(lifecycleManager, times(1)).executeLifecycle(any(), any());
+        assertNotNull(seen.get(), "CONVERSATION_START's tasks see the gate");
+        assertEquals(List.of("lookup"), seen.get().readOnlyTools());
+        assertTrue(EmailApprovalGate.refusesRuleCall(memory, List.of("createOrder")));
+        assertEquals("everyTurn", memory.getEmailApprovalGate().get("policy"), "recorded for the turns that follow");
+    }
+
+    @Test
+    @DisplayName("everyTurn: the scheduled message of the new conversation is held on its step and runs once, after the approval")
+    void checkBackMessageOfANewConversationIsHeldAndRunsAfterApproval() throws Exception {
+        conversation().init(checkBackStartContext("everyTurn"));
+
+        conversation().say("check the order", checkBackContext());
+
+        assertEquals(ConversationState.AWAITING_HUMAN, memory.getConversationState());
+        assertEquals(-1, memory.getHitlPausedAbsoluteTaskIndex());
+        verify(lifecycleManager, times(1)).executeLifecycle(any(), any());
+        assertEquals("check the order", memory.getCurrentStep().getConversationOutput().get(MemoryKeys.INPUT.key()), "the message is kept");
+        assertEquals(EmailApprovalGate.INHERITED_PRE_RUN_REASON, memory.getHitlPauseReason());
+
+        conversation().resume(decision(HitlVerdict.APPROVED));
+
+        verify(lifecycleManager, times(1)).executeLifecycleFromIndex(any(), eq(0));
+        assertEquals(ConversationState.READY, memory.getConversationState());
+        assertEquals("check the order", memory.getCurrentStep().getConversationOutput().get(MemoryKeys.INPUT.key()));
+    }
+
+    @Test
+    @DisplayName("actions: the new conversation's scheduled message runs, under the carried tool overlay")
+    void checkBackMessageOfANewConversationUnderActionsRuns() throws Exception {
+        conversation().init(checkBackStartContext("actions"));
+
+        conversation().say("check the order", checkBackContext());
+
+        assertEquals(ConversationState.READY, memory.getConversationState());
+        verify(lifecycleManager, times(2)).executeLifecycle(any(), any());
+        assertTrue(EmailApprovalGate.refusesRuleCall(memory, List.of("createOrder")));
+    }
+
+    @Test
+    @DisplayName("a rejected message of the new conversation answers with rejectedReply and leaves the conversation open")
+    void rejectedCheckBackMessageOfANewConversation() throws Exception {
+        conversation().init(checkBackStartContext("everyTurn"));
+        conversation().say("check the order", checkBackContext());
+
+        conversation().resume(decision(HitlVerdict.REJECTED));
+
+        verify(lifecycleManager, never()).executeLifecycleFromIndex(any(), anyInt());
+        assertTrue(String.valueOf(memory.getCurrentStep().getConversationOutput().get(MemoryKeys.OUTPUT_PREFIX)).contains("No."));
+        assertEquals(ConversationState.READY, memory.getConversationState());
+    }
+
     @Test
     @DisplayName("rejection without rejectedReply (trigger mode) answers nothing")
     void rejectionWithoutReply() throws Exception {

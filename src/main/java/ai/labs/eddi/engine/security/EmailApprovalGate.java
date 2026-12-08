@@ -341,6 +341,67 @@ public final class EmailApprovalGate {
         memory.setEmailApprovalGate(recordable(parse(gateDatum.getResult())));
     }
 
+    /**
+     * Key of a schedule's metadata that carries the gate of the mail-started turn
+     * which booked it (a check-back, {@code FollowUpTools}), next to the origin.
+     */
+    public static final String SCHEDULE_METADATA_KEY = "emailApprovalGate";
+
+    /**
+     * The gate {@code memory}'s turn is running under, in its sticky (recordable)
+     * form, for a check-back booked in that turn to carry to the conversation it
+     * starts; null when the turn has no gate (untainted, or {@code none}). A gate
+     * that cannot be read is carried as {@link #FAIL_CLOSED} (fail closed).
+     */
+    public static Map<String, Object> carriedBy(IConversationMemory memory) {
+        Policy gate = of(memory);
+        return gate == null ? null : recordable(gate);
+    }
+
+    /**
+     * The metadata an edit of a schedule writes: {@code edited} with the gate
+     * {@code stored} carries ({@link #SCHEDULE_METADATA_KEY}). The gate is sticky
+     * like the origin it travels with: an edit's body cannot drop it (the
+     * check-back would then start its conversation ungated) nor set one of its own.
+     */
+    public static Map<String, Object> keepStoredGate(Map<String, Object> edited, Map<String, Object> stored) {
+        Object gate = stored == null ? null : stored.get(SCHEDULE_METADATA_KEY);
+        if (gate == null && (edited == null || !edited.containsKey(SCHEDULE_METADATA_KEY))) {
+            return edited;
+        }
+        Map<String, Object> kept = edited == null ? new LinkedHashMap<>() : new LinkedHashMap<>(edited);
+        if (gate == null) {
+            kept.remove(SCHEDULE_METADATA_KEY);
+        } else {
+            kept.put(SCHEDULE_METADATA_KEY, gate);
+        }
+        return kept;
+    }
+
+    /**
+     * The start-context value for a conversation a check-back opens, from the gate
+     * the booking turn carried ({@link #SCHEDULE_METADATA_KEY}); null for none.
+     * <p>
+     * Deliberately <em>without</em> {@code preRun}: the start turn
+     * ({@code CONVERSATION_START}) holds nothing a mail wrote. The conversation
+     * records the gate ({@link #record}) and the scheduled message, which is the
+     * turn that carries what the mail influenced, inherits {@code everyTurn}'s wait
+     * through {@link #preRunRequested} — so the message is held on its own step and
+     * runs once, after the approval, instead of being dropped by a paused start.
+     * Every policy still gets the tool overlay and the rule-call refusal. A value
+     * that cannot be read becomes the fail-closed gate.
+     */
+    public static Context startContextValue(Map<String, Object> carried) {
+        if (carried == null || carried.isEmpty()) {
+            return null;
+        }
+        Policy gate = parse(carried);
+        if (gate == null) {
+            return null;
+        }
+        return contextValue(gate.policy(), gate.readOnlyTools(), false, gate.rejectedReply(), gate.pauseReason());
+    }
+
     /** The sticky form of {@code policy}: null (no gate) is {@code none}. */
     static Map<String, Object> recordable(Policy policy) {
         Map<String, Object> value = new LinkedHashMap<>();

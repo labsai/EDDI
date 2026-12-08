@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -476,6 +477,9 @@ public class RestScheduleStore implements IRestScheduleStore {
             // an untainted conversation start.
             schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(),
                     TurnOrigin.combine(TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null), TurnOrigin.current())));
+            // The email gate a check-back carries is as sticky as the origin it travels
+            // with.
+            schedule.setMetadata(EmailApprovalGate.keepStoredGate(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
 
             // Recompute nextFire
             computeInitialNextFire(schedule);
