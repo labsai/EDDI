@@ -311,7 +311,7 @@ class IngestionPipelineTest {
             // Refused only once the new chunks are in the store: the re-check before the
             // superseded chunks are removed is the one that fails.
             AtomicBoolean revoked = new AtomicBoolean(true);
-            doAnswer(invocation -> {
+            doAnswer(_ -> {
                 if (revoked.get() && embeddingStore.textsOf(SITE).stream().anyMatch(text -> text.contains("25 euro"))) {
                     throw new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
                 }

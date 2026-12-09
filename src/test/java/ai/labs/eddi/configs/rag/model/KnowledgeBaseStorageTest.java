@@ -209,6 +209,21 @@ class KnowledgeBaseStorageTest {
     }
 
     @Test
+    @DisplayName("DB.example.test and db.example.test are one pgvector server: one vector-space location and one address; another database is not")
+    void hostNameCaseIsNotPartOfTheLocation() {
+        var upper = kb("a", "pgvector", "id");
+        upper.setStoreParameters(Map.of("table", "shared", "host", "DB.example.test"));
+        var lower = kb("b", "pgvector", "id");
+        lower.setStoreParameters(Map.of("table", "shared", "host", "db.example.test"));
+        var otherDatabase = kb("c", "pgvector", "id");
+        otherDatabase.setStoreParameters(Map.of("table", "shared", "host", "db.example.test", "database", "other"));
+
+        assertEquals(KnowledgeBaseStorage.vectorSpaceLocation(ID_A, upper), KnowledgeBaseStorage.vectorSpaceLocation(ID_A, lower));
+        assertEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, upper), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, lower));
+        assertNotEquals(KnowledgeBaseStorage.vectorSpaceAddress(ID_A, lower), KnowledgeBaseStorage.vectorSpaceAddress(ID_A, otherDatabase));
+    }
+
+    @Test
     @DisplayName("Atlas collections are case-sensitive, so Facts and facts are two vector-space locations; pgvector tables fold")
     void atlasCollectionCaseIsKept() {
         var upper = kb("a", "mongodb-atlas", "id");

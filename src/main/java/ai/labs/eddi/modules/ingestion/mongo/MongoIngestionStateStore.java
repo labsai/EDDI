@@ -599,7 +599,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Filters.and(Filters.eq(FIELD_RUN_ID, runId),
                         Filters.eq(FIELD_SOURCE_ID, sourceId),
                         Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())),
-                Updates.set(FIELD_STALE_AFTER, Date.from(staleAfter))));
+                Updates.max(FIELD_STALE_AFTER, Date.from(staleAfter))));
         return result.getMatchedCount() > 0;
     }
 

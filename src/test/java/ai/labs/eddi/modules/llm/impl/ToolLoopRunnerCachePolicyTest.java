@@ -262,6 +262,43 @@ class ToolLoopRunnerCachePolicyTest {
     }
 
     @Test
+    @DisplayName("a turn that is already over does not wait for the grant lookup of a cache-enabled tool")
+    void expiredTurnSkipsTheGrantLookup() {
+        task.setToolCacheScopes(Map.of("lookup_mcp", "user"));
+        var tool = new RevocableTool();
+        var now = new AtomicLong(1_000_000L);
+        Clock clock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return Instant.ofEpochMilli(now.get());
+            }
+        };
+        IConversationMemory memory = memory("agent-a");
+        when(memory.getTurnDeadline()).thenReturn(TurnDeadline.of(clock, now.get(), 5_000L, null));
+        now.addAndGet(10_000L);
+        AtomicInteger lookups = new AtomicInteger();
+        tool.onGrantCheck = lookups::incrementAndGet;
+
+        ToolExecutionRequest request = ToolExecutionRequest.builder().id("c3").name("lookup_mcp").arguments("{\"q\":\"x\"}").build();
+        String result = runner.executeSingleToolCallResult(request, memory, new ArrayList<>(), Map.of("lookup_mcp", tool), Map.of(), Map.of(),
+                Map.of("lookup_mcp", "mcp"), 100, null, "conv-1", false, true, false, task, false, List.of(), new ArrayList<>());
+
+        assertTrue(result.contains("turn deadline has passed"), result);
+        assertEquals(0, lookups.get(), "the grant was looked up for a turn that was already over");
+        assertEquals(0, tool.ran.get());
+    }
+
+    @Test
     @DisplayName("built-in tools keep caching by default")
     void builtinStillCached() {
         assertEquals(1, executions("calculate", "builtin", memory("agent-a"), memory("agent-a")));

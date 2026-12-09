@@ -1945,7 +1945,10 @@ class ToolLoopRunner {
         // the grant lookup can take time, and a call whose turn expired during it must
         // neither be answered from the cache nor run (#1179). Null when the grant no
         // longer admits the agent: the cache is bypassed and the executor refuses.
-        String credentialPartition = mayCacheCall ? credentialPartition(executor, toolRequest.name()) : null;
+        // A turn that is already over does not wait for the lookup at all; the check
+        // below refuses the call either way.
+        boolean turnOver = memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired();
+        String credentialPartition = mayCacheCall && !turnOver ? credentialPartition(executor, toolRequest.name()) : null;
         if (executor != null && memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";

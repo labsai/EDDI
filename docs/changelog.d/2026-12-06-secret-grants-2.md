@@ -70,3 +70,20 @@ Merged part 1's newest head (`51d29dfe74f`: claim-fenced refresh-token renewal a
 - **For part 3 (#1618):** it touches none of these APIs. Any later implementer or double of `IIngestedFileStore` must implement `deleteVersion` and fill `StoredFile.version`; of `IIngestionStateStore`, `renewRun`. A mocked `IngestionPipeline` that drives an owed-removal retry should stub `claimLease` and `renewClaim` (without them the lease is zero and the retry holds).
 
 - **CI and scanner follow-up.** `ReservedPrincipalsTest` classifies the `location:` hash-input tag of `IngestionPipeline.destinationOf` as not a principal; the private login helper is renamed `pgVectorUserRef` (CodeQL read the name `pgVectorLogin` as a sensitive method behind a condition on user-controlled configuration; it only builds a destination comparison key and gates nothing); five test doubles that override synchronized in-memory stores are synchronized too.
+
+### Review follow-up (2026-12-09)
+
+Merged `main` again (one conflict, the `EDDI_TABLES` list: `rag_ingestion_pending_cleanups` kept next to `health_daily_fence` and `org_platform_state`). Review findings fixed, each with a test:
+
+- **A late heartbeat cannot shorten a lease.** `IIngestionStateStore.renewRun` keeps the later of the stored and the proposed deadline in the same write (MongoDB `$max`, PostgreSQL `GREATEST`, the in-memory double); a closed or reaped claim is still never revived. Contract test `lateRenewalDoesNotShortenTheLease`.
+- **An A2A tool bound to a `CALLER_SUPPLIED` connection is never answered from the result cache.** The grant check says nothing about whether this request presents a credential, so `A2AToolExecutor.requireGrant` reports it like a revoked grant (cache bypassed, nothing read or written); the call still resolves, and without a credential refuses, its credential. A SERVICE connection keeps its binding partition.
+- **A grant refusal of the cascade judge honours `heuristic.fallbackWhenJudgeUnavailable`.** Opted in, the judge stays unbuilt (no secret is read) and the heuristic scores; otherwise the refusal is still thrown.
+- **A turn that is already over does not wait for a cache-enabled tool's grant lookup** (`ToolLoopRunner`); the check after it stays for a turn that ends during the lookup.
+- **A discovery failure runs the call's `preRequest` before the failure hook**, as a tool failure does, so `postResponse` sees the properties it sets.
+- **A SERVICE `OAUTH2_JWT_BEARER` connection whose private key is a `${vars:…}` reference can mint again.** The pinned copy signs with the expansion but keeps the key as written for the identity comparison with the stored document (`OAuthConfig.identityPrivateKey()`, not a bean property, so never serialized); a real change of key is still another identity.
+- **pgvector and Qdrant host names compare case-insensitively** in the vector-space location and address, so a removal owed at `DB.example.test` conflicts with a crawl at `db.example.test`.
+- **The immediate removal of an upload source deletes only the files listed before the vectors came out**, each in the version listed, instead of every file under the source key, so an upload accepted for a source re-added meanwhile is kept.
+- Docs (`rag.md`): a cleanup record the state store rejects is not retried and must be repeated by hand; the lease is not re-checked between file deletions.
+- Tests: two A2A tests now actually refuse after the cache hit / fetch (`A2ACredentialTest`), the in-memory file store locks every access, unused lambda parameters renamed.
+
+Left open, tracked here: the A2A result-cache partition checked for binding A while the request resolves binding B (rebind A, B, A between the check and the call), the MCP static-credential discovery bound to a vault record, a recorded removal pinned to the destination at record time rather than at refusal, and a vector delete not fenced at the store when a claim expires.

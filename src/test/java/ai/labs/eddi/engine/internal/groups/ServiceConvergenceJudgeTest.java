@@ -223,7 +223,7 @@ class ServiceConvergenceJudgeTest {
         @DisplayName("a call that outlasts timeoutMs, model setup included, is abandoned as not converged")
         void overrunIsAbandoned() {
             var release = new CountDownLatch(1);
-            when(summarizer.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any(), any())).thenAnswer(inv -> {
+            when(summarizer.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any(), any())).thenAnswer(_ -> {
                 release.await();
                 return new SummarizationResult("{\"agreementScore\":0.9,\"converged\":true}", 1, 1);
             });

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionRegistry;
@@ -1321,7 +1322,19 @@ public class A2AToolProviderManager {
             if (access == null) {
                 return cardKeyMaterial(config.getApiKey());
             }
-            return requireSecretGranted(config, access);
+            String binding = requireSecretGranted(config, access);
+            // The credential of a CALLER_SUPPLIED connection is the request's own, and
+            // the grant above says nothing about whether THIS request presents one: a
+            // cached result would answer a call that carries none. Reported like a
+            // revoked grant, which the result cache answers by being bypassed — nothing
+            // is read from it and nothing is written; the call itself still resolves
+            // (and, without a credential, refuses) the credential.
+            if (connectionResolver != null && ConnectionResolver.containsReference(config.getApiKey())
+                    && connectionResolver.bindingOf(config.getApiKey()).filter(Binding.CALLER_SUPPLIED::equals).isPresent()) {
+                throw new IllegalStateException("The credential of the A2A agent at " + LogSanitizer.sanitize(config.getUrl())
+                        + " is supplied per request, so its results are not cached.");
+            }
+            return binding;
         }
     }
 

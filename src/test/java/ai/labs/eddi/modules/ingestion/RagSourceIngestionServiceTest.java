@@ -1088,6 +1088,25 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a file accepted while the vectors are being removed is the re-added source's and is kept; the ones listed before go (#1179)")
+        void anUploadAcceptedDuringTheRemovalIsKept() {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            // Another update re-adds the source while the vectors come out, and an
+            // upload is accepted for it.
+            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenAnswer(_ -> {
+                fileStore.store(keyOf(source), "new.pdf", "application/pdf", "y".getBytes(UTF_8));
+                return true;
+            });
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+
+            var left = fileStore.list(keyOf(source));
+            assertEquals(1, left.size(), left.toString());
+            assertEquals("new.pdf", left.getFirst().fileName());
+        }
+
+        @Test
         @DisplayName("a cleanup the vault grant refuses keeps the files, since the chunks they produced are still there (#1179)")
         void refusedCleanupKeepsTheFiles() {
             var source = uploadSource("src-files");

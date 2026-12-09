@@ -338,14 +338,17 @@ class A2ACredentialTest {
             manager.publishCard(key, new A2AToolProviderManager.CachedAgentInfo(Map.of("name", "peer", "description", "new key's card"),
                     System.currentTimeMillis()), manager.cardGeneration());
             return null;
-        }).doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:peer-key} is not resolved for agent-a"))
+            // The check reads the grant twice (it settles on the revisions both reads
+            // saw): the second initial read is let through, so only the re-check after
+            // the card lookup can refuse.
+        }).doNothing().doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:peer-key} is not resolved for agent-a"))
                 .when(secretResolver).requireGranted(any(Iterable.class), any(), anyString());
 
         var result = manager.discoverTools(List.of(config("${vault:peer-key}")), SecretAccess.agent("agent-a"));
 
         assertTrue(result.toolSpecs().isEmpty(), "the new card's tools must not reach an agent the new grant leaves out");
         assertTrue(result.executors().isEmpty());
-        verify(secretResolver, times(2)).requireGranted(any(Iterable.class), any(), anyString());
+        verify(secretResolver, times(3)).requireGranted(any(Iterable.class), any(), anyString());
     }
 
     @Test
@@ -581,7 +584,9 @@ class A2ACredentialTest {
     void cardFetchedWithAnUngrantedBindingIsRefused() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
-        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A")
+        // Both reads of the initial check see A; only the check after the fetch
+        // refuses.
+        when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn("A", "A")
                 .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "B's secret is not granted to agent-a"));
         when(connectionResolver.resolveBoundForDiscovery(eq(CONNECTION), any(URI.class), any(), any())).thenReturn(bound("token-b", "B"));
 
@@ -590,6 +595,7 @@ class A2ACredentialTest {
         assertTrue(result.toolSpecs().isEmpty(), toolNames(result).toString());
         assertTrue(result.executors().isEmpty());
         assertNull(manager.cachedCard(peer.cardKey("A")));
+        assertEquals(1, peer.received.size(), "the card was fetched with B's credential before the refusal, once");
     }
 
     @Test

@@ -1134,6 +1134,22 @@ public class RagSourceIngestionService {
      */
     private void discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         boolean removed = false;
+        // The files this removal is for, listed before the vectors come out: a source
+        // re-added by another update while that runs can take an upload, and deleting
+        // "every file under the key" afterwards would delete it too. Only these, each
+        // in
+        // the version listed (#1179). A listing that fails leaves the files owed.
+        List<StoredFile> listed = List.of();
+        boolean listingFailed = false;
+        if (source.isUpload()) {
+            try {
+                listed = fileStore.list(IngestionPipeline.stateKey(ragConfigId, source));
+            } catch (RuntimeException e) {
+                listingFailed = true;
+                LOGGER.errorf(e, "Could not list the uploaded files of source %s of knowledge base %s",
+                        LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            }
+        }
         try {
             removed = pipeline.forgetSource(ragConfigId, knowledgeBase, source);
         } catch (SecretResolver.SecretNotGrantedException e) {
@@ -1157,7 +1173,7 @@ public class RagSourceIngestionService {
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
-        if (!deleteUploadedFiles(ragConfigId, source) && removed) {
+        if ((listingFailed || !deleteFiles(ragConfigId, source, listed)) && removed) {
             // The vectors are gone and the files are not. Recorded with the vectors
             // acknowledged, so a retry deletes the files — the file store used to fail
             // into a log line, leaving files nothing would ever ask for again.
@@ -1866,30 +1882,6 @@ public class RagSourceIngestionService {
             return pipeline.destinationOf(ragConfigId, knowledgeBase);
         } catch (RuntimeException e) {
             return null;
-        }
-    }
-
-    /**
-     * The files of a file source whose chunks have been removed.
-     *
-     * @return whether nothing is left to delete — so a caller can keep the removal
-     *         owed when the file store failed
-     */
-    private boolean deleteUploadedFiles(String ragConfigId, IngestionSource source) {
-        if (!source.isUpload()) {
-            return true;
-        }
-        try {
-            long deleted = fileStore.deleteAll(IngestionPipeline.stateKey(ragConfigId, source));
-            if (deleted > 0) {
-                LOGGER.infof("Deleted %d uploaded file(s) of source %s", deleted,
-                        LogSanitizer.sanitize(source.getName()));
-            }
-            return true;
-        } catch (RuntimeException e) {
-            LOGGER.errorf(e, "Could not delete the uploaded files of source %s of knowledge base %s",
-                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
-            return false;
         }
     }
 

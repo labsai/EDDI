@@ -273,7 +273,7 @@ class ConnectionResolverGrantTest {
             return value.replace("${vars:crm-token}", pointsAt.get());
         });
         // Repointed by the time the secret it named is read.
-        when(provider.resolve(new SecretReference("default", "token"))).thenAnswer(inv -> {
+        when(provider.resolve(new SecretReference("default", "token"))).thenAnswer(_ -> {
             pointsAt.set("${vault:client-secret}");
             return "plain-token";
         });

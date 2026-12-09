@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.mcpcalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.PostResponse;
+import ai.labs.eddi.configs.apicalls.model.PreRequest;
 import ai.labs.eddi.configs.mcpcalls.model.McpCall;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
@@ -49,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -205,6 +207,24 @@ class McpCallsTaskFailurePathTest {
             verify(prePostUtils, never()).createMemoryEntry(any(), any(), eq(RESPONSE_OBJECT), any());
             verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
             verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), eq(200), eq(false));
+            verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("the failure hook runs after the call's preRequest, so a property it sets reaches postResponse, as on a tool failure")
+        void preRequestRunsBeforeTheFailureHook() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(true, 3);
+            var preRequest = new PreRequest();
+            config.getMcpCalls().getFirst().setPreRequest(preRequest);
+            Map<String, Object> prepared = new HashMap<>(Map.of("label", "set by preRequest"));
+            when(prePostUtils.executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest))).thenReturn(prepared);
+
+            task.execute(memory, config);
+
+            var order = org.mockito.Mockito.inOrder(prePostUtils);
+            order.verify(prePostUtils).executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest));
+            order.verify(prePostUtils).runPostResponse(eq(memory), any(), same(prepared), eq(500), eq(true));
             verify(executor, never()).execute(any(), any());
         }
 

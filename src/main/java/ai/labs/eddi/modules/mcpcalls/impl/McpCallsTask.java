@@ -354,6 +354,22 @@ public class McpCallsTask implements ILifecycleTask {
             if (testConversation) {
                 executeMcpCall(memory, currentStep, config, mcpCall, null, null, templateDataObjects, discoveryFailed);
             } else {
+                // The failure hook sees what a tool failure's would: the properties the
+                // call's preRequest sets. The preRequest only prepares template data, so
+                // it runs ahead of the hook without sending anything, and one that fails
+                // does not hide the discovery failure being reported.
+                if (mcpCall.getPreRequest() != null) {
+                    try {
+                        var prepared = prePostUtils.executePreRequestPropertyInstructions(memory, templateDataObjects,
+                                mcpCall.getPreRequest());
+                        if (prepared != null) {
+                            templateDataObjects = prepared;
+                        }
+                    } catch (Exception e) {
+                        LOGGER.warnf("The preRequest of MCP call '%s' failed while handling a discovery failure: %s",
+                                sanitize(String.valueOf(mcpCall.getName())), sanitize(e.getMessage()));
+                    }
+                }
                 handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
             }
         }

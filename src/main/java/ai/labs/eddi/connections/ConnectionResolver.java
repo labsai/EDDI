@@ -1232,6 +1232,9 @@ public class ConnectionResolver {
         OAuthConfig pinnedOAuth = copyOf(oauth);
         if (oauth.signsWithPrivateKey(authType)) {
             pinnedOAuth.setPrivateKey(expanded);
+            // The token service signs with the expansion but compares the connection
+            // with the stored document: the identity stays the key as it was written.
+            pinnedOAuth.pinIdentityPrivateKey(oauth.identityPrivateKey());
         } else {
             pinnedOAuth.setClientSecret(expanded);
         }
@@ -1270,6 +1273,7 @@ public class ConnectionResolver {
         copy.setClientAuthMethod(source.getClientAuthMethod());
         copy.setDiscoveryUrl(source.getDiscoveryUrl());
         copy.setPrivateKey(source.getPrivateKey());
+        copy.pinIdentityPrivateKey(source.identityPrivateKey() == source.getPrivateKey() ? null : source.identityPrivateKey());
         copy.setPrivateKeyId(source.getPrivateKeyId());
         copy.setAudience(source.getAudience());
         copy.setCertificateThumbprint(source.getCertificateThumbprint());

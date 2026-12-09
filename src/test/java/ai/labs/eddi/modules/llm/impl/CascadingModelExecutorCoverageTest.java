@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ModelCascadeConfig;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -894,6 +895,26 @@ class CascadingModelExecutorCoverageTest {
         // The step's one call; no judge call.
         verify(model, times(1)).chat(anyList());
         verify(registry, never()).getOrCreate(eq("bedrock"), anyMap(), any());
+    }
+
+    @Test
+    @DisplayName("a judge whose key the agent is not granted is refused loudly, and the heuristic scores only when the author opted in")
+    void judgeGrantRefused_heuristicOnlyWithTheOptIn() throws Exception {
+        ChatModel model = modelReturning("answer");
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(anyString(), anyMap(), any())).thenReturn(model);
+        when(registry.getOrCreate(eq("ollama"), anyMap(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("not granted"));
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class,
+                () -> executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
+                        Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+        verify(model, never()).chat(anyList());
+
+        ModelCascadeConfig optedIn = cascadeJudgedThroughVariable(true);
+        var result = executorWithJudgeVariable(registry, "ollama").execute(optedIn, messages(), "sys", Map.of("apiKey", "k"), task(),
+                memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false);
+        assertEquals("answer", result.response());
+        assertEquals(ConfidenceEvaluator.evaluateHeuristic("answer", optedIn.getHeuristic()).confidence(), result.confidence(), 1e-9);
     }
 
     private CascadingModelExecutor executorWithJudgeVariableReading(ChatModelRegistry registry, GlobalVariableResolver resolver) {

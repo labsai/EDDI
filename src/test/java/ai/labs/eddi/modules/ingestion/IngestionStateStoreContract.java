@@ -571,6 +571,20 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a renewal that arrives late with an earlier deadline does not shorten the stored one (#1179)")
+    default void lateRenewalDoesNotShortenTheLease() {
+        String claim = store().startRun(SOURCE, Instant.now().plusSeconds(60)).orElseThrow();
+        assertTrue(store().renewRun(SOURCE, claim, Instant.now().plusSeconds(3600)));
+
+        // A heartbeat that computed its deadline before the one above and stalled
+        // before writing it: already in the past by the time it lands.
+        assertTrue(store().renewRun(SOURCE, claim, Instant.now().minusSeconds(5)), "the claim is still held, so the renewal matches");
+
+        assertEquals(0, store().reapStaleRuns(SOURCE, Instant.now().plusSeconds(60)), "the later deadline still holds");
+        assertEquals(claim, store().activeRun(SOURCE).orElseThrow().runId());
+    }
+
+    @Test
     @DisplayName("a claim reaped before its renewal is not revived by it (#1179)")
     default void reapedClaimIsNotRenewed() {
         String claim = store().startRun(SOURCE, Instant.now().minusSeconds(1)).orElseThrow();

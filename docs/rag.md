@@ -1016,7 +1016,10 @@ run, so its chunks stayed retrievable with nothing left to list or delete them. 
 removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
 is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
 upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
-update or ingestion run, and at startup, until it succeeds.
+update or ingestion run, and at startup, until it succeeds. If the state store rejects the record
+itself, nothing owes the removal any more: no later update, run or startup retries it, the server log
+says the removal "could not be recorded for a retry", and the chunks stay retrievable until an
+operator removes them from the vector store by hand.
 
 - **What the record keeps:** only the vector store's type, parameters, name and layout, and the
   source's id, name and type: no embedding settings and no other sources. Literal credentials inside
@@ -1059,7 +1062,11 @@ update or ingestion run, and at startup, until it succeeds.
   minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
   state for that destination embeds again. What no lease can do is recall a delete already sent: a
   node frozen, or cut off from the state store, for a whole lease while its delete still runs can
-  still race a run admitted after the claim was reaped.
+  still race a run admitted after the claim was reaped. The same limit applies to the files: the
+  claim is checked before the uploaded files are deleted, not between them, so a claim that expires
+  during the first deletion does not stop the later files of that listing from going, nor the record
+  from being cleared. Only the files listed, each in the version listed, are ever deleted; a
+  same-name replacement is kept.
 - **Vectors and uploaded files are acknowledged separately**, so a file store that fails keeps the
   record until the files are gone too. Once the vectors are acknowledged, the retry no longer resolves
   the store at all: a store variable repointed or removed since does not keep the files.

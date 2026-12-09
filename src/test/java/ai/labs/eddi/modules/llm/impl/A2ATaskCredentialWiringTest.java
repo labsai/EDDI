@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionException;
@@ -253,12 +254,27 @@ class A2ATaskCredentialWiringTest {
             var gated = assertInstanceOf(GrantCheckedToolExecutor.class, executor);
             int sentAtDiscovery = sent.size();
 
-            assertDoesNotThrow(gated::requireGrant);
+            assertDoesNotThrow(() -> gated.requireGrant());
             when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A)))
                     .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_NOT_GRANTED, "revoked"));
 
-            assertThrows(ConnectionException.class, gated::requireGrant);
+            assertThrows(ConnectionException.class, () -> gated.requireGrant());
             assertEquals(sentAtDiscovery, sent.size(), "the grant check sends nothing");
+        }
+
+        @Test
+        @DisplayName("a CALLER_SUPPLIED connection's tool is never answered from the result cache, a SERVICE one's still is")
+        void callerSuppliedCredentialBypassesTheResultCache() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.empty()));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+
+            when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.SERVICE));
+            assertNotNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"), "a SERVICE credential is partitioned, not bypassed");
+
+            when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.CALLER_SUPPLIED));
+            assertNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"),
+                    "a request that carries no credential must not be answered with an earlier request's result");
         }
 
         @Test

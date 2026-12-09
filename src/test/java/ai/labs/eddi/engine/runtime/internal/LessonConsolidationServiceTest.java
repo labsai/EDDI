@@ -492,7 +492,7 @@ class LessonConsolidationServiceTest {
     void aSecondRunOfTheSameTeamWhileOneIsRunningIsSkipped() throws Exception {
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        when(llm.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), anyMap(), any())).thenAnswer(i -> {
+        when(llm.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), anyMap(), any())).thenAnswer(_ -> {
             started.countDown();
             release.await();
             return new SummarizationResult("{}", 10, 10);

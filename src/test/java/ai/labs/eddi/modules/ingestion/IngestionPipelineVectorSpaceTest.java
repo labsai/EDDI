@@ -93,7 +93,7 @@ class IngestionPipelineVectorSpaceTest {
         // the matcher's null.
         doAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[dimension])).toList());
+            return Response.from(segments.stream().map(_ -> Embedding.from(new float[dimension])).toList());
         }).when(embeddingModel).embedAll(any());
     }
 
@@ -207,11 +207,11 @@ class IngestionPipelineVectorSpaceTest {
         doAnswer(invocation -> {
             embedded.set(true);
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(segment -> Embedding.from(new float[2])).toList());
+            return Response.from(segments.stream().map(_ -> Embedding.from(new float[2])).toList());
         }).when(embeddingModel).embedAll(any());
         // Refused from the moment the provider has answered: the first check after the
         // embedding call is the one that fails.
-        doAnswer(invocation -> {
+        doAnswer(_ -> {
             if (revoked.get() && embedded.get()) {
                 throw new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent");
             }

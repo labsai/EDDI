@@ -1390,7 +1390,14 @@ class CascadingModelExecutor {
             return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>(), LlmTask.secretAccessOf(memory));
         } catch (SecretResolver.SecretNotGrantedException e) {
             // Loud, like the credential reference above: a judge whose key the agent is
-            // not granted is a configuration error, not a reason to judge differently.
+            // not granted is a configuration error, not a reason to judge differently —
+            // unless the author opted into the heuristic for an unavailable judge. The
+            // judge is not built either way and no secret is read; the opt-in only
+            // chooses what scores the answer instead.
+            if (heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable())) {
+                LOGGER.warnf("Cascade judge not built: %s; scoring with the heuristic (fallbackWhenJudgeUnavailable)", e.getMessage());
+                return null;
+            }
             throw e;
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; falling back to heuristic", e.getMessage());

@@ -1433,7 +1433,7 @@ public class McpToolProviderManager {
         // closeClient or a secret rotation during the call defers the close until the
         // call has returned, instead of closing the client under it.
         String key = cacheKey(serverConfig);
-        ToolExecutor listExecutor = bridgeExecutor((request, invocation) -> {
+        ToolExecutor listExecutor = bridgeExecutor((_, invocation) -> {
             try {
                 McpClient client = leaseClient(serverConfig, key);
                 try {

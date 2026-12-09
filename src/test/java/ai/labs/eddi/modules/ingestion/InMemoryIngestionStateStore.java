@@ -420,7 +420,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (run == null || !run.sourceId().equals(sourceId) || run.status() != IngestionRun.Status.RUNNING) {
             return false;
         }
-        staleAfters.put(runId, staleAfter);
+        staleAfters.merge(runId, staleAfter, (stored, proposed) -> proposed.isAfter(stored) ? proposed : stored);
         return true;
     }
 

@@ -440,6 +440,12 @@ public final class KnowledgeBaseStorage {
                 return value;
             }
         }
+        if ("host".equals(key)) {
+            // A DNS name is not case-sensitive: DB.example.test and db.example.test are
+            // one server, and compared as two a removal owed at one would run while a
+            // source of the other spelling wrote to the same table (#1179).
+            return value.toLowerCase(Locale.ROOT);
+        }
         return value;
     }
 

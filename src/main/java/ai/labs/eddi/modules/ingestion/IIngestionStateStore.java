@@ -428,11 +428,17 @@ public interface IIngestionStateStore {
      * reaper does, and the renewal matches nothing. A claim that was reaped, closed
      * or purged is never revived.
      *
+     * <p>
+     * The deadline only moves forward: the store keeps the later of the stored and
+     * the proposed one, in that same write, so a heartbeat that computed its
+     * deadline earlier and stalled before writing it cannot shorten what a
+     * confirmation stored in between.
+     *
      * @param staleAfter
      *            the new deadline, as {@link #startRun(String, Instant)} takes it
-     * @return whether {@code runId} is still the source's running claim, now with
-     *         that deadline; false once it is not, which the holder must treat as
-     *         having lost it
+     * @return whether {@code runId} is still the source's running claim, with that
+     *         deadline or a later one; false once it is not, which the holder must
+     *         treat as having lost it
      */
     boolean renewRun(String sourceId, String runId, Instant staleAfter);
 

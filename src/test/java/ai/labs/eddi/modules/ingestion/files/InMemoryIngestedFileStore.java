@@ -43,24 +43,24 @@ public class InMemoryIngestedFileStore implements IIngestedFileStore {
     }
 
     @Override
-    public List<StoredFile> list(String sourceKey) {
+    public synchronized List<StoredFile> list(String sourceKey) {
         synchronized (this) {
             return new ArrayList<>(files(sourceKey).values().stream().map(Entry::metadata).toList());
         }
     }
 
     @Override
-    public Optional<StoredFile> find(String sourceKey, String fileId) {
+    public synchronized Optional<StoredFile> find(String sourceKey, String fileId) {
         return Optional.ofNullable(files(sourceKey).get(fileId)).map(Entry::metadata);
     }
 
     @Override
-    public Optional<byte[]> load(String sourceKey, String fileId) {
+    public synchronized Optional<byte[]> load(String sourceKey, String fileId) {
         return Optional.ofNullable(files(sourceKey).get(fileId)).map(entry -> entry.content().clone());
     }
 
     @Override
-    public boolean delete(String sourceKey, String fileId) {
+    public synchronized boolean delete(String sourceKey, String fileId) {
         return files(sourceKey).remove(fileId) != null;
     }
 
@@ -82,13 +82,13 @@ public class InMemoryIngestedFileStore implements IIngestedFileStore {
     }
 
     @Override
-    public long deleteAll(String sourceKey) {
+    public synchronized long deleteAll(String sourceKey) {
         Map<String, Entry> files = bySourceKey.remove(sourceKey);
         return files == null ? 0 : files.size();
     }
 
     @Override
-    public Usage usage(String sourceKey) {
+    public synchronized Usage usage(String sourceKey) {
         Map<String, Entry> files = files(sourceKey);
         long bytes = files.values().stream().mapToLong(entry -> entry.metadata().sizeBytes()).sum();
         return new Usage(files.size(), bytes);
