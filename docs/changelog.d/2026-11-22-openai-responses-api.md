@@ -61,3 +61,4 @@ and gives up tool calls on those models.
   loopback sockets (`NoLibraryRetriesTest`, `LanguageModelBuilderTargetPolicyTest`, most of
   `ProviderParameterCoverageTest` and `LanguageModelBuildersTest`) could not run on the authoring machine; CI is the
   check for them.
+- **Review follow-up:** the test helper `params(...)` now rejects an odd argument count with an `IllegalArgumentException` instead of an out-of-bounds read. The Platform Operator revision moved to 100 on the merge with main.

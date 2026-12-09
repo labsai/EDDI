@@ -40,7 +40,8 @@ class EmailSmimeCertificateMonitorTest {
             throws Exception {
         ConnectionResolver resolver = mock(ConnectionResolver.class);
         String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(leaf));
-        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any(), any()))
+                .thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
         Instance<ConnectionResolver> resolvers = mock(Instance.class);
         when(resolvers.isResolvable()).thenReturn(true);
         when(resolvers.get()).thenReturn(resolver);
@@ -81,7 +82,7 @@ class EmailSmimeCertificateMonitorTest {
     void aVanishedConnectionClearsTheGauge() throws Exception {
         ConnectionResolver resolver = mock(ConnectionResolver.class);
         String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid("invoices@contoso.com")));
-        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null))
+        when(resolver.resolveSmimeSigning(eq("${connection:cert}"), any(), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null))
                 .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_FOUND, "connection 'cert' not found"));
         Instance<ConnectionResolver> resolvers = mock(Instance.class);
         when(resolvers.isResolvable()).thenReturn(true);

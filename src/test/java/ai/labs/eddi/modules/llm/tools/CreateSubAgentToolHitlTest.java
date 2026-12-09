@@ -9,15 +9,22 @@ import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.internal.TurnNotStored;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.SetupAgentRequest;
 import ai.labs.eddi.engine.setup.SetupResult;
+import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import org.junit.jupiter.api.BeforeEach;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.quarkus.qute.Engine;
@@ -29,7 +36,9 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -69,6 +78,153 @@ class CreateSubAgentToolHitlTest {
         // A fresh conversation is started for the initial message
         when(conversationService.startConversation(any(), eq("sub-1"), any(), any()))
                 .thenReturn(new ConversationResult("conv-init", URI.create("eddi://conv/conv-init")));
+    }
+
+    /** A budget with 0.5 left that records how its one hold was settled. */
+    private static final class RecordingBudget implements DelegationBudget {
+        final List<String> settled = new ArrayList<>();
+
+        @Override
+        public OptionalDouble remainingUsd() {
+            return OptionalDouble.of(0.5);
+        }
+
+        @Override
+        public void charge(double usd) {
+            settled.add("charge " + usd);
+        }
+
+        @Override
+        public Hold admit() {
+            return new Hold() {
+                @Override
+                public OptionalDouble allowance() {
+                    return OptionalDouble.of(0.5);
+                }
+
+                @Override
+                public void release() {
+                    settled.add("release");
+                }
+
+                @Override
+                public void keep(double usd) {
+                    settled.add("keep " + usd);
+                }
+            };
+        }
+    }
+
+    private CreateSubAgentTool budgeted(RecordingBudget budget) {
+        return new CreateSubAgentTool(agentSetupService, conversationService, "parent-1", "user-1", config, new ArrayList<>(),
+                new HashSet<>(), null, null, budget);
+    }
+
+    @Test
+    void startFailingAfterItMayHaveRun_keepsTheAllowanceHeld() throws Exception {
+        // The store failed after the start turn could have spent: no id to read the
+        // spend from, so the whole allowance stays held and nothing is charged.
+        when(conversationService.startConversation(any(), eq("sub-1"), any(), any()))
+                .thenThrow(new IResourceStore.ResourceStoreException("descriptor write failed"));
+        var budget = new RecordingBudget();
+
+        String result = budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertTrue(result.contains("Initial message failed"), result);
+        assertEquals(List.of("keep 0.5"), budget.settled);
+    }
+
+    @Test
+    void initialTurnPausing_chargesItsSpendAndKeepsTheRestHeld() throws Exception {
+        // Paused, not finished: a reviewer can resume the turn within its allowance,
+        // so the rest must not be released to another delegation of this turn.
+        when(conversationService.getConversationMemorySnapshot("conv-init")).thenReturn(new ConversationMemorySnapshot());
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setConversationCost(0.25);
+        doAnswer(invocation -> {
+            ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+        var budget = new RecordingBudget();
+
+        String result = budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertTrue(result.contains("PAUSED_FOR_APPROVAL"), result);
+        assertEquals(List.of("charge 0.25", "keep 0.25"), budget.settled);
+    }
+
+    @Test
+    void initialTurnWithUnconfirmedWrite_keepsTheRestHeldAsAPauseWould() throws Exception {
+        // The write's outcome is unknown: the turn may be stored paused, though its
+        // snapshot reads ERROR. Releasing the hold would let a resumed turn, or another
+        // delegation of this turn, spend the same allowance again.
+        when(conversationService.getConversationMemorySnapshot("conv-init")).thenReturn(new ConversationMemorySnapshot());
+        for (TurnNotStored.Reason reason : List.of(TurnNotStored.Reason.OUTCOME_UNKNOWN, TurnNotStored.Reason.STORE_FAILURE)) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationCost(0.25);
+            TurnNotStored.withoutAnswer(snapshot, reason.error());
+            doAnswer(invocation -> {
+                ConversationResponseHandler handler = invocation.getArgument(8);
+                handler.onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+            var budget = new RecordingBudget();
+
+            String result = budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+            assertTrue(result.contains("Initial message storage problem"), result);
+            assertEquals(List.of("charge 0.25", "keep 0.25"), budget.settled, reason.name());
+        }
+    }
+
+    @Test
+    void initialTurnRefusedAsConflict_releasesTheRest() throws Exception {
+        // Refused, not unconfirmed: the stored document is another writer's, so this
+        // turn cannot be paused there and its allowance is free again.
+        when(conversationService.getConversationMemorySnapshot("conv-init")).thenReturn(new ConversationMemorySnapshot());
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationCost(0.25);
+        TurnNotStored.withoutAnswer(snapshot, TurnNotStored.Reason.CONFLICT.error());
+        doAnswer(invocation -> {
+            ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+        var budget = new RecordingBudget();
+
+        budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertEquals(List.of("charge 0.25", "release"), budget.settled);
+    }
+
+    @Test
+    void startTurnPausing_withNothingLeft_reportsThePause_andSendsNothing() throws Exception {
+        var callee = new ConversationMemory("abcdef0123456789abcdef01", "sub-1", 1, "user-1");
+        callee.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.5));
+        var started = ConversationMemoryUtilities.convertConversationMemory(callee);
+        started.setConversationState(ConversationState.AWAITING_HUMAN);
+        when(conversationService.getConversationMemorySnapshot("conv-init")).thenReturn(started);
+        var budget = new RecordingBudget();
+
+        String result = budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertTrue(result.contains("PAUSED_FOR_APPROVAL"), result);
+        assertTrue(result.contains("conv-init"), result);
+        assertEquals(List.of("charge 0.5", "release"), budget.settled);
+        verify(conversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void startRefusedBeforeRunning_releasesTheAllowance() throws Exception {
+        when(conversationService.startConversation(any(), eq("sub-1"), any(), any()))
+                .thenThrow(new QuotaExceededException("over quota"));
+        var budget = new RecordingBudget();
+
+        budgeted(budget).createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertEquals(List.of("release"), budget.settled);
     }
 
     @Test

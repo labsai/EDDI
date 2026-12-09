@@ -44,6 +44,8 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
+import jakarta.enterprise.inject.Instance;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -328,6 +330,31 @@ class ConversationServiceHitlCoverageTest {
 
         private static IConversationMemoryStore.StateAndPause seen(ConversationState state) {
             return new IConversationMemoryStore.StateAndPause(state, false);
+        }
+
+        @SuppressWarnings("unchecked")
+        private StandaloneDynamicAgents standalone() {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            conversationService.standaloneDynamicAgents = instance;
+            return standalone;
+        }
+
+        @Test
+        @DisplayName("a conditional end that lands tears down the conversation's standalone sub-agents; one that is refused does not")
+        void conditionalEndTearsDownSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = standalone();
+            doReturn(seen(ConversationState.READY)).when(conversationMemoryStore).getStateAndPauseFromPrimary(CONVERSATION_ID);
+            doReturn(true).when(conversationMemoryStore).endIfStateAndNotPaused(CONVERSATION_ID, ConversationState.READY);
+
+            assertTrue(conversationService.endConversationUnlessAwaitingHuman(CONVERSATION_ID, "admin-1", "agent-deleted"));
+            verify(standalone).cleanup(CONVERSATION_ID);
+
+            doReturn(seen(ConversationState.AWAITING_HUMAN)).when(conversationMemoryStore).getStateAndPauseFromPrimary("paused");
+            assertFalse(conversationService.endConversationUnlessAwaitingHuman("paused", "admin-1", "agent-deleted"));
+            verify(standalone, never()).cleanup("paused");
         }
 
         @Test

@@ -74,10 +74,18 @@ public class VaultGrantService {
     private final ISecretProvider secretProvider;
     private final AuditLedgerService auditLedgerService;
 
+    /**
+     * Told about every grant written here: it caches each secret's grant and checks
+     * it at every resolution, so an agent just added would otherwise be refused
+     * until the entry expired, and one just removed admitted.
+     */
+    private final SecretResolver secretResolver;
+
     @Inject
-    public VaultGrantService(ISecretProvider secretProvider, AuditLedgerService auditLedgerService) {
+    public VaultGrantService(ISecretProvider secretProvider, AuditLedgerService auditLedgerService, SecretResolver secretResolver) {
         this.secretProvider = secretProvider;
         this.auditLedgerService = auditLedgerService;
+        this.secretResolver = secretResolver;
     }
 
     /**
@@ -131,6 +139,9 @@ public class VaultGrantService {
             }
             try {
                 SecretMetadata after = secretProvider.updateGrant(secret, next, null, current);
+                // Every node, not only this one: the event reaches the cluster. The
+                // grant only: the value and its clients are unchanged.
+                secretResolver.invalidateGrant(secret);
                 audit(AUDIT_TASK_ID, secret, agentId, actor, origin, current, after.allowedAgents());
                 return new AppendResult(before, after, true);
             } catch (GrantConflictException e) {
@@ -241,6 +252,9 @@ public class VaultGrantService {
             }
             try {
                 SecretMetadata after = secretProvider.updateGrant(secret, next, null, current);
+                // As for an append: every node drops the cached grant, so the agent
+                // just removed is refused at its next resolution.
+                secretResolver.invalidateGrant(secret);
                 audit(REVOKE_AUDIT_TASK_ID, secret, agentId, actor, "agent-delete", current, after.allowedAgents());
                 return true;
             } catch (GrantConflictException e) {

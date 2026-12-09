@@ -128,6 +128,19 @@ const WRITABLE_EXTENSION_STORES = WORKFLOW_EXTENSION_STORES;
 const PATCHABLE_EXTENSION_STORES = ["llmstore/llms", "apicallstore/apicalls", "mcpcallsstore/mcpcalls"] as const;
 
 /**
+ * The Agent Health reads (EDDI 6.7.0+), granted in {@link READ_ENDPOINTS} and
+ * named by the prompt's health section. Declared here, before the allow-list
+ * that spreads it.
+ */
+const HEALTH_READS = [
+  "GET /agents/{agentId}/usage",
+  "GET /agents/{agentId}/health",
+  "GET /agents/{agentId}/health/series",
+  "GET /agents/{agentId}/health/compare",
+  "GET /health/agents",
+] as const;
+
+/**
  * Read endpoints the operator is allowed to call.
  *
  * These are OpenAPI path templates copied verbatim from EDDI's spec.
@@ -299,6 +312,26 @@ export const READ_ENDPOINTS: readonly string[] = [
   // `POST …/reembed`, removes every vector and re-runs every enabled source,
   // so it stays excluded with the other ingestion writes.
   "GET /ragstore/rags/{id}/vector-space",
+  // An email integration's mail log (EDDI 6.8+): one row per mail it received or
+  // sent — state, refusal reason, conversation id and the counterpart address,
+  // never a subject or body — so "why didn't EDDI answer my mail?" has an
+  // answer. The backend requires edit access to the integration. A row's
+  // `reason` is a fixed category, plus — for a failed send — a relay's error text
+  // (at most 300 characters, credential-redacted), which can quote the remote
+  // mail server; a delivery report's Status is cut to its RFC 3463 code, so a
+  // forged report adds no words of its own. The counterpart is a sender's or
+  // recipient's address. Both are less sender text than the email conversations
+  // the conversation reads above already hand the operator, all of it under the
+  // prompt's rule 1 (tool output is data, not instructions).
+  // The suppression list stays ungranted: it holds hashes only, which answer
+  // nothing the log does not.
+  //
+  // Deliberately NOT granted: `POST …/email-log/lookup` (the by-Message-ID
+  // lookup). It reads only, but it is a POST, and the gate decides by method —
+  // READ_ENDPOINTS means "GETs" (see TEST_DRIVE_WRITES). The listing's `since`/
+  // `until`/`reason` filters find the same row; the admin has the lookup box in
+  // the Manager.
+  "GET /channelstore/channels/{id}/email-log",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was
@@ -439,6 +472,18 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /hitl/autonomy",
   "GET /hitl/autonomy/{agentId}/category",
   "GET /hitl/samples/pending-count",
+  // Agent Health (EDDI 6.7.0+): how much an agent is used, and how healthy it is
+  // over time — reliability split into agent-caused and platform failures, Apdex,
+  // cost, adoption, ratings where permitted — per version, with change markers,
+  // a version compare and the portfolio. Counts and rates only, no conversation
+  // content; VIEW on the agent is checked by the backend, and the quality
+  // section comes back restricted unless the caller may read ratings.
+  //
+  // Deliberately NOT granted: nothing else exists yet. Health profiles, report
+  // links and the sessions drill-down arrive in later phases and are decided
+  // when they do (a profile change re-bands every measure; the drill-down lists
+  // conversations).
+  ...HEALTH_READS,
   // Which dedicated mailboxes a MAILBOX connection has linked, and whether each
   // grant is usable — "why does my Gmail integration say not connected?". Address,
   // status and timestamps only, never tokens (eddi-admin). Deliberately NOT
@@ -1032,6 +1077,16 @@ const OVERSIGHT_READS = [
 export function grantsOversightReads(endpoints: readonly string[]): boolean {
   const set = new Set(endpoints);
   return OVERSIGHT_READS.every((entry) => set.has(entry));
+}
+
+/**
+ * Whether the Agent Health reads are granted — usage, the report, its series,
+ * the version compare and the portfolio. The prompt's health section names all
+ * five, so it is shown only when every one is held.
+ */
+export function grantsHealthReads(endpoints: readonly string[]): boolean {
+  const set = new Set(endpoints);
+  return HEALTH_READS.every((entry) => set.has(entry));
 }
 
 /** Whether a knowledge base's recorded and configured embedding space can be compared. */

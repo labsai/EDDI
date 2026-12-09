@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
@@ -28,11 +29,14 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -48,6 +52,8 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
@@ -56,6 +62,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -87,6 +94,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private final RestVersionInfo<ChannelIntegrationConfiguration> restVersionInfo;
     private final Instance<EmailChannelSupport> emailSupport;
     private final SecretResolver secretResolver;
+
+    /** The save-time length check of a webhook signing secret. */
+    private static final SecretAccess CHANNEL_SECRET_ACCESS = SecretAccess.outsideAgentGrants("channel integration (signing secret check)");
     private final ChannelTargetRouter channelTargetRouter;
 
     /**
@@ -235,7 +245,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         String resolved;
         try {
-            resolved = secretResolver.resolveValue(reference.trim());
+            // A channel integration is not an agent and the agent grant has never
+            // governed its credentials (see SecretAccess); the value is only measured.
+            resolved = secretResolver.resolveValue(reference.trim(), CHANNEL_SECRET_ACCESS);
         } catch (RuntimeException e) {
             return;
         }
@@ -303,26 +315,121 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private final Object uniquenessLock = new Object();
 
     @Override
-    public Response updateChannel(String id, Integer version,
+    public Response updateChannel(String id, Integer version, Boolean confirmOpen,
                                   ChannelIntegrationConfiguration channelConfiguration) {
+        return saveChannel(id, version, channelConfiguration, confirmOpen, null, null);
+    }
+
+    /**
+     * Every save of an existing integration — a full {@code PUT}, the MCP
+     * {@code update_channel_integration}, the Manager's page Save and the targeted
+     * sender-list edit alike (email plan v3 §5.1). For an email integration the
+     * sender lists of the stored version are compared with the saved ones: emptying
+     * a non-empty allowlist (which opens the integration to every sender) is
+     * refused unless {@code confirmOpen}, and is then warned about; every change is
+     * one {@code EMAIL_SENDERS_CHANGED} ledger entry.
+     *
+     * @param reason
+     *            why the lists changed, recorded with the audit entry; {@code null}
+     *            for a whole-document save
+     * @param before
+     *            the lists the save starts from, when the caller already read them;
+     *            {@code null} reads them from the stored version
+     */
+    private Response saveChannel(String id, Integer version, ChannelIntegrationConfiguration channelConfiguration, Boolean confirmOpen,
+                                 String reason, EmailSenderLists.View before) {
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
         synchronized (uniquenessLock) {
+            // The one version this save is judged against, compared at, audited at and
+            // written to: ?version=0 names the current one, and resolving it again for
+            // the write could land on a version a concurrent save (another node, which
+            // this lock does not serialise) created after the comparison. Writing the
+            // resolved version instead makes such a stale save the update's 409.
+            Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
             validateUniqueRoutingKeys(channelConfiguration, id);
-            ChannelIntegrationConfiguration stored = storedConfiguration(id, version);
+            ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
+            EmailSenderLists.Change senders = null;
             if (isEmail(channelConfiguration)) {
                 // Targets the stored version already had are not inspected for guarded
                 // tools again: an edit that changes no target stays possible. Only when
                 // that version was an email integration too: a Slack or webhook one
                 // turned into email routes mail to its targets for the first time.
                 emailSupport().validateAgainstDeployment(channelConfiguration, id, isEmail(stored) ? stored : null);
+                if (before != null) {
+                    senders = EmailSenderLists.diff(before, EmailSenderLists.read(null, channelConfiguration.getPlatformConfig()));
+                } else {
+                    senders = senderListChange(id, baseVersion, channelConfiguration);
+                }
+                if (senders != null && senders.allowlistEmptied() && !Boolean.TRUE.equals(confirmOpen)) {
+                    throw new BadRequestException(EmailSenderLists.CONFIRM_OPEN_REQUIRED);
+                }
             }
-            Response response = restVersionInfo.update(id, version, channelConfiguration);
+            Response response = restVersionInfo.update(id, baseVersion, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
-            return withEmailFollowUp(id, channelConfiguration, response);
+            Response answered = withEmailFollowUp(id, channelConfiguration, response);
+            if (senders == null || !senders.changed() || answered.getStatus() >= 300) {
+                return answered;
+            }
+            var location = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
+            emailSupport().auditSenderListChange(id, baseVersion, location == null ? null : location.getVersion(), senders.added(),
+                    senders.removed(), reason, senders.allowlistEmptied());
+            if (!senders.allowlistEmptied()) {
+                return answered;
+            }
+            LOG.warnf("Email integration '%s' no longer has a sender allowlist: every sender can now make its agent run",
+                    sanitize(id));
+            return withWarning(answered, EmailSenderLists.WARNING_ALLOWLIST_EMPTIED);
         }
+    }
+
+    /**
+     * How the sender lists of the stored version {@code version} (already resolved:
+     * never {@code 0}) differ from the ones in {@code saved}, or {@code null} when
+     * that version does not exist — the update then fails on its own, with the 404
+     * or 409 it owes.
+     * <p>
+     * Any other failure to read it refuses the save: without the stored lists there
+     * is no telling whether the save empties the allowlist, and a save that skipped
+     * the check would open the integration to every sender unconfirmed and
+     * unaudited.
+     */
+    private EmailSenderLists.Change senderListChange(String id, Integer version, ChannelIntegrationConfiguration saved) {
+        if (id == null || version == null) {
+            return null;
+        }
+        ChannelIntegrationConfiguration stored;
+        try {
+            stored = channelStore.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        } catch (Exception e) {
+            LOG.errorf("Could not read version %d of email integration '%s' to compare its sender lists; refusing the save", version,
+                    sanitize(id));
+            throw new InternalServerErrorException("The stored sender lists could not be read; the email integration was not saved.");
+        }
+        if (stored == null) {
+            throw new InternalServerErrorException("The stored sender lists could not be read; the email integration was not saved.");
+        }
+        return EmailSenderLists.diff(EmailSenderLists.read(version, isEmail(stored) ? stored.getPlatformConfig() : null),
+                EmailSenderLists.read(null, saved.getPlatformConfig()));
+    }
+
+    /** {@code response} with {@code code} added to its {@link #WARNINGS_HEADER}. */
+    private static Response withWarning(Response response, String code) {
+        String header = response.getHeaderString(WARNINGS_HEADER);
+        List<String> codes = new ArrayList<>();
+        codes.add(code);
+        if (header != null) {
+            for (String existing : header.split(",")) {
+                if (!existing.isBlank() && !codes.contains(existing.trim())) {
+                    codes.add(existing.trim());
+                }
+            }
+        }
+        return Response.fromResponse(response).header(WARNINGS_HEADER, null).header(WARNINGS_HEADER, String.join(",", codes)).build();
     }
 
     @Override
@@ -485,6 +592,134 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     @Override
+    public EmailLogView.Page readEmailLog(String id, String direction, String kind, String state, String reason, String since, String until,
+                                          String limit, String after) {
+        requireEmailIntegrationForEdit(id);
+        var query = new IEmailMessageLedger.LedgerQuery(enumParam("direction", direction, IEmailMessageLedger.Direction.class),
+                enumParam("kind", kind, IEmailMessageLedger.Kind.class), enumParam("state", state, IEmailMessageLedger.State.class),
+                reasonParam(reason), instantParam("since", since), instantParam("until", until), limitParam(limit),
+                cursorParam(after), false);
+        var page = emailSupport().mailLog(id, query);
+        return new EmailLogView.Page(page.rows().stream().map(RestChannelIntegrationStore::logView).toList(), page.nextCursor());
+    }
+
+    @Override
+    public List<EmailLogView> lookupEmailLog(String id, EmailLogView.LookupRequest request) {
+        requireEmailIntegrationForEdit(id);
+        List<EmailLogView> rows = emailSupport().lookup(id, request == null ? null : request.messageId()).stream()
+                .map(RestChannelIntegrationStore::logView).toList();
+        if (rows.isEmpty()) {
+            throw new NotFoundException("The mail log has no message with that Message-ID (rows are kept for the ledger's retention).");
+        }
+        return rows;
+    }
+
+    /**
+     * One ledger row as the mail log shows it. The reason goes through
+     * {@link SecretRedactionFilter}: a send failure stores the provider's exception
+     * text, which can quote a credential (a token or key in a relay's answer), and
+     * this view widens its audience from the logs to every editor of the channel.
+     * The category is read from the stored text, whose prefix the redaction never
+     * touches.
+     */
+    static EmailLogView logView(IEmailMessageLedger.LedgerEntry row) {
+        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(),
+                SecretRedactionFilter.redact(row.lastError()), IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(),
+                row.recipient(), row.attempts(),
+                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString());
+    }
+
+    /**
+     * A reason category such as {@code blocked}, the part of a reason before its
+     * first {@code :}: letters, digits and {@code _}, at most 64. Anything else is
+     * a 400 (a NUL included, which PostgreSQL would refuse as a 500). The filter
+     * selects on the stored text while the rows show it redacted
+     * ({@link #logView}), so it must not accept a prefix of that text: a caller
+     * could otherwise find out, a character at a time, what the redaction hides (a
+     * credential quoted in a relay's error). A whole category reveals nothing,
+     * since every row shows its {@code reasonCategory} unredacted.
+     */
+    static String reasonParam(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return null;
+        }
+        String category = reason.trim();
+        if (!REASON_CATEGORY.matcher(category).matches()) {
+            throw new BadRequestException("'reason' must be a reason category such as 'blocked' or 'loop' (letters, digits and '_', "
+                    + "no ':'); a row's category is its reasonCategory.");
+        }
+        return category;
+    }
+
+    private static final Pattern REASON_CATEGORY = Pattern.compile("[A-Za-z0-9_]{1,64}");
+
+    /** Blank and absent are the same (Quarkus hands {@code ?x=} over as null). */
+    private static <E extends Enum<E>> E enumParam(String name, String value, Class<E> type) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Enum.valueOf(type, value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("Unknown " + name + " '" + sanitize(value) + "'.");
+        }
+    }
+
+    /**
+     * A String, not an Integer: JAX-RS turns a failed {@code @QueryParam}
+     * conversion into a 404, which reads as "no such integration".
+     */
+    private static int limitParam(String value) {
+        if (value == null || value.isBlank()) {
+            return 50;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new BadRequestException("'limit' must be a whole number (1-200).");
+        }
+    }
+
+    private static Instant instantParam(String name, String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        Instant instant;
+        try {
+            instant = Instant.parse(value.trim());
+        } catch (DateTimeParseException e) {
+            throw new BadRequestException("'" + name + "' must be an ISO-8601 instant such as 2026-11-18T00:00:00Z.");
+        }
+        // ISO-8601 reaches far past what a BSON date or a SQL timestamp holds; such a
+        // bound would fail in the store (a 500), not filter.
+        if (instant.isBefore(Instant.EPOCH) || instant.isAfter(LATEST_BOUND)) {
+            throw new BadRequestException("'" + name + "' must lie between 1970-01-01T00:00:00Z and 9999-12-31T23:59:59Z.");
+        }
+        return instant;
+    }
+
+    private static final Instant LATEST_BOUND = Instant.parse("9999-12-31T23:59:59Z");
+
+    private static IEmailMessageLedger.Cursor cursorParam(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        IEmailMessageLedger.Cursor cursor;
+        try {
+            cursor = IEmailMessageLedger.Cursor.decode(value.trim());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("'after' is not a cursor this mail log issued.");
+        }
+        // Same range as since/until: a forged cursor far outside it would fail in
+        // the store (a 500), not page.
+        if (cursor.createdAt().isBefore(Instant.EPOCH) || cursor.createdAt().isAfter(LATEST_BOUND)
+                || cursor.id().chars().anyMatch(c -> c < 0x20 || c == 0x7f)) {
+            throw new BadRequestException("'after' is not a cursor this mail log issued.");
+        }
+        return cursor;
+    }
+
+    @Override
     public EmailSenderLists.View readEmailSenders(String id) {
         restVersionInfo.requireViewAccess(id);
         int version = currentVersion(id);
@@ -526,7 +761,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             current.setPlatformConfig(EmailSenderLists.withLists(current.getPlatformConfig(), change.allow(), change.block()));
             Response saved;
             try {
-                saved = updateChannel(id, version, current);
+                // The whole-document save makes the confirmOpen check, the warning and the
+                // audit entry, as it does for every save — this edit adds its reason.
+                saved = saveChannel(id, version, current, request.confirmOpen(), EmailSenderLists.cleanReason(request.reason()), before);
             } catch (Exception e) {
                 // The store refuses a version another writer replaced after the check above
                 // (it arrives sneaky-thrown): answer like that check, with the current lists.
@@ -543,9 +780,6 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // as an update: the descriptor is moved, and the update recorded, here.
             advanceDescriptor(id, saved.getLocation());
             List<String> warnings = new ArrayList<>();
-            if (change.allowlistEmptied()) {
-                warnings.add(EmailSenderLists.WARNING_ALLOWLIST_EMPTIED);
-            }
             String header = saved.getHeaderString(WARNINGS_HEADER);
             if (header != null && !header.isBlank()) {
                 for (String code : header.split(",")) {
@@ -554,8 +788,6 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     }
                 }
             }
-            emailSupport().auditSenderListChange(id, version, newVersion, change.added(), change.removed(),
-                    EmailSenderLists.cleanReason(request.reason()), change.allowlistEmptied());
             var result = new EmailSenderLists.UpdateResult(version, newVersion, true, change.allow(), change.block(), change.added(),
                     change.removed(), change.unchanged(), warnings);
             Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);

@@ -54,6 +54,7 @@ import { useWorkforceHandoffs } from "@eddi/app-kit/lib/workforce-handoffs";
 import { readInitialTeamQuestion, type InitialTeamQuestion } from "@/lib/workforce-team-start";
 import { linkTeamHandoffWhenNamed } from "@/lib/team-handoff-link";
 import { HandoffTargetMarker } from "@/components/workforce/handoff-marker";
+import { isTerminalGroupState, isUnansweredOutcome } from "@eddi/core/groups";
 
 // The artifacts side panel loads when it is first opened (T2.6).
 const ArtifactsDrawer = lazy(() =>
@@ -349,6 +350,13 @@ function WorkforceBoard() {
     ? streamState.decision
     : selectedConversation?.decision ?? null;
 
+  // How the latest round ended — a COMPLETED round without an answer is not a
+  // success. Null while it runs and from an older backend.
+  const displayOutcome = viewingStream ? (streamState.outcome ?? null) : (selectedConversation?.outcome ?? null);
+  const displayOutcomeReason = viewingStream
+    ? (streamState.outcomeReason ?? null)
+    : (selectedConversation?.outcomeReason ?? null);
+
   const members = groupConfig?.members ?? [];
   // For a live stream's planned tasks, which name their assignee by agent id
   // before any conversation document exists to map it.
@@ -428,7 +436,11 @@ function WorkforceBoard() {
     if (state === "AWAITING_APPROVAL") return t("groups.inputDisabledApproval", "Awaiting approval…");
     if (state === "AWAITING_HUMAN_INPUT") return t("groups.inputDisabledHumanTurn", "Awaiting a member's turn…");
     if (state === "IN_PROGRESS" || state === "SYNTHESIZING") return t("groups.inputDisabledInProgress", "Discussion in progress…");
-    if (state === "COMPLETED") return t("groups.inputDisabledCompleted", "Discussion completed");
+    if (state === "COMPLETED") {
+      return isUnansweredOutcome(selectedConversation.outcome)
+        ? t("groups.inputDisabledNoAnswer", "Discussion ended without an answer")
+        : t("groups.inputDisabledCompleted", "Discussion completed");
+    }
     return undefined;
   }, [isStreaming, selectedConvId, selectedConversation, t]);
 
@@ -594,8 +606,29 @@ function WorkforceBoard() {
    * lands, not left on the run the user chose to leave. Holds the board it was
    * asked on: the landing it waits for is that board's stream, and clearing
    * another board would discard what the user moved on to.
+   *
+   * `awaitStored` names a discussion whose end only the stored (polled)
+   * document can confirm: one stopped without a stream here. A stream that
+   * drops before its terminal event (`interrupted`) hands over to the same
+   * wait. Until that document is terminal the board keeps the discussion on
+   * screen — the server may still be finishing its current turn — and its end
+   * is confirmed by a fresh read (`confirmedEnded`), never by the cached copy
+   * alone: after a continuation that copy can still be the previous round's.
+   *
+   * `discussion` is the discussion being stopped (null while `group_start` has
+   * not named it yet) and `selectedAt` what was selected when the user
+   * confirmed. Selecting any other discussion meanwhile discards the pending
+   * action, whichever way the wait ends.
    */
-  const [newAfterCancel, setNewAfterCancel] = useState<string | null>(null);
+  const [newAfterCancel, setNewAfterCancel] = useState<{
+    board: string;
+    awaitStored: string | null;
+    discussion: string | null;
+    selectedAt: string | null;
+    confirmedEnded?: boolean;
+  } | null>(null);
+  /** The pending action a fresh read is in flight for, so it is read once. */
+  const freshReadFor = useRef<object | null>(null);
   /** The board on screen now, for a stop that settles after the user moved on. */
   const currentBoardRef = useRef(boardId);
   useEffect(() => {
@@ -642,12 +675,19 @@ function WorkforceBoard() {
    * stream while still saying new answers would appear, and "+ New" could start
    * a second run beside it. Returns whether the discussion is no longer running.
    */
-  const stopDiscussion = useCallback(async (targetId: string | undefined): Promise<boolean> => {
+  const stopDiscussion = useCallback(async (targetId: string | undefined): Promise<boolean | "stopping"> => {
     setIsStopping(true);
     try {
       const outcome = await cancelStream(targetId);
       if (outcome === "cancelled") {
         toast.success(t("hitl.discussionCancelled", "Discussion cancelled"));
+      } else if (outcome === "stopping") {
+        // 202: the server stops it once its current turn is done. Not cancelled yet — it
+        // may still finish first — so the stream (or the stored document) says
+        // how it ended.
+        toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends once the current turn is done"));
+        if (boardId) queryClient.invalidateQueries({ queryKey: [...GROUP_CONVERSATIONS_KEY, boardId] });
+        return "stopping";
       } else if (outcome === "alreadyEnded") {
         // A 409 also means the cancel lost a state race on a paused discussion
         // (an approval, resume or timeout landed first). The stored state says
@@ -716,6 +756,10 @@ function WorkforceBoard() {
     const { kind, targetId } = confirmStop;
     const askedOn = boardId;
     const pendingBefore = !streamState.conversationId && isStreaming;
+    // What is being stopped, and what was on screen: a later change of
+    // selection is the user moving on, and discards the pending "new".
+    const discussion = targetId ?? streamState.conversationId ?? null;
+    const selectedAt = selectedConvId;
     const stopped = await stopDiscussion(targetId);
     // The user moved to another board while the cancel was in flight: the
     // board change already dismissed the dialog, and clearing now would clear
@@ -723,19 +767,92 @@ function WorkforceBoard() {
     if (currentBoardRef.current !== askedOn) return;
     setConfirmStop(null);
     if (kind !== "new") return;
-    if (stopped) startFresh();
-    else if (pendingBefore && askedOn) setNewAfterCancel(askedOn);
-  }, [confirmStop, boardId, stopDiscussion, startFresh, streamState.conversationId, isStreaming]);
+    if (stopped === "stopping") {
+      // Still running until its next turn: a live stream is left to deliver how
+      // it ended, and the new discussion starts once it has.
+      // Only when the stopped discussion is the one this tab streams; a stopped
+      // background one has no stream to wait for.
+      const streamsStopped = isStreaming && (!targetId || targetId === streamState.conversationId);
+      // A stopped background one has no stream to wait for, but is not over
+      // either: its stored document says when it is.
+      if (askedOn && (streamsStopped || targetId)) {
+        setNewAfterCancel({ board: askedOn, awaitStored: streamsStopped ? null : targetId!, discussion, selectedAt });
+      } else startFresh();
+    } else if (stopped) startFresh();
+    else if (pendingBefore && askedOn) setNewAfterCancel({ board: askedOn, awaitStored: null, discussion, selectedAt });
+  }, [confirmStop, boardId, stopDiscussion, startFresh, streamState.conversationId, isStreaming, selectedConvId]);
 
   // The pending cancel has landed (or the run ended some other way): the
   // stream is no longer running, so the new discussion the user asked for can
   // start. A cancel that failed leaves the stream running and drops the intent
   // — the discussion was not stopped, so nothing should be cleared.
   useEffect(() => {
-    if (!newAfterCancel || newAfterCancel !== boardId || streamState.cancelRequested) return;
+    if (!newAfterCancel || newAfterCancel.board !== boardId) return;
+    // The user selected another discussion meanwhile: the board is theirs now,
+    // however the stopped one ends. The one change that is not theirs is the
+    // board selecting the stopped discussion once `group_start` named it.
+    const stoppedId = newAfterCancel.discussion ?? streamState.conversationId;
+    if (selectedConvId !== newAfterCancel.selectedAt && selectedConvId !== stoppedId) {
+      setNewAfterCancel(null);
+      return;
+    }
+    // A stream that dropped before its terminal event says nothing about how the
+    // run ended, and neither does a 202 for a discussion this tab does not
+    // stream: only the stored document, polled while it runs, can confirm it.
+    const awaited =
+      newAfterCancel.awaitStored ??
+      (streamState.interrupted && !streamState.isStreaming ? streamState.conversationId : null);
+    if (awaited) {
+      if (selectedConvId !== awaited) {
+        setNewAfterCancel(null);
+        return;
+      }
+      if (newAfterCancel.confirmedEnded) {
+        setNewAfterCancel(null);
+        startFresh();
+        return;
+      }
+      if (selectedConversation?.id !== awaited || !isTerminalGroupState(selectedConversation.state)) return;
+      // The cached copy can still be the previous round's (a continuation does
+      // not touch it), so its end is confirmed by a fresh read. One that reports
+      // the run still going updates the cache, which polls again until it ends.
+      if (freshReadFor.current === newAfterCancel || !boardId) return;
+      const pending = newAfterCancel;
+      freshReadFor.current = pending;
+      void queryClient
+        .fetchQuery({
+          queryKey: [...GROUP_CONVERSATIONS_KEY, boardId, awaited],
+          queryFn: () => getGroupConversation(boardId, awaited),
+          staleTime: 0,
+        })
+        .then((doc) => {
+          if (!isTerminalGroupState(doc.state)) return;
+          setNewAfterCancel((current) => (current === pending ? { ...current, confirmedEnded: true } : current));
+        })
+        // A failed read confirms nothing: the board keeps the discussion.
+        .catch(() => undefined)
+        .finally(() => {
+          if (freshReadFor.current === pending) freshReadFor.current = null;
+        });
+      return;
+    }
+    if (streamState.cancelRequested || streamState.stopping) return;
     setNewAfterCancel(null);
     if (!streamState.isStreaming) startFresh();
-  }, [newAfterCancel, boardId, streamState.cancelRequested, streamState.isStreaming, startFresh]);
+  }, [
+    newAfterCancel,
+    boardId,
+    streamState.cancelRequested,
+    streamState.stopping,
+    streamState.isStreaming,
+    streamState.interrupted,
+    streamState.conversationId,
+    selectedConvId,
+    selectedConversation?.id,
+    selectedConversation?.state,
+    startFresh,
+    queryClient,
+  ]);
 
   // ─── Lifecycle mutations ──────────────────────────────────────
   const invalidateConversations = useCallback(() => {
@@ -956,12 +1073,12 @@ function WorkforceBoard() {
               variant="ghost"
               size="sm"
               onClick={() => setConfirmStop({ kind: "stop", targetId: stopTargetId })}
-              disabled={isStopping || (streamingCurrentView && streamState.cancelRequested)}
+              disabled={isStopping || (streamingCurrentView && (streamState.cancelRequested || streamState.stopping))}
               className="text-destructive gap-1"
               data-testid="board-stop-btn"
             >
               <StopIcon />
-              {isStopping || (streamingCurrentView && streamState.cancelRequested)
+              {isStopping || (streamingCurrentView && (streamState.cancelRequested || streamState.stopping))
                 ? t("Workforce.board.stopping", "Stopping…")
                 : t("Workforce.board.stop", "Stop")}
             </Button>
@@ -1165,6 +1282,11 @@ function WorkforceBoard() {
                   boardId={boardId}
                   synthesizedAnswer={displaySynthesis}
                   isLive={isOngoing}
+                  outcome={displayOutcome}
+                  outcomeReason={displayOutcomeReason}
+                  state={viewingStream ? streamState.state : selectedConversation?.state}
+                  // Not on the stream: the state stands in for it there.
+                  answeredRounds={viewingStream ? undefined : selectedConversation?.answeredRounds}
                   className="flex-1 min-h-0 ps-4 pe-4 pt-4 pb-4"
                   // Debate verdict / vote tally / agreement, with minority report.
                   decision={displayDecision}
@@ -1236,7 +1358,7 @@ function WorkforceBoard() {
                   </>
                 ) : (
                   <>
-                <p className="text-lg font-medium text-foreground mb-1">
+                <p className="text-lg font-medium text-foreground mb-1" data-testid="board-ready">
                   {t("Workforce.board.emptyTitle", "Ready for discussion")}
                 </p>
                 <p className="text-sm text-muted-foreground">

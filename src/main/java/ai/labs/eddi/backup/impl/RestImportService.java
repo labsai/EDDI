@@ -57,6 +57,7 @@ import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceContext;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
@@ -64,6 +65,7 @@ import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.apicalls.rest.RestApiCallsStore;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
@@ -232,6 +234,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Who may write restricted LLM providers, Jlama paths and content logging. Null
+     * when built outside the container, where the check is skipped. Same split as
+     * the caller-token policy: the REST stores apply it to updates, the direct
+     * creates below apply it here.
+     */
+    private LlmProviderAuthorPolicy llmProviderAuthorPolicy;
+
+    @Inject
+    void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
+        this.llmProviderAuthorPolicy = policy;
     }
 
     /**
@@ -1608,7 +1623,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * last write - still pointed at the old versions. The compensation writes the
      * pre-import content back as a new version through the same REST bean, so
      * validation, capability registration and cache invalidation run exactly as on
-     * the way in, and history is only ever appended to.
+     * the way in, and history is only ever appended to. (httpcalls restore through
+     * a write that skips only the save-time batch checks; see
+     * {@link #updateApiCalls}.)
      *
      * <p>
      * One resource can be updated more than once by a single merge — two workflows
@@ -1642,6 +1659,16 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      */
     private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
                                   RestUpdate<T> restUpdate, ImportTransaction transaction) {
+        return updateTracked(storeClass, resourceUri, localId, localVersion, document, restUpdate, restUpdate, transaction);
+    }
+
+    /**
+     * {@link #updateTracked} with a separate write for the compensation, for a
+     * store whose save-time checks can refuse content it already holds — see
+     * {@link #updateApiCalls}.
+     */
+    private <T> URI updateTracked(Class<?> storeClass, String resourceUri, String localId, Integer localVersion, T document,
+                                  RestUpdate<T> restUpdate, RestUpdate<T> restoreUpdate, ImportTransaction transaction) {
         ImportTransaction.TrackedUpdate tracked = transaction.trackedUpdate(storeClass, localId);
         T previous = null;
         DocumentDescriptor previousDescriptor = null;
@@ -1652,6 +1679,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // which refuses ${caller:token} from a non-author: refuse now instead
                 // of leaving a rollback that cannot run.
                 callerTokenAuthorPolicy.requireMayRestore(previous, "resource '" + localId + "'");
+            }
+            if (llmProviderAuthorPolicy != null) {
+                // Same reasoning for restricted LLM settings: an editor may replace an
+                // administrator's Bedrock config (removing it is allowed), but writing it
+                // back over the import's version is a restricted setting the import's
+                // version does not carry. Refuse before the first write, while nothing
+                // needs rolling back.
+                llmProviderAuthorPolicy.requireMayAuthor(previous, document, "existing (restorable) " + localId);
             }
             if (vaultReferencePlacementGuard != null) {
                 // Likewise a stored document that breaks the vault-reference placement
@@ -1665,6 +1700,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             }
         }
 
+        if (tracked != null && llmProviderAuthorPolicy != null) {
+            // A later write of the same resource: the rollback writes the ORIGINAL back
+            // over this one, so it must be restorable over this document too.
+            llmProviderAuthorPolicy.requireMayAuthor(tracked.original, document, "existing (restorable) " + localId);
+        }
+
         Response response = restUpdate.update(localId, localVersion, document);
         if (response == null || response.getStatus() != 200) {
             throw refusedUpdate(storeClass, localId, response);
@@ -1673,11 +1714,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (tracked != null) {
             tracked.latestImportedVersion = newVersion;
         } else {
-            var update = transaction.recordTrackedUpdate(storeClass, localId, newVersion);
+            var update = transaction.recordTrackedUpdate(storeClass, localId, newVersion, previous);
             T original = previous;
             DocumentDescriptor originalDescriptor = previousDescriptor;
             transaction.recordCompensation(() -> restorePreviousVersion(storeClass, resourceUri, localId,
-                    update.latestImportedVersion, original, originalDescriptor, restUpdate));
+                    update.latestImportedVersion, original, originalDescriptor, restoreUpdate));
         }
         return URI.create(resourceUri + localId + IRestVersionInfo.versionQueryParam + newVersion);
     }
@@ -1762,6 +1803,19 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // may only edit the content.
             DocumentDescriptor current = documentDescriptorStore.readDescriptor(currentDescriptorId.getId(),
                     currentDescriptorId.getVersion());
+            // An edit that landed after the restore write already published a newer
+            // version into this descriptor; pointing it back at the restored version
+            // would hide that edit. Only a descriptor at or below the restored version is
+            // this rollback's to rewrite.
+            IResourceId published = current.getResource() == null ? null : RestUtilities.extractResourceId(current.getResource());
+            if (published != null && published.getVersion() != null && published.getVersion() > importedVersion + 1) {
+                LOGGER.warnf("Restored %s '%s', but its descriptor already names the newer version %s; left as it is",
+                        storeClass.getSimpleName(), LogSanitizer.sanitize(id), published.getVersion());
+                // The restored version still gets its change-log row, as advanceDescriptor
+                // records a version a later write overtook: the rollback did write it.
+                documentDescriptorStore.recordChange(restoredUri, ChangeKind.ROLLBACK);
+                return;
+            }
             current.setResource(restoredUri);
             current.setName(previousDescriptor.getName());
             current.setDescription(previousDescriptor.getDescription());
@@ -1843,6 +1897,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // Outside the try: a 403 must fail the import (and roll it back), not be
             // reported as a store failure.
             callerTokenAuthorPolicy.requireMayAuthor(document, "imported");
+        }
+        if (llmProviderAuthorPolicy != null) {
+            // A new resource: nothing stored to carry a setting over from.
+            llmProviderAuthorPolicy.requireMayAuthor(document, null, "imported");
         }
         try {
             IResourceStore<T> store = resolveStore(storeClass);
@@ -2167,10 +2225,21 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 transaction);
     }
 
+    /**
+     * The rollback restores through {@link RestApiCallsStore#restoreApiCalls}, not
+     * {@code updateApiCalls}: the content it writes back is what this deployment
+     * already stored, and an {@code eddi.httpcalls.batch.max-size-ceiling} lowered
+     * since it was saved would otherwise refuse it and leave the merged content in
+     * place. The archive's own content still goes through {@code updateApiCalls}
+     * and its ceiling.
+     */
     private URI updateApiCalls(ApiCallsConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
         IRestApiCallsStore store = getRestResourceStore(IRestApiCallsStore.class);
+        // Resolved when the compensation runs: a merge that never fails never needs it.
+        RestUpdate<ApiCallsConfiguration> restore = (id, version, previous) -> getRestResourceStore(RestApiCallsStore.class)
+                .restoreApiCalls(id, version, previous);
         return updateTracked(IApiCallsStore.class, IRestApiCallsStore.resourceURI, localId, localVersion, config, store::updateApiCalls,
-                transaction);
+                restore, transaction);
     }
 
     private URI updateLangchain(LlmConfiguration config, String localId, Integer localVersion, ImportTransaction transaction) {
@@ -3273,9 +3342,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
          */
         static final class TrackedUpdate {
             int latestImportedVersion;
+            /** What the first update replaced — what a rollback writes back. */
+            final Object original;
 
-            TrackedUpdate(int latestImportedVersion) {
+            TrackedUpdate(int latestImportedVersion, Object original) {
                 this.latestImportedVersion = latestImportedVersion;
+                this.original = original;
             }
         }
 
@@ -3288,8 +3360,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             return updated.get(storeClass.getName() + "/" + id);
         }
 
-        TrackedUpdate recordTrackedUpdate(Class<?> storeClass, String id, int importedVersion) {
-            var update = new TrackedUpdate(importedVersion);
+        TrackedUpdate recordTrackedUpdate(Class<?> storeClass, String id, int importedVersion, Object original) {
+            var update = new TrackedUpdate(importedVersion, original);
             updated.put(storeClass.getName() + "/" + id, update);
             return update;
         }
