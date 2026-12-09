@@ -4,7 +4,7 @@ import { seg } from "@eddi/app-kit/lib/api/path-segment";
 
 // ─── Types ──────────────────────────────────────────────────────
 
-export const CHANNEL_TYPES = ["slack", "webhook", "email"] as const;
+export const CHANNEL_TYPES = ["slack", "webhook", "email", "teams"] as const;
 
 /** Signature schemes of a `webhook` channel integration (backend default: eddi-v1). */
 export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] as const;
@@ -12,6 +12,50 @@ export const WEBHOOK_SIGNATURE_SCHEMES = ["eddi-v1", "github", "generic-hmac"] a
 /** The endpoint a `webhook` channel integration receives events on. */
 export function webhookEndpointUrl(origin: string, integrationId: string): string {
   return `${origin}/integrations/webhook/${integrationId}`;
+}
+
+/** The Bot Connector messaging endpoint every `teams` integration shares. */
+export function teamsMessagingEndpointUrl(origin: string): string {
+  return `${origin}/integrations/teams/messages`;
+}
+
+/** The app-package endpoint answered with an error; the caller words it. */
+export class TeamsAppPackageError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Teams app package download failed: HTTP ${status}`);
+    this.name = "TeamsAppPackageError";
+    this.status = status;
+  }
+}
+
+/** A Teams app version: three numbers of at most three digits, no leading zeros. */
+export const TEAMS_PACKAGE_VERSION = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/;
+
+/**
+ * Downloads the Teams app package (manifest.json and icons) of a `teams`
+ * integration. A blob download, so a raw `fetch` with the auth header.
+ * `packageVersion` is the app's version in the manifest; the endpoint uses
+ * `1.0.0` when it is left out.
+ *
+ * @throws TeamsAppPackageError when the endpoint answers with an error
+ */
+export async function downloadTeamsAppPackage(id: string, version: number, packageVersion?: string): Promise<void> {
+  const query = packageVersion ? `&packageVersion=${encodeURIComponent(packageVersion)}` : "";
+  const url = `${api.getBaseUrl()}/channelstore/teams/${seg(id)}/app-package?version=${version}${query}`;
+  const res = await fetch(url, { headers: api.getAuthHeader() });
+  if (!res.ok) {
+    throw new TeamsAppPackageError(res.status);
+  }
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `teams-app-${id}.zip`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(a.href);
 }
 
 export type TargetType = "AGENT" | "GROUP";
@@ -43,12 +87,37 @@ export interface ChannelTarget {
   targetId: string;
   observeMode: boolean;
   observeConfig: ObserveConfig | null;
+  /** Email only: handles that address this target as `@handle` in the sender's own text. */
+  mentions?: string[];
+  /** Email only: aliases or plus-addresses of the mailbox that address this target in To or Cc. */
+  addresses?: string[];
+  /** Email only: sender patterns; when set, only matching authenticated senders reach this target. */
+  allowedSenders?: string[];
+}
+
+/** `emailControl.smime.sign`: on (the default), required, or off. */
+export type EmailSmimeSign = true | false | "required";
+
+/**
+ * The typed settings of an email integration that the flat `platformConfig`
+ * cannot hold. Email integrations only — the backend refuses it on any other
+ * channel type. Sections later phases add are kept as they are (round-tripped).
+ */
+export interface EmailControl {
+  smime?: {
+    sign?: EmailSmimeSign;
+    /** Name of an `SMIME_SIGNING` connection. */
+    connection?: string;
+  };
+  [section: string]: unknown;
 }
 
 export interface ChannelIntegrationConfiguration {
   name: string;
   channelType: string;
   platformConfig: Record<string, string>;
+  /** Email integrations only; absent means every default. */
+  emailControl?: EmailControl | null;
   targets: ChannelTarget[];
   defaultTargetName: string;
 }
@@ -72,6 +141,11 @@ export function getChannelDescriptors(
   );
 }
 
+/** The channel's current (newest) version — `GET /channelstore/channels/{id}/currentversion`. */
+export function getChannelCurrentVersion(id: string): Promise<number> {
+  return api.get<number>(`/channelstore/channels/${seg(id)}/currentversion`);
+}
+
 export function getChannel(
   id: string,
   version?: number,
@@ -82,6 +156,7 @@ export function getChannel(
   );
 }
 
+/** The current (latest) version of a channel integration. */
 /**
  * The response header a channel-integration save carries advice in. The save
  * succeeded (201 / 200); the value is a comma-separated list of stable codes,
@@ -125,14 +200,22 @@ export async function createChannel(
   );
 }
 
+/**
+ * Saves a whole integration. `confirmOpen` confirms that the save empties a
+ * non-empty email sender allowlist, which opens the integration to every sender:
+ * the backend refuses such a save without it.
+ */
 export async function updateChannel(
   id: string,
   version: number,
   config: ChannelIntegrationConfiguration,
+  confirmOpen = false,
 ): Promise<ChannelSaveResult> {
+  const params = new URLSearchParams({ version: String(version) });
+  if (confirmOpen) params.set("confirmOpen", "true");
   return toSaveResult(
     await api.putWithResponse<{ location?: string } | undefined>(
-      `/channelstore/channels/${seg(id)}?version=${version}`,
+      `/channelstore/channels/${seg(id)}?${params}`,
       config,
     ),
   );
@@ -157,6 +240,96 @@ export function duplicateChannel(
   return api.post<{ location: string }>(
     `/channelstore/channels/${seg(id)}?version=${version}`,
   );
+}
+
+// ─── Email sender lists ─────────────────────────────────────────
+
+/** An email integration's sender lists, as of one version. */
+export interface EmailSenderLists {
+  version: number;
+  allow: string[];
+  block: string[];
+}
+
+/** Entries for one direction of a sender-list change. */
+export interface EmailSenderEntries {
+  allow?: string[];
+  block?: string[];
+}
+
+/** The body of `POST /channelstore/channels/{id}/email-senders`. */
+export interface EmailSenderChange {
+  /** The version the lists were read from; another current version is a 409. */
+  expectedVersion: number;
+  add?: EmailSenderEntries;
+  remove?: EmailSenderEntries;
+  /** Why — recorded in the audit ledger. */
+  reason?: string;
+  /** Required to remove the last allowlist entry, which allows every sender. */
+  confirmOpen?: boolean;
+}
+
+/** What a sender-list change answers. Entries are `allow:<entry>` / `block:<entry>`. */
+export interface EmailSenderChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  allow: string[];
+  block: string[];
+  added: string[];
+  removed: string[];
+  unchanged: string[];
+  warnings: string[];
+}
+
+/** The current sender lists of an email integration. */
+export function getEmailSenders(id: string): Promise<EmailSenderLists> {
+  return api.get<EmailSenderLists>(`/channelstore/channels/${seg(id)}/email-senders`);
+}
+
+/**
+ * Adds and removes sender-list entries without rewriting the integration: the
+ * backend stores a new version, exactly as a save would. A stale
+ * `expectedVersion` is refused with 409 and the current lists in the error body.
+ */
+export function updateEmailSenders(id: string, change: EmailSenderChange): Promise<EmailSenderChangeResult> {
+  return api.post<EmailSenderChangeResult>(`/channelstore/channels/${seg(id)}/email-senders`, change);
+}
+
+// ─── Email self-test ────────────────────────────────────────────
+
+export type EmailSelfTestStatus = "waiting" | "done" | "expired" | "send_failed";
+export type EmailSelfTestLevel = "ok" | "warning" | "problem" | "inconclusive";
+
+export interface EmailSelfTestFinding {
+  /** Stable, e.g. `dkim.unaligned`, `smime.verified`, `dmarc.absent`. */
+  code: string;
+  level: EmailSelfTestLevel;
+  /** The finding in plain English, with what to do. */
+  text: string;
+}
+
+export interface EmailSelfTestResult {
+  status: EmailSelfTestStatus;
+  /** Only in the answer that started the test. */
+  token?: string;
+  expiresAt?: string;
+  signed?: boolean;
+  checks?: Record<string, unknown>;
+  findings?: EmailSelfTestFinding[];
+}
+
+/**
+ * Starts the sending-health self-test: one mail from the integration to its
+ * own address, through its SMTP relay. 429 when five ran in the last hour.
+ */
+export function startEmailSelfTest(id: string): Promise<EmailSelfTestResult> {
+  return api.post<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test`);
+}
+
+/** Where a self-test stands, once its mail was (or was not) read back. */
+export function getEmailSelfTest(id: string, token: string): Promise<EmailSelfTestResult> {
+  return api.get<EmailSelfTestResult>(`/channelstore/channels/${seg(id)}/email-self-test/${seg(token)}`);
 }
 
 // ─── Helpers ────────────────────────────────────────────────────

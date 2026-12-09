@@ -147,6 +147,9 @@ A save is validated and the error (`INVALID_RULE`) names every field that is wro
 | `COST_CEILING` | had a model call refused by the agent's `maxCostPerConversationUsd` |
 | `TENANT_BUDGET` | had a model call refused by the tenant's monthly budget (or because its accounting could not answer) |
 
+Turns of [agent-test](agent-testing.md) conversations (user id `agent-test:…`) are never
+reported to `CONVERSATION_ERROR` or `OUTPUT_MATCH` rules: a test case that expects a failure must not page anyone.
+
 Both the regular turn path and the HITL resume path report outcomes. A tool loop
 stopped mid-way by the cost ceiling is not reported on that turn (the loop ends
 with a normal answer); the next turn's model call is refused and reported.
@@ -278,7 +281,8 @@ never sent unsigned). The body:
 
 **Send test alert** (`POST /alerts/rules/test`, body: the rule, saved or not) sends a
 clearly marked test message to every target now and reports each outcome. Nothing is
-stored.
+stored. One caller may send at most `eddi.alerts.test-max-per-minute` tests a minute
+(default 6, per node); over it, `429 TEST_THROTTLED`.
 
 ## The inbox
 
@@ -310,7 +314,20 @@ Roles `eddi-admin` and `eddi-editor`, enumerated (REST has no role hierarchy;
   inbox (`WEBHOOK_ADMIN_ONLY`), and access is re-checked against the **stored** rule
   on update and delete. Webhook targets, their signing-secret references and rules
   over several or every agent need the `eddi-admin` **role** — also while workspaces
-  are not enforced, when an editor otherwise sees every agent's rules and events. Lists and counts need `agentId` (`AGENT_ID_REQUIRED`). A
+  are not enforced, when an editor otherwise sees every agent's rules and events. A
+  Slack target posts with the bot token of whichever integration serves the channel, so
+  an editor may name only a channel served by an integration that has a target pointing
+  at the rule's agent (`SLACK_CHANNEL_NOT_PERMITTED` otherwise — the same answer whether
+  the channel is served by another integration or by none); this is checked when a rule
+  is created, updated or tested, not when it is deleted, and an existing rule can always
+  be disabled. It is checked again at **every delivery**, since a channel can change hands
+  after the rule was saved: a Slack target an editor saved is then not posted to, and the
+  event records `FAILED` with the reason. The server marks each Slack target with who
+  admitted it (never from the request, never shown on a read); a target an administrator
+  saved posts anywhere. Rules saved before this mark existed count as an administrator's
+  when they cover several or every agent (only an administrator can save those); a
+  single-agent one is checked like an editor's — a channel that no longer belongs to its
+  agent shows up as a failed delivery with that reason, never as a silently dropped alert. Lists and counts need `agentId` (`AGENT_ID_REQUIRED`). A
   webhook target appears to them by scheme and host only, without the secret
   reference. A rule over several agents produces one digest per originating agent; each
   digest carries that agent and is readable by editors with access to it, and administrators
@@ -357,16 +374,46 @@ internal id with it), and forgets an administrator or editor as the acknowledger
 events and the author of rules.
 
 Alert work waits in a queue, so content captured before an erasure can reach the
-store after it. The erasure's first step therefore puts up a short-lived **fence**
-for the user on every node (through the same cluster stop broadcast the conversation
-service uses). An `OUTPUT_MATCH` value captured before the erasure started is not
-stored — that alert still fires, without the value. A rating alert for a rating
-given before the erasure started is dropped altogether: no event is written or
-sent. A queued rating alert also reads the rating again and is dropped when the
-rating is gone or has changed. An event written while the fence went up has its
-value or excerpt blanked before it is delivered. A fence lasts 15 minutes, far longer than the queue takes to
-drain; it only ever holds back content captured *before* the erasure, so a later
+store after it. Alerting therefore takes part in the
+[erasure guarantee for asynchronously written data](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data):
+the erasure first writes durable tombstones of the user and of their conversations,
+then waits, on every node, until the alert work queued before them has been
+written (the alert worker's queue is the drain barrier). Only the write is waited
+for: the first delivery of a fresh alert runs on a separate delivery stage
+(`eddi-alerts-delivery-*` threads), which checks the guard again right before the
+send, so a slow Slack or webhook call does not occupy the drain barrier. It can still
+delay the erasure's redaction step, which waits for a send that already claimed the
+event to finish or for its claim to expire (bounded, see below). When that stage's
+queue is full the send is left to the maintenance pass (the event was stored with
+its retry time a claim lease ahead), counted as
+`eddi_alerts_dropped_total{reason="delivery_queue_full"}`. An `OUTPUT_MATCH` value of an erased
+conversation, or captured before the user's erasure, is not stored — that alert
+still fires, without the value. A rating alert of an erased user or conversation is
+dropped altogether: no event is written or sent. A queued rating alert also reads
+the rating again and is dropped when the rating is gone or has changed. An event
+written while the tombstones went up has its value or excerpt removed before it is
+delivered; if that removal fails, a durable pending removal keeps the erasure's
+`alerts` step failed until it is retried successfully. The tombstones last
+`eddi.gdpr.tombstone-retention` (400 days), longer than any event can wait in the
+queue, and hold back only content captured *before* the erasure, so a later
 conversation of a reused id is not affected.
+
+A rating alert that stores a comment excerpt also stores the rater as an internal,
+keyed subject (`k1:` and an HMAC under the tombstone key — never the user id), so the
+rater's erasure finds, blanks and verifies those excerpts directly, even when the
+ratings themselves are already gone. When the key is unavailable the alert is stored
+without the excerpt.
+
+A **permanent conversation delete** — one conversation, or the retention sweep's
+batch — blanks every `OUTPUT_MATCH` value stored from that conversation **and every
+rating comment excerpt** of an alert about it, with the rater subject either
+carries, with the same guarantee: tombstone, drain on every node, blank, verify —
+and the delete fails (and deletes nothing else) when any of it fails. The alert
+itself stays, with its rule, agent, score, tags and time. The excerpt is
+conversation content: the write side already refuses it for a deleted
+conversation, so the delete removes it too, although the rating it was copied from
+may outlive the conversation. A user erasure does the same for every conversation
+of the user.
 
 **No send starts with erased content once an erasure has completed.** Every send —
 the first delivery and each retry, on any node — first takes a short claim on the
@@ -400,6 +447,7 @@ most 10,000 of each, without naming anybody else.
 | `eddi.alerts.event-retention` | `90d` | Events older than this are deleted |
 | `eddi.alerts.webhook-timeout` | `10s` | Whole-exchange deadline of a webhook call (kept between 1 s and 60 s) |
 | `eddi.alerts.manager-url` | — | The Manager's base URL, for links in delivered alerts |
+| `eddi.alerts.test-max-per-minute` | `6` | Test sends one caller may make per minute (per node); `0` turns the bound off |
 | `eddi.alerts.max-rules-per-agent` | `50` | Most rules that may list one agent, and most rules over every agent (at least 1) |
 
 - **Rule limit.** Every rule watching an agent is evaluated on each of its ratings

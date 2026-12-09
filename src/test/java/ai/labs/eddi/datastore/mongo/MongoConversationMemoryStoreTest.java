@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
+import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
@@ -436,6 +437,43 @@ class MongoConversationMemoryStoreTest {
 
             assertFalse(store.compareAndSetState(id, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS),
                     "a second identical CAS must lose");
+        }
+
+        @Test
+        @DisplayName("getStateAndPauseFromPrimary reports the state and the pause bookmark: absent, cleared and set")
+        void stateAndPause() throws Exception {
+            String plainId = store.storeConversationMemorySnapshot(createSnapshot(null, "agent1", 1, "user1", ConversationState.READY));
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.READY, false), store.getStateAndPauseFromPrimary(plainId));
+
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, true),
+                    store.getStateAndPauseFromPrimary(resumingId), "the bookmark is what endIfStateAndNotPaused refuses on");
+
+            store.clearHitlBookmark(resumingId);
+            assertEquals(new IConversationMemoryStore.StateAndPause(ConversationState.IN_PROGRESS, false),
+                    store.getStateAndPauseFromPrimary(resumingId), "a cleared bookmark no longer counts");
+            assertTrue(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS), "and the write agrees with the read");
+        }
+
+        @Test
+        @DisplayName("endIfStateAndNotPaused ends only from the expected state and only without a pause bookmark")
+        void endIfStateAndNotPaused() throws Exception {
+            var plain = createSnapshot(null, "agent1", 1, "user1", ConversationState.READY);
+            String plainId = store.storeConversationMemorySnapshot(plain);
+            assertFalse(store.endIfStateAndNotPaused(plainId, ConversationState.IN_PROGRESS), "a wrong expected state must miss");
+            assertTrue(store.endIfStateAndNotPaused(plainId, ConversationState.READY));
+            assertEquals(ConversationState.ENDED, store.getConversationState(plainId));
+
+            // A resume in flight: IN_PROGRESS, the approval's bookmark still on the
+            // document.
+            var resuming = createSnapshot(null, "agent1", 1, "user1", ConversationState.IN_PROGRESS);
+            resuming.setHitlPausedAt(Instant.parse("2026-11-25T10:00:00Z"));
+            String resumingId = store.storeConversationMemorySnapshot(resuming);
+            assertFalse(store.endIfStateAndNotPaused(resumingId, ConversationState.IN_PROGRESS),
+                    "a conversation whose approval is still pending must not be ended");
+            assertEquals(ConversationState.IN_PROGRESS, store.getConversationState(resumingId));
         }
 
         @Test
@@ -898,6 +936,41 @@ class MongoConversationMemoryStoreTest {
         }
 
         @Test
+        @DisplayName("a size-guarded append that would be merged re-checks the merged document against its limit")
+        void mergedAppendIsReCheckedAgainstTheSizeLimit() throws IResourceStore.ResourceStoreException {
+            String id = newConversation();
+            var first = loadForTurn(id);
+            var second = loadForTurn(id);
+            addTurn(first);
+            store.storeConversationMemorySnapshot(first);
+            addTurn(second);
+            // Checked against the history it loaded; the merged document is larger.
+            second.setMaxDocumentBytes(1L);
+
+            var refused = assertThrows(ConversationTooLargeException.class, () -> store.storeConversationMemorySnapshot(second));
+            assertEquals(1L, refused.getLimitBytes());
+            assertEquals(1, store.loadConversationMemorySnapshot(id).getConversationSteps().size(), "not merged");
+
+            var third = loadForTurn(id);
+            var fourth = loadForTurn(id);
+            addTurn(third);
+            store.storeConversationMemorySnapshot(third);
+            addTurn(fourth);
+            fourth.setMaxDocumentBytes(10_000_000L);
+            store.storeConversationMemorySnapshot(fourth);
+            assertEquals(3, store.loadConversationMemorySnapshot(id).getConversationSteps().size(), "within the limit it still merges");
+        }
+
+        @Test
+        @DisplayName("the state read reports the stored fence")
+        void stateAndRevisionReportsTheFence() throws IResourceStore.ResourceStoreException {
+            String id = newConversation();
+            assertNull(store.getStateAndRevision(id).fence());
+            store.raiseFence(id, 6L);
+            assertEquals(6L, store.getStateAndRevision(id).fence());
+        }
+
+        @Test
         @DisplayName("a newer token raises the fence; an unfenced append keeps it")
         void fenceOnlyGrows() throws IResourceStore.ResourceStoreException {
             String id = newConversation();
@@ -1009,6 +1082,41 @@ class MongoConversationMemoryStoreTest {
             holder.setFenceToken(12L);
             store.storeConversationMemorySnapshot(holder);
             assertEquals(12L, store.loadConversationMemorySnapshot(id).getFence());
+        }
+
+        @Test
+        @DisplayName("raiseFence answers below the fence when it moved it, and the stored fence when it did not")
+        void raiseAnswersWhetherItMovedTheFence() throws IResourceStore.ResourceStoreException {
+            String id = newConversation();
+            assertTrue(store.raiseFence(id, 278352L) < 278352L, "the first raise moves it");
+            assertEquals(278352L, store.raiseFence(id, 278352L), "the same fence again does not move it, and says so");
+            // a lease from a revision range the bucket lost raised it higher
+            assertTrue(store.raiseFence(id, 278765L) < 278765L);
+            assertEquals(278765L, store.raiseFence(id, 278359L), "a lower fence does not move it, and says so");
+            assertEquals(278765L, store.loadConversationMemorySnapshot(id).getFence());
+        }
+
+        @Test
+        @DisplayName("failover: liftFence moves the fence by compare-and-set, fencing out the holder of the lost range")
+        void liftFenceFencesOutTheLostRange() throws IResourceStore.ResourceStoreException {
+            String id = newConversation();
+            store.raiseFence(id, 278765L); // the lease of the lost range
+            var ghost = loadForTurn(id);
+
+            assertFalse(store.liftFence(id, 278700L, 278701L), "a lift from a value the document does not carry misses");
+            assertTrue(store.liftFence(id, 278765L, 278766L));
+            assertFalse(store.liftFence(id, 278765L, 278766L), "of two lifts from the same value only one wins");
+            assertEquals(278766L, store.loadConversationMemorySnapshot(id).getFence());
+
+            addTurn(ghost);
+            ghost.setFenceToken(278765L);
+            assertThrows(ConversationFencedException.class, () -> store.storeConversationMemorySnapshot(ghost));
+
+            var current = loadForTurn(id);
+            addTurn(current);
+            current.setFenceToken(278766L);
+            store.storeConversationMemorySnapshot(current);
+            assertEquals(1, store.loadConversationMemorySnapshot(id).getConversationSteps().size());
         }
     }
 

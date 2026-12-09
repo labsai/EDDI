@@ -17,7 +17,8 @@
       "unparsedJudgment": "Unparsed judgment",
       "minorityReport": "Minority report",
       "finalAnswer": "Final answer",
-      "phase": "Phase"
+      "phase": "Phase",
+      "roundResult": "Round result"
     }
   },
   "Workforce": {

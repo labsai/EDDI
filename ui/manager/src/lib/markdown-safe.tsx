@@ -79,7 +79,9 @@ export function sanitizeAgentHtml(html: string): string {
       node.setAttribute("rel", "noopener noreferrer");
     }
   };
-  let fragment: DocumentFragment;
+  // DOMPurify 3.5 types the fragment as nullable. No fragment means nothing
+  // survived sanitizing, so nothing is rendered.
+  let fragment: DocumentFragment | null;
   DOMPurify.addHook("afterSanitizeAttributes", linkHook);
   try {
     fragment = DOMPurify.sanitize(html, {
@@ -88,6 +90,9 @@ export function sanitizeAgentHtml(html: string): string {
     });
   } finally {
     DOMPurify.removeHook("afterSanitizeAttributes", linkHook);
+  }
+  if (!fragment) {
+    return "";
   }
   fragment.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") ?? "";

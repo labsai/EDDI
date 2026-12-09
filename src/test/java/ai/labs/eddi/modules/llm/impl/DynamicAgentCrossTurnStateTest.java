@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
+import ai.labs.eddi.configs.agents.AgentStorePrimaryReads;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -100,11 +101,20 @@ class DynamicAgentCrossTurnStateTest {
 
     @Test
     @DisplayName("M-T2: an agent retained on turn 1 is still protected from teardown on turn 2")
-    void retainFlagSurvivesTheTurn() {
+    void retainFlagSurvivesTheTurn() throws Exception {
         var memory = memory();
         memory.getCurrentStep().storeData(new Data<Object>(MemoryKeys.DYNAMIC_CREATED_AGENT_IDS, List.of("sub-1")));
         memory.getCurrentStep().storeData(new Data<Object>(MemoryKeys.DYNAMIC_RETAINED_AGENT_IDS, Set.of("sub-1")));
         memory.startNextStep();
+        // Created here, before the agent's own retain flag existed: the carried-over
+        // list decides.
+        AgentStorePrimaryReads.fromStubs(agentStore);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(agentStore.getCurrentResourceId("sub-1")).thenReturn(current);
+        var configuration = new AgentConfiguration();
+        configuration.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("agent-1", "conv-1", null, "user-1"));
+        when(agentStore.read("sub-1", 1)).thenReturn(configuration);
 
         String result = build(memory, "teardown_agent", TeardownAgentTool.class).teardownAgent("sub-1", true);
 
@@ -156,7 +166,9 @@ class DynamicAgentCrossTurnStateTest {
         var converse = tools.stream().filter(ConverseWithAgentTool.class::isInstance).map(ConverseWithAgentTool.class::cast).findFirst()
                 .orElseThrow();
 
-        String created = create.createSubAgent("Analyst", "You analyse", "anthropic", "m", "Here is your briefing", null);
+        // Provider and model omitted: without an allowedModels policy only the parent's
+        // own model may be chosen, and this parent's configuration is not readable.
+        String created = create.createSubAgent("Analyst", "You analyse", null, null, "Here is your briefing", null);
         assertTrue(created.contains("conv-briefing"), created);
         String followUp = converse.converseWithAgent("sub-1", "follow-up", "conv-briefing");
 

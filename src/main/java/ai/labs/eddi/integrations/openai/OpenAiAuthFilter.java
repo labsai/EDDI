@@ -102,8 +102,12 @@ public class OpenAiAuthFilter implements ContainerRequestFilter {
         }
 
         if (!config.isEnabled()) {
-            // Let the resource answer with the disabled-endpoint error, so the
-            // reason is explicit rather than an authentication failure.
+            // The disabled-endpoint error, the same one the resource gives, so the
+            // reason is explicit rather than an authentication failure. Answered here
+            // rather than left to the resource because a filter runs before the
+            // request body is read: with the adapter off, nobody can make EDDI parse
+            // and bind a /v1 body (into Jackson 2 trees, since Quarkus 4) for free.
+            requestContext.abortWith(new OpenAiExceptionMapper().toResponse(RestOpenAiAdapter.disabledError()));
             return;
         }
 
@@ -195,6 +199,15 @@ public class OpenAiAuthFilter implements ContainerRequestFilter {
                             OpenAiUserIdentity.PREFIX);
                     return null;
                 }
+                if (isDefaultUser(name)) {
+                    // The anonymous default is the owner of every unauthenticated /v1
+                    // conversation (allow-anonymous=true). An OIDC account that happens
+                    // to carry exactly that name would own all of them — and their
+                    // memory. Refused, like the reserved prefix above.
+                    LOGGER.warn("Refusing an OIDC principal whose name equals the /v1 anonymous default user "
+                            + "(eddi.openai-compat.default-user)");
+                    return null;
+                }
                 if (name != null && !name.isBlank()) {
                     return name;
                 }
@@ -211,6 +224,15 @@ public class OpenAiAuthFilter implements ContainerRequestFilter {
         }
 
         return config.isAllowAnonymous() ? config.getDefaultUser() : null;
+    }
+
+    /**
+     * Whether {@code name} is the configured anonymous default user, ignoring case
+     * and padding.
+     */
+    private boolean isDefaultUser(String name) {
+        String defaultUser = config.getDefaultUser();
+        return name != null && defaultUser != null && !defaultUser.isBlank() && name.strip().equalsIgnoreCase(defaultUser.strip());
     }
 
     /**

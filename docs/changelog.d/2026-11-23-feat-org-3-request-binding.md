@@ -1,6 +1,6 @@
 ## ✨ feat(org): bind the org on every REST and MCP entry point (organizations Phase 1, package 3) (2026-11-23)
 
-**Repo:** EDDI (`feat/org-3-request-binding`, stacked on `feat/org-2-layout-guard`)
+**Repo:** EDDI (`feat/org-3-request-binding`, targets `main`; the layout-guard package it was stacked on has merged)
 
 ### What changed and why
 
@@ -8,8 +8,8 @@ Plan §6.2 and §14.2. REST resource methods and MCP tool calls now run with an 
 the stores that read the org in later packages find one there. Code that runs outside a resource
 method is not bound yet (see "Not in this package").
 
-- **`@OrgBound` on 102 classes:**
-  - 85 REST resource implementations, including the Manager, Welcome and HTML-chat shells.
+- **`@OrgBound` on 106 classes:**
+  - 89 REST resource implementations, including the Manager, Welcome and HTML-chat shells.
     They render stored branding through `BrandedShellRenderer`, which is org data;
   - 17 MCP tool classes.
 
@@ -66,6 +66,12 @@ method is not bound yet (see "Not in this package").
   page needs that host resolution anyway; the multi-mode resolver package records it as a
   requirement.
 
+- three latent multi-mode gaps the review found, none reachable while startup refuses multi
+  mode, each owned by a later package: the `read_agent_logs` buffer is process-wide and carries
+  no org (data-layer package); the `RestUserConversationStore` cache key has no org component
+  (plan §8.6); the Slack and webhook endpoints take their org from the integration id in the
+  path, not from the caller (plan §7.1).
+
 Each follows in its own package.
 
 ### Tests
@@ -79,7 +85,10 @@ Each follows in its own package.
   - a `@Scheduled` method of an `@OrgBound` class lacks `@PlatformPlane`;
   - a method-level `@PlatformPlane` sits on anything but a `@Scheduled` method.
 
-  The scan matches generic and package-private resource classes too.
+  The scan matches generic and package-private resource classes too. A class is classified
+  only by the annotation block directly before its class declaration, so an `@OrgBound` or
+  `@PlatformPlane` on a method never classifies it, and a method-level `@PlatformPlane` is
+  recognised with or without parentheses. Negative fixtures cover both.
 
   The plan makes the build guards report-only in Phase 1. This one already fails the build,
   because every entry point is classified. Mutation checks confirm it fails when `@OrgBound` is
@@ -92,3 +101,4 @@ Each follows in its own package.
   - `GET /agentstore/agents/descriptors` logged `Org default bound for RestAgentStore.readAgentDescriptors`;
   - `GET /administration/version`, which is platform plane, logged no binding;
   - both answered 200.
+- **Merge with main:** `McpHealthTools` (landed on main after the binding sweep) delegates to the `@OrgBound` health resources, so it is `@OrgBound` too; `OrgEntryPointBindingTest` had caught it.

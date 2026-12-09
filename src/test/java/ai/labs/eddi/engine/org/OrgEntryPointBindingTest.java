@@ -51,10 +51,13 @@ class OrgEntryPointBindingTest {
     private static final Pattern MCP_IMPORT = Pattern
             .compile("import io\\.quarkiverse\\.mcp\\.server\\.(\\*|Tool|Resource|ResourceTemplate|Prompt);");
     private static final Pattern SCHEDULED = Pattern.compile("(?m)^\\s+@(io\\.quarkus\\.scheduler\\.)?Scheduled\\b");
-    private static final Pattern METHOD_PLATFORM = Pattern.compile("(?m)^\\s+@(ai\\.labs\\.eddi\\.engine\\.org\\.)?PlatformPlane\\(");
+    private static final Pattern METHOD_PLATFORM = Pattern.compile("(?m)^[ \\t]+@(ai\\.labs\\.eddi\\.engine\\.org\\.)?PlatformPlane\\b");
     private static final Pattern METHOD_BODY = Pattern.compile("(?m)\\{\\s*$");
     private static final Pattern MEMBER_END = Pattern.compile("(?m)[;{}]\\s*$");
     private static final Pattern PLATFORM = Pattern.compile("(?m)^@PlatformPlane\\(\"([^\"]+)\"\\)\\s*$");
+    private static final Pattern ORG_BOUND = Pattern.compile("(?m)^@OrgBound\\s*$");
+    /** The end of whatever precedes a class's own annotations. */
+    private static final Pattern BEFORE_HEADER = Pattern.compile("(?m)^(import .*;|package .*;|\\}|\\s*\\*/)\\s*$");
 
     /** Classes that implement an IRest* interface without being a resource. */
     private static final List<String> NOT_RESOURCES = List.of("RestInterfaceFactory",
@@ -104,7 +107,7 @@ class OrgEntryPointBindingTest {
             }
             entryPoints++;
             boolean bound = isOrgBound(s);
-            boolean platform = PLATFORM.matcher(s.text()).find();
+            boolean platform = PLATFORM.matcher(classHeader(s)).find();
             if (!bound && !platform) {
                 unclassified.add(s.name());
             }
@@ -125,7 +128,7 @@ class OrgEntryPointBindingTest {
             if (!isEntryPoint(s)) {
                 continue;
             }
-            Matcher m = PLATFORM.matcher(s.text());
+            Matcher m = PLATFORM.matcher(classHeader(s));
             if (m.find()) {
                 found.put(s.name(), m.group(1));
             }
@@ -136,7 +139,27 @@ class OrgEntryPointBindingTest {
     }
 
     private static boolean isOrgBound(Source s) {
-        return s.text().contains("\n@OrgBound\n") || s.text().contains("\n@OrgBound\r\n");
+        return ORG_BOUND.matcher(classHeader(s)).find();
+    }
+
+    /**
+     * The annotation block directly before the top-level class declaration. The
+     * class-level bindings are read from here only, so a look-alike annotation on a
+     * method or any other declaration never classifies a class.
+     */
+    private static String classHeader(Source s) {
+        String text = s.text();
+        Matcher cls = TOP_LEVEL_CLASS.matcher(text);
+        if (!cls.find()) {
+            return text;
+        }
+        String before = text.substring(0, cls.start());
+        int from = 0;
+        Matcher end = BEFORE_HEADER.matcher(before);
+        while (end.find()) {
+            from = end.end();
+        }
+        return before.substring(from);
     }
 
     /**
@@ -148,19 +171,7 @@ class OrgEntryPointBindingTest {
     @Test
     void everyScheduledMethodOfAnOrgBoundClassIsPlatformPlane() throws IOException {
         List<String> unmarked = new ArrayList<>();
-        int scheduled = 0;
-        for (Source s : sources()) {
-            if (!isOrgBound(s)) {
-                continue;
-            }
-            Matcher m = SCHEDULED.matcher(s.text());
-            while (m.find()) {
-                scheduled++;
-                if (!METHOD_PLATFORM.matcher(annotationsAround(s.text(), m)).find()) {
-                    unmarked.add(s.name() + " at offset " + m.start());
-                }
-            }
-        }
+        int scheduled = unmarkedScheduled(sources(), unmarked);
         assertTrue(scheduled >= 3, "the scan found only " + scheduled + " @Scheduled methods on @OrgBound classes; the pattern is probably broken");
         assertTrue(unmarked.isEmpty(), "Mark each @Scheduled method of an @OrgBound class with @PlatformPlane(\"why\"): " + unmarked);
     }
@@ -173,8 +184,40 @@ class OrgEntryPointBindingTest {
     @Test
     void aMethodLevelPlatformPlaneSitsOnAScheduledMethodOnly() throws IOException {
         List<String> misplaced = new ArrayList<>();
+        int found = misplacedPlatformPlane(sources(), misplaced);
+        assertTrue(found >= 3, "the scan found only " + found + " method-level @PlatformPlane; the pattern is probably broken");
+        assertTrue(misplaced.isEmpty(), "A method-level @PlatformPlane is for @Scheduled jobs only. A request method stays in its "
+                + "class's plane; move a platform-plane endpoint to a @PlatformPlane class: " + misplaced);
+    }
+
+    /**
+     * Adds the {@code @Scheduled} methods lacking the marker; returns how many it
+     * saw.
+     */
+    private static int unmarkedScheduled(List<Source> sources, List<String> unmarked) {
+        int scheduled = 0;
+        for (Source s : sources) {
+            if (!isOrgBound(s)) {
+                continue;
+            }
+            Matcher m = SCHEDULED.matcher(s.text());
+            while (m.find()) {
+                scheduled++;
+                if (!METHOD_PLATFORM.matcher(annotationsAround(s.text(), m)).find()) {
+                    unmarked.add(s.name() + " at offset " + m.start());
+                }
+            }
+        }
+        return scheduled;
+    }
+
+    /**
+     * Adds the method-level markers off a scheduled method; returns how many it
+     * saw.
+     */
+    private static int misplacedPlatformPlane(List<Source> sources, List<String> misplaced) {
         int found = 0;
-        for (Source s : sources()) {
+        for (Source s : sources) {
             Matcher m = METHOD_PLATFORM.matcher(s.text());
             while (m.find()) {
                 found++;
@@ -183,9 +226,36 @@ class OrgEntryPointBindingTest {
                 }
             }
         }
-        assertTrue(found >= 3, "the scan found only " + found + " method-level @PlatformPlane; the pattern is probably broken");
-        assertTrue(misplaced.isEmpty(), "A method-level @PlatformPlane is for @Scheduled jobs only. A request method stays in its "
-                + "class's plane; move a platform-plane endpoint to a @PlatformPlane class: " + misplaced);
+        return found;
+    }
+
+    private static final String HEAD = "package x;\n\nimport a.B;\n\n";
+
+    @Test
+    void aMethodLevelLookAlikeDoesNotClassifyAClass() {
+        Source methodOnly = new Source("RestFoo", HEAD + "@Path(\"/foo\")\npublic class RestFoo implements IRestFoo {\n\n@OrgBound\n"
+                + "@PlatformPlane(\"a reason that is long enough\")\n    public void b() {\n    }\n}\n");
+        assertTrue(!isOrgBound(methodOnly), "an @OrgBound on a method must not classify the class");
+        assertTrue(!PLATFORM.matcher(classHeader(methodOnly)).find(), "a @PlatformPlane on a method must not classify the class");
+        Source classLevel = new Source("RestBar", HEAD + "/** doc. */\n@Path(\"/bar\")\n@OrgBound\npublic class RestBar implements IRestBar {\n}\n");
+        assertTrue(isOrgBound(classLevel));
+    }
+
+    @Test
+    void aMarkerSyntaxPlatformPlaneOnANonScheduledMethodIsMisplaced() {
+        Source marker = new Source("RestFoo", HEAD + "@OrgBound\npublic class RestFoo {\n\n    @PlatformPlane\n    public void a() {\n    }\n}\n");
+        List<String> misplaced = new ArrayList<>();
+        assertEquals(1, misplacedPlatformPlane(List.of(marker), misplaced));
+        assertEquals(1, misplaced.size(), "marker syntax (no parentheses) must be recognised: " + misplaced);
+    }
+
+    @Test
+    void aMarkerSyntaxPlatformPlaneOnAScheduledMethodIsAccepted() {
+        Source ok = new Source("RestFoo",
+                HEAD + "@OrgBound\npublic class RestFoo {\n\n    @Scheduled(every = \"1m\")\n    @PlatformPlane\n    void job() {\n    }\n}\n");
+        List<String> unmarked = new ArrayList<>();
+        assertEquals(1, unmarkedScheduled(List.of(ok), unmarked));
+        assertTrue(unmarked.isEmpty(), unmarked.toString());
     }
 
     /**

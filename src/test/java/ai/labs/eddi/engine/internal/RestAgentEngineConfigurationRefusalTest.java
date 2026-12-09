@@ -11,9 +11,11 @@ import ai.labs.eddi.engine.hitl.HitlAccessGuard;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
+import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.modules.rules.impl.RuleEvaluationFailedException;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -141,6 +143,61 @@ class RestAgentEngineConfigurationRefusalTest {
     void otherFailureStays500() throws Exception {
         when(conversationService.startConversation(any(), anyString(), any(), any()))
                 .thenThrow(startTurnFailure(new IllegalArgumentException("Cannot resolve hostname: api.example")));
+
+        assertThrows(InternalServerErrorException.class, this::start);
+    }
+
+    @Test
+    @DisplayName("a failing rule set on the start turn (a dependency cycle): 422 agent_start_failed with fixed text, no driver text")
+    void ruleSetFailureIs422AgentStartFailed() throws Exception {
+        var cycle = new RuleEvaluationFailedException("Error while evaluating behavior rules!",
+                new IllegalStateException("reached infinite  loop: -> A -> B -> A jdbc:postgresql://secret-host/db"));
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(cycle));
+
+        Response response = start();
+
+        assertEquals(422, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        @SuppressWarnings("unchecked")
+        var body = (Map<String, Object>) response.getEntity();
+        assertEquals(RestAgentEngine.AGENT_START_FAILED, body.get("error"));
+        assertEquals(false, body.get("retryable"));
+        String message = (String) body.get("message");
+        assertFalse(message.contains("jdbc") || message.contains("infinite"), message);
+    }
+
+    @Test
+    @DisplayName("a greeting the size guard refuses: 507 conversation_too_large naming the limit, not a 500")
+    void greetingOverTheSizeLimitIs507() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new ConversationTooLargeException("conv-1", 20_000_000L, 14_680_064L));
+
+        Response response = start();
+
+        assertEquals(507, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        @SuppressWarnings("unchecked")
+        var body = (Map<String, Object>) response.getEntity();
+        assertEquals(RestAgentEngine.CONVERSATION_TOO_LARGE, body.get("error"));
+        assertEquals(14_680_064L, body.get("limitBytes"));
+        assertEquals(false, body.get("retryable"));
+        assertTrue(((String) body.get("message")).contains("eddi.conversations.max-document-bytes"));
+    }
+
+    @Test
+    @DisplayName("the size refusal is found when wrapped in another store exception")
+    void wrappedSizeRefusalIs507() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new ResourceStoreException("start failed", new ConversationTooLargeException("conv-1", 2L, 1L)));
+
+        assertEquals(507, start().getStatus());
+    }
+
+    @Test
+    @DisplayName("an interrupted or infrastructure failure of the start turn is not agent_start_failed")
+    void infrastructureFailureStays500() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any()))
+                .thenThrow(new ResourceStoreException("db down", new LifecycleException("Failed to load user properties")));
 
         assertThrows(InternalServerErrorException.class, this::start);
     }
