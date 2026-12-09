@@ -6,7 +6,9 @@ package ai.labs.eddi.engine.lifecycle.model;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import ai.labs.eddi.engine.hitl.audit.HitlChannel;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.model.Context;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -24,6 +26,13 @@ public class HitlDecision {
      * channel integrations).
      */
     public static final int MAX_NOTE_LENGTH = 4096;
+
+    /**
+     * The pause id an owner check records when the conversation was not awaiting a
+     * decision at the time: never a real pause id (those are epoch milliseconds),
+     * so a resume that then commits a pause refuses the decision.
+     */
+    public static final String NO_PAUSE_CHECKED = "none";
 
     public enum HitlVerdict {
         APPROVED, REJECTED;
@@ -151,6 +160,40 @@ public class HitlDecision {
      */
     @JsonIgnore
     private String planBinding;
+    /**
+     * How a mandatory approval this decision gives was accepted
+     * ({@code MandatoryApproverCheck}): who approved and, for an administrator, on
+     * whose behalf. Set by the resume path after the approver was checked, read by
+     * the resumed tool loop — which executes a mandatory call only when it is set —
+     * and by the decision's audit entry. Server-side only, never read from a body.
+     */
+    @JsonIgnore
+    private MandatoryApprovalAttribution mandatoryApproval;
+    /**
+     * The same, per approved mandatory call (call id to attribution): a batch may
+     * hold calls with different approver rules, and each call is executed and
+     * recorded with its own. {@link #getMandatoryApproval()} is the strictest of
+     * them, for the decision's audit entry. Server-side only.
+     */
+    @JsonIgnore
+    private Map<String, MandatoryApprovalAttribution> mandatoryApprovalsByCallId;
+    /**
+     * Whether the decider was admitted as the conversation's owner (neither admin
+     * nor approver) by {@code HitlAccessGuard}, which then checked
+     * {@link #ownerCheckedPauseId}. Server-side only, never read from a body:
+     * admins, approvers, timeouts and the channel integrations leave it unset.
+     */
+    @JsonIgnore
+    private boolean ownerBound;
+    /**
+     * The id of the pause the owner check inspected ({@link #pauseIdOf}), or
+     * {@link #NO_PAUSE_CHECKED}. The resume refuses an owner-bound decision whose
+     * committed pause is another one, so a decision without a {@link #pauseId}
+     * cannot be admitted against one pause and settle a newer one the owner may not
+     * decide. Server-side only.
+     */
+    @JsonIgnore
+    private String ownerCheckedPauseId;
 
     /**
      * The id of a pause that started at {@code pausedAt}: its epoch milliseconds.
@@ -268,6 +311,39 @@ public class HitlDecision {
     }
 
     @JsonIgnore
+    public MandatoryApprovalAttribution getMandatoryApproval() {
+        return mandatoryApproval;
+    }
+
+    @JsonIgnore
+    public void setMandatoryApproval(MandatoryApprovalAttribution mandatoryApproval) {
+        this.mandatoryApproval = mandatoryApproval;
+    }
+
+    @JsonIgnore
+    public Map<String, MandatoryApprovalAttribution> getMandatoryApprovalsByCallId() {
+        return mandatoryApprovalsByCallId;
+    }
+
+    @JsonIgnore
+    public void setMandatoryApprovalsByCallId(Map<String, MandatoryApprovalAttribution> mandatoryApprovalsByCallId) {
+        this.mandatoryApprovalsByCallId = mandatoryApprovalsByCallId;
+    }
+
+    /**
+     * How the approval of mandatory call {@code callId} was accepted, or null. Per
+     * call when the resume path recorded it per call; otherwise the decision-wide
+     * attribution.
+     */
+    @JsonIgnore
+    public MandatoryApprovalAttribution getMandatoryApprovalOf(String callId) {
+        if (mandatoryApprovalsByCallId != null) {
+            return callId == null ? null : mandatoryApprovalsByCallId.get(callId);
+        }
+        return mandatoryApproval;
+    }
+
+    @JsonIgnore
     public String getDecisionId() {
         return decisionId;
     }
@@ -285,6 +361,36 @@ public class HitlDecision {
     @JsonIgnore
     public String getPlanBinding() {
         return planBinding;
+    }
+
+    /**
+     * Records that the decider was admitted as the owner after checking the pause
+     * {@code checkedPauseId} (server-side, by {@code HitlAccessGuard}).
+     */
+    @JsonIgnore
+    public void bindOwnerCheck(String checkedPauseId) {
+        this.ownerBound = true;
+        this.ownerCheckedPauseId = checkedPauseId;
+    }
+
+    @JsonIgnore
+    public boolean isOwnerBound() {
+        return ownerBound;
+    }
+
+    @JsonIgnore
+    public String getOwnerCheckedPauseId() {
+        return ownerCheckedPauseId;
+    }
+
+    /**
+     * Whether the owner check this decision passed covers the pause that started at
+     * {@code committedPausedAt}: always for a decision that is not owner-bound;
+     * otherwise only when it is the pause the check inspected.
+     */
+    @JsonIgnore
+    public boolean ownerCheckAppliesTo(Instant committedPausedAt) {
+        return !ownerBound || Objects.equals(ownerCheckedPauseId, pauseIdOf(committedPausedAt));
     }
 
     /** Records how this decision was bound to its pause's plan (server-side). */

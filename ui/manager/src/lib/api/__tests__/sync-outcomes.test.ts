@@ -228,7 +228,26 @@ describe("importAgent", () => {
       ),
     );
 
-    expect(await importAgent(zip())).toEqual({ location: "/agentstore/agents/new-1?version=1", signingTurnedOff: SIGNING_OFF });
+    expect(await importAgent(zip())).toEqual({
+      location: "/agentstore/agents/new-1?version=1",
+      signingTurnedOff: SIGNING_OFF,
+      warnings: [],
+    });
+  });
+
+  // RestImportService answers findings with X-Import-Warnings and a JSON body.
+  it("returns the findings the 201 body lists", async () => {
+    const finding = "LLM configuration: tasks[0].type 'acme' is not a known LLM provider";
+    server.use(
+      http.post(IMPORT, () =>
+        HttpResponse.json(
+          { resourceUri: "eddi://ai.labs.agent/agentstore/agents/new-1?version=1", warnings: [finding], dropped: [] },
+          { status: 201, headers: { Location: "/agentstore/agents/new-1?version=1", "X-Import-Warnings": "1" } },
+        ),
+      ),
+    );
+
+    expect((await importAgent(zip())).warnings).toEqual([finding]);
   });
 
   it("reports null when signing was left alone", async () => {

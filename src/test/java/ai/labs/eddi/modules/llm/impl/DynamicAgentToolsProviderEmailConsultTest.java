@@ -85,7 +85,7 @@ class DynamicAgentToolsProviderEmailConsultTest {
         };
         return new DynamicAgentToolsProvider(mock(AgentSetupService.class), mock(CapabilityRegistryService.class), conversations,
                 mock(IAgentFactory.class), mock(IAgentStore.class), mock(IDeploymentStore.class), new LiveDiscussionRegistry(),
-                mock(IAgentGroupStore.class), useCheck, id -> "int1".equals(id) ? integrationOwner : null);
+                mock(IAgentGroupStore.class), useCheck, null, id -> "int1".equals(id) ? integrationOwner : null);
     }
 
     /** A turn of {@code userId} whose mail asked for these agents. */

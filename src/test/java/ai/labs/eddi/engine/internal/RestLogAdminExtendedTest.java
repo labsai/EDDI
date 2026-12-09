@@ -39,7 +39,7 @@ class RestLogAdminExtendedTest {
     private RestLogAdmin restLogAdmin;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         boundedLogStore = mock(BoundedLogStore.class);
         databaseLogs = mock(IDatabaseLogs.class);
         instanceIdProducer = mock(InstanceIdProducer.class);
@@ -58,7 +58,7 @@ class RestLogAdminExtendedTest {
         private Consumer<LogEntry> capturedListener;
 
         @BeforeEach
-        void setUp() {
+        void setUp() throws Exception {
             eventSink = mock(SseEventSink.class);
             sse = mock(Sse.class, RETURNS_DEEP_STUBS);
             var event = mock(OutboundSseEvent.class);
@@ -78,7 +78,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should skip event when sink is closed")
-        void skipsWhenClosed() {
+        void skipsWhenClosed() throws Exception {
             when(eventSink.isClosed()).thenReturn(true);
 
             var entry = logEntry("agent-1", "conv-1", "WARN");
@@ -89,7 +89,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should skip event when agentId doesn't match")
-        void filtersAgentId() {
+        void filtersAgentId() throws Exception {
             var entry = logEntry("other-agent", "conv-1", "WARN");
             capturedListener.accept(entry);
 
@@ -98,7 +98,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should skip event when conversationId doesn't match")
-        void filtersConversationId() {
+        void filtersConversationId() throws Exception {
             var entry = logEntry("agent-1", "other-conv", "WARN");
             capturedListener.accept(entry);
 
@@ -107,7 +107,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should skip event when level doesn't meet minimum")
-        void filtersLevel() {
+        void filtersLevel() throws Exception {
             when(boundedLogStore.meetsMinimumLevel("DEBUG", "WARN")).thenReturn(false);
 
             var entry = logEntry("agent-1", "conv-1", "DEBUG");
@@ -118,7 +118,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should send event when all filters pass")
-        void sendsWhenFiltersPass() {
+        void sendsWhenFiltersPass() throws Exception {
             when(boundedLogStore.meetsMinimumLevel("ERROR", "WARN")).thenReturn(true);
 
             var entry = logEntry("agent-1", "conv-1", "ERROR");
@@ -136,7 +136,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should handle exception in sendEvent gracefully")
-        void handlesSendException() {
+        void handlesSendException() throws Exception {
             var eventSink = mock(SseEventSink.class);
             var sse = mock(Sse.class, RETURNS_DEEP_STUBS);
             when(sse.newEventBuilder().name(anyString()).mediaType(any()).data(any(Class.class), any()).build())
@@ -161,7 +161,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should send initial entries in reverse order (newest first)")
-        void sendsInReverseOrder() {
+        void sendsInReverseOrder() throws Exception {
             var eventSink = mock(SseEventSink.class);
             var sse = mock(Sse.class);
             var builder = mock(OutboundSseEvent.Builder.class);
@@ -201,7 +201,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("should send heartbeat comment event when idle")
-        void shouldSendHeartbeatWhenIdle() {
+        void shouldSendHeartbeatWhenIdle() throws Exception {
             var eventSink = mock(SseEventSink.class);
             var sse = mock(Sse.class, RETURNS_DEEP_STUBS);
             when(eventSink.isClosed()).thenReturn(false);
@@ -302,7 +302,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("stops delivering and closes the stream once the opening access token has expired")
-        void streamEndsWithTheToken() {
+        void streamEndsWithTheToken() throws Exception {
             var eventSink = mock(SseEventSink.class);
             var sse = mock(Sse.class, RETURNS_DEEP_STUBS);
             when(eventSink.isClosed()).thenReturn(false);
@@ -345,7 +345,7 @@ class RestLogAdminExtendedTest {
 
         @Test
         @DisplayName("stops sending the initial batch as soon as the token has expired")
-        void initialBatchStopsAtExpiry() {
+        void initialBatchStopsAtExpiry() throws Exception {
             var eventSink = mock(SseEventSink.class);
             var sse = mock(Sse.class, RETURNS_DEEP_STUBS);
             when(eventSink.isClosed()).thenReturn(true); // no cleanup thread

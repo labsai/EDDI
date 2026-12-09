@@ -159,6 +159,21 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.honorReplyTo",
         "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
       );
+    case "email.allowlist-emptied":
+      return t(
+        "emailChannel.warning.allowlistEmptied",
+        "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
+      );
+    case "email.allowlist-broad":
+      return t(
+        "emailChannel.warning.allowlistBroad",
+        "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
+      );
+    case "email.mailbox-not-linked":
+      return t(
+        "emailChannel.warning.mailboxNotLinked",
+        "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      );
     case "email.consult-not-enabled":
       return t(
         "emailChannel.warning.consultNotEnabled",

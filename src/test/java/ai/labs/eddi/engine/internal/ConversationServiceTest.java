@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import java.security.Principal;
 import jakarta.enterprise.inject.Instance;
@@ -476,6 +477,39 @@ class ConversationServiceTest {
             // belongs to nobody. It must not outlive the failed start.
             verify(conversationMemoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
             verify(conversationStateCache).remove(CONVERSATION_ID);
+        }
+
+        @Test
+        @DisplayName("a start whose continuation decision is past the publish window discards the conversation instead of writing its descriptor")
+        void expiredDecision_discardsInsteadOfPublishing() throws Exception {
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            Map<String, Context> context = new LinkedHashMap<>();
+            var continuations = mock(ConversationContinuations.class);
+            conversationService.conversationContinuations = continuations;
+            doReturn(true).when(continuations).descriptorWindowClosed(memory);
+
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), eq(context), any(), isNull());
+            doReturn(memory).when(conversation).getConversationMemory();
+            doReturn(ConversationState.READY).when(memory).getConversationState();
+            doReturn(new Stack<>()).when(memory).getRedoCache();
+            doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+            doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.startConversation(ENV, AGENT_ID, USER_ID, context));
+
+            // The sweep may already have dropped the decision: a descriptor published now,
+            // with the start stopping before its arm, would leave a job nothing recovers.
+            verify(conversationSetup, never()).createConversationDescriptor(any(), any(), any(), any(), any(), any());
+            verify(conversationMemoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+            verify(continuations, never()).armIfDecided(any(), any(), any());
         }
 
         @SuppressWarnings("unchecked")
@@ -1673,5 +1707,23 @@ class ConversationServiceTest {
         verify(erased2).setCancelled(true);
         verify(other, never()).setCancelled(anyBoolean());
         assertEquals(0, conversationService.stopInFlightWork(null));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void signalLocalTurn_signalsOnlyTheBoundTurn() throws Exception {
+        var field = ConversationService.class.getDeclaredField("inFlightConversations");
+        field.setAccessible(true);
+        var inFlight = (ConcurrentHashMap<String, IConversationMemory>) field.get(conversationService);
+        IConversationMemory earlier = mock(IConversationMemory.class);
+        IConversationMemory later = mock(IConversationMemory.class);
+        inFlight.put("c1", later);
+
+        assertFalse(conversationService.signalLocalTurn("c1", earlier), "a later turn of the conversation is not the bound one");
+        assertFalse(conversationService.signalLocalTurn("c1", null));
+        verify(later, never()).setCancelled(anyBoolean());
+
+        assertTrue(conversationService.signalLocalTurn("c1", later));
+        verify(later).setCancelled(true);
     }
 }

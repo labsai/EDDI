@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.migration.WorkspaceAccessIndexMigration;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.model.ReadableDeploymentInfos;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.migration.ChannelConnectorMigration;
 import ai.labs.eddi.configs.migration.IMigrationManager;
@@ -15,6 +16,7 @@ import ai.labs.eddi.configs.migration.V6QuteMigration;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
@@ -24,10 +26,14 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -43,11 +49,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -158,6 +167,68 @@ class AgentDeploymentManagementIdleSweepTest {
         void recentConversationOnStaleAgentSurvives() throws Exception {
             givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(1, ChronoUnit.HOURS)),
                     Instant.now().minus(730, ChronoUnit.DAYS));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), eq(ConversationState.ENDED));
+        }
+
+        /**
+         * The skipped row may be the compatible successor the old version's
+         * conversations belong on: the fallback that ends them is not run for an agent
+         * with a skipped row in this read.
+         */
+        @Test
+        @DisplayName("an idle conversation is NOT ended while a deployment row of its agent cannot be read")
+        void noFallbackWhileARowOfTheAgentIsUnreadable() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            var info = new DeploymentInfo();
+            info.setEnvironment(Environment.production);
+            info.setAgentId("agent-1");
+            info.setAgentVersion(1);
+            when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+            when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(info),
+                    List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-1", 2, "deployed"))));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), eq(ConversationState.ENDED));
+        }
+
+        /**
+         * The daily job's own read filters on {@code deployed} in the query, so a row
+         * whose status this release does not know never reaches it; the unfiltered read
+         * does report it, and it may be the successor.
+         */
+        @Test
+        @DisplayName("no fallback while a row of the agent has a status this release cannot read")
+        void noFallbackWhileARowOfTheAgentHasAnUnknownStatus() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                    List.of(new ReadableDeploymentInfos.SkippedRow("production", "agent-1", 2, "PAUSED"))));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore, never()).compareAndSetState(any(), any(), eq(ConversationState.ENDED));
+        }
+
+        @Test
+        @DisplayName("an unreadable row with a known non-deployed status is no successor: the fallback still runs")
+        void anUnreadableUndeployedRowHoldsNothing() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            when(deploymentStore.readReadableDeploymentInfos()).thenReturn(new ReadableDeploymentInfos(List.of(),
+                    List.of(new ReadableDeploymentInfos.SkippedRow("unrestricted", "agent-1", 2, "undeployed"))));
+
+            management.manageAgentDeployments();
+
+            verify(conversationMemoryStore).compareAndSetState(eq("conv-1"), any(), eq(ConversationState.ENDED));
+        }
+
+        @Test
+        @DisplayName("no fallback while the unfiltered deployment read fails")
+        void noFallbackWhileTheUnfilteredReadFails() throws Exception {
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            when(deploymentStore.readReadableDeploymentInfos()).thenThrow(new IResourceStore.ResourceStoreException("down"));
 
             management.manageAgentDeployments();
 
@@ -344,6 +415,59 @@ class AgentDeploymentManagementIdleSweepTest {
         }
 
         @Test
+        @DisplayName("a conversation the sweep did not end (its compare-and-set lost) keeps its sub-agents, and no index is read")
+        @SuppressWarnings("unchecked")
+        void notEndedConversationKeepsItsSubAgents() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            management.standaloneDynamicAgents = instance;
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            // The CAS loses: nothing was ended, nothing is torn down.
+            when(conversationMemoryStore.compareAndSetState(any(), any(), any())).thenReturn(false);
+
+            management.manageAgentDeployments();
+
+            verify(standalone, never()).cleanupInSweep(anyString(), any());
+            verify(standalone, never()).newOriginIndex();
+        }
+
+        @Test
+        @DisplayName("one origin index, read after every end of the pass, serves each ended conversation's teardown")
+        @SuppressWarnings("unchecked")
+        void oneIndexReadAfterTheEndsServesEveryTeardown() throws Exception {
+            StandaloneDynamicAgents standalone = mock(StandaloneDynamicAgents.class);
+            Instance<StandaloneDynamicAgents> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(standalone);
+            // A real index (its constructor is private), from a service whose stores are
+            // never reached: the cleanups are mocked.
+            StandaloneDynamicAgents.OriginIndex index = new StandaloneDynamicAgents(mock(IAgentStore.class), agentFactory, deploymentStore,
+                    conversationMemoryStore, 20, (IConversationLeaseManager) null).newOriginIndex();
+            when(standalone.newOriginIndex()).thenReturn(index);
+            management.standaloneDynamicAgents = instance;
+            givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(90, ChronoUnit.DAYS)), Instant.now());
+            var second = new ConversationActivitySummary("conv-2", ConversationState.READY, "agent-1", 1,
+                    Instant.now().minus(90, ChronoUnit.DAYS));
+            when(conversationMemoryStore.loadOpenConversationActivity(eq("agent-1"), eq(1), eq("conv-1"), anyInt())).thenReturn(List.of(second));
+            when(conversationMemoryStore.loadConversationActivity("conv-2")).thenReturn(second);
+
+            management.manageAgentDeployments();
+
+            verify(standalone, times(1)).newOriginIndex();
+            verify(standalone).cleanupInSweep("conv-1", index);
+            verify(standalone).cleanupInSweep("conv-2", index);
+            verify(standalone, never()).cleanup(anyString());
+            // Read after both ends: a sub-agent deployed before either end is in it.
+            InOrder order = inOrder(conversationMemoryStore, standalone);
+            order.verify(conversationMemoryStore).compareAndSetState(eq("conv-1"), any(), eq(ConversationState.ENDED));
+            order.verify(conversationMemoryStore).compareAndSetState(eq("conv-2"), any(), eq(ConversationState.ENDED));
+            order.verify(standalone).newOriginIndex();
+            order.verify(standalone).cleanupInSweep("conv-1", index);
+        }
+
+        @Test
         @DisplayName("a conversation left alone records no end reason")
         void noEndReasonWhenNotEnded() throws Exception {
             givenOldAgentVersionWithConversation(snapshotWithTimestamps(Instant.now().minus(1, ChronoUnit.HOURS)), Instant.now());
@@ -484,7 +608,7 @@ class AgentDeploymentManagementIdleSweepTest {
         info.setEnvironment(Environment.production);
         info.setAgentId("agent-1");
         info.setAgentVersion(1);
-        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+        when(deploymentStore.readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
 
         // Version 1 is not the latest, so the undeploy path (and the sweep) runs.
         var latest = mock(IResourceId.class);

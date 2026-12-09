@@ -29,10 +29,12 @@ import ai.labs.eddi.engine.mail.MentionExtractor;
 import ai.labs.eddi.engine.mail.MentionExtractor.MentionHit;
 import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.MimeMessageParser;
+import ai.labs.eddi.engine.mail.QuoteStripper;
 import ai.labs.eddi.engine.mail.SenderAuthenticator;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
@@ -196,6 +198,14 @@ public class EmailInboundProcessor {
     /** Names a refused mail's sender in the audit ledger. */
     private final GdprPseudonymizer pseudonymizer;
     private final EmailMetrics metrics;
+
+    /**
+     * Recognises the integration's own self-test mail. Field-injected so the
+     * constructor stays the one the tests use; absent, no mail is a self-test.
+     */
+    @Inject
+    Instance<EmailSelfTest> selfTest;
+
     private final Duration strandedAfter;
     private final Duration retention;
 
@@ -267,9 +277,9 @@ public class EmailInboundProcessor {
 
         // 3. Parse. A refusal is recorded under the parser's own synthetic key.
         InboundMail parsed;
+        MailLimits limits = MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()).withMaxHtmlCharacters(maxHtmlCharacters);
         try {
-            parsed = parser.parse(raw, MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()).withMaxHtmlCharacters(maxHtmlCharacters),
-                    settings.stripQuotedHistory());
+            parsed = parser.parse(raw, limits, settings.stripQuotedHistory());
         } catch (MailParseException e) {
             boolean tooLarge = e.getReason() == MailParseException.Reason.TOO_LARGE || e.getReason() == MailParseException.Reason.HEADERS_TOO_LARGE;
             // Keyed by the envelope's Message-ID when there is one, so a re-poll settles
@@ -313,18 +323,45 @@ public class EmailInboundProcessor {
 
         // 5. Who sent it — or rather, whether the From can be believed.
         MailAuthentication authentication = authenticator.authenticate(raw, parsed, message.internalDate(), null);
-        if (authentication.temporary() && !authentication.isAuthenticated() && row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)) {
-            return defer(ctx, row, now.plus(RETRY_SHORT), "auth_temporary", EmailMetrics.DEFERRED, now);
+
+        // 5a. The integration's own sending-health self-test (v3 plan §6.5), before the
+        // temporary-verdict deferral (a DNS failure is one of the things it reports,
+        // and
+        // the test closes after 15 minutes) and before the own-address refusal:
+        // recorded
+        // and settled here, never a turn. A replayed or expired token is not recognised
+        // and meets the own-address refusal below.
+        if (selfTest != null && selfTest.isResolvable() && selfTest.get().recognize(id, settings, parsed, raw, authentication, now)) {
+            // REFUSED, not DONE: DONE counts as a turn (per-sender limits, thread lookup).
+            finish(row, State.REFUSED, EmailSelfTest.SETTLED_REASON, now);
+            count(ctx, EmailMetrics.SELF_TEST);
+            LOGGER.infof("Email integration %s: mail %s is its own self-test; settled without a turn", sanitize(id), row.id());
+            return Disposition.SETTLED;
         }
         InboundMail asReceived = parsed.withAuthentication(authentication);
         boolean authenticated = authentication.isAuthenticated();
+        // Loops are classified before the temporary-verdict deferral: the guard reads
+        // the mail as received (a header that only makes it refused is safe to believe
+        // unsigned), so it needs no final verdict. An automated mail deferred as
+        // auth_temporary instead would count as deferred mail in the daily digest, and
+        // a digest that reached a polled mailbox during a DNS outage would then make
+        // the next day's digest send itself. The exception is a delivery report about
+        // a reply this integration sent: applying it changes the reply's state and can
+        // suppress its recipient, so an unsigned one still waits for the final verdict
+        // (or the end of the window), as before loops were classified first. Such a
+        // report is about a reply, never about a digest (a NOTICE row), so deferring
+        // it cannot make a digest resend itself.
+        Optional<String> loop = EmailLoopGuard.check(asReceived, id, ownSenders(settings), ctx.otherIntegrationAddresses(), ledger);
+        if (authentication.temporary() && !authenticated && row.createdAt().plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)
+                && (loop.isEmpty() || reportNamesSentReply(id, asReceived))) {
+            return defer(ctx, row, now.plus(RETRY_SHORT), "auth_temporary", EmailMetrics.DEFERRED, now);
+        }
 
         // 6. Delivery reports for replies this integration sent, then loops, lists,
         // authentication requirement. A report is still refused as a loop: it is
         // feedback for the ledger, never input for a turn. Both read the mail as
         // received: a header that only makes it refused is safe to believe unsigned.
         boolean bounce = asReceived.deliveryReport() != null && applyDeliveryReport(id, asReceived, now);
-        Optional<String> loop = EmailLoopGuard.check(asReceived, id, ownSenders(settings), ctx.otherIntegrationAddresses(), ledger);
         if (loop.isPresent()) {
             return refuse(ctx, row, loop.get(), bounce ? EmailMetrics.BOUNCE : EmailMetrics.LOOP, now);
         }
@@ -334,6 +371,19 @@ public class EmailInboundProcessor {
         // authenticated From (InboundMail#signedView). Thread headers are kept: a
         // continuation is bound to the conversation's own sender anyway.
         parsed = asReceived.signedView();
+        if (settings.stripQuotedHistory() && authenticated && authentication.signedHeaders().restricted()
+                && !authentication.signedHeaders().covers("subject") && QuoteStripper.isForwardSubject(asReceived.subject())) {
+            // The parse kept the quoted history because the Subject says "Fwd:" - a Subject
+            // the signature does not cover, which anyone holding the mail can rewrite. Read
+            // the body again as if it were not a forward.
+            try {
+                parsed = parser.parse(raw, limits, true, false).withAuthentication(authentication).signedView();
+            } catch (MailParseException e) {
+                // The same bytes parsed a moment ago; keep that reading.
+                LOGGER.debugf("Email integration %s: could not re-read a mail with an unsigned forward Subject: %s",
+                        sanitize(ctx.integrationId()), e.getReason());
+            }
+        }
         if (sender == null) {
             return refuse(ctx, row, "blocked:no_single_sender", EmailMetrics.BLOCKED, now);
         }
@@ -346,14 +396,20 @@ public class EmailInboundProcessor {
         if (!authenticated && settings.requireAuthentication()) {
             return refuse(ctx, row, "unauthenticated:" + verdictId(authentication), EmailMetrics.UNAUTHENTICATED, now);
         }
-        if (authenticated && (parsed.syntheticMessageId() || !authentication.signedHeaders().covers("message-id"))) {
+        boolean keyedOnSignedId = !parsed.syntheticMessageId() && authentication.signedHeaders().covers("message-id");
+        List<String> digests = authentication.signedHeaders().signatureDigests();
+        // Every verifying aligned signature is claimed, even when the selected one
+        // covers the Message-ID: another of them may not, and a copy verifying under
+        // only that one could carry a new Message-ID - no row, no marker, a second
+        // turn.
+        if (authenticated && (!keyedOnSignedId || digests != null && !digests.isEmpty())) {
             // The row is keyed on something a holder of this signed mail can change: an
             // unsigned Message-ID, or — when the mail has no usable Message-ID — a hash
             // of the raw bytes (an added unsigned header changes it, and so does adding
             // a Message-ID, whose absence the signature need not cover). A copy would
             // get a row of its own and run again as its author, so the signature
             // itself is the key too.
-            Disposition replayed = claimSignatures(ctx, row, authentication.signedHeaders().signatureDigests(), sender, now);
+            Disposition replayed = claimSignatures(ctx, row, digests, sender, now);
             if (replayed != null) {
                 return replayed;
             }
@@ -533,8 +589,14 @@ public class EmailInboundProcessor {
             if (existingConversation == null && target.getType() == ChannelTarget.TargetType.GROUP) {
                 // A group takes a question, not a context map: the rendered input is all
                 // its members see of the mail.
-                var discussion = groupConversationService.startAndDiscussAsync(target.getTargetId(), input, userId,
-                        settings.replies() ? groupReplyListener(ctx, row, userId, mailData(parsed, List.of(), false, addressed)) : null);
+                // The poller runs no turn, so the taint (email plan v3 §5.3) is bound for the
+                // discussion it creates; the discussion hands it to every member.
+                var replyListener = settings.replies() ? groupReplyListener(ctx, row, userId, mailData(parsed, List.of(), false, addressed)) : null;
+                String groupId = target.getTargetId();
+                String groupUserId = userId;
+                String groupInput = input;
+                var discussion = TurnOrigin.callWith(TurnOrigin.EMAIL,
+                        () -> groupConversationService.startAndDiscussAsync(groupId, groupInput, groupUserId, replyListener));
                 ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, "group_discussion", false, now);
                 count(ctx, EmailMetrics.PROCESSED);
                 LOGGER.infof("Email integration %s: mail %s started group discussion %s", sanitize(id), row.id(), sanitize(discussion.getId()));
@@ -552,6 +614,9 @@ public class EmailInboundProcessor {
             Map<String, Object> mail = mailData(parsed, attachmentData, false, addressed);
             context.put(MAIL_CONTEXT_KEY, new Context(Context.ContextType.object, mail));
             context.put(INTEGRATION_CONTEXT_KEY, new Context(Context.ContextType.string, id));
+            // Every mail turn re-asserts the taint, also on a conversation that is older
+            // than the stored taint.
+            context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true, addressed));
             InputData inputData = new InputData(input, context);
             // The turn carries the mail's ledger key: a turn submitted again for the same
@@ -687,7 +752,10 @@ public class EmailInboundProcessor {
     }
 
     private String startConversation(String agentId, String userId, String integrationId, String intent) throws Exception {
-        Map<String, Context> startContext = Map.of(INTEGRATION_CONTEXT_KEY, new Context(Context.ContextType.string, integrationId));
+        // The taint (email plan v3 §5.3): this conversation, and every one it starts,
+        // cannot change channel integrations or decide approvals.
+        Map<String, Context> startContext = Map.of(INTEGRATION_CONTEXT_KEY, new Context(Context.ContextType.string, integrationId),
+                TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
         String conversationId = conversationService.startConversation(Deployment.Environment.production, agentId, userId, startContext)
                 .conversationId();
         if (intent == null) {
@@ -1094,6 +1162,22 @@ public class EmailInboundProcessor {
     }
 
     /** Hands a delivery report to the reply sender; never throws. */
+    /**
+     * Whether {@code mail} is a delivery report about a reply this integration
+     * sent. A failed read answers yes: the mail is then deferred, which retries it.
+     */
+    private boolean reportNamesSentReply(String integrationId, InboundMail mail) {
+        if (mail.deliveryReport() == null) {
+            return false;
+        }
+        try {
+            return replies.namesSentReply(integrationId, mail.deliveryReport());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Email integration %s: could not match a delivery report to a reply: %s", sanitize(integrationId), e.getMessage());
+            return true;
+        }
+    }
+
     private boolean applyDeliveryReport(String integrationId, InboundMail mail, Instant now) {
         try {
             return replies.applyDeliveryReport(integrationId, mail.deliveryReport(), now);
@@ -1224,11 +1308,14 @@ public class EmailInboundProcessor {
     static final String SIGNATURE_OWNER_PREFIX = "signature-of:";
 
     /**
-     * The ledger key of a DKIM signature: an id that no mail can carry (the
-     * {@code .invalid} TLD), derived from the signature.
+     * The ledger key of a DKIM signature. Not in the {@code <left@right>} form of a
+     * Message-ID ({@link MessageIds} accepts any domain, {@code .invalid} included,
+     * so a mail could carry {@code <dkim.x@eddi.invalid>} and occupy the marker),
+     * and not {@code sha256:}, the parser's synthetic key: no inbound mail can
+     * produce it.
      */
     static String signatureKey(String digest) {
-        return "<dkim." + digest + "@eddi.invalid>";
+        return "dkim-signature:" + digest;
     }
 
     private Disposition refuseUnread(IntegrationContext ctx, String key, MailboxMessage message, String reason, String outcome, Instant now) {
@@ -1281,7 +1368,10 @@ public class EmailInboundProcessor {
      * of the ledger cannot confirm a sender by hashing a list of candidate
      * addresses — unless the deployment has neither a key nor a salt, where
      * {@link GdprPseudonymizer} falls back to an unsalted hash. It is the token
-     * HITL notifications, replies and GDPR erasure write for that address.
+     * HITL notifications and replies write for that address. It is not what GDPR
+     * erasure writes: erasure pseudonymises the user id (for a per-sender identity
+     * {@code email:<integrationId>:<address>}, see {@link EmailUserIdentity}), not
+     * the bare address, so the two tokens differ.
      */
     private void audit(IntegrationContext ctx, LedgerEntry row, String reason, String sender) {
         if (!auditLedger.isResolvable()) {

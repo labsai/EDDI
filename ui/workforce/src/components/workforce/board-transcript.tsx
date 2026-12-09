@@ -9,7 +9,8 @@ import type { DecisionRecord, TaskDefinition, TranscriptEntry, TranscriptEntryTy
 import { entryTypeInfo } from "@eddi/app-kit/lib/api/groups";
 import type { ConvergenceProgress } from "@eddi/app-kit/hooks/use-group-discussion-stream";
 import { isAgentFailurePlaceholder, parseTranscriptContent } from "@eddi/conversation/team";
-import { AgentFailedNotice } from "@eddi/conversation/team";
+import { AgentFailedNotice, DiscussionOutcomeNotice, turnOutcomeLabel } from "@eddi/conversation/team";
+import { entryTurnOutcome, isUnansweredEntry } from "@eddi/core/groups";
 import { ConversationMarkdown } from "@eddi/conversation/i18next";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -55,6 +56,17 @@ interface BoardTranscriptProps {
   follow?: boolean;
   /** An accessible name for the transcript; given, it is a `log` region. */
   label?: string;
+  /**
+   * How the latest round ended (`outcome` / `outcomeReason`, stored or from
+   * `group_complete`) and the discussion's state. A finished round that did not
+   * simply answer gets a notice in words, so a COMPLETED discussion without an
+   * answer never reads as a success.
+   */
+  outcome?: string | null;
+  outcomeReason?: string | null;
+  state?: string | null;
+  /** The stored document's `answeredRounds`; absent while streaming. */
+  answeredRounds?: number | null;
 
   className?: string;
 }
@@ -398,15 +410,13 @@ function NoticeCard({
   delay: number;
 }) {
   const { t } = useTranslation();
-  // An error row can carry both what the member said and why it failed (the
-  // stored history usually does); show both rather than dropping the message.
-  const said = parseTranscriptContent(entry.content ?? "").trim();
+  // A turn that did not answer said nothing: its content is never shown (the
+  // backend sends none), only how it ended and the stored reason.
+  const label = tone === "error" ? turnOutcomeLabel(t, entryTurnOutcome(entry)) : null;
   const text =
     tone === "abstained"
       ? t("groups.abstainedBody", "Declined to add anything new this round.")
-      : said && entry.errorReason && said !== entry.errorReason
-        ? `${said} (${entry.errorReason})`
-        : entry.errorReason || said || t("common.error", "Error");
+      : [label, entry.errorReason].filter(Boolean).join(" — ") || t("common.error", "Error");
 
   return (
     <div
@@ -511,6 +521,10 @@ function BoardTranscript({
   sessionId,
   follow = true,
   label,
+  outcome,
+  outcomeReason,
+  state,
+  answeredRounds,
   className,
 }: BoardTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -543,18 +557,27 @@ function BoardTranscript({
   }, [transcript.length, lastContent, synthesizedAnswer, isLive, header, decision, convergence, follow]);
 
   // Check if transcript already contains a SYNTHESIS entry
-  const hasSynthesisEntry = transcript.some((e) => e.type === "SYNTHESIS");
+  // An unanswered synthesis turn (failed, timed out) keeps type SYNTHESIS but is
+  // rendered as a failure notice, so it is not where the answer or the decision
+  // card goes.
+  const isAnsweredSynthesis = (e: TranscriptEntry) => e.type === "SYNTHESIS" && !isUnansweredEntry(e);
+  const hasSynthesisEntry = transcript.some(isAnsweredSynthesis);
 
   // Where the structured decision card goes: immediately before the LAST
   // synthesis element (the judge's reasoning argues FOR the finding, so the
   // finding comes first). With no synthesis on screen yet — mid-stream, or a
   // style that never synthesizes — it trails the entries instead.
   const showDecision = hasDisplayableDecision(decision);
+  // Only the CURRENT round's synthesis: a continuation appends a QUESTION, and
+  // the decision is the latest round's, so an earlier round's synthesis is not
+  // where it goes — without an answered synthesis in this round it trails.
   // No findLastIndex — the build targets ES2022.
   let lastSynthesisIdx = -1;
   if (showDecision) {
     for (let i = transcript.length - 1; i >= 0; i--) {
-      if (transcript[i]!.type === "SYNTHESIS") {
+      const e = transcript[i]!;
+      if (e.type === "QUESTION") break;
+      if (isAnsweredSynthesis(e)) {
         lastSynthesisIdx = i;
         break;
       }
@@ -594,6 +617,23 @@ function BoardTranscript({
             delay={delay}
           />
         ) : null;
+
+        // How the turn ended decides before the type: a timed-out OPINION turn is
+        // still `type: "OPINION"`, with no content and its reason in errorReason.
+        // An open live placeholder has no outcome yet and reads as answered.
+        const turnOutcome = entry.type === "QUESTION" ? "ANSWERED" : entryTurnOutcome(entry);
+        if (turnOutcome !== "ANSWERED") {
+          return (
+            <div key={`u-${idx}`} data-outcome={turnOutcome}>
+              {phaseHeader}
+              {turnOutcome === "SKIPPED" ? (
+                <SkippedCard displayName={entry.speakerDisplayName} reason={entry.errorReason} delay={delay} />
+              ) : (
+                <NoticeCard entry={entry} tone="error" delay={delay} />
+              )}
+            </div>
+          );
+        }
 
         switch (entry.type) {
           case "QUESTION":
@@ -675,6 +715,15 @@ function BoardTranscript({
           {lastSynthesisIdx < 0 && decisionCard}
           <SynthesisCard content={synthesizedAnswer} delay={Math.min(transcript.length * 60, 600)} />
         </>
+      )}
+
+      {!isLive && (
+        <DiscussionOutcomeNotice
+          state={state}
+          outcome={outcome}
+          outcomeReason={outcomeReason}
+          answeredRounds={answeredRounds}
+        />
       )}
 
       {isLive && <LiveRow />}

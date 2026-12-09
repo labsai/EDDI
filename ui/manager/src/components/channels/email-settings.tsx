@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Info, ShieldCheck } from "lucide-react";
 import { Input } from "@eddi/app-kit/components/ui/input";
@@ -26,6 +26,8 @@ import {
   type EmailProblem,
 } from "@/lib/email-channel";
 import { emailProblemMessage } from "@/lib/email-channel-messages";
+import { useMailboxGrants } from "@/hooks/use-mailbox-grants";
+import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 
 const selectClass =
   "flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
@@ -51,11 +53,18 @@ export function EmailPlatformFields({
   platformConfig: pc,
   onChange,
   advancedOpen = false,
+  senderLists,
 }: {
   platformConfig: Record<string, string>;
   onChange: (platformConfig: Record<string, string>) => void;
   /** Whether the advanced section starts expanded (the detail page), or collapsed (the create dialog). */
   advancedOpen?: boolean;
+  /**
+   * Shown instead of the two comma-separated sender fields — the detail page's
+   * targeted editor (`EmailSenderListsEditor`), which stores each change as its
+   * own version. The create dialog has no integration yet and keeps the fields.
+   */
+  senderLists?: ReactNode;
 }) {
   const { t } = useTranslation();
   const uid = useId();
@@ -72,11 +81,28 @@ export function EmailPlatformFields({
   const connectionNames = useMemo(
     () =>
       (connections ?? [])
-        .filter((c) => MAIL_AUTH_TYPES.has(c.authType))
+        .filter(
+          (c) =>
+            MAIL_AUTH_TYPES.has(c.authType) ||
+            (c.authType === "OAUTH2_AUTHORIZATION_CODE" && c.binding === "MAILBOX"),
+        )
         .map((c) => c.connectionName)
         .filter((n): n is string => !!n),
     [connections],
   );
+  // A dedicated-mailbox (MAILBOX) connection: is this integration's address
+  // linked? Known only to an administrator (the grant list is eddi-admin) and
+  // only when the connection list could be read; otherwise the save warning
+  // email.mailbox-not-linked says it.
+  const mailboxConnection = (connections ?? []).find(
+    (c) => c.connectionName === pc.connection && c.binding === "MAILBOX",
+  );
+  // eddi-admin only: an editor would get a 403 (an audited admin-endpoint denial)
+  // on every render; it learns the state from the save warning instead.
+  const isAdmin = useHasRole("eddi-admin");
+  const mailboxGrants = useMailboxGrants(pc.connection, !!mailboxConnection && isAdmin);
+  const mailboxAddress = (pc.address ?? "").trim().toLowerCase();
+  const mailboxGrant = mailboxGrants.data?.find((g) => g.address === mailboxAddress);
 
   const problems = new Set(emailConfigProblems(pc));
   const problemFor = (...codes: EmailProblem[]) => {
@@ -167,9 +193,22 @@ export function EmailPlatformFields({
             {connectionNames.map((n) => (<option key={n} value={n} />))}
           </datalist>
           <p className={hintClass}>
-            {t("emailChannel.connectionHint", "Required. The name of an OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) or BASIC (app password) connection whose allowlist contains imaps://<host> or imap://<host>:143.")}
+            {t("emailChannel.connectionHint", "Required. The name of an OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) or BASIC (app password) connection, or of a MAILBOX-bound OAUTH2_AUTHORIZATION_CODE connection on which this address is linked (Google Workspace). Its allowlist must contain imaps://<host> or imap://<host>:143.")}
           </p>
           {problemFor("connectionRequired", "connectionReference")}
+          {mailboxConnection && mailboxGrants.isSuccess && mailboxAddress && (
+            <p
+              className={`text-[10px] ${mailboxGrant?.usable ? "text-muted-foreground" : "text-warning"}`}
+              data-testid={mailboxGrant?.usable ? "email-mailbox-linked" : "email-mailbox-not-linked"}
+            >
+              {mailboxGrant?.usable
+                ? t("emailChannel.mailboxLinked", "This mailbox is linked to the connection.")
+                : t(
+                    "emailChannel.mailboxNotLinked",
+                    "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
+                  )}
+            </p>
+          )}
         </div>
         <div className="space-y-1">
           <label htmlFor={`${uid}-address`} className={labelClass}>{t("emailChannel.address", "Mailbox address")}</label>
@@ -247,17 +286,21 @@ export function EmailPlatformFields({
           </span>
         </label>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label htmlFor={`${uid}-allow`} className={labelClass}>{t("emailChannel.senderAllowlist", "Allowed senders")}</label>
-            <Input id={`${uid}-allow`} data-testid="email-sender-allowlist" value={pc.senderAllowlist ?? ""} onChange={(e) => set("senderAllowlist", e.target.value)} placeholder="*@example.com, ap@partner.com" />
-            <p className={hintClass}>{t("emailChannel.senderAllowlistHint", "Recommended. Comma-separated: user@domain, *@domain or *@*.domain.")}</p>
-            {problemFor("senderAllowlist")}
-          </div>
-          <div className="space-y-1">
-            <label htmlFor={`${uid}-block`} className={labelClass}>{t("emailChannel.senderBlocklist", "Blocked senders")}</label>
-            <Input id={`${uid}-block`} data-testid="email-sender-blocklist" value={pc.senderBlocklist ?? ""} onChange={(e) => set("senderBlocklist", e.target.value)} placeholder="*@*.spam.example" />
-            {problemFor("senderBlocklist")}
-          </div>
+          {senderLists ?? (
+            <>
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-allow`} className={labelClass}>{t("emailChannel.senderAllowlist", "Allowed senders")}</label>
+                <Input id={`${uid}-allow`} data-testid="email-sender-allowlist" value={pc.senderAllowlist ?? ""} onChange={(e) => set("senderAllowlist", e.target.value)} placeholder="*@example.com, ap@partner.com" />
+                <p className={hintClass}>{t("emailChannel.senderAllowlistHint", "Recommended. Comma-separated: user@domain, *@domain or *@*.domain.")}</p>
+                {problemFor("senderAllowlist")}
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`${uid}-block`} className={labelClass}>{t("emailChannel.senderBlocklist", "Blocked senders")}</label>
+                <Input id={`${uid}-block`} data-testid="email-sender-blocklist" value={pc.senderBlocklist ?? ""} onChange={(e) => set("senderBlocklist", e.target.value)} placeholder="*@*.spam.example" />
+                {problemFor("senderBlocklist")}
+              </div>
+            </>
+          )}
           <div className="space-y-1">
             <label htmlFor={`${uid}-identity`} className={labelClass}>{t("emailChannel.identityMode", "Identity")}</label>
             <select id={`${uid}-identity`} data-testid="email-identity-mode" className={selectClass} value={pc.identityMode || EMAIL_DEFAULTS.identityMode} onChange={(e) => set("identityMode", e.target.value)}>
@@ -298,7 +341,7 @@ export function EmailPlatformFields({
               id={`${uid}-act-when`}
               data-testid="email-act-when"
               className={selectClass}
-              value={pc.actWhen || EMAIL_DEFAULTS.actWhen}
+              value={pc.actWhen?.trim().toLowerCase() || EMAIL_DEFAULTS.actWhen}
               onChange={(e) => set("actWhen", e.target.value)}
             >
               {EMAIL_ACT_WHEN.map((m) => (
@@ -562,6 +605,14 @@ export function EmailPlatformFields({
             <Input id={`${uid}-owners`} data-testid="email-owner-notify" value={pc.ownerNotifyAddresses ?? ""} onChange={(e) => set("ownerNotifyAddresses", e.target.value)} placeholder="ops@example.com" />
             <p className={hintClass}>{t("emailChannel.ownerNotifyHint", "Up to 5, comma-separated. They get one email a day when the integration stops on a budget, if the system mailer is configured.")}</p>
             {problemFor("ownerNotifyTooMany", "ownerNotifyInvalid")}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-digest`} className={labelClass}>{t("emailChannel.ownerDigest", "Daily mail digest")}</label>
+            <select id={`${uid}-digest`} data-testid="email-owner-digest" className={selectClass} value={String(pc.ownerDigest ?? "").trim().toLowerCase() === "daily" ? "daily" : "off"} onChange={(e) => set("ownerDigest", e.target.value === "daily" ? "daily" : "")}>
+              <option value="off">{t("emailChannel.ownerDigestOff", "Off")}</option>
+              <option value="daily">{t("emailChannel.ownerDigestDaily", "Daily")}</option>
+            </select>
+            <p className={hintClass}>{t("emailChannel.ownerDigestHint", "Daily: allowed owner addresses get one email a day with the previous UTC day's inbound mail counts by outcome (no addresses or content). Sent only if the system mailer is configured, an owner address passes the recipient domain policy, and the previous day had inbound mail other than loop refusals.")}</p>
           </div>
         </div>
       </details>

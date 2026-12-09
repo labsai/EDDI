@@ -4,16 +4,25 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.engine.internal.groups.CreatedAgentRecruitGuard;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -23,8 +32,12 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.integrations.email.EmailConsults;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
+import ai.labs.eddi.modules.llm.model.DocumentsConfig;
+import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
+import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
+import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import ai.labs.eddi.modules.llm.tools.FindAgentsByCapabilityTool;
 import ai.labs.eddi.modules.llm.tools.RecruitAgentTool;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
@@ -49,6 +62,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -84,6 +98,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 class DynamicAgentToolsProvider implements ToolSourceProvider {
 
     private static final Logger LOGGER = Logger.getLogger(DynamicAgentToolsProvider.class);
+
+    /**
+     * Refusal of {@code create_sub_agent} in a standalone conversation's opening
+     * turn, which has no conversation id yet.
+     */
+    static final String NO_CONVERSATION_ID_YET = "⚠️ A sub-agent cannot be created in the conversation's opening turn, "
+            + "before the conversation is stored. Create it in a later turn.";
 
     /**
      * Converts a stored context map back into a typed {@link DynamicAgentConfig}.
@@ -137,6 +158,34 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      */
     static final String KEY_DELEGATIONS_PREFIX = "tools:delegations:";
 
+    /**
+     * Step-data key of the conversation's file shares this turn
+     * ({@code documents.sharing.maxSharesPerTurn}). One key for the whole turn, not
+     * one per task: the limit counts every share made in the turn, whichever LLM
+     * task makes it.
+     */
+    static final String KEY_SHARES = "documents:shares";
+
+    /**
+     * What handing files on through {@code converseWithAgent} needs. Absent (or
+     * with a {@code null} service or store) means no file sharing at all: the
+     * three-argument tool, as before.
+     *
+     * @param service
+     *            the share rule
+     * @param store
+     *            the attachment store
+     * @param settings
+     *            the operator defaults and bounds for the {@code documents} block;
+     *            {@code null} means none
+     * @param maxAttachmentsPerTurn
+     *            {@code eddi.attachments.max-per-turn}; a value below 1 means no
+     *            cap, as it does for the turn itself (the share is then bounded by
+     *            {@code maxFilesPerShare} alone)
+     */
+    record FileSharing(AttachmentShareService service, IAttachmentStore store, DocumentSettings settings, int maxAttachmentsPerTurn) {
+    }
+
     private final AgentSetupService agentSetupService;
     private final CapabilityRegistryService capabilityRegistryService;
     private final IConversationService conversationService;
@@ -151,6 +200,36 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      * construction in tests — CDI always supplies one).
      */
     private final BiPredicate<String, String> useCheck;
+
+    /**
+     * The per-user cap on standalone sub-agents. Set by {@code AgentOrchestrator};
+     * {@code null} (direct construction) applies no cap.
+     */
+    StandaloneDynamicAgents standaloneAgents;
+
+    /** File sharing through delegation, or {@code null} for none. */
+    private final FileSharing fileSharing;
+
+    /**
+     * For the teardown tool's permanent delete; {@code null} in hand-built tests.
+     */
+    private IDocumentDescriptorStore descriptorStore;
+
+    DynamicAgentToolsProvider withDescriptorStore(IDocumentDescriptorStore descriptorStore) {
+        this.descriptorStore = descriptorStore;
+        return this;
+    }
+
+    /**
+     * Attributes a sub-agent's configuration writes; {@code null} in hand-built
+     * tests.
+     */
+    private ConfigChangeContext changeContext;
+
+    DynamicAgentToolsProvider withChangeContext(ConfigChangeContext changeContext) {
+        this.changeContext = changeContext;
+        return this;
+    }
 
     /** See the constructor; may be {@code null}. */
     private final Function<String, String> resourceOwner;
@@ -171,7 +250,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 liveDiscussionRegistry, agentGroupStore, useCheck, null);
     }
 
+    DynamicAgentToolsProvider(AgentSetupService agentSetupService, CapabilityRegistryService capabilityRegistryService,
+            IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
+            IDeploymentStore deploymentStore, LiveDiscussionRegistry liveDiscussionRegistry,
+            IAgentGroupStore agentGroupStore, BiPredicate<String, String> useCheck, FileSharing fileSharing) {
+        this(agentSetupService, capabilityRegistryService, conversationService, agentFactory, agentStore, deploymentStore,
+                liveDiscussionRegistry, agentGroupStore, useCheck, fileSharing, null);
+    }
+
     /**
+     * @param fileSharing
+     *            file sharing through delegation, or {@code null} for none
      * @param resourceOwner
      *            {@code resourceId -> owner principal or null}: whose USE rights an
      *            email turn's delegation is checked against (the email
@@ -181,7 +270,9 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
     DynamicAgentToolsProvider(AgentSetupService agentSetupService, CapabilityRegistryService capabilityRegistryService,
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
             IDeploymentStore deploymentStore, LiveDiscussionRegistry liveDiscussionRegistry,
-            IAgentGroupStore agentGroupStore, BiPredicate<String, String> useCheck, Function<String, String> resourceOwner) {
+            IAgentGroupStore agentGroupStore, BiPredicate<String, String> useCheck, FileSharing fileSharing,
+            Function<String, String> resourceOwner) {
+        this.fileSharing = fileSharing;
         this.resourceOwner = resourceOwner;
         this.useCheck = useCheck;
         this.agentSetupService = agentSetupService;
@@ -263,7 +354,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             return ToolContribution.empty();
         }
         List<Object> tools = new ArrayList<>();
-        addDynamicAgentTools(tools, ctx.builtInToolsWhitelist(), ctx.memory(), ctx.groupConversationId(), ctx.task().getId());
+        addDynamicAgentTools(tools, ctx.builtInToolsWhitelist(), ctx.memory(), ctx.groupConversationId(), ctx.task().getId(),
+                ctx.task().getDocuments());
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }
@@ -298,6 +390,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      */
     void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
                               String taskId) {
+        addDynamicAgentTools(tools, whitelist, memory, groupConversationId, taskId, null);
+    }
+
+    /**
+     * @param documents
+     *            the LLM task's {@code documents} block (may be {@code null}); its
+     *            {@code sharing.*} keys decide whether {@code converseWithAgent}
+     *            can hand files on
+     */
+    void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
+                              String taskId, DocumentsConfig documents) {
         // V7. An omitted whitelist means "all built-in tools" everywhere else —
         // docs/langchain.md says so ("Omitting builtInToolsWhitelist enables all
         // available built-in tools") and BuiltinToolsProvider implements exactly
@@ -340,6 +443,9 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         String callerConversationId = memory.getConversationId();
         String userId = memory.getUserId();
         DynamicAgentConfig dynamicConfig = resolveDynamicAgentConfig(memory);
+        // The caller's cost ceilings reach the conversations it delegates to, and
+        // their spend is charged back onto this one.
+        DelegationBudget delegationBudget = new MemoryDelegationBudget(memory);
 
         boolean anyDynamicToolAdded = false;
         // Email v2 plan §10.3: a turn a mail started may reach only the agents the
@@ -353,9 +459,59 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                     sanitize(parentAgentId));
         }
         if (!fromEmail && allows(whitelist, whitelistOmitted, "create_sub_agent") && agentSetupService != null && conversationService != null) {
+            // Outside a discussion nothing else bounds how many agents one user keeps
+            // deployed across conversations, so the per-user cap applies there; a
+            // discussion's agents are bounded and cleaned up by the group engine.
+            StandaloneDynamicAgents standalone = standaloneAgents;
+            boolean standaloneConversation = groupConversationId == null && standalone != null;
+            // An ended conversation creates no sub-agent; one it created while the end
+            // ran is torn down at once.
+            Supplier<String> creationGate = standaloneConversation
+                    ? () -> {
+                        if (callerConversationId == null) {
+                            // The opening (CONVERSATION_START) turn runs before the store
+                            // assigns the conversation its id. An agent created now would
+                            // carry an origin naming no conversation, which no end, delete
+                            // or sweep could match — it would stay deployed for good.
+                            return NO_CONVERSATION_ID_YET;
+                        }
+                        String ended = standalone.endedRefusal(callerConversationId);
+                        // Check and reservation in one step, so concurrent creations of the
+                        // same user cannot all pass the last free slot.
+                        return ended != null ? ended : standalone.reserveCreation(userId);
+                    }
+                    : null;
+            Runnable releaseGate = standaloneConversation ? () -> standalone.releaseCreation(userId) : null;
+            Function<String, CreateSubAgentTool.AfterCreate> afterCreate = standaloneConversation
+                    ? agentId -> switch (standalone.afterSetup(callerConversationId, agentId)) {
+                        case OPEN -> CreateSubAgentTool.AfterCreate.USE;
+                        case TORN_DOWN -> CreateSubAgentTool.AfterCreate.TORN_DOWN;
+                        case LEFT_DEPLOYED -> {
+                            // Ended, but the teardown was skipped: tracked in this turn's
+                            // created list, so the cleanup when this turn settles
+                            // (ConversationStepRunner.tearDownSubAgentsIfEnded) tries again.
+                            // Still deployed, and the tool says so.
+                            sharedCreatedIds.add(agentId);
+                            yield CreateSubAgentTool.AfterCreate.LEFT_FOR_CLEANUP;
+                        }
+                        case UNCONFIRMED -> {
+                            // The conversation's state could not be read: not used, not
+                            // deleted. Tracked like any agent this turn created, so the end
+                            // (or, for a turn that is not stored, its settlement, which
+                            // counts a conversation that is gone as ended) tears it down.
+                            sharedCreatedIds.add(agentId);
+                            yield CreateSubAgentTool.AfterCreate.UNCONFIRMED;
+                        }
+                    }
+                    : null;
             tools.add(new CreateSubAgentTool(agentSetupService,
                     conversationService, parentAgentId, userId, dynamicConfig,
-                    sharedCreatedIds, sharedRetainedIds, callerConversationId, groupConversationId));
+                    sharedCreatedIds, sharedRetainedIds, callerConversationId, groupConversationId, delegationBudget, creationGate,
+                    afterCreate, releaseGate,
+                    groupConversationId != null && liveDiscussionRegistry != null
+                            ? liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId).orElse(null)
+                            : null)
+                    .withChangeContext(changeContext));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
             anyDynamicToolAdded = true;
@@ -390,10 +546,22 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                 // the ceiling rides into its conversation as delegationDepthMax.
                 ceiling = ceiling == null ? EMAIL_MAX_DELEGATION_DEPTH : Math.min(ceiling, EMAIL_MAX_DELEGATION_DEPTH);
             }
-            tools.add(new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
-                    ceiling, delegations, scope));
-            LOGGER.debugf("[DYNAMIC] ConverseWithAgentTool enabled for agent='%s' at delegation depth %d",
-                    sanitize(parentAgentId), delegationDepth);
+            // A consulted agent runs memory-less and mails nobody, so a mail turn hands it
+            // no files.
+            AttachmentShareBinding shareBinding = scope != null ? null : shareBinding(memory, documents);
+            var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
+                    ceiling, delegations, delegationBudget, shareBinding, scope);
+            // Exactly one of the two classes (I8): the files argument exists only when
+            // delegation may hand files on and memory shows a stored file to hand on.
+            if (shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory)) {
+                tools.add(new ConverseWithAgentAndFilesTool(converse));
+                LOGGER.debugf("[DYNAMIC] ConverseWithAgentTool enabled with files for agent='%s' at delegation depth %d",
+                        sanitize(parentAgentId), delegationDepth);
+            } else {
+                tools.add(converse);
+                LOGGER.debugf("[DYNAMIC] ConverseWithAgentTool enabled for agent='%s' at delegation depth %d",
+                        sanitize(parentAgentId), delegationDepth);
+            }
         }
         // Finding I4: allowRecruitment was documented as an enforced cap but was
         // never read. Capability lookup is the recruitment entry point, so it is
@@ -433,7 +601,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             var roster = liveDiscussion.flatMap(this::configuredMemberIds);
             if (liveDiscussion.isPresent() && roster.isPresent()) {
                 tools.add(new RecruitAgentTool(liveDiscussionRegistry, groupConversationId, parentAgentId,
-                        dynamicConfig, deploymentStore, roster.get(), useCheck));
+                        dynamicConfig, deploymentStore, roster.get(), useCheck,
+                        agentStore != null ? id -> CreatedAgentRecruitGuard.isDynamicAgent(agentStore, id) : null));
                 LOGGER.debugf("[DYNAMIC] RecruitAgentTool enabled for agent='%s'", sanitize(parentAgentId));
                 anyDynamicToolAdded = true;
             } else if (liveDiscussion.isPresent()) {
@@ -449,7 +618,9 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         if (allows(whitelist, whitelistOmitted, "teardown_agent") && dynamicConfig.isEnabled()
                 && agentFactory != null && agentStore != null) {
             tools.add(new TeardownAgentTool(agentFactory, agentStore, deploymentStore, sharedCreatedIds, sharedRetainedIds,
-                    sharedTornDownIds, callerConversationId, groupConversationId));
+                    sharedTornDownIds, callerConversationId, groupConversationId,
+                    standaloneAgents != null ? standaloneAgents.leaseManager() : null,
+                    standaloneAgents != null ? standaloneAgents.pendingDeletes() : null).withDescriptorStore(descriptorStore));
             LOGGER.debugf("[DYNAMIC] TeardownAgentTool enabled for agent='%s'", sanitize(parentAgentId));
             anyDynamicToolAdded = true;
         }
@@ -918,8 +1089,106 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      * guard is inert on exactly the turns that matter.
      */
     static int resolveDelegationDepth(IConversationMemory memory) {
-        String contextKey = "context:" + ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH;
+        return resolveHopCount(memory, "context:" + ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH);
+    }
 
+    /**
+     * How many hops the files of this conversation have travelled
+     * ({@code context:attachmentShareDepth}): 0 for a conversation no file was
+     * handed into. Read like {@link #resolveDelegationDepth} — current step first,
+     * else the deepest earlier step — so a later turn without the context cannot
+     * reset it.
+     */
+    static int resolveAttachmentShareDepth(IConversationMemory memory) {
+        return resolveHopCount(memory, "context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH);
+    }
+
+    /**
+     * The hop limit the files of this conversation arrived with
+     * ({@code context:attachmentShareDepthMax}), or {@code null} when none did. The
+     * <em>strictest</em> value on any step, the current one included: no later turn
+     * can lift a ceiling an earlier hop set.
+     */
+    static Integer resolveAttachmentShareCeiling(IConversationMemory memory) {
+        String contextKey = "context:" + ConverseWithAgentTool.CONTEXT_ATTACHMENT_SHARE_DEPTH_MAX;
+        Integer strictest = null;
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null) {
+            strictest = parseDelegationDepth(currentStep.getData(contextKey));
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> priorEntries = allSteps != null ? allSteps.getExactDataPerStep(contextKey) : null;
+        if (priorEntries != null) {
+            for (IData<Object> entry : priorEntries) {
+                Integer ceiling = parseDelegationDepth(entry);
+                if (ceiling != null) {
+                    strictest = strictest == null ? ceiling : Math.min(strictest, ceiling);
+                }
+            }
+        }
+        return strictest;
+    }
+
+    /**
+     * The binding that lets {@code converseWithAgent} hand files on, or
+     * {@code null} when the effective {@code documents.sharing.delegation} is off
+     * or nothing to share with is wired. Reads configuration and memory only —
+     * never the attachment store.
+     */
+    private AttachmentShareBinding shareBinding(IConversationMemory memory, DocumentsConfig documents) {
+        if (fileSharing == null || fileSharing.service() == null || fileSharing.store() == null) {
+            return null;
+        }
+        EffectiveDocumentsConfig.Sharing sharing;
+        try {
+            sharing = EffectiveDocumentsConfig
+                    .resolve(documents, fileSharing.settings() != null ? fileSharing.settings() : DocumentSettings.none()).sharing();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[DYNAMIC] The documents block could not be resolved (%s); converseWithAgent shares no files",
+                    e.getClass().getSimpleName());
+            return null;
+        }
+        if (!sharing.delegation()) {
+            return null;
+        }
+        // A delegate's turn takes at most eddi.attachments.max-per-turn files, so a
+        // share never promises more than that. A non-positive value means no cap on
+        // the turn (AttachmentContextExtractor.resolveAndGuard), so none here either.
+        int perTurn = fileSharing.maxAttachmentsPerTurn() > 0 ? fileSharing.maxAttachmentsPerTurn() : Integer.MAX_VALUE;
+        // The hop limit is the stricter of this agent's own and the one the files
+        // arrived with: a delegate with a looser maxDepth cannot carry a file further
+        // than the agent that first shared it allowed.
+        int maxDepth = sharing.maxDepth();
+        Integer inheritedCeiling = resolveAttachmentShareCeiling(memory);
+        if (inheritedCeiling != null) {
+            maxDepth = Math.min(maxDepth, inheritedCeiling);
+        }
+        var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), maxDepth,
+                resolveAttachmentShareDepth(memory), Set.of(),
+                TurnCounter.onStep(memory, KEY_SHARES));
+        return new AttachmentShareBinding(memory, fileSharing.service(), fileSharing.store(), policy);
+    }
+
+    /**
+     * Whether memory shows a stored (blob-backed) file on this turn or an earlier
+     * one — the same memory-only scan that gates {@code readAttachment}, so a turn
+     * without files never reaches the attachment store (I8).
+     */
+    static boolean hasStoredFile(IConversationMemory memory) {
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null) {
+            // Exact-match read: "attachments" is a prefix of attachments:extracts etc.
+            IData<List<?>> current = currentStep.getData(MemoryKeys.ATTACHMENTS);
+            if (current != null && AttachmentContextExtractor.attachmentsFrom(current.getResult()).stream()
+                    .anyMatch(attachment -> attachment.getStorageRef() != null)) {
+                return true;
+            }
+        }
+        return !AttachmentContextExtractor.attachmentsFromPreviousTurns(memory).isEmpty();
+    }
+
+    /** {@link #resolveDelegationDepth}'s lookup, for any hop-count context key. */
+    private static int resolveHopCount(IConversationMemory memory, String contextKey) {
         var currentStep = memory.getCurrentStep();
         if (currentStep != null) {
             Integer depth = parseDelegationDepth(currentStep.getData(contextKey));

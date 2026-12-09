@@ -5,10 +5,13 @@
 package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.engine.audit.AuditHmac;
+import ai.labs.eddi.engine.runtime.BoundedLogStore;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.openai.OpenAiUserIdentity;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
+import ai.labs.eddi.integrations.teams.TeamsUserIdentity;
 
 import java.util.List;
 import java.util.Locale;
@@ -50,6 +53,8 @@ public final class ReservedPrincipals {
             OpenAiUserIdentity.PREFIX,
             // Slack users of a channel integration: slack:<team>:<user>
             SlackUserIdentity.PREFIX,
+            // Microsoft Teams users of a channel integration: teams:<tenant>:<aadObjectId>
+            TeamsUserIdentity.PREFIX,
             // Signed inbound webhook channel events (PR #1059): webhook:<integrationId>
             "webhook:",
             // Email channel senders: email:<integrationId>[:<address>]
@@ -64,6 +69,8 @@ public final class ReservedPrincipals {
             EmailUserIdentity.THREAD_PREFIX,
             // Agent test-harness conversations (PR #1065), which switch tool mocking on
             "agent-test:",
+            // Dedicated-mailbox grants of MAILBOX connections: mailbox:<address>
+            MailboxGrants.PRINCIPAL_PREFIX,
             // A group's shared (team) memory owner: group:<groupId>
             IUserMemoryStore.TEAM_OWNER_PREFIX,
             // Engine actors: system:scheduler, system:timeout, system:retention, …
@@ -82,9 +89,16 @@ public final class ReservedPrincipals {
 
     /**
      * Whole names that are synthetic too: the owner recorded for work done while
-     * authorization was off.
+     * authorization was off, and the marker a node that hears of an erasure only by
+     * hash writes into its in-memory log store ({@code gdpr-erased}) — an account
+     * of that name would own, and on its own erasure re-pseudonymise, the log
+     * entries of every user erased that way.
      */
-    public static final Set<String> NAMES = Set.of("anonymous");
+    public static final Set<String> NAMES = Set.of("anonymous", BoundedLogStore.REMOTE_ERASURE_MARKER,
+            // Shipped default owner of every anonymous /v1 conversation
+            // (eddi.openai-compat.default-user); OpenAiAuthFilter also refuses a
+            // configured non-default value.
+            "openai-anonymous");
 
     private ReservedPrincipals() {
     }

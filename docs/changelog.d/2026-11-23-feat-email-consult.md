@@ -1,6 +1,6 @@
 ## Email channel: consulting another agent (2026-11-23)
 
-**Repo:** EDDI · **Branch:** `feat/email-consult` (stacked on `feat/email-addressing`, #1496) · **Plan:** `planning/email-channel-v2-plan.md` §10 (Phase 6, on `docs/email-channel-v3-control-plan`)
+**Repo:** EDDI · **Branch:** `feat/email-consult` (targets `main`; `feat/email-addressing` was squash-merged as #1496) · **Plan:** `planning/email-channel-v2-plan.md` §10 (Phase 6, on `docs/email-channel-v3-control-plan`)
 
 **What changed:**
 
@@ -11,7 +11,7 @@
 - **GDPR**: because the consult identity is derived from the address, `EmailIdentityGdprParticipant` erases and exports the consulted conversations together with the sender's own; nothing has to be read before anything is deleted.
 - **`email-consult:`** (and `email-thread:`, reserved for v2 Phase 5) are in `ReservedPrincipals.PREFIXES`; `email-consult:` is in `hasNoPersistentMemory`: no long-term memory read or written, no memory tool. It is not an email sender identity, so `EmailReplyRecipients` never answers it and its conversation has no ledger row: nothing is mailed from it. `emailIntegration` joins `ClientContextGuard.RESERVED_KEYS`.
 - Save warning `email.consult-owner-cannot-use` (in `RestChannelIntegrationStore`) when the owner may not use a consulted agent, asked exactly as at run time (no admin bypass, no team shares).
-- MCP `create_channel_integration` description and warning text, [`email-integration.md`](../email-integration.md) ("Bringing in another agent", keys, warnings and context tables), [`passing-context-information.md`](../passing-context-information.md) and [`configuration-reference.md`](../configuration-reference.md) (reserved key), Manager target editor ("Can consult", client-side checks incl. duplicates and observers, 10 new strings in all 11 locales), Platform Operator prompt (revision 84).
+- MCP `create_channel_integration` description and warning text, [`email-integration.md`](../email-integration.md) ("Bringing in another agent", keys, warnings and context tables), [`passing-context-information.md`](../passing-context-information.md) and [`configuration-reference.md`](../configuration-reference.md) (reserved key), Manager target editor ("Can consult", client-side checks incl. duplicates and observers, 10 new strings in all 11 locales), Platform Operator prompt (a short pointer to the consult feature; revision 100).
 - Tests: processor (requested, not listed, consulted target's `allowedSenders`, rejecting owner target, new mail with two targets, unauthenticated, subject word), store validation, provider scope (identity, owner principal, unknown owner, unrequested agent, malformed context, continuation, depth on both sides, group member, anonymous, ordinary callers), memory handler, reply sender, identity helpers, inspector, and `ChannelTargetConsultableParityTest` against real MongoDB and PostgreSQL.
 
 **Design decisions:**
@@ -22,7 +22,7 @@
 - A pausing consultation is refused rather than continued: plan §10.2 puts the approval on the consulting agent's `converseWithAgent`.
 - `mail` is not a reserved context key: `ClientContextGuard` strips every key that *starts with* a reserved one, which would take `mail…` keys from every client; its one trusted reader acts only for email identities, which no client can own.
 
-**Open:** the `origin=email` taint of the v3 plan (C1) is not on this base. Not run here: an IT for the stored conversation-memory form of `context:mail` and for memory isolation through the real conversation store.
+**Taint:** a consultation is started from inside a mail-started turn, so it inherits that turn's `origin=email` taint (`TurnOrigin`, #1498/#1499) through the conversation service like any delegation: the consulted conversation, and anything it starts, cannot change channel integrations, approvals or other protected settings. `converse_with_agent` from a mail's turn hands no files to the consulted agent. **Open:** not run here: an IT for the stored conversation-memory form of `context:mail` and for memory isolation through the real conversation store.
 
 ```decision-log
 | 2026-11-23 | A turn a mail started delegates only to the agents its `mail.consultRequested` names, as a memory-less `email-consult:` identity checked against the integration owner's USE right, at depth 1 | Email v2 plan §10.3; a standalone agent's delegation guardrails have no admin surface | Relying on `allowedDelegationTargets` (not configurable outside a group); running the delegate as the sender (exposes `global` memory) |

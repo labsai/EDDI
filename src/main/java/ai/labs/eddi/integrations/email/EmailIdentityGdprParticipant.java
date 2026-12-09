@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.EmailLedgerGdprParticipant;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -42,8 +43,11 @@ import java.util.Set;
  * not matter.
  * <p>
  * Nothing is expanded for an id that already is an email identity, so the
- * nested cascades do not recurse. The one-off {@code email-anon:} ids of
- * unauthenticated senders hold no memory and are not linked to an address at
+ * nested cascades do not recurse, nor for an address-shaped id that a user
+ * account holds without being verified for that address
+ * ({@link EmailLedgerGdprParticipant#ownsUserIdAddress}): such an account may
+ * be named after somebody else's address. The one-off {@code email-anon:} ids
+ * of unauthenticated senders hold no memory and are not linked to an address at
  * all; their conversations are reached by conversation id, like any anonymous
  * conversation.
  */
@@ -53,12 +57,15 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
     private final Instance<GdprComplianceService> gdpr;
     private final EmailIntegrationDirectory directory;
     private final IEmailMessageLedger ledger;
+    private final EmailLedgerGdprParticipant addresses;
 
     @Inject
-    public EmailIdentityGdprParticipant(Instance<GdprComplianceService> gdpr, EmailIntegrationDirectory directory, IEmailMessageLedger ledger) {
+    public EmailIdentityGdprParticipant(Instance<GdprComplianceService> gdpr, EmailIntegrationDirectory directory, IEmailMessageLedger ledger,
+            EmailLedgerGdprParticipant addresses) {
         this.gdpr = gdpr;
         this.directory = directory;
         this.ledger = ledger;
+        this.addresses = addresses;
     }
 
     @Override
@@ -96,7 +103,8 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
 
     /**
      * The email user ids of the address {@code userId} names; empty when it is not
-     * an address, or is itself an email identity.
+     * an address, is itself an email identity, or is an address a user account
+     * holds without being verified for it.
      */
     Set<String> emailUserIdsOf(String userId) {
         Set<String> ids = new LinkedHashSet<>();
@@ -104,7 +112,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             return ids;
         }
         Optional<String> address = AddressNormalizer.tryNormalize(userId);
-        if (address.isEmpty()) {
+        if (address.isEmpty() || !addresses.ownsUserIdAddress(userId)) {
             return ids;
         }
         Set<String> integrations = new LinkedHashSet<>();

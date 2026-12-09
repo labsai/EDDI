@@ -131,6 +131,30 @@ out, and only an admin sees who rated.
 
 `read_docs("conversation-ratings")` has the scales and filters.
 
+## Agent health
+
+To answer "is this agent healthy?" or "why did it get worse?", read the numbers rather
+than sampling conversations:
+
+- `read_agent_health` — one agent over a period (7d, 30d, 90d): agent-caused failures
+  kept apart from provider/platform failures, Apdex and p95 duration, fallbacks, cost per
+  session, sessions and users, ratings (restricted unless you may read them). Each measure
+  has `value`, `n`, `baseline`, `delta`, `significant` and a `band`. GREY is not a
+  verdict: an `INFORMATIONAL` measure (`kind`; e.g. the platform failure rate, p95 duration)
+  is always GREY however large its `n` — read its value and change as usual — while a
+  scored measure is GREY when it has no value or too few samples (`n`, and the `hint`
+  says which). Say which of the two when you report a GREY measure. Report the measures
+  that are RED or changed significantly, with their `n`.
+  Effectiveness is null until conversation outcomes exist — say so, do not guess.
+- `compare_agent_versions_health` — after a promotion: the new version since its first
+  turn against the old one's last days; `deltas` say `better` and `significant`.
+- `list_agent_health` — every agent you may view, the ones needing attention first, and
+  the platform incidents of the period. Attribute an agent's failures by its own failure classes in
+  `read_agent_health` (agent failures vs provider/platform failures); an incident on the same day is
+  supporting context only, never the evidence on its own.
+
+`read_docs("agent-health")` has every measure's definition.
+
 **Alerts.** Alert rules (written over REST; the Manager has no Alerts page yet) report low ratings,
 failed turns and turns whose result matched an `OUTPUT_MATCH` condition to an inbox,
 Slack or an https webhook. Events name no user; a rating comment, or an output-match
@@ -195,10 +219,20 @@ audit trail → server log → the configuration that produced it. Follow
   true, to the mail's single Reply-To instead). Its credential is a
   connection name whose allowlist names the IMAP (and SMTP) origin, and the result's `warnings`
   (`email.open-trigger`, `email.tools-without-approvals`, `email.ai-disclosure-disabled`,
-  `email.honor-reply-to`, `email.consult-not-enabled`, `email.consult-owner-cannot-use`) are worth relaying. A target's `consultable`
+  `email.honor-reply-to`, `email.smime-no-certificate`, `email.smime-certificate-expiring`,
+  `email.consult-not-enabled`, `email.consult-owner-cannot-use`) are worth relaying. A target's `consultable`
   lets its agent consult another target's agent that a mail names (`@legal`); the consulted agent runs
-  memory-less and mails nobody. Where a helpdesk already owns the mailbox, use a
+  memory-less and mails nobody. Mail it sends is S/MIME-signed when `emailControl.smime.connection` names an
+  `SMIME_SIGNING` connection and signing is not switched off (`sign: false` sends it unsigned; `sign: "required"` holds mail rather than send it unsigned). To check
+  that the provider DKIM-signs the domain, run `run_email_self_test` (no token: start; then call it
+  again with the returned token for the findings). Where a helpdesk already owns the mailbox, use a
   `webhook` channel instead. `read_docs("email-integration")`.
+  To allow or block one sender, never rewrite the integration: `list_email_senders` gives the
+  `version`, then `update_email_senders` with that `expectedVersion`, the entries to add or
+  remove (comma-separated; prefer exact addresses over `*@domain`) and a `reason` for the audit
+  log. A `CONFLICT` means someone changed it meanwhile — read again. Removing the last allowlist
+  entry lets every sender in and needs `confirmOpen: true`: only when the user asked for exactly
+  that. A conversation an email started can never call these tools.
 - **Groups** of agents: [groups.md](references/groups.md).
 - **User memory and GDPR** (admin): reads as in the `eddi` skill; writes are
   `upsert_user_memory`, `delete_user_memory`, `delete_all_user_memories`; requests from a

@@ -7,6 +7,8 @@ package ai.labs.eddi.configs.rag.model;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -92,6 +94,15 @@ public final class KnowledgeBaseStorage {
             "elasticsearch", Map.of("serverUrl", "http://localhost:9200"),
             "qdrant", Map.of("host", "localhost", "port", "6334"),
             "chroma", Map.of("baseUrl", "http://localhost:8000", "tenantName", "default_tenant", "databaseName", "default_database"));
+
+    /**
+     * The storeParameters keys that say which server, database or tenant a store of
+     * this type lives on — empty for a store without one ({@code in-memory}) or an
+     * unknown type.
+     */
+    public static Set<String> serverParameterNames(String storeType) {
+        return storeType == null ? Set.of() : SERVER_PARAMETERS.getOrDefault(storeType, Map.of()).keySet();
+    }
 
     /**
      * Whether an update points the knowledge base at another backend or another
@@ -204,6 +215,21 @@ public final class KnowledgeBaseStorage {
         return requireName(config);
     }
 
+    /** Prefix of the chunk tag of a document index: {@code doclib:<id>}. */
+    public static final String DOCLIB_KB_ID_PREFIX = "doclib:";
+
+    /**
+     * The value every <em>document</em> chunk of a document index carries under
+     * {@link #METADATA_KB_ID}: {@code doclib:<ragConfigId>}. Never equal to
+     * {@link #chunkKbId} of a configuration in the per-id layout (an id contains no
+     * {@code :}), so ordinary retrieval, which filters on {@code chunkKbId}, never
+     * matches a document chunk, and the knowledge base's own text endpoints never
+     * delete one.
+     */
+    public static String docLibKbId(String ragConfigId) {
+        return DOCLIB_KB_ID_PREFIX + requireId(ragConfigId);
+    }
+
     /**
      * Whether retrieval restricts results to chunks tagged with this knowledge
      * base's id. Only in the per-id layout: chunks a 6.5.0 instance wrote carry no
@@ -235,6 +261,65 @@ public final class KnowledgeBaseStorage {
                 : null;
         return config.getStoreType() + "|" + (usesIdNamespace(config) ? NAMESPACE_ID : NAMESPACE_NAME + ":" + config.getName())
                 + "|" + physical;
+    }
+
+    /**
+     * Where the vectors physically are, as one string — the store type, the server
+     * parameters ({@link #SERVER_PARAMETERS}, as written, with the factory's
+     * defaults) and the canonical table or collection name — or {@code null} for
+     * {@code in-memory} and for a configuration whose location cannot be derived.
+     * Two knowledge bases that name the same table on the same server get the same
+     * string, which is exactly when they share vectors, and so share one
+     * {@link VectorSpace}. Unlike {@link #locationKey} it does not depend on the
+     * knowledge base's name or layout.
+     */
+    public static String vectorSpaceLocation(String ragConfigId, RagConfiguration config) {
+        if (config == null || config.getStoreType() == null || physicalNameParameter(config.getStoreType()) == null) {
+            return null;
+        }
+        String physical = physicalNameOrNull(ragConfigId, config);
+        if (physical == null) {
+            return null;
+        }
+        Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
+        StringBuilder location = new StringBuilder(config.getStoreType());
+        new TreeMap<>(SERVER_PARAMETERS.getOrDefault(config.getStoreType(), Map.of())).forEach((key, fallback) -> {
+            String value = given.get(key);
+            location.append('|').append(key).append('=')
+                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim()));
+        });
+        return location.append('|').append(spaceLocationName(config.getStoreType(), physical)).toString();
+    }
+
+    /**
+     * The table or collection name as {@link #vectorSpaceLocation} compares it:
+     * {@link #canonicalLocation}, except that a MongoDB Atlas collection keeps its
+     * case. MongoDB collection names are case-sensitive — {@code Facts} and
+     * {@code facts} are two collections, and the store opens each as written — so
+     * folding them would give two knowledge bases with vectors of different sizes
+     * one size record, and refuse one of them. (The collision check,
+     * {@link #collisionKey}, still folds case: there a false match only asks for
+     * EDIT on both knowledge bases.)
+     */
+    static String spaceLocationName(String storeType, String physicalName) {
+        return "mongodb-atlas".equals(storeType) ? physicalName.trim() : canonicalLocation(storeType, physicalName);
+    }
+
+    /**
+     * A server parameter as the factory reads it: a numeric {@code port} is parsed,
+     * so {@code 5432} and {@code 05432}, which open the same server, are one
+     * location. Anything else is kept as written; a port that does not parse is
+     * left alone, and the factory refuses it when the store is built.
+     */
+    private static String normalizedServerValue(String key, String value) {
+        if ("port".equals(key)) {
+            try {
+                return Integer.toString(Integer.parseInt(value));
+            } catch (NumberFormatException e) {
+                return value;
+            }
+        }
+        return value;
     }
 
     private static String physicalNameOrNull(String ragConfigId, RagConfiguration config) {

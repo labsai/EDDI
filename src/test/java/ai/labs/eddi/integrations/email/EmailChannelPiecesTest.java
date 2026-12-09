@@ -11,7 +11,10 @@ import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.SystemMailer;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
+import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
+import ai.labs.eddi.engine.security.spaces.directory.IUserDirectoryStore;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.EmailLedgerGdprParticipant;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
@@ -26,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -153,7 +157,9 @@ class EmailChannelPiecesTest {
                     Duration.ofDays(30));
             var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
                     "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com,outsider@elsewhere.com"));
-            Instant now = Instant.now();
+            // midday UTC, so now and now + 60s fall on the same UTC day whenever the test
+            // runs
+            Instant now = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(12));
 
             assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now));
             assertFalse(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now.plusSeconds(60)));
@@ -201,7 +207,12 @@ class EmailChannelPiecesTest {
             Instant now = Instant.now();
             ledger.insertIfAbsent(new LedgerEntry("r1", "deleted-since", Kind.TRIGGER, Direction.IN, "<m@x.com>", null, null, "in:1", "alice@x.com",
                     State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
-            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger);
+            IUserDirectoryStore users = mock(IUserDirectoryStore.class);
+            when(users.find(anyString())).thenReturn(Optional.empty());
+            Instance<IUserDirectoryStore> usersInstance = mock(Instance.class);
+            when(usersInstance.isResolvable()).thenReturn(true);
+            when(usersInstance.get()).thenReturn(users);
+            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, usersInstance));
 
             String consultedCurrent = EmailUserIdentity.consult("current", "alice@x.com");
             String consultedDeleted = EmailUserIdentity.consult("deleted-since", "alice@x.com");
@@ -218,6 +229,40 @@ class EmailChannelPiecesTest {
 
             when(result.failedSteps()).thenReturn(List.of("conversations"));
             assertThrows(IllegalStateException.class, () -> participant.erase("alice@x.com"), "an incomplete nested erasure is reported");
+        }
+
+        @Test
+        @DisplayName("an account named after an address it is not verified for reaches none of that address's email identities")
+        @SuppressWarnings("unchecked")
+        void accountNamedAfterAnAddressIsNotExpanded() throws Exception {
+            GdprComplianceService service = mock(GdprComplianceService.class);
+            Instance<GdprComplianceService> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(service);
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var configuration = EmailInboundProcessorTest.integration(Map.of());
+            when(directory.scan()).thenReturn(
+                    List.of(new EmailIntegration("current", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+            var ledger = new InMemoryEmailMessageLedger();
+            IUserDirectoryStore users = mock(IUserDirectoryStore.class);
+            Instant now = Instant.now();
+            // mallory signed in under the username alice@x.com; the IdP verified nothing
+            when(users.find("alice@x.com"))
+                    .thenReturn(Optional.of(new DirectoryUser("alice@x.com", "sub-m", "alice@x.com", null, false, "Mallory", List.of(), now, now)));
+            // bob's account id is his address, and the IdP verified it
+            when(users.find("bob@x.com"))
+                    .thenReturn(Optional.of(new DirectoryUser("bob@x.com", "sub-b", "bob@x.com", "Bob@X.com", true, "Bob", List.of(), now, now)));
+            Instance<IUserDirectoryStore> usersInstance = mock(Instance.class);
+            when(usersInstance.isResolvable()).thenReturn(true);
+            when(usersInstance.get()).thenReturn(users);
+            var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, usersInstance));
+
+            assertTrue(participant.emailUserIdsOf("alice@x.com").isEmpty());
+            assertEquals(0, participant.erase("alice@x.com"));
+            assertEquals(null, participant.export("alice@x.com"));
+            verify(service, never()).deleteUserData(anyString());
+            verify(service, never()).exportUserData(anyString());
+            assertEquals(Set.of("email:current:bob@x.com"), participant.emailUserIdsOf("bob@x.com"));
         }
     }
 }

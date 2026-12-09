@@ -31,7 +31,11 @@
     "initFailedBody": "Manager はサインインを完了できませんでした。ログインサービスに接続できないか、セッションが拒否された可能性があります。",
     "signInAgain": "もう一度サインイン",
     "sessionExpiredTitle": "セッションの有効期限が切れました。",
-    "sessionExpiredBody": "未保存の変更はこのページに残っています。再度サインインする前に、必要な内容をコピーしてください。"
+    "sessionExpiredBody": "未保存の変更はこのページに残っています。再度サインインする前に、必要な内容をコピーしてください。",
+    "logout": "ログアウト",
+    "userMenu": "ユーザーメニュー",
+    "signedIn": "サインイン済み",
+    "initFailedBodyWorkforce": "Workforce はサインインを完了できませんでした。ログインサービスに接続できないか、セッションが拒否された可能性があります。"
   },
   "nav": {
     "modeManager": "マネージャー",
@@ -325,7 +329,9 @@
     "runSkipConflict": "{{codes}} はスキップリストにも含まれているため、この命令はそのコードでは実行されません。",
     "httpCodeFilterSkipSet": "「実行するコード」が空なら 200, 201 を使い、「スキップするコード」が空なら何もスキップしません。",
     "useDefaultSkipCodes": "既定のスキップリストを使用",
-    "scope": "スコープ"
+    "scope": "スコープ",
+    "retryIdempotency": "{{method}} は冪等ではありません。再試行したリクエストはすでに処理済みの可能性があります（注文・請求・メッセージの重複）。冪等性キーなどでエンドポイントが重複を無視する場合にのみ再試行を有効にしてください。",
+    "bodyEscapeHelp": "サーバーがエスケープするよう設定されていない限り、値はそのまま挿入されるため、引用符を含む値は JSON 文字列から抜け出す可能性があります。自分でエスケープするには、前後に引用符を付けずに json:serialize で囲んでください。例: {json:serialize(memory.current.input)}"
   },
   "llmEditor": {
     "unknownType": "{{type}}（カスタム）"
@@ -771,7 +777,20 @@
     "finishEditingFirst": "先に、編集中のセクションを保存するか取り消してください",
     "editBasics": "名前、メンバー、設定を編集",
     "hitlApprovalCompletesBacklogTask": "承認をバックログ上の完了とみなす",
-    "hitlApprovalCompletesBacklogTaskHelp": "常設チーム：人が承認したタスクは、ケイデンス実行の書き戻し時に完了のまま残り、バックログに戻って再実行されることはありません。タイムアウトによる自動承認は対象外です。"
+    "hitlApprovalCompletesBacklogTaskHelp": "常設チーム：人が承認したタスクは、ケイデンス実行の書き戻し時に完了のまま残り、バックログに戻って再実行されることはありません。タイムアウトによる自動承認は対象外です。",
+    "endConversationsTitle": "アクティブな会話を終了しますか？",
+    "endConversationsDesc": "これらのメンバーエージェントはデプロイ済みでアクティブな会話があるため、削除されませんでした。削除するとそれらの会話は終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
+    "activeConversationsN": "アクティブな会話: {{n}}",
+    "endConversationsConfirm": "会話を終了して削除",
+    "keepTheseAgents": "これらのエージェントを残す",
+    "endConversationsUnavailable": "アクティブな会話があるメンバーについての確認を読み込めませんでした。EDDI が更新された可能性があります。それらのメンバーは削除されていません。ページを再読み込みして、もう一度削除してください。",
+    "reloadPage": "ページを再読み込み",
+    "deleteMembersKeptOpenConversations": "アクティブな会話があるため、これらのメンバーエージェントは残されました: {{names}}。",
+    "deleteGroupDeletedState": "グループは削除されました。",
+    "deleteGroupKeptState": "グループは残されました。",
+    "inputDisabledNoAnswer": "ディスカッションは回答なしで終了しました",
+    "stateNoAnswer": "回答なし",
+    "stateRoundFailed": "ラウンド失敗"
   },
   "taskBoard": {
     "failed": "失敗",
@@ -868,7 +887,18 @@
     "confirmCancelGroupButton": "ディスカッションをキャンセル",
     "noticeAutoApprove": "それまでに誰も判断しなければ {{time}} に自動的に承認されます",
     "noticeAutoReject": "それまでに誰も判断しなければ {{time}} に自動的に却下されます",
-    "noticeAutoAbort": "それまでに誰も判断しなければ {{time}} に自動的に停止されます"
+    "noticeAutoAbort": "それまでに誰も判断しなければ {{time}} に自動的に停止されます",
+    "slackNotifyEmpty": "Slack 連携を指定するか、オフにしてデプロイのデフォルトを使用してください（設定されている場合）。",
+    "slackNotifyPipe": "名前に '|' が含まれています。承認ボタンでは扱えないため、連携の名前を変更してください。",
+    "slackNotifyTooLong": "{{max}} 文字以内で入力してください。",
+    "slackNotifyEnableGroup": "このグループの承認カードに特定の Slack 連携を使用する",
+    "slackNotifyEnableAgent": "このエージェントの承認カードに特定の Slack 連携を使用する",
+    "slackNotifyIntegration": "Slack 連携の名前",
+    "slackNotifyPlaceholder": "ops-slack",
+    "slackNotifyOffHint": "オフの場合はデプロイのデフォルト連携（eddi.slack.hitl.notify.default-integration）が適用され、設定がなければ、Slack のメッセージから始まった一時停止だけが、その連携経由でカードを受け取ります。",
+    "slackNotifyHint": "指定した Slack チャネル連携が、Slack から始まった一時停止と同じ承認カードを投稿します。スケジュール実行、チームのケイデンス、Webhook、REST、MCP でも同様です。チャネル (hitlApprovalChannel)、ボタンを押せる人 (hitlApproverUserIds)、承認コンテキストを表示するかどうかは、その連携自身の設定で決まります。リクエストが他の場所で決定されると、カードは更新されます。オフの場合はデプロイのデフォルト連携（eddi.slack.hitl.notify.default-integration）が適用され、設定がなければ、Slack のメッセージから始まった一時停止だけが、その連携経由でカードを受け取ります。",
+    "discussionStopping": "ディスカッションを停止しています — 現在のターンが終わると終了します",
+    "discussionAlreadyEnded": "ディスカッションはすでに終了していました"
   },
   "chatDrawer": {
     "timeout": "デプロイがタイムアウトしました"
@@ -906,7 +936,11 @@
     "restricted_other": "{{count}} 件のエージェントに制限",
     "restrictedTooltip": "許可先：{{agents}}",
     "notGrantedAdmin": "このエージェントにはまだこのキーが許可されていません。デプロイ時に追加するか確認されます。",
-    "notGrantedNonAdmin": "このエージェントにはまだこのキーが許可されていません。デプロイする前に管理者に許可を依頼してください。"
+    "notGrantedNonAdmin": "このエージェントにはまだこのキーが許可されていません。デプロイする前に管理者に許可を依頼してください。",
+    "createAllAgents": "このフィールドはどのエージェントに属するか分からないため、シークレットはすべてのエージェント向けに作成されます。後でシークレット画面で範囲を絞ってください。",
+    "literalNudge": "平文で入力されたシークレットのようです。設定、そのバージョン履歴、エクスポートに保存されます。代わりにボールトに保存して参照してください。",
+    "literalStoreInVault": "ボールトに保存",
+    "literalKeepPlain": "平文のままにする"
   },
   "Workforce": {
     "advisor": {
@@ -951,7 +985,8 @@
       "useDefaultKey": "ワークフォースのデフォルトキー",
       "useExisting": "既存のエージェントを使用",
       "useStarterPrompt": "スタータープロンプトを挿入",
-      "yourAdvisors": "あなたのアドバイザー"
+      "yourAdvisors": "あなたのアドバイザー",
+      "createNeedsAdmin": "新しいアドバイザーの作成には管理者が必要です。代わりに既存のエージェントを使ってください。"
     }
   },
   "connections": {
@@ -972,7 +1007,8 @@
     "binding": {
       "perUser": "ユーザーごと",
       "service": "共有",
-      "callerSupplied": "呼び出し元が提供"
+      "callerSupplied": "呼び出し元が提供",
+      "mailbox": "専用メールボックス"
     },
     "status": {
       "active": "連携済み",
