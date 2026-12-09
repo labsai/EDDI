@@ -133,7 +133,10 @@ export function parseDecimal(text: string, decimalSeparator: "." | "," = localeD
 /** A ratio threshold is edited as a percentage; everything else in its own unit. */
 export function toInput(value: number | undefined, unit: MeasureUnit | undefined): string {
   if (value === undefined || value === null) return "";
-  return String(unit === "ratio" ? Math.round(value * 1e6) / 1e4 : value);
+  const text = String(unit === "ratio" ? Math.round(value * 1e6) / 1e4 : value);
+  // The app language's own decimal mark, never grouped, so what is shown reads back as the same
+  // number once a digit is appended ("1,23" + "4" is 1.234 in German, not a thousand-grouped 1234).
+  return localeDecimalSeparator() === "," ? text.replace(".", ",") : text;
 }
 
 /** The stored number for what was typed, or `undefined` when empty, `NaN` when invalid. */

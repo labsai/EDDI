@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { drillForMeasure, drillForResolution } from "../drill";
 import { formatAge, formatDays, formatDelta, formatShortDate, formatSignedPercent, isUntestable, resolutionSplit } from "../format";
 import { chunkMeasures } from "../use-agent-health";
@@ -177,6 +177,23 @@ describe("parseDecimal", () => {
     expect(fromInput("0,5", "usd")).toBe(0.5);
     expect(toInput(0.7, "ratio")).toBe("70");
     expect(toInput(0.5, "usd")).toBe("0.5");
+  });
+
+  describe("editing an existing decimal in a comma-decimal language", () => {
+    afterEach(() => document.documentElement.removeAttribute("lang"));
+
+    it("shows the language's decimal mark, so an appended digit stays a decimal", () => {
+      document.documentElement.lang = "de";
+      const shown = toInput(1.23, "usd");
+      expect(shown).toBe("1,23");
+      expect(fromInput(`${shown}4`, "usd")).toBe(1.234);
+      expect(toInput(0.5, "usd")).toBe("0,5");
+    });
+
+    it("keeps the point in English", () => {
+      document.documentElement.lang = "en";
+      expect(fromInput(`${toInput(1.23, "usd")}4`, "usd")).toBe(1.234);
+    });
   });
 });
 
