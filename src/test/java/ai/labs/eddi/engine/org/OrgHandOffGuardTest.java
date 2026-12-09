@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,6 +55,11 @@ class OrgHandOffGuardTest {
             + "|Thread\\.ofVirtual|new Thread\\(|ForkJoinPool|parallelStream\\(|executeBlocking\\("
             + "|(?i:executor|scheduler|pool)\\w*(\\(\\))?\\.(execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay)\\("
             + "|\\.schedule(AtFixedRate|WithFixedDelay)\\(|\\.execute\\(\\(\\) ->|\\.submit\\(\\(\\) ->");
+    /**
+     * A variable, field or parameter typed as an executor, whatever it is called.
+     */
+    private static final Pattern EXECUTOR_DECLARATION = Pattern
+            .compile("\b(?:Scheduled)?(?:ExecutorService|Executor|ManagedExecutor)\s+(\w+)\s*[;=,)]");
     private static final Pattern PROPAGATES = Pattern.compile("\\bOrgPropagation\\b|\\bOrgCapturedTask\\b");
 
     /**
@@ -76,6 +83,26 @@ class OrgHandOffGuardTest {
             "SlackInteractivityHandler", "TaskForceEngine", "ToolExecutionService", "ToolLoopRunner", "UnrestrictedSecretsCheck",
             "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
 
+    /**
+     * True when the text hands work to another thread: a raw async API, or a call
+     * on a variable declared as an executor, under any name and with any argument
+     * (a method reference or a variable, not only an inline lambda).
+     */
+    static boolean handsOffWork(String text) {
+        if (RAW_ASYNC.matcher(text).find()) {
+            return true;
+        }
+        Matcher declaration = EXECUTOR_DECLARATION.matcher(text);
+        while (declaration.find()) {
+            Pattern call = Pattern.compile("\b" + Pattern.quote(declaration.group(1))
+                    + "(?:\(\))?\s*\.\s*(?:execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay|invokeAll|invokeAny)\(");
+            if (call.matcher(text).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private record Source(String name, String text) {
     }
 
@@ -95,11 +122,20 @@ class OrgHandOffGuardTest {
     }
 
     @Test
+    void theDetectorSeesExecutorCallsUnderAnyReceiverNameAndArgument() {
+        assertTrue(handsOffWork("class A { void f(ExecutorService worker, Runnable task) { worker.submit(task); } }"));
+        assertTrue(handsOffWork("class A { private Executor worker; void f(Runnable command) { worker.execute(command); } }"));
+        assertTrue(handsOffWork("class A { void f(ScheduledExecutorService ticker) { ticker.scheduleAtFixedRate(this::run, 1, 1, null); } }"));
+        assertFalse(handsOffWork("class A { void f(ExecutorService worker) { worker.shutdown(); } }"));
+        assertFalse(handsOffWork("class A { void f(Store store, Runnable task) { store.submit(task); } }"));
+    }
+
+    @Test
     void everyHandOffPropagatesTheOrgOrIsAKnownLeftover() throws IOException {
         Set<String> unpropagated = new TreeSet<>();
         Set<String> propagating = new TreeSet<>();
         for (Source s : sources()) {
-            if (!RAW_ASYNC.matcher(s.text()).find()) {
+            if (!handsOffWork(s.text())) {
                 continue;
             }
             if (PROPAGATES.matcher(s.text()).find()) {

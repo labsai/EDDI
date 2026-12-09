@@ -75,3 +75,4 @@ chokepoints. `OrgHandOffGuardTest` pins them, and the later packages work throug
   - the enqueue capture;
   - either coordinator's submit-under;
   - any of the three marker reads from the original task.
+- **Guard follow-up:** the guard also catches `submit`, `execute` and `schedule*` calls on any variable declared as an executor, whatever its name or argument (`worker.submit(task)`), with fixtures for it.
