@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.health.HealthReportService.Scope;
 import ai.labs.eddi.engine.health.report.HealthReports.AgentHealth;
 import ai.labs.eddi.engine.health.report.HealthReports.HealthCompare;
 import ai.labs.eddi.engine.health.report.HealthReports.HealthSeries;
+import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -25,6 +26,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * @see IRestAgentHealth
  */
 @ApplicationScoped
+@OrgBound
 public class RestAgentHealth implements IRestAgentHealth {
 
     /** The most measures one series call returns. */
