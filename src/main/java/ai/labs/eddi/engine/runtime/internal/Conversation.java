@@ -672,11 +672,25 @@ public class Conversation implements IConversation {
             storePropertiesPermanently(owed);
             return;
         }
-        // The keys the deferred write rewrites are no longer contested (it records them
-        // as ACCEPTED); decided now so the stored document agrees. The owed markers
-        // stay
-        // in the stored document until the write has succeeded (S5).
-        liftContestedMarkers(longTermKeysToWrite(owed));
+        // The keys this turn rewrites are no longer contested (the write records them
+        // as ACCEPTED); decided now so the stored document agrees. A make-up write is
+        // not: the store may still refuse it (the slot changed or was removed), and
+        // then
+        // nothing was accepted, so the marker is lifted only when the write confirms it
+        // (see storePropertiesPermanently). The owed markers stay in the stored
+        // document
+        // until the write has succeeded (S5).
+        Set<String> rewritten = longTermKeysToWrite(owed);
+        rewritten.removeIf(key -> isMakeUp(owed, key, conversationMemory.getConversationProperties().get(key)));
+        liftContestedMarkers(rewritten);
+    }
+
+    /**
+     * Whether the write of {@code key} is a make-up write: owed by an earlier turn
+     * and not changed by this one.
+     */
+    private boolean isMakeUp(Set<String> owed, String key, Property property) {
+        return owed.contains(key) && property != null && property.equals(longTermAtTurnStart.get(key));
     }
 
     /**
@@ -1114,7 +1128,8 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
-                if (writeOwed && property.equals(longTermAtTurnStart.get(propertyEntry.getKey()))) {
+                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
+                if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been
                     // written since by another conversation of this user — then that newer
@@ -1140,7 +1155,23 @@ public class Conversation implements IConversation {
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
                 UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
-                store.upsert(entry);
+                if (makeUp) {
+                    // Only if the slot still holds what was read (null: it was empty): a value
+                    // another conversation wrote between the read and this write is newer
+                    // than the owed one, so it stands — a plain upsert here overwrote it. An
+                    // entry deleted in between (by the user, an erasure, retention) stays
+                    // deleted: writing it back could restore erased data. The slot is looked
+                    // up by the entry's own key, the one the store checks.
+                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
+                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
+                        propertiesHandler.countLongTermWrite("skipped_newer");
+                        pending.remove(propertyEntry.getKey());
+                        continue;
+                    }
+                } else {
+                    store.upsert(entry);
+                }
                 pending.remove(propertyEntry.getKey());
                 written.add(propertyEntry.getKey());
             }
@@ -1177,16 +1208,8 @@ public class Conversation implements IConversation {
             return false;
         }
         long since = changedAt != null ? changedAt : 0L;
-        for (UserMemoryEntry entry : stored) {
-            if (entry == null || !key.equals(entry.key())) {
-                continue;
-            }
-            boolean sameSlot = visibility == Visibility.global
-                    ? entry.visibility() == Visibility.global
-                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
-            if (!sameSlot) {
-                continue;
-            }
+        UserMemoryEntry entry = slotEntry(stored, key, visibility, agentId);
+        if (entry != null) {
             // Scalars are compared as text (the stores decode numbers to whatever type
             // they like); lists and maps as decoded values, since ["a, b"] and
             // ["a", "b"] print alike.
@@ -1205,6 +1228,30 @@ public class Conversation implements IConversation {
             return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;
         }
         return false;
+    }
+
+    /**
+     * The entry among {@code stored} that a write of {@code key} with
+     * {@code visibility} by {@code agentId} replaces — the shared global one for a
+     * global write, the agent's own non-global one otherwise (the stores' upsert
+     * identity) — or {@code null} if there is none.
+     */
+    static UserMemoryEntry slotEntry(List<UserMemoryEntry> stored, String key, Visibility visibility, String agentId) {
+        if (stored == null) {
+            return null;
+        }
+        for (UserMemoryEntry entry : stored) {
+            if (entry == null || !key.equals(entry.key())) {
+                continue;
+            }
+            boolean sameSlot = visibility == Visibility.global
+                    ? entry.visibility() == Visibility.global
+                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
+            if (sameSlot) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     /**
