@@ -152,6 +152,9 @@ class ToolLoopRunnerCachePolicyTest {
         final AtomicReference<String> binding = new AtomicReference<>("${vault:key-a}");
         Runnable onGrantCheck = () -> {
         };
+        /** Rebinds the tool right after the grant check answered, before the call runs. */
+        String reboundAfterCheck;
+        final AtomicReference<String> checkedBindingSeen = new AtomicReference<>();
 
         @Override
         public String requireGrant() {
@@ -159,7 +162,21 @@ class ToolLoopRunnerCachePolicyTest {
             if (!granted.get()) {
                 throw new IllegalStateException("revoked");
             }
-            return binding.get();
+            String checked = binding.get();
+            if (reboundAfterCheck != null) {
+                binding.set(reboundAfterCheck);
+            }
+            return checked;
+        }
+
+        /** As the A2A executor: resolves the binding checked, or refuses when it is not in force any more. */
+        @Override
+        public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+            checkedBindingSeen.set(checkedBinding);
+            if (!checkedBinding.equals(binding.get())) {
+                throw new ToolFailureException("Error: the credential was rebound after it was checked.");
+            }
+            return execute(request, memoryId);
         }
 
         @Override
@@ -224,7 +241,28 @@ class ToolLoopRunnerCachePolicyTest {
     }
 
     @Test
-    @DisplayName("a turn that expires while a cache-enabled tool's grant is read: the tool is neither answered from the cache nor run (#1179)")
+    @DisplayName("the call runs under the binding its cache partition was computed for, or is refused and not cached (#1179)")
+    void callRunsUnderTheCheckedBinding() {
+        task.setToolCacheScopes(Map.of("lookup_a2a", "user"));
+        var tool = new RevocableTool();
+
+        assertTrue(call("lookup_a2a", "a2a", tool).contains("result 1 with ${vault:key-a}"));
+        assertEquals("${vault:key-a}", tool.checkedBindingSeen.get(), "the executor is handed the binding the grant was checked for");
+
+        // The tool is rebound between the grant check and the call: the call must not run under
+        // the new binding while its result would be stored under the old binding's partition.
+        var rebinding = new RevocableTool();
+        rebinding.binding.set("${vault:key-c}");
+        rebinding.reboundAfterCheck = "${vault:key-d}";
+        String refused = call("lookup_a2a", "a2a", rebinding);
+        assertTrue(refused.contains("rebound after it was checked"), refused);
+        assertEquals(0, rebinding.ran.get(), "nothing ran under the rebound credential");
+
+        // The refusal was not cached; settled on the new binding, the call runs under it.
+        assertTrue(call("lookup_a2a", "a2a", rebinding).contains("result 1 with ${vault:key-d}"));
+        assertEquals("${vault:key-d}", rebinding.checkedBindingSeen.get());
+    }
+: the tool is neither answered from the cache nor run (#1179)")
     void deadlinePassedDuringTheGrantLookupRunsNothing() {
         task.setToolCacheScopes(Map.of("lookup_mcp", "user"));
         var tool = new RevocableTool();

@@ -15,9 +15,12 @@ import com.mongodb.client.gridfs.GridFSBuckets;
 import com.mongodb.client.gridfs.model.GridFSFile;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -56,14 +59,27 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     private static final String META_FILE_ID = "fileId";
     private static final String META_MIME_TYPE = "mimeType";
     private static final String META_CONTENT_HASH = "contentHash";
+    /**
+     * Store-assigned, strictly increasing position of a copy among all copies,
+     * taken from a counter in the database when the upload has completed. It —
+     * never the writing instance's {@code uploadDate} — decides which copy is
+     * newer.
+     */
+    private static final String META_SEQ = "seq";
+    private static final String SEQ_FIELD = "metadata." + META_SEQ;
+    private static final String COUNTER_ID = "ingestedFileSeq";
+    private static final String VERSION_SEPARATOR = ":";
+    private static final Bson ORDER = Sorts.ascending(SEQ_FIELD, "uploadDate", "_id");
 
     private final GridFSBucket bucket;
     private final MongoCollection<Document> files;
+    private final MongoCollection<Document> counters;
 
     @Inject
     public MongoIngestedFileStore(MongoDatabase database) {
         this.bucket = GridFSBuckets.create(database, BUCKET_NAME);
         this.files = database.getCollection(BUCKET_NAME + ".files");
+        this.counters = database.getCollection(BUCKET_NAME + ".seq");
         // Every query here filters on these two. Without the index each one is a
         // collection scan of every file every knowledge base has ever been given.
         this.files.createIndex(
@@ -88,11 +104,20 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             // a snapshot rather than "everything that is not mine" means two uploads
             // of the same name racing leave a spare copy instead of leaving none.
             Set<ObjectId> previous = objectIdsOf(byFileId(sourceKey, fileId));
-            ObjectId version = bucket.uploadFromStream(fileName, new ByteArrayInputStream(content),
+            ObjectId copy = bucket.uploadFromStream(fileName, new ByteArrayInputStream(content),
                     new GridFSUploadOptions().metadata(metadata));
+            long seq;
+            try {
+                seq = commitSequence(copy);
+            } catch (RuntimeException e) {
+                // Not committed means not stored: leave no copy the caller was told does not
+                // exist.
+                deleteIfPresent(copy);
+                throw e;
+            }
             previous.forEach(this::deleteIfPresent);
             return new StoredFile(fileId, sourceKey, fileName, mimeType, content.length, hash, Instant.now(),
-                    version.toHexString());
+                    versionOf(copy, seq));
         } catch (RuntimeException e) {
             throw new IngestedFileStoreException("Could not store uploaded file '" + fileName + "'", e);
         }
@@ -108,7 +133,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
                     // _id breaks the tie: three uploads inside one millisecond share
                     // an uploadDate, and an ambiguous sort makes the list order — and
                     // which copy counts as current — a coin toss.
-                    .sort(Sorts.ascending("uploadDate", "_id"))) {
+                    .sort(ORDER)) {
                 StoredFile stored = toStoredFile(file);
                 newestByFileId.put(stored.fileId(), stored);
             }
@@ -156,36 +181,49 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     }
 
     /**
-     * The version is the GridFS copy's own {@code _id}: every upload is a new copy
-     * under a new id, and an id is never reused, so deleting by it can never take a
-     * replacement stored after {@code listed} was read. Copies that sort before it
-     * — a spare one left by two same-name uploads racing, which {@code listed}
-     * superseded — are deleted first, so none of them becomes the current file once
-     * {@code listed} is gone; then {@code listed} itself.
+     * The version is the GridFS copy's own {@code _id} and its store-assigned
+     * sequence: every upload is a new copy under a new id, and an id is never
+     * reused, so deleting by it can never take a replacement stored after
+     * {@code listed} was read. Copies with a lower sequence — a spare one left by
+     * two same-name uploads racing, which {@code listed} superseded — are deleted
+     * first, so none of them becomes the current file once {@code listed} is gone;
+     * then {@code listed} itself.
+     *
+     * <p>
+     * The sequence is taken from a counter in the database as an upload completes,
+     * so a copy that completed after {@code listed} was read always has a higher
+     * one, whatever clock the instance that wrote it runs on; ordering by
+     * {@code uploadDate} could not promise that across instances. A listed copy
+     * with no sequence (written before sequences existed, or listed in the instant
+     * before its own was committed) supersedes nothing that can be proved, so only
+     * that copy is deleted.
      */
     @Override
     public boolean deleteVersion(String sourceKey, StoredFile listed) {
-        if (listed == null || listed.version() == null || !ObjectId.isValid(listed.version())) {
+        if (listed == null || listed.version() == null) {
             return false;
         }
-        ObjectId target = new ObjectId(listed.version());
-        try {
-            List<GridFSFile> copies = bucket.find(byFileId(sourceKey, listed.fileId()))
-                    .sort(Sorts.ascending("uploadDate", "_id"))
-                    .into(new ArrayList<>());
-            int at = -1;
-            for (int i = 0; i < copies.size(); i++) {
-                if (target.equals(copies.get(i).getObjectId())) {
-                    at = i;
-                    break;
-                }
-            }
-            if (at < 0) {
-                // Replaced (the replacement's store dropped it) or deleted already.
+        String[] parts = listed.version().split(VERSION_SEPARATOR, 2);
+        if (!ObjectId.isValid(parts[0])) {
+            return false;
+        }
+        Long listedSeq = null;
+        if (parts.length == 2) {
+            try {
+                listedSeq = Long.parseLong(parts[1]);
+            } catch (NumberFormatException e) {
                 return false;
             }
-            for (int i = 0; i < at; i++) {
-                deleteIfPresent(copies.get(i).getObjectId());
+        }
+        ObjectId target = new ObjectId(parts[0]);
+        try {
+            if (listedSeq != null) {
+                // Only copies the sequence proves superseded; the filter is the store's
+                // own number, never a timestamp.
+                for (GridFSFile older : bucket.find(Filters.and(byFileId(sourceKey, listed.fileId()),
+                        Filters.lt(SEQ_FIELD, listedSeq)))) {
+                    deleteIfPresent(older.getObjectId());
+                }
             }
             return deleteIfPresent(target);
         } catch (RuntimeException e) {
@@ -193,6 +231,29 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
         }
     }
 
+    /**
+     * Gives a completed copy its place in the order: the next number of a counter
+     * the database owns, written onto the copy. A counter document is incremented
+     * atomically, so two instances can never take the same number and the order
+     * does not depend on any instance's clock.
+     */
+    private long commitSequence(ObjectId copy) {
+        Document counter = counters.findOneAndUpdate(Filters.eq("_id", COUNTER_ID),
+                new Document("$inc", new Document("value", 1L)),
+                new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
+        if (counter == null) {
+            throw new IllegalStateException("The sequence counter did not answer");
+        }
+        long seq = ((Number) counter.get("value")).longValue();
+        if (files.updateOne(Filters.eq("_id", copy), Updates.set(SEQ_FIELD, seq)).getMatchedCount() == 0) {
+            throw new IllegalStateException("The uploaded copy vanished before it was sequenced");
+        }
+        return seq;
+    }
+
+    private static String versionOf(ObjectId copy, Long seq) {
+        return seq == null ? copy.toHexString() : copy.toHexString() + VERSION_SEPARATOR + seq;
+    }
     /**
      * GridFS refuses to delete a file that is already gone, and two callers
      * removing the same copy is ordinary rather than exceptional — a replace racing
@@ -233,7 +294,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             // over its own limit for reasons nobody can see.
             Document totals = files.aggregate(List.of(
                     new Document("$match", new Document("metadata." + META_SOURCE_KEY, sourceKey)),
-                    new Document("$sort", new Document("uploadDate", 1).append("_id", 1)),
+                    new Document("$sort", new Document(SEQ_FIELD, 1).append("uploadDate", 1).append("_id", 1)),
                     new Document("$group", new Document("_id", "$metadata." + META_FILE_ID)
                             .append("length", new Document("$last", "$length"))),
                     new Document("$group", new Document("_id", null)
@@ -251,7 +312,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
 
     /** The current copy: the last one written wins. */
     private GridFSFile newest(String sourceKey, String fileId) {
-        return bucket.find(byFileId(sourceKey, fileId)).sort(Sorts.descending("uploadDate", "_id")).first();
+        return bucket.find(byFileId(sourceKey, fileId)).sort(Sorts.descending(SEQ_FIELD, "uploadDate", "_id")).first();
     }
 
     private Set<ObjectId> objectIdsOf(Bson filter) {
@@ -277,7 +338,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
                 file.getLength(),
                 metadata.getString(META_CONTENT_HASH),
                 uploaded == null ? Instant.EPOCH : uploaded.toInstant(),
-                file.getObjectId().toHexString());
+                versionOf(file.getObjectId(), metadata.get(META_SEQ) instanceof Number n ? n.longValue() : null));
     }
 
     /**

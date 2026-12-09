@@ -1145,6 +1145,23 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a refused cleanup is owed where the refused attempt addressed, not where a variable points by the time it is recorded (#1179)")
+        void refusedCleanupIsOwedAtTheAddressedDestination() {
+            var source = uploadSource("src-files");
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            // The refused attempt addressed store A; the variable now expands to B.
+            when(pipeline.destinationOf(anyString(), any())).thenReturn("dest:B");
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new IngestionPipeline.ForgetRefusedException(
+                            new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"),
+                            "dest:A"));
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+
+            assertEquals("dest:A", owed().destination());
+        }
+
+        @Test
         @DisplayName("a refused cleanup is recorded and retried on the next update, once the grant allows (#1179)")
         void refusedCleanupIsRetriedOnTheNextUpdate() throws Exception {
             var source = uploadSource("src-files");

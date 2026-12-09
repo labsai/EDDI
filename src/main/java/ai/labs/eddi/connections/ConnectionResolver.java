@@ -965,6 +965,32 @@ public class ConnectionResolver {
         return new DiscoveryCredential(credential, fingerprint);
     }
 
+    /**
+     * {@link #resolve} for a call whose grant was checked on the connection
+     * document fingerprinted {@code expectedBinding}
+     * ({@link #requireGrantedBinding}): the document is read once, and one rebound
+     * since that check is refused before its credential is resolved, so the call
+     * carries exactly the binding the check (and anything keyed on it, such as a
+     * result cache partition) covered (#1179). The credential is read through the
+     * expansion the fingerprint was compared on.
+     *
+     * @param expectedBinding
+     *            the fingerprint the grant was checked on, or {@code null} to skip
+     *            the comparison
+     * @throws ConnectionException
+     *             {@code SECRET_CHANGING} when the connection was rebound since the
+     *             check, otherwise as {@link #resolve}
+     */
+    public ResolvedCredential resolveBound(String reference, URI targetUrl, String principalOverride, SecretAccess access,
+                                           String expectedBinding) {
+        ConnectionConfiguration connection = load(reference);
+        Expansion expansion = new Expansion();
+        if (expectedBinding != null) {
+            requireUnchanged(expectedBinding, connection, expansion, reference);
+        }
+        return resolveLoaded(connection, expansion, expectedBinding != null, targetUrl, principalOverride, access);
+    }
+
     /** One registry read of {@code reference}, a failure counted. */
     private ConnectionConfiguration load(String reference) {
         try {

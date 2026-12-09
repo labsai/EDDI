@@ -1300,8 +1300,17 @@ public class A2AToolProviderManager {
 
         @Override
         public String execute(ToolExecutionRequest request, Object memoryId) {
+            return executeChecked(request, memoryId, null);
+        }
+
+        /**
+         * The call resolves the connection document {@code checkedBinding} names, the
+         * one the result cache partition was computed for, or is refused.
+         */
+        @Override
+        public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
             try {
-                return executeA2ATask(endpoint, config, request, access);
+                return executeA2ATask(endpoint, config, request, access, checkedBinding);
             } catch (A2ACredentialRefusedException e) {
                 throw e;
             } catch (Exception e) {
@@ -1389,7 +1398,8 @@ public class A2AToolProviderManager {
     }
 
     @SuppressWarnings("unchecked")
-    private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, SecretAccess access)
+    private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, SecretAccess access,
+                                  String checkedBinding)
             throws Exception {
 
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
@@ -1416,7 +1426,7 @@ public class A2AToolProviderManager {
         // For the agent the tools were assembled for, checked again at the call: a
         // grant narrowed after assembly must not let this call carry the credential.
         try {
-            applyCredential(requestBuilder, config, agentUrl, false, access);
+            applyCredentialBound(requestBuilder, config, agentUrl, false, access, checkedBinding);
         } catch (ConnectionException | SecretResolver.SecretNotGrantedException | VaultHostAllowlist.HostNotAllowedException e) {
             LOGGER.warnf("A2A call to %s refused before it was sent: %s", LogSanitizer.sanitize(agentUrl), LogSanitizer.sanitize(e.getMessage()));
             // Thrown, not returned: a returned string is a result, which the tool cache
@@ -1674,7 +1684,13 @@ public class A2AToolProviderManager {
                 requestBuilder.header(credential.get().headerName(), credential.get().headerValue());
                 return binding;
             }
-            var credential = connectionResolver.resolve(apiKey, URI.create(agentUrl), null, asking);
+            // A task call that was handed the binding its grant was checked for resolves
+            // exactly that connection document, or is refused: resolved afresh, a
+            // connection rebound from A to B since the check would send B's credential
+            // under the result cache partition of A (#1179).
+            var credential = checkedBinding == null
+                    ? connectionResolver.resolve(apiKey, URI.create(agentUrl), null, asking)
+                    : connectionResolver.resolveBound(apiKey, URI.create(agentUrl), null, asking, checkedFingerprint(apiKey, checkedBinding));
             requestBuilder.header(credential.headerName(), credential.headerValue());
             return apiKey;
         }

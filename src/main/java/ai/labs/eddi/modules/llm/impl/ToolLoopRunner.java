@@ -1948,7 +1948,13 @@ class ToolLoopRunner {
         // A turn that is already over does not wait for the lookup at all; the check
         // below refuses the call either way.
         boolean turnOver = memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired();
-        String credentialPartition = mayCacheCall && !turnOver ? credentialPartition(executor, toolRequest.name()) : null;
+        CredentialCheck credentialCheck = mayCacheCall && !turnOver ? credentialCheck(executor, toolRequest.name()) : null;
+        String credentialPartition = credentialCheck == null ? null : credentialCheck.partition();
+        // The binding the grant was just checked for, handed to the call itself: it
+        // resolves exactly that credential, or refuses when the tool was rebound since,
+        // so the call can never run under a binding other than the one its cache
+        // partition names (#1179).
+        String checkedBinding = credentialCheck == null ? null : credentialCheck.binding();
         if (executor != null && memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
@@ -2023,7 +2029,9 @@ class ToolLoopRunner {
                 } else {
                     execution = mock != null
                             ? () -> mockingExecutor.executeMocked(toolRequest, mock)
-                            : () -> executor.execute(toolRequest, null);
+                            : checkedBinding != null && executor instanceof GrantCheckedToolExecutor gated
+                                    ? () -> gated.executeChecked(toolRequest, null, checkedBinding)
+                                    : () -> executor.execute(toolRequest, null);
                 }
                 boolean trackCost = chargeTracker && mock == null;
                 // Hard tenant ceiling (opt-in): a priced call holds its price against the
@@ -2307,21 +2315,43 @@ class ToolLoopRunner {
      * arguments are the same (#1179).
      */
     static String credentialPartition(ToolExecutor executor, String toolName) {
+        return credentialCheck(executor, toolName).partition();
+    }
+
+    /**
+     * What {@link #credentialCheck} found.
+     *
+     * @param partition
+     *            as {@link #credentialPartition}
+     * @param binding
+     *            the credential binding the grant was checked for, key material;
+     *            {@code null} when the tool carries no credential or the grant
+     *            refuses the agent
+     */
+    record CredentialCheck(String partition, String binding) {
+    }
+
+    /**
+     * {@link #credentialPartition} together with the binding it was computed from,
+     * so the call that follows can be bound to it.
+     */
+    static CredentialCheck credentialCheck(ToolExecutor executor, String toolName) {
         if (!(executor instanceof GrantCheckedToolExecutor gated)) {
-            return NO_CREDENTIAL;
+            return new CredentialCheck(NO_CREDENTIAL, null);
         }
         String binding;
         try {
             binding = gated.requireGrant();
         } catch (RuntimeException e) {
             LOGGER.debugf("Tool '%s' is not answered from the cache: its credential's grant no longer admits the agent", sanitize(toolName));
-            return null;
+            return new CredentialCheck(null, null);
         }
         if (binding == null || binding.isEmpty()) {
-            return NO_CREDENTIAL;
+            return new CredentialCheck(NO_CREDENTIAL, null);
         }
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(binding.getBytes(StandardCharsets.UTF_8)));
+            return new CredentialCheck(
+                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(binding.getBytes(StandardCharsets.UTF_8))), binding);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }

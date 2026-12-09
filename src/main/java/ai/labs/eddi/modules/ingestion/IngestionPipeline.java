@@ -911,6 +911,9 @@ public class IngestionPipeline {
      *
      * @return false when the vector store cannot delete by metadata, so the chunks
      *         are still there
+     * @throws ForgetRefusedException
+     *             when the vault grant refuses the removal, with the destination it
+     *             addressed
      */
     public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         return forgetSourceChecked(ragConfigId, knowledgeBase, source);
@@ -934,9 +937,45 @@ public class IngestionPipeline {
         embeddingStoreFactory.requireGranted(knowledgeBase, pinned.binding(), RagIngestionService.KNOWLEDGE_BASE_INGESTION);
     }
 
+    /**
+     * A removal the vault grant refused ({@link #forgetSource}), carrying the
+     * destination the refused attempt addressed: the one expansion of the store
+     * parameters the grant check and the deletion were made with. The caller owes
+     * the removal <em>there</em> — not at wherever a {@code ${vars:...}} points
+     * when it records the debt a moment later (#1179). A
+     * {@link SecretResolver.SecretNotGrantedException} like the refusal it wraps,
+     * so every caller that fails closed on that still does.
+     */
+    public static class ForgetRefusedException extends SecretResolver.SecretNotGrantedException {
+        private final transient String destination;
+
+        ForgetRefusedException(SecretResolver.SecretNotGrantedException refusal, String destination) {
+            super(refusal.getMessage());
+            initCause(refusal);
+            this.destination = destination;
+        }
+
+        /**
+         * The digest, as {@link #destinationOf}, of the store the refused removal
+         * addressed.
+         */
+        public String destination() {
+            return destination;
+        }
+    }
+
     private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         String sourceKey = stateKey(ragConfigId, source);
-        VectorRemoval removal = removeVectors(ragConfigId, knowledgeBase, source);
+        // One expansion of the store parameters: the destination, the grant check and
+        // the
+        // deletion all use it, so a refusal can say exactly where the removal is owed.
+        PinnedDestination pinned = pinDestination(ragConfigId, knowledgeBase);
+        VectorRemoval removal;
+        try {
+            removal = removeVectors(ragConfigId, knowledgeBase, source, pinned.binding());
+        } catch (SecretResolver.SecretNotGrantedException e) {
+            throw new ForgetRefusedException(e, pinned.destination());
+        }
         if (removal != VectorRemoval.FAILED) {
             // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
             // chunks through this source again, and its state must not outlive it.
@@ -976,10 +1015,6 @@ public class IngestionPipeline {
 
     private enum VectorRemoval {
         REMOVED, UNSUPPORTED, FAILED
-    }
-
-    private VectorRemoval removeVectors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
-        return removeVectors(ragConfigId, knowledgeBase, source, null);
     }
 
     /**

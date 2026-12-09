@@ -25,6 +25,7 @@ import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -1063,7 +1064,7 @@ public class McpToolProviderManager {
         for (AiServiceTool tool : result.aiServiceTools()) {
             ToolExecutor executor = tool.toolExecutor();
             if (executor instanceof McpToolExecutor) {
-                executor = new ClientResolvingToolExecutor(serverConfig, key, tool.toolSpecification().name(), client, executor);
+                executor = new ClientResolvingToolExecutor(retained(serverConfig), key, tool.toolSpecification().name(), client, executor);
             }
             builder.add(tool.toolSpecification(), executor, tool.returnBehavior());
         }
@@ -1433,9 +1434,11 @@ public class McpToolProviderManager {
         // closeClient or a secret rotation during the call defers the close until the
         // call has returned, instead of closing the client under it.
         String key = cacheKey(serverConfig);
+        // Kept for later builds: without the secret state this one grant check read.
+        McpServerConfig retainedConfig = retained(serverConfig);
         ToolExecutor listExecutor = bridgeExecutor((_, invocation) -> {
             try {
-                McpClient client = leaseClient(serverConfig, key);
+                McpClient client = leaseClient(retainedConfig, key);
                 try {
                     return renderResourceList(client, serverName, invocation);
                 } finally {
@@ -1452,7 +1455,7 @@ public class McpToolProviderManager {
                 return "Error: the 'uri' argument is required - call " + listName + " for the available uris.";
             }
             try {
-                McpClient client = leaseClient(serverConfig, key);
+                McpClient client = leaseClient(retainedConfig, key);
                 try {
                     return renderResourceContents(client.readResource(uri, invocation), uri, serverName);
                 } finally {
@@ -2089,7 +2092,7 @@ public class McpToolProviderManager {
         if (connectionResolver == null || isNullOrEmpty(apiKey) || CallerIdentityResolver.containsReference(apiKey)
                 || !ConnectionResolver.containsReference(apiKey)) {
             validateSecretGrant(config, access);
-            return config;
+            return vaultBound(config, access);
         }
         String binding;
         try {
@@ -2098,6 +2101,117 @@ public class McpToolProviderManager {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
         return binding == null ? config : boundTo(config, binding);
+    }
+
+    /**
+     * Binds the grant decision for a static vault apiKey to the state of the secret
+     * it was made on: the grant is checked against one settled snapshot of the
+     * secret ({@link SecretResolver#bindingAdmits}) and that snapshot's fingerprint
+     * travels with the config, so the transport read the discovery builds
+     * afterwards ({@link #createTransport}) takes the key only if the secret is
+     * still in that state. A rotation, or a grant edit, landing between the check
+     * and the build is refused there (SECRET_CHANGING), where a plain read under
+     * {@link #MCP_SESSION}, which is outside agent grants, would have sent the
+     * replacement value to an agent whose grant excludes it (#1179).
+     * <p>
+     * Returned unchanged when no agent grant applies, or the apiKey is not exactly
+     * one vault reference (there is then no single state to bind to).
+     *
+     * @throws IllegalArgumentException
+     *             when the grant refuses the agent, the secret's state could not be
+     *             read, or the secret kept changing while it was checked
+     */
+    private McpServerConfig vaultBound(McpServerConfig config, SecretAccess access) {
+        String apiKey = config.getApiKey();
+        if (secretResolver == null || access == null || !access.checksGrant() || isNullOrEmpty(apiKey)
+                || CallerIdentityResolver.containsReference(apiKey)
+                // Under warn and off the grant refuses nothing, so a state it cannot be bound
+                // to
+                // withholds nothing either.
+                || secretResolver.grantEnforcement() != VaultGrantGate.Mode.ENFORCE) {
+            return config;
+        }
+        String serverName = refusalLabel(config);
+        try {
+            String binding = secretResolver.credentialBinding(apiKey, false);
+            if (binding == null) {
+                return config;
+            }
+            if (!secretResolver.bindingAdmits(apiKey, binding, access, "MCP server '" + serverName + "'")) {
+                throw new IllegalArgumentException("The secret behind the apiKey of MCP server '" + serverName
+                        + "' changed while its grant was checked, so it is not used on this turn. Retry shortly.");
+            }
+            var bound = new VaultBoundConfig(binding);
+            bound.setUrl(config.getUrl());
+            bound.setName(config.getName());
+            bound.setTransport(config.getTransport());
+            bound.setTimeoutMs(config.getTimeoutMs());
+            bound.setApiKey(config.getApiKey());
+            return bound;
+        } catch (SecretResolver.SecretNotGrantedException | SecretResolver.CredentialBindingUnavailableException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * {@code config} as a later client build may use it: without the secret state
+     * one discovery's grant check read. The executors cached for the tool-cache TTL
+     * rebuild an evicted client with the config they were made with, and a rotation
+     * is exactly what evicts one, so a config that still demanded the old state
+     * would refuse every rebuild after the rotation, for every agent naming the
+     * server, until the entry expired. The cache key does not change.
+     */
+    private static McpServerConfig retained(McpServerConfig config) {
+        if (!(config instanceof VaultBoundConfig)) {
+            return config;
+        }
+        var plain = new McpServerConfig();
+        plain.setUrl(config.getUrl());
+        plain.setName(config.getName());
+        plain.setTransport(config.getTransport());
+        plain.setTimeoutMs(config.getTimeoutMs());
+        plain.setApiKey(config.getApiKey());
+        return plain;
+    }
+
+    /**
+     * A server config whose static vault apiKey had its grant checked on the secret
+     * state fingerprinted {@link #vaultBinding()} ({@link #vaultBound}). Not part
+     * of {@link #cacheKey}: it only gates the one read that builds a transport. Key
+     * material, never logged.
+     */
+    static final class VaultBoundConfig extends McpServerConfig {
+        private final String vaultBinding;
+
+        VaultBoundConfig(String vaultBinding) {
+            this.vaultBinding = vaultBinding;
+        }
+
+        String vaultBinding() {
+            return vaultBinding;
+        }
+    }
+
+    /**
+     * Reads the static apiKey for a transport. A key whose grant was bound to a
+     * state of the secret ({@link VaultBoundConfig}) is read together with the
+     * fingerprint of the record it came from and refused when that is not the state
+     * the grant was checked on; any other is read as it always was.
+     *
+     * @throws ConnectionException
+     *             {@code SECRET_CHANGING} when the secret moved since the check
+     */
+    private String resolveStaticKey(String apiKey, McpServerConfig config) {
+        if (!(config instanceof VaultBoundConfig bound)) {
+            return secretResolver.resolveValue(apiKey, MCP_SESSION);
+        }
+        SecretResolver.BoundValue read = secretResolver.resolveWithBinding(apiKey, MCP_SESSION);
+        if (!bound.vaultBinding().equals(read.binding())) {
+            throw new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "The secret behind the apiKey of MCP server '"
+                    + refusalLabel(config) + "' was changed after its grant was checked for this session, so its new value is not sent. "
+                    + "The next discovery checks the new state.");
+        }
+        return read.value();
     }
 
     /**
@@ -2477,7 +2591,7 @@ public class McpToolProviderManager {
             // Checked again here, immediately before resolution, because a transport
             // is also built for a tool call on a client the discovery pass never saw.
             requireSecretsAllowedAt(apiKey, config);
-            apiKey = secretResolver.resolveValue(apiKey, MCP_SESSION);
+            apiKey = resolveStaticKey(apiKey, config);
         }
 
         // StreamableHttpMcpTransport (recommended, replaces deprecated

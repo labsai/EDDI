@@ -1963,11 +1963,33 @@ class IngestionPipelineTest {
         @DisplayName("forgetting a source rethrows a refusal from the store lookup's own check, so the caller keeps the files (#1179)")
         void forgetSourceRethrowsTheLookupsRefusal() {
             // The grant-only pre-check passes; the lookup's check, a moment later, refuses.
-            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any()))
+            when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any()))
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
 
             assertThrows(SecretResolver.SecretNotGrantedException.class,
                     () -> uploadPipeline().forgetSource(KB_RESOURCE_ID, knowledgeBase(), uploadSource()));
+        }
+
+        @Test
+        @DisplayName("a refused removal carries the destination it addressed, whatever the variables expand to afterwards (#1179)")
+        void refusedForgetCarriesTheAddressedDestination() {
+            var atA = Map.of("host", "qdrant-a.internal", "collectionName", "docs");
+            var atB = Map.of("host", "qdrant-b.internal", "collectionName", "docs");
+            // The first expansion is the refused attempt's; every later one points
+            // elsewhere.
+            when(storeFactory.credentialBinding(any(RagConfiguration.class))).thenReturn(atA, atB);
+            doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
+                    .when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
+            var config = knowledgeBase();
+            config.setStoreType("qdrant");
+            config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+            var pipeline = uploadPipeline();
+
+            var refusal = assertThrows(IngestionPipeline.ForgetRefusedException.class,
+                    () -> pipeline.forgetSource(KB_RESOURCE_ID, config, uploadSource()));
+
+            assertEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atA), refusal.destination());
+            assertNotEquals(pipeline.destinationOf(KB_RESOURCE_ID, config, atB), refusal.destination());
         }
 
         @Test

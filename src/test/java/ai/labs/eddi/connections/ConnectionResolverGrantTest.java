@@ -775,6 +775,26 @@ class ConnectionResolverGrantTest {
     }
 
     @Test
+    @DisplayName("a call bound to the checked fingerprint refuses, unresolved, a connection rebound since the check (#1179)")
+    void boundCallRefusesAConnectionReboundSinceTheCheck() throws Exception {
+        register(staticHeader());
+        SecretAccess agent = SecretAccess.agent(AGENT_A);
+        String checked = resolver.requireGrantedBinding("${connection:crm}", agent);
+        var rebound = staticHeader();
+        rebound.getStaticAuth().setValueTemplate("Bearer ${vault:client-secret}");
+        register(rebound);
+
+        var refused = assertThrows(ConnectionException.class, () -> resolver.resolveBound("${connection:crm}", GRAPH, null, agent, checked));
+
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        verify(provider, never()).resolve(new SecretReference("default", "client-secret"));
+        // Bound as checked, it resolves for the agent; without a fingerprint it is resolve().
+        register(staticHeader());
+        assertEquals("Bearer plain-token", resolver.resolveBound("${connection:crm}", GRAPH, null, agent, checked).headerValue());
+        assertEquals("Bearer plain-token", resolver.resolveBound("${connection:crm}", GRAPH, null, agent, null).headerValue());
+    }
+
+    @Test
     @DisplayName("a pinned discovery keeps getting another credential's token: it fails closed rather than sending it")
     void pinnedDiscoveryFailsClosedOnAnotherCredentialsToken() {
         var connection = oauthService();

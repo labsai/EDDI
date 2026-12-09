@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.service.tool.ToolExecutor;
 
 /**
@@ -34,4 +35,23 @@ interface GrantCheckedToolExecutor extends ToolExecutor {
      *             when the call would be refused
      */
     String requireGrant();
+
+    /**
+     * Runs the call with the credential binding {@link #requireGrant()} returned
+     * for it just before, which the result cache partitioned the call by: an
+     * executor whose credential can be rebound between the check and the call
+     * resolves exactly that binding, and refuses the call (uncached, like any
+     * refusal) when it is not the one in force any more. A result obtained with
+     * binding B must not be stored under, and later served from, the partition of
+     * binding A (#1179).
+     * <p>
+     * The default is {@link #execute}, for an executor that resolves nothing the
+     * binding names.
+     *
+     * @param checkedBinding
+     *            what {@link #requireGrant()} returned, never null
+     */
+    default String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+        return execute(request, memoryId);
+    }
 }

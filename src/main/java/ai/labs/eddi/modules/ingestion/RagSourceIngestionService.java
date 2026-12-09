@@ -1159,7 +1159,11 @@ public class RagSourceIngestionService {
             // kept they are evidence. The removal is recorded, because the saved
             // configuration no longer lists the source and nothing else would ever ask
             // for it again.
-            boolean owed = recordPendingCleanup(ragConfigId, knowledgeBase, source, false);
+            // The destination the refused attempt addressed, not a fresh expansion: a
+            // variable
+            // repointed since would pin the record to a store the vectors are not in.
+            String refusedAt = e instanceof IngestionPipeline.ForgetRefusedException refused ? refused.destination() : null;
+            boolean owed = recordPendingCleanup(ragConfigId, knowledgeBase, source, false, refusedAt);
             LOGGER.errorf("Could not remove what source %s put into knowledge base %s: %s. Its chunks stay retrievable "
                     + "and its uploaded files (state key %s) are kept %s",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(e.getMessage()),
@@ -1177,7 +1181,7 @@ public class RagSourceIngestionService {
             // The vectors are gone and the files are not. Recorded with the vectors
             // acknowledged, so a retry deletes the files — the file store used to fail
             // into a log line, leaving files nothing would ever ask for again.
-            recordPendingCleanup(ragConfigId, knowledgeBase, source, true);
+            recordPendingCleanup(ragConfigId, knowledgeBase, source, true, null);
         }
     }
 
@@ -1204,14 +1208,20 @@ public class RagSourceIngestionService {
      *
      * @param vectorsRemoved
      *            whether the vectors are gone already and only the files are owed
+     * @param addressedDestination
+     *            the destination the refused removal addressed, when it is known:
+     *            recorded as it is, never replaced by a fresh expansion of the
+     *            variables; {@code null} to expand now
      * @return whether it was recorded
      */
     private boolean recordPendingCleanup(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
-                                         boolean vectorsRemoved) {
+                                         boolean vectorsRemoved, String addressedDestination) {
         try {
             String destination;
             try {
-                destination = pipeline.destinationOf(ragConfigId, knowledgeBase);
+                destination = addressedDestination != null
+                        ? addressedDestination
+                        : pipeline.destinationOf(ragConfigId, knowledgeBase);
             } catch (RuntimeException e) {
                 if (!vectorsRemoved) {
                     throw e;

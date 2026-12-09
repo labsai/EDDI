@@ -309,6 +309,46 @@ class A2ATaskCredentialWiringTest {
         }
 
         @Test
+        @DisplayName("a call handed the binding its cache partition was computed for resolves exactly that connection document (#1179)")
+        void callResolvesTheCheckedBinding() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            when(connectionResolver.resolveBound(eq("${connection:sf}"), any(URI.class), isNull(), eq(AGENT_A), eq(BINDING)))
+                    .thenReturn(new ResolvedCredential("Authorization", "Bearer task-token"));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+
+            // What ToolLoopRunner does: the grant check's binding is the partition's and
+            // the call's.
+            var check = ToolLoopRunner.credentialCheck(executor, "peer_lookup");
+            assertNotNull(check.partition());
+            String answer = assertInstanceOf(GrantCheckedToolExecutor.class, executor).executeChecked(
+                    ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null, check.binding());
+
+            assertEquals("done", answer);
+            assertEquals("Bearer task-token", header(sent.get(1), "Authorization"));
+            verify(connectionResolver, never()).resolve(anyString(), any(URI.class), any(), eq(AGENT_A));
+        }
+
+        @Test
+        @DisplayName("a connection rebound between the cache partition's check and the call refuses the call without sending it (#1179)")
+        void reboundConnectionRefusesTheCheckedCall() {
+            when(connectionResolver.resolveBoundForDiscovery(eq("${connection:sf}"), any(URI.class), any(), any()))
+                    .thenReturn(bound(Optional.of(new ResolvedCredential("Authorization", "Bearer discovery-token"))));
+            // The document in force is not the one the partition was computed for.
+            when(connectionResolver.resolveBound(eq("${connection:sf}"), any(URI.class), isNull(), eq(AGENT_A), eq(BINDING)))
+                    .thenThrow(new ConnectionException(ConnectionException.Reason.SECRET_CHANGING, "rebound after its grant was checked"));
+            var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
+            var check = ToolLoopRunner.credentialCheck(executor, "peer_lookup");
+
+            var refused = assertThrows(ToolFailureException.class, () -> assertInstanceOf(GrantCheckedToolExecutor.class, executor)
+                    .executeChecked(ToolExecutionRequest.builder().name("peer_lookup").arguments("{\"message\":\"hi\"}").build(), null,
+                            check.binding()));
+
+            assertTrue(refused.getMessage().startsWith("Error:"), refused.getMessage());
+            assertEquals(1, sent.size(), "only the card fetch went out; the rebound credential was never sent");
+        }
+
+        @Test
         @DisplayName("a connection may name its own header on the task call too")
         void taskCallHonoursTheConnectionsHeaderName() {
             when(connectionResolver.resolveBoundForDiscovery(anyString(), any(URI.class), any(), any()))
