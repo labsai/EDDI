@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { useCan } from "@eddi/app-kit/hooks/use-auth";
 import { toast } from "sonner";
 import {
   ChevronDown,
@@ -25,6 +26,7 @@ import { UnsavedChangesDialog } from "@eddi/app-kit/components/ui/unsaved-change
 import { ErrorState } from "@/components/shared/error-state";
 import { RefetchErrorNotice } from "@/components/shared/refetch-error-notice";
 import { ConnectionCredentialFields } from "@/components/connections/connection-credential-fields";
+import { MailboxGrantsPanel } from "@/components/connections/mailbox-grants-panel";
 import { OriginAllowlistField } from "@/components/connections/origin-allowlist-field";
 import { ValidationMessage } from "@/components/connections/validation-message";
 import { AuthTypeBadge } from "@/components/connections/connection-badges";
@@ -50,6 +52,8 @@ import {
   type SmimeSigningConfig,
   type StaticAuth,
 } from "@eddi/app-kit/lib/api/connections";
+import { getConnectionCurrentVersion } from "@eddi/app-kit/lib/api/connections";
+import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import {
   bindingFor,
   isOAuthType,
@@ -91,11 +95,19 @@ export function ConnectionDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const parsedVersion = Number(searchParams.get("version") ?? "1");
-  const version = Number.isFinite(parsedVersion) ? parsedVersion : 1;
+  // A bare link (no ?version) opens the CURRENT version, not version 1 — saving
+  // from version 1 of a resource that has moved on is a conflict.
+  const {
+    version: resolvedVersion,
+    lookupFailed: versionLookupFailed,
+    retry: retryVersionLookup,
+  } = useResolvedVersion(["connections"], id, searchParams.get("version"), getConnectionCurrentVersion);
+  const version = resolvedVersion ?? 1;
 
-  const { data: config, isLoading, isError, error, refetch } = useConnection(id!, version);
+  const { data: config, isLoading, isError, error, refetch } = useConnection(resolvedVersion !== undefined ? id! : "", version);
   const updateMutation = useUpdateConnection();
+  // An editor may read a connection; saving or deleting it is admin-only.
+  const mayManage = useCan("connections.manage");
   const deleteMutation = useDeleteConnection();
 
   const [draft, setDraft] = useState<ConnectionConfiguration | null>(null);
@@ -315,23 +327,65 @@ export function ConnectionDetailPage() {
           : returningToStored
             ? (stored?.allowUnverifiedPrincipal ?? false)
             : prev.allowUnverifiedPrincipal;
+      const oauth = prev.oauth ?? blank.oauth;
+      // The account check follows the binding: restored with a returning
+      // MAILBOX binding (a detour through another type must not lose it, as the
+      // binding is not lost), defaulted for a new one, and dropped elsewhere —
+      // the backend refuses it on any other binding.
+      const accountCheck =
+        binding !== "MAILBOX"
+          ? null
+          : ((returningToStored ? stored?.oauth?.accountCheck : oauth?.accountCheck) ??
+            oauth?.accountCheck ??
+            "google-gmail-profile");
       return {
         ...prev,
         authType,
         binding,
         allowUnverifiedPrincipal,
         staticAuth: prev.staticAuth ?? blank.staticAuth,
-        oauth: prev.oauth ?? blank.oauth,
+        oauth: oauth ? { ...oauth, accountCheck } : oauth,
         smimeSigning: prev.smimeSigning ?? blank.smimeSigning,
       };
     });
   }, []);
 
-  /** The STATIC-only choice between a shared key and a caller-supplied one. */
+  /**
+   * The binding choice, for the two types that have one: STATIC (shared key or
+   * caller-supplied) and the user-login flow (per user or dedicated mailbox).
+   */
   const changeBinding = useCallback((binding: Binding) => {
-    setDraft((prev) =>
-      prev ? { ...prev, binding: bindingFor(prev.authType, binding) } : prev,
-    );
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const next = bindingFor(prev.authType, binding);
+      const stored = baselineDocRef.current;
+      // Returning to the STORED binding (and type) restores what was saved with it,
+      // as changeAuthType does: a detour through MAILBOX must not quietly switch off
+      // a saved proxy-trust flag, nor lose a saved account check.
+      const returningToStored = stored !== null && prev.authType === stored.authType && next === stored.binding;
+      // A MAILBOX connection needs its account check, and no other binding may
+      // carry one; the proxy-trust flag is PER_USER-only.
+      const oauth = prev.oauth
+        ? {
+            ...prev.oauth,
+            accountCheck:
+              next === "MAILBOX"
+                ? ((returningToStored ? stored?.oauth?.accountCheck : null) ?? prev.oauth.accountCheck ?? "google-gmail-profile")
+                : null,
+          }
+        : prev.oauth;
+      return {
+        ...prev,
+        binding: next,
+        oauth,
+        allowUnverifiedPrincipal:
+          next !== "PER_USER"
+            ? false
+            : returningToStored
+              ? (stored?.allowUnverifiedPrincipal ?? false)
+              : prev.allowUnverifiedPrincipal,
+      };
+    });
   }, []);
 
   /**
@@ -473,6 +527,18 @@ export function ConnectionDetailPage() {
 
   // Only a failed INITIAL load replaces the page. A background refetch failure
   // must not throw away a form the user is part way through editing.
+  if (versionLookupFailed) {
+    return (
+      <div data-testid="connection-version-error">
+        <ErrorState
+          message={t("common.versionLookupFailed", "Could not find the current version.")}
+          onRetry={retryVersionLookup}
+          retryLabel={t("common.retry")}
+        />
+      </div>
+    );
+  }
+
   if (isError && !draft) {
     return (
       <div data-testid="connection-detail-error">
@@ -495,7 +561,8 @@ export function ConnectionDetailPage() {
     );
   }
 
-  const perUser = draft.authType === "OAUTH2_AUTHORIZATION_CODE";
+  const mailbox = draft.authType === "OAUTH2_AUTHORIZATION_CODE" && draft.binding === "MAILBOX";
+  const perUser = draft.authType === "OAUTH2_AUTHORIZATION_CODE" && !mailbox;
   const callerSupplied =
     draft.authType === "STATIC" && draft.binding === "CALLER_SUPPLIED";
   const fieldError = (field: keyof typeof errors) =>
@@ -524,6 +591,12 @@ export function ConnectionDetailPage() {
             {t("common.versionShort", "v{{version}}", { version })}
           </p>
         </div>
+        {!mayManage && (
+          <p className="text-xs text-muted-foreground" data-testid="connection-read-only">
+            {t("connections.readOnlyForRole", "Read-only: changing a connection needs the administrator role.")}
+          </p>
+        )}
+        {mayManage && (<>
         <Button
           variant="outline"
           size="sm"
@@ -545,8 +618,14 @@ export function ConnectionDetailPage() {
             ? t("common.saving", "Saving…")
             : t("common.save", "Save")}
         </Button>
+        </>)}
       </div>
 
+      {/* Read-only without connections.manage: a disabled fieldset disables
+          every control inside it, so an editor cannot change a draft it has
+          no way to save (and trip the unsaved-changes guard on the way out).
+          `contents` keeps the sections' own spacing; links stay usable. */}
+      <fieldset disabled={!mayManage} className="contents" data-testid="connection-fields">
       {/* General */}
       <section className="space-y-4 rounded-xl border border-border/50 p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -621,7 +700,9 @@ export function ConnectionDetailPage() {
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="space-y-1 text-xs">
             <p className="font-medium text-foreground">
-              {perUser
+              {mailbox
+                ? t("connections.bindingMailboxTitle", "Resolves as a dedicated mailbox")
+                : perUser
                 ? t("connections.bindingPerUserTitle", "Resolves as each end user")
                 : callerSupplied
                   ? t(
@@ -631,7 +712,12 @@ export function ConnectionDetailPage() {
                   : t("connections.bindingServiceTitle", "Resolves as one shared account")}
             </p>
             <p className="text-muted-foreground">
-              {perUser
+              {mailbox
+                ? t(
+                    "connections.bindingMailboxBody",
+                    "An administrator links each dedicated mailbox by signing in as it. Only the email channel's IMAP and SMTP login can use these grants — httpcalls, MCP, A2A and tools are refused.",
+                  )
+                : perUser
                 ? t(
                     "connections.bindingPerUserBody",
                     "Everyone links their own account and the agent acts as them. This follows from the authentication type — a user login is the only flow that produces a grant per person.",
@@ -652,14 +738,19 @@ export function ConnectionDetailPage() {
                   "connections.bindingPerUserWhere",
                   "People connect their own accounts from",
                 )}{" "}
-                <button
-                  type="button"
-                  onClick={() => leaveFor("/manage/linked-accounts")}
+                {/* A link, not a button: it sits inside the fieldset that is
+                    disabled for a read-only role, and navigating stays allowed. */}
+                <a
+                  href="/manage/linked-accounts"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    leaveFor("/manage/linked-accounts");
+                  }}
                   className="text-primary hover:underline"
                   data-testid="connection-linked-accounts-link"
                 >
                   {t("pages.linkedAccounts.title", "Linked accounts")}
-                </button>
+                </a>
                 .
               </p>
             )}
@@ -871,6 +962,7 @@ export function ConnectionDetailPage() {
           />
         </div>
       </section>
+      </fieldset>
 
       {/* Raw */}
       <section className="overflow-hidden rounded-xl border border-border/50">
@@ -898,6 +990,9 @@ export function ConnectionDetailPage() {
           </div>
         )}
       </section>
+      {config?.binding === "MAILBOX" && config.authType === "OAUTH2_AUTHORIZATION_CODE" && (
+        <MailboxGrantsPanel connectionName={config.name} unsavedChanges={isDirty} />
+      )}
 
       <AlertDialog
         open={deleteOpen}

@@ -329,7 +329,8 @@ The Manager's checks run in the EDDI repository's root workflow,
 
 | Job                   | What It Does                                                                 | When |
 | --------------------- | ---------------------------------------------------------------------------- | ---- |
-| **UI Manager Checks** | `npm run audit:prod`, lint (`src/` + `e2e/`, `--max-warnings 0`), `npm run i18n:check`, `tsc -b` (app, node configs, `e2e/` and the `.design-sync/` previews), Vitest with coverage thresholds | Every PR and push that touches `ui/` or `ci.yml` |
+| **UI Manager Checks** | `npm run audit:prod`, lint (`src/` + `e2e/`, `--max-warnings 0`), `npm run i18n:check`, `tsc -b` (app, node configs, `e2e/` and the `.design-sync/` previews), `vite build` and the bundle budget | Every PR and push that touches `ui/` or `ci.yml` |
+| **UI Manager Unit Tests** | Vitest in three shards (`UI Manager Unit (n/3)`), then `vitest --merge-reports --coverage`, which enforces the coverage thresholds on the merged result | Same |
 | **UI Manager E2E (MSW)** | The Playwright UI tier against MSW mocks | Same |
 | **Build Image**       | The production build of both UIs through Maven, and a check of what it emitted and packaged | Every change that affects the image |
 | **OpenAPI Snapshot**  | Compares `src/test/mocks/openapi-operations.json` with the OpenAPI document the Maven build stores — no running backend, a minute after the image build | Every change that affects the image |
@@ -343,6 +344,27 @@ your change altered the API surface. Either download the `openapi-operations-ref
 artifact from the failing run and commit it, or regenerate it locally — against a
 running backend with `npm run openapi:refresh`, or with no backend at all from the
 document a Maven build stores (the script header shows both commands).
+
+The compose files start `${EDDI_IMAGE:-labsai/eddi:latest}`, so the local
+**operator** run above tests the last published release, not your branch, unless
+you build an image from it and point `EDDI_IMAGE` at it — as CI does with
+`labsai/eddi:ci`. From the repository root (the Manager is served from the image,
+so keep the UI build; Windows: `.\mvnw.cmd`):
+
+```bash
+./mvnw package -DskipTests
+docker build -f src/main/docker/Dockerfile -t labsai/eddi:local .
+cd ui/manager
+export EDDI_IMAGE=labsai/eddi:local   # PowerShell: $env:EDDI_IMAGE = "labsai/eddi:local"
+npm run infra:down:operator           # deletes the integration-mongodb volume: all local integration data is lost
+npm run infra:up:operator
+PORT=7070 npm run test:e2e:operator   # PowerShell: $env:PORT = "7070"; npm run test:e2e:operator
+```
+
+`infra:down:operator` starts from an empty datastore, which the operator tier
+expects; it removes the `integration-mongodb` volume that the other integration
+tiers use too, so skip it if you want to keep that data. The same `EDDI_IMAGE`
+applies to `infra:up:keycloak` for the auth tier.
 
 To run the backend tiers the way CI does — against the bundle EDDI serves rather
 than a Vite dev server — start a backend on :7070 built by `./mvnw package`, then:

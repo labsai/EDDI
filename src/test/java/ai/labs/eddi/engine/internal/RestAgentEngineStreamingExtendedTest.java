@@ -44,7 +44,7 @@ class RestAgentEngineStreamingExtendedTest {
     private OutboundSseEvent.Builder eventBuilder;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         conversationAccessGuard = mock(ConversationAccessGuard.class);
         streaming = new RestAgentEngineStreaming(conversationService, conversationAccessGuard);
@@ -68,7 +68,7 @@ class RestAgentEngineStreamingExtendedTest {
         return captor.getValue();
     }
 
-    private void invokeSayStreaming() {
+    private void invokeSayStreaming() throws Exception {
         var inputData = new InputData();
         inputData.setInput("Hello");
         streaming.sayStreaming("conv-1", false, false, List.of(), inputData, eventSink, sse);

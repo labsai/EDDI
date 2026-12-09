@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.configs.migration;
 
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
@@ -108,7 +111,9 @@ public class ChannelConnectorMigration {
         LOGGER.info("Starting channel connector migration...");
 
         try {
-            int[] result = migrateConnectors(); // [created, failed, skipped]
+            // Recorded as EDDI's own change, not an anonymous one.
+            int[] result = ConfigChangeContext.supply(ChangeContext.system("ChannelConnectorMigration",
+                    "Moved an agent's legacy channel connector to a channel integration"), this::migrateConnectors); // [created, failed, skipped]
             int created = result[0];
             int failed = result[1];
             int skipped = result[2];
@@ -257,7 +262,7 @@ public class ChannelConnectorMigration {
             }
             try {
                 descriptorStore.createDescriptor(createdId.getId(), createdId.getVersion(),
-                        channelDescriptor(createdId, config, first.agentDescriptor()));
+                        channelDescriptor(createdId, config, first.agentDescriptor()), ChangeKind.CREATE);
                 created++;
                 LOGGER.infof("  Migrated channel %s:%s (%d targets)", channelType, channelId, targets.size());
             } catch (Exception e) {

@@ -39,11 +39,10 @@ Phase C2 of the email channel v3 control plan (`planning/email-channel-v3-contro
   Microsoft 365 unsigned = inconclusive.
 - **pom.** `bouncycastle.version` (2.73.13) shared by the `bcprov-lts8on` override and the new `bcpkix-lts8on`,
   `bcutil-lts8on`, `bcjmail-lts8on`.
-- **Manager.** S/MIME section and SMTP fields in trigger mode in the email settings, the `SMIME_SIGNING` connection form
+- **Manager** (the stacked UI PR, not this one). S/MIME section and SMTP fields in trigger mode in the email settings, the `SMIME_SIGNING` connection form
   (app-kit validation and labels), a self-test panel on the channel page; all 11 locales.
-- **Operator.** The prompt describes `emailControl`, `SMIME_SIGNING`, the maximum hold, `nonRepudiation`, the untrusted-root
-  rule and the self-test's chain verdicts; no new allow-list entries (the operator still has no channel tools). Revision 83
-  (`main` was at 82), and the Manager titles the `smime.untrusted-root` and `smime.chain-broken` findings in all 11 locales.
+- **Operator** (the stacked UI PR, not this one). The prompt describes `emailControl`, `SMIME_SIGNING` and the
+  self-test; no new allow-list entries (the operator still has no channel tools).
 - **Docs.** `email-integration.md` (S/MIME signing, self-test, common SMTP keys, `emailControl`), `connections.md`
   (`SMIME_SIGNING`), `metrics.md`, `configuration-reference.md` (`eddi.email.smime.check-interval`, `eddi.email.smime.max-hold`), the Full Metrics
   dashboard (days-left query on the email suppressions panel), `mcp-server.md`, the `eddi-admin` skill.
@@ -112,3 +111,5 @@ An independent review of the branch; each finding verified in the code first.
 - How Gmail, Outlook, Apple Mail and Thunderbird display the signature (plan §14 item 7), RSA-PSS support; Bouncy
   Castle's mailcap handlers under Quarkus classloading; a live run against the test mailbox.
 - Next: C3 (held mail review) builds on `emailControl`.
+
+**Follow-up (2026-12-01).** Test fixtures no longer look like secrets to gitleaks: `ConnectionResolverSmimeSigningTest` resolves the certificate reference to an opaque `resolved-smime-material-fixture` instead of a PEM-headed string (the resolver passes it through unread), and `SmimeCertificateCheck.matches` takes `(certificate, key)`, since the key-first parameter list matched the generic-api-key rule. `docs/email-integration.md` now says that a self-test can expire before collection when `pollSeconds` exceeds 900 or a failing poll is backing off, and how to avoid it.

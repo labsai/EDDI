@@ -31,7 +31,11 @@
     "initFailedBody": "The Manager could not complete sign-in. The login service may be unreachable or your session may have been rejected.",
     "signInAgain": "Sign in again",
     "sessionExpiredTitle": "Your session has expired.",
-    "sessionExpiredBody": "Unsaved changes are still on this page — copy anything you need before signing in again."
+    "sessionExpiredBody": "Unsaved changes are still on this page — copy anything you need before signing in again.",
+    "logout": "Logout",
+    "userMenu": "User menu",
+    "signedIn": "Signed in",
+    "initFailedBodyWorkforce": "Workforce could not complete sign-in. The login service may be unreachable or your session may have been rejected."
   },
   "nav": {
     "modeManager": "Manager",
@@ -328,7 +332,9 @@
     "runSkipConflict": "{{codes}} is also in the skip list, so this instruction never runs on it.",
     "httpCodeFilterSkipSet": "An empty \"Run on codes\" uses 200, 201; an empty \"Skip on codes\" skips nothing.",
     "useDefaultSkipCodes": "Use default skip list",
-    "scope": "Scope"
+    "scope": "Scope",
+    "retryIdempotency": "{{method}} is not idempotent: a retried request may already have been processed (a duplicate order, charge or message). Enable retries only if the endpoint ignores repeats, for example through an idempotency key.",
+    "bodyEscapeHelp": "Values are inserted as written unless the server is set to escape them, so a value containing a quote can break out of a JSON string. To escape one yourself, wrap it in json:serialize and leave out the quotes around it, for example {json:serialize(memory.current.input)}."
   },
   "llmEditor": {
     "unknownType": "{{type}} (custom)"
@@ -774,7 +780,20 @@
     "finishEditingFirst": "Save or cancel the section you are editing first",
     "editBasics": "Edit name, members and settings",
     "hitlApprovalCompletesBacklogTask": "Approval counts as done for the backlog",
-    "hitlApprovalCompletesBacklogTaskHelp": "Standing teams: a task a person approves stays done when the cadence run is written back, instead of returning to the backlog and running again. Timeout auto-approvals do not count."
+    "hitlApprovalCompletesBacklogTaskHelp": "Standing teams: a task a person approves stays done when the cadence run is written back, instead of returning to the backlog and running again. Timeout auto-approvals do not count.",
+    "endConversationsTitle": "End active conversations?",
+    "endConversationsDesc": "These member agents are deployed and have active conversations, so they were not deleted. Deleting them ends those conversations; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "activeConversationsN": "active conversations: {{n}}",
+    "endConversationsConfirm": "End conversations and delete",
+    "keepTheseAgents": "Keep these agents",
+    "endConversationsUnavailable": "The question about members with active conversations could not be loaded, probably because EDDI was updated. Those members were not deleted. Reload the page and delete them again.",
+    "reloadPage": "Reload page",
+    "deleteMembersKeptOpenConversations": "These member agents were kept because they have active conversations: {{names}}.",
+    "deleteGroupDeletedState": "The group was deleted.",
+    "deleteGroupKeptState": "The group was kept.",
+    "inputDisabledNoAnswer": "Discussion ended without an answer",
+    "stateNoAnswer": "No answer",
+    "stateRoundFailed": "Round failed"
   },
   "taskBoard": {
     "failed": "Failed",
@@ -868,7 +887,18 @@
     "confirmCancelGroupButton": "Cancel discussion",
     "noticeAutoApprove": "Approved automatically at {{time}} unless someone decides first",
     "noticeAutoReject": "Rejected automatically at {{time}} unless someone decides first",
-    "noticeAutoAbort": "Stopped automatically at {{time}} unless someone decides first"
+    "noticeAutoAbort": "Stopped automatically at {{time}} unless someone decides first",
+    "slackNotifyEmpty": "Name a Slack integration, or switch this off to use the deployment default (if one is set).",
+    "slackNotifyPipe": "The name contains '|', which approval buttons cannot carry — rename the integration.",
+    "slackNotifyTooLong": "At most {{max}} characters.",
+    "slackNotifyEnableGroup": "Use a specific Slack integration for this group's approval cards",
+    "slackNotifyEnableAgent": "Use a specific Slack integration for this agent's approval cards",
+    "slackNotifyIntegration": "Slack integration name",
+    "slackNotifyPlaceholder": "ops-slack",
+    "slackNotifyOffHint": "With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, only a pause that a Slack message started gets a card, from the integration it came through.",
+    "slackNotifyHint": "The named Slack channel integration posts the same approval card a Slack-started pause gets — also for scheduled runs, team cadences, webhooks, REST and MCP. Its own settings decide the channel (hitlApprovalChannel), who may press the buttons (hitlApproverUserIds) and whether the approval context is shown. The card is updated when the request is decided anywhere else. With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, only a pause that a Slack message started gets a card, from the integration it came through.",
+    "discussionStopping": "Stopping the discussion — it ends once the current turn is done",
+    "discussionAlreadyEnded": "The discussion had already finished"
   },
   "chatDrawer": {
     "timeout": "Deploy timed out"
@@ -906,7 +936,11 @@
     "restricted_other": "Restricted to {{count}} agents",
     "restrictedTooltip": "Allowed for: {{agents}}",
     "notGrantedAdmin": "This agent isn't granted this key yet. You'll be asked to add it on deploy.",
-    "notGrantedNonAdmin": "This agent isn't granted this key yet. Ask an administrator to grant it before deploying."
+    "notGrantedNonAdmin": "This agent isn't granted this key yet. Ask an administrator to grant it before deploying.",
+    "createAllAgents": "This field does not know which agent it belongs to, so the secret is created for every agent. Narrow it under Secrets afterwards.",
+    "literalNudge": "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Store it in the vault and reference it instead.",
+    "literalStoreInVault": "Store in vault",
+    "literalKeepPlain": "Keep as plain text"
   },
   "Workforce": {
     "advisor": {
@@ -951,7 +985,8 @@
       "useDefaultKey": "Workforce default key",
       "useExisting": "Use existing agent",
       "useStarterPrompt": "Insert a starter prompt",
-      "yourAdvisors": "Your Advisors"
+      "yourAdvisors": "Your Advisors",
+      "createNeedsAdmin": "Creating a new advisor needs an administrator. Use an existing agent instead."
     }
   },
   "connections": {
@@ -974,7 +1009,8 @@
     "binding": {
       "perUser": "Per user",
       "service": "Shared",
-      "callerSupplied": "Caller-supplied"
+      "callerSupplied": "Caller-supplied",
+      "mailbox": "Dedicated mailbox"
     },
     "status": {
       "active": "Connected",

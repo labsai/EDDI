@@ -5,9 +5,11 @@
 package ai.labs.eddi.configs.connections.rest;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.IRestConnectionStore;
 import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
@@ -155,7 +157,42 @@ public class RestConnectionStore implements IRestConnectionStore {
         Response response = restVersionInfo.update(id, version, connectionConfiguration);
         connectionRegistry.invalidate();
         deleteGrantsLinkedDuringTheUpdate(current, connectionConfiguration);
+        deleteGrantsOfAChangedServiceIdentity(current, connectionConfiguration);
         return response;
+    }
+
+    /**
+     * A {@code SERVICE} connection keeps the token it minted as a grant and reuses
+     * it until it expires. When its OAuth identity changes (client id, token
+     * endpoint, scopes or audience) that token is the old identity's: kept, every
+     * call would go out as the old app until it expired, while a channel that
+     * proves the new identity would believe it is sending as the new one. The
+     * grants are deleted, so the next call mints for the identity now configured.
+     * An edit that leaves the identity alone keeps a valid token.
+     * <p>
+     * A failure is logged, not propagated: the update did land (see
+     * {@link #deleteGrantsLinkedDuringTheUpdate}).
+     */
+    void deleteGrantsOfAChangedServiceIdentity(ConnectionConfiguration previous, ConnectionConfiguration updated) {
+        if (previous == null || updated == null || previous.getBinding() != Binding.SERVICE || updated.getBinding() != Binding.SERVICE
+                || previous.getAuthType() != updated.getAuthType() || sameOAuthIdentity(previous.getOauth(), updated.getOauth())) {
+            return;
+        }
+        String tenant = ConnectionConfiguration.effectiveTenant(previous);
+        try {
+            int deleted = grantStore.deleteByConnection(tenant, previous.getName());
+            if (deleted > 0) {
+                LOGGER.infof("Connection '%s' changed its OAuth client, token endpoint, scopes, audience or key; deleted %d stored token(s) of the "
+                        + "old identity", sanitize(previous.getName()), deleted);
+            }
+        } catch (Exception e) {
+            LOGGER.errorf("Connection '%s' changed its OAuth identity, but the tokens stored for the old one could not be deleted (%s); "
+                    + "calls may use them until they expire.", sanitize(previous.getName()), e.getClass().getSimpleName());
+        }
+    }
+
+    static boolean sameOAuthIdentity(OAuthConfig a, OAuthConfig b) {
+        return OAuthConfig.sameIdentity(a, b);
     }
 
     /**
@@ -427,7 +464,7 @@ public class RestConnectionStore implements IRestConnectionStore {
     private void writeDescriptorOrRollBack(String tenant, String name, String token, URI createdUri, IResourceStore.IResourceId created) {
         try {
             documentDescriptorStore.createDescriptor(created.getId(), created.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)));
+                    resourceAccessGuard.stampNewDescriptor(createDocumentDescriptor(createdUri)), ChangeKind.CREATE);
         } catch (Exception e) {
             removeCreatedConnection(created, name);
             releaseClaimQuietly(tenant, name, token);
@@ -514,7 +551,8 @@ public class RestConnectionStore implements IRestConnectionStore {
                     sanitize(name), sanitize(created.getId()));
         }
         try {
-            documentDescriptorStore.deleteAllDescriptor(created.getId());
+            // Undoes the create recorded a moment ago, so the history shows both.
+            documentDescriptorStore.deleteAllDescriptor(created.getId(), ChangeKind.ROLLBACK);
         } catch (Exception e) {
             LOGGER.warnf(e, "Connection '%s' (id %s) was removed after an incomplete create but its descriptor could not be; the dangling "
                     + "descriptor is skipped by name lookups and can be deleted by hand.", sanitize(name), sanitize(created.getId()));
@@ -661,8 +699,12 @@ public class RestConnectionStore implements IRestConnectionStore {
         throw new ClientErrorException("Connection '" + current.getName() + "' has " + linked + " linked account(s) whose grants were "
                 + "produced under authType " + current.getAuthType() + " / binding " + current.getBinding() + ". Changing it to "
                 + target.getAuthType() + " / " + target.getBinding() + " would leave their refresh tokens at rest under a name the "
-                + "resolver never reads them for. Have each user unlink with DELETE /connections/" + current.getName()
-                + "/grant, or delete the connection — which deletes its grants with it — and create the new one.",
+                + "resolver never reads them for. "
+                + (current.getBinding() == Binding.MAILBOX
+                        ? "Unlink each mailbox with POST /connections/" + current.getName() + "/mailbox-grants/unlink (Manager: the "
+                                + "connection's Mailbox grants panel)"
+                        : "Have each user unlink with DELETE /connections/" + current.getName() + "/grant")
+                + ", or delete the connection — which deletes its grants with it — and create the new one.",
                 Response.Status.CONFLICT);
     }
 
@@ -884,6 +926,14 @@ public class RestConnectionStore implements IRestConnectionStore {
             throw new BadRequestException("A PER_USER connection requires authorization.enabled=true. Without a verified identity any caller "
                     + "could claim any userId and resolve that user's tokens, so resolution refuses outright — the connection would save "
                     + "and then fail every call. Enable OIDC, or use SERVICE binding.");
+        }
+        if (connectionConfiguration.getBinding() == Binding.MAILBOX && !authorizationEnabled) {
+            // A mailbox is linked by an authenticated eddi-admin (the link endpoints
+            // refuse an anonymous caller), so with OIDC off the connection would save
+            // and no mailbox could ever be linked to it.
+            throw new BadRequestException("A MAILBOX connection requires authorization.enabled=true. A dedicated mailbox is linked by an "
+                    + "authenticated eddi-admin signing in as that mailbox, and with OIDC off every caller is anonymous — the connection "
+                    + "would save and no mailbox could ever be linked to it. Enable OIDC.");
         }
         if (connectionConfiguration.getBinding() == Binding.CALLER_SUPPLIED && !authorizationEnabled) {
             // The credential arrives in a request header, and CallerIdentityContext

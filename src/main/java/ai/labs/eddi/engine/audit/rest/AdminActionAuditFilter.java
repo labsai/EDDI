@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.engine.audit.rest;
 
+import ai.labs.eddi.configs.changes.rest.ConfigChangeRequestFilter;
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import jakarta.ws.rs.core.HttpHeaders;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContext;
 import io.quarkus.security.Authenticated;
 import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
@@ -61,12 +66,15 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * like) is replaced by the ledger's pseudonym for them, so erasing user X does
  * not leave "DELETE /admin/gdpr/X" in an immutable record.
  * <p>
- * <b>MCP.</b> The MCP tools that act through the REST API (agent, resource,
- * group, schedule and channel administration) reach this filter on the loopback
- * call, carrying the MCP caller's identity. {@code delete_user_data} and
- * {@code export_user_data} call the GDPR service directly and record their
- * calls through {@link AdminActionRecorder} themselves; the MCP user-memory
- * tools are not recorded.
+ * <b>MCP.</b> Only the MCP tools that call the REST API over the loopback
+ * (create/update/delete of agents, resources, triggers and channel
+ * integrations) reach this filter, carrying the MCP caller's identity. A tool
+ * that calls a service or store in-process — deploy/undeploy, schedules,
+ * groups, user memories and the rest — never passes through a JAX-RS filter, so
+ * it is recorded through {@link AdminActionRecorder#recordToolCall} by the
+ * {@code McpAudited} interceptor, and {@code delete_user_data} and
+ * {@code export_user_data} record themselves. {@code McpToolAuditCoverageTest}
+ * fails when a tool is on none of these routes.
  * <p>
  * Switched by {@code eddi.audit.admin-actions.enabled} (default {@code true}).
  */
@@ -107,6 +115,13 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
     @Context
     ResourceInfo resourceInfo;
 
+    /**
+     * The request's change context, for the changeset id; {@code null} in tests
+     * built with {@code new}.
+     */
+    @Inject
+    ConfigChangeContext changeContext;
+
     @Inject
     public AdminActionAuditFilter(AdminActionRecorder recorder) {
         this.recorder = recorder;
@@ -128,7 +143,20 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             if (!isAdministrative(path) && !adminOnly(resourceMethod)) {
                 return;
             }
-            recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus());
+            // The changeset links a record to its change-log rows, so only a write that
+            // has rows carries it: exactly the writes the change filter reads a note for
+            // (a configuration write, an entry point, an import or sync, a sharing
+            // change), so every accepted note's record carries the changeset. Such a
+            // record also signs the rows' note, as a keyed digest, when the ledger has a
+            // signing key. Classified on the segment path, as the
+            // change filter does, so a matrix parameter cannot hide the write.
+            ChangeContext change = changeContext == null ? null : changeContext.current();
+            boolean configurationChange = change != null
+                    && (ConfigChangeRequestFilter.recordsChange(request.getMethod(), ConfigChangeRequestFilter.pathOf(request))
+                            || change.origin() == ChangeOrigin.IMPORT || change.origin() == ChangeOrigin.SYNC);
+            recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus(),
+                    response.getHeaderString(HttpHeaders.LOCATION), configurationChange ? change.changesetId() : null,
+                    configurationChange ? change.note() : null);
         } catch (Exception e) {
             // Recording an action must never change its outcome. The recorder never
             // throws; this guards the request-side lookups above.

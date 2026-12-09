@@ -294,7 +294,7 @@ class ResourceSharingServiceTest {
         doAnswer(i -> {
             written.set(true);
             return null;
-        }).when(store).setDescriptor(eq(AGENT), anyInt(), any());
+        }).when(store).setDescriptor(eq(AGENT), anyInt(), any(), any());
         when(store.getCurrentResourceId(AGENT)).thenAnswer(i -> resourceId(AGENT, written.get() ? 2 : 1));
 
         var result = service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
@@ -323,7 +323,7 @@ class ResourceSharingServiceTest {
         service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
 
         verify(accessGuard).stampModification(descriptors.get(AGENT));
-        verify(store).setDescriptor(eq(AGENT), anyInt(), eq(descriptors.get(AGENT)));
+        verify(store).setDescriptor(eq(AGENT), anyInt(), eq(descriptors.get(AGENT)), any());
     }
 
     @Test
@@ -364,7 +364,7 @@ class ResourceSharingServiceTest {
         assertEquals(Set.of(AGENT, OWNED_CHILD), Set.copyOf(preview.updatedIds()));
         assertEquals(List.of(BORROWED_CHILD), preview.skippedIds(),
                 "the preview must name what the share will leave alone, or the dialog shows a promise the share breaks");
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -378,7 +378,7 @@ class ResourceSharingServiceTest {
         service.moveToSpace(AGENT, Subjects.teamSpace("engineering"), true, true);
         service.transferOwnership(AGENT, "bob", null, true, true);
 
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -401,7 +401,7 @@ class ResourceSharingServiceTest {
         when(accessGuard.callerSpaces()).thenReturn(CallerSpaces.of("alice", Set.of("/engineering")));
 
         assertThrows(ForbiddenException.class, () -> service.moveToSpace(AGENT, Subjects.teamSpace("finance"), true, false));
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -414,7 +414,7 @@ class ResourceSharingServiceTest {
         for (String bad : List.of("group:engineering", "team:", "engineering", "team:/engineering/", "user:")) {
             assertThrows(IllegalArgumentException.class, () -> service.moveToSpace(AGENT, bad, true, false), bad);
         }
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any());
+        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
 
         assertTrue(ResourceSharingService.isCanonicalSpace(Subjects.teamSpace("engineering/backend")));
         assertTrue(ResourceSharingService.isCanonicalSpace(Subjects.personalSpace("alice@example.com")));
@@ -453,7 +453,7 @@ class ResourceSharingServiceTest {
         when(accessGuard.isAdmin()).thenReturn(true);
         assertThrows(NotFoundException.class, () -> service.transferOwnership(CONVERSATION, "mallory", null, false));
 
-        verify(store, never()).setDescriptor(eq(CONVERSATION), anyInt(), any());
+        verify(store, never()).setDescriptor(eq(CONVERSATION), anyInt(), any(), any());
     }
 
     @Test
@@ -462,6 +462,6 @@ class ResourceSharingServiceTest {
         var result = service.share(AGENT, "user:bob", AccessLevel.VIEW, false);
 
         assertEquals(List.of(AGENT), result.updatedIds());
-        verify(store).setDescriptor(eq(AGENT), anyInt(), any());
+        verify(store).setDescriptor(eq(AGENT), anyInt(), any(), any());
     }
 }

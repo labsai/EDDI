@@ -128,6 +128,19 @@ const WRITABLE_EXTENSION_STORES = WORKFLOW_EXTENSION_STORES;
 const PATCHABLE_EXTENSION_STORES = ["llmstore/llms", "apicallstore/apicalls", "mcpcallsstore/mcpcalls"] as const;
 
 /**
+ * The Agent Health reads (EDDI 6.7.0+), granted in {@link READ_ENDPOINTS} and
+ * named by the prompt's health section. Declared here, before the allow-list
+ * that spreads it.
+ */
+const HEALTH_READS = [
+  "GET /agents/{agentId}/usage",
+  "GET /agents/{agentId}/health",
+  "GET /agents/{agentId}/health/series",
+  "GET /agents/{agentId}/health/compare",
+  "GET /health/agents",
+] as const;
+
+/**
  * Read endpoints the operator is allowed to call.
  *
  * These are OpenAPI path templates copied verbatim from EDDI's spec.
@@ -147,6 +160,12 @@ const PATCHABLE_EXTENSION_STORES = ["llmstore/llms", "apicallstore/apicalls", "m
  * reads and deployment status are included.
  */
 export const READ_ENDPOINTS: readonly string[] = [
+  // An email integration's sender lists, with the version a change must name
+  // (email control plan v3 §5.4). Deliberately NOT `GET /channelstore/channels/{id}`:
+  // read by an administrator that returns the document as stored, a plaintext
+  // credential included. The descriptors give the operator the id from a name.
+  "GET /channelstore/channels/descriptors",
+  "GET /channelstore/channels/{id}/email-senders",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",
@@ -284,6 +303,15 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /ragstore/rags/{id}/ingestion/{ingestionId}/status",
   "GET /ragstore/rags/{id}/sources/{sourceId}/runs",
   "GET /ragstore/rags/{id}/sources/{sourceId}/files",
+  // Vector space (EDDI after 6.7.1 — #1489, in no release yet): which
+  // embedding model the vectors were made with against the one the
+  // configuration names (VIEW, no side effect), the answer to "retrieval
+  // fails after I changed the embedding model". This entry raises the
+  // operator's backend floor to the first release carrying #1489:
+  // findMissingEndpoints refuses activation on an older backend. Its fix,
+  // `POST …/reembed`, removes every vector and re-runs every enabled source,
+  // so it stays excluded with the other ingestion writes.
+  "GET /ragstore/rags/{id}/vector-space",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was
@@ -424,6 +452,26 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /hitl/autonomy",
   "GET /hitl/autonomy/{agentId}/category",
   "GET /hitl/samples/pending-count",
+  // Agent Health (EDDI 6.7.0+): how much an agent is used, and how healthy it is
+  // over time — reliability split into agent-caused and platform failures, Apdex,
+  // cost, adoption, ratings where permitted — per version, with change markers,
+  // a version compare and the portfolio. Counts and rates only, no conversation
+  // content; VIEW on the agent is checked by the backend, and the quality
+  // section comes back restricted unless the caller may read ratings.
+  //
+  // Deliberately NOT granted: nothing else exists yet. Health profiles, report
+  // links and the sessions drill-down arrive in later phases and are decided
+  // when they do (a profile change re-bands every measure; the drill-down lists
+  // conversations).
+  ...HEALTH_READS,
+  // Which dedicated mailboxes a MAILBOX connection has linked, and whether each
+  // grant is usable — "why does my Gmail integration say not connected?". Address,
+  // status and timestamps only, never tokens (eddi-admin). Deliberately NOT
+  // granted: `POST /connections/{name}/mailbox-grants/authorize` (linking is a
+  // browser sign-in AS the mailbox, which no tool can perform) and
+  // `…/mailbox-grants/unlink` (it stops an integration reading mail): both stay
+  // the admin's, on the connection's page.
+  "GET /connections/{name}/mailbox-grants",
 ] as const;
 
 /**
@@ -640,6 +688,17 @@ export const WRITE_ENDPOINTS: readonly string[] = [
   // every other write (`http.patch:*`), and for llmstore only ever approvable
   // through gate-guard.ts.
   ...PATCHABLE_EXTENSION_STORES.map((store) => `PATCH /${store}/{id}`),
+  // The ONE channelstore write, by the email control plan v3 §5.4, which
+  // narrows the "channelstore writes stay excluded" rule of
+  // planning/operator-write-scope-plan.md to exactly this endpoint. It edits
+  // nothing but an email integration's sender allowlist and blocklist: it
+  // cannot touch targets, credentials, mode or any other key, it refuses a
+  // stale `expectedVersion` (409) instead of overwriting a concurrent edit,
+  // emptying the allowlist needs an explicit `confirmOpen`, and every change is
+  // a new, rollback-able version with an audit entry carrying the reason. Gated
+  // like every write (`http.post:*`). The whole-document channel PUT, create,
+  // duplicate and delete stay excluded.
+  "POST /channelstore/channels/{id}/email-senders",
 ] as const;
 
 /**
@@ -1000,6 +1059,29 @@ export function grantsOversightReads(endpoints: readonly string[]): boolean {
   return OVERSIGHT_READS.every((entry) => set.has(entry));
 }
 
+/**
+ * Whether the Agent Health reads are granted — usage, the report, its series,
+ * the version compare and the portfolio. The prompt's health section names all
+ * five, so it is shown only when every one is held.
+ */
+export function grantsHealthReads(endpoints: readonly string[]): boolean {
+  const set = new Set(endpoints);
+  return HEALTH_READS.every((entry) => set.has(entry));
+}
+
+/** Whether a knowledge base's recorded and configured embedding space can be compared. */
+export function grantsVectorSpaceReads(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("GET /ragstore/rags/{id}/vector-space");
+}
+
+/**
+ * Whether a knowledge base can be re-embedded. Never granted today; the prompt's
+ * "you cannot start a re-embed" line is derived from it rather than asserted.
+ */
+export function grantsReembed(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("POST /ragstore/rags/{id}/reembed");
+}
+
 /** Whether an upload source's stored files can be listed. */
 export function grantsIngestionFileReads(endpoints: readonly string[]): boolean {
   return new Set(endpoints).has("GET /ragstore/rags/{id}/sources/{sourceId}/files");
@@ -1023,6 +1105,7 @@ export function grantsKnowledgeBaseAuthoring(endpoints: readonly string[]): bool
     // prompt appending "you cannot create a knowledge base" to an agent that can.
     set.has("POST /ragstore/rags/{id}") ||
     set.has("POST /ragstore/rags/{id}/ingest") ||
+    grantsReembed(endpoints) ||
     set.has("DELETE /ragstore/rags/{id}/documents")
   );
 }

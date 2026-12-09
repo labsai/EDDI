@@ -3,7 +3,13 @@ import { useQuery, useQueries, useInfiniteQuery, useMutation, useQueryClient, ke
 import { ENVIRONMENTS, type Environment } from "../lib/constants";
 import { withAnyDeployedVersion } from "../lib/deployment-environments";
 import { updateDescriptor } from "../lib/api/descriptors";
-import { agentKeys, agentDeploymentQueries, chatKeys } from "../lib/query-keys";
+import {
+  agentKeys,
+  agentDeploymentQueries,
+  chatKeys,
+  invalidateAll,
+  AGENT_MUTATION_INVALIDATIONS,
+} from "../lib/query-keys";
 import { parseVersionFromLocation } from "../lib/api/location-version";
 import {
   getAgentDescriptors,
@@ -350,19 +356,47 @@ export function useUpdateAgentDescriptor() {
       description: string;
     }) => updateDescriptor(id, version, { name, description }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+      invalidateAll(queryClient, AGENT_MUTATION_INVALIDATIONS);
       queryClient.invalidateQueries({ queryKey: ["studio", "descriptors"] });
     },
   });
 }
 
+/**
+ * What a delete refreshes on top of the agent caches (`agentKeys.all`): the other
+ * places that list agents. The chat pickers (deployed agents), the group member
+ * lists, the channel lists (which name their target agents) and the Studio. A
+ * deleted agent left in any of them is offered again until that cache goes stale.
+ */
+const AGENT_DELETE_EXTRA_INVALIDATIONS: readonly (readonly unknown[])[] = [
+  chatKeys.all,
+  ["groups"],
+  ["channels"],
+  ["studio", "descriptors"],
+];
+
 export function useDeleteAgent() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, version }: { id: string; version: number }) =>
-      deleteAgent(id, version),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+    mutationFn: ({
+      id,
+      version,
+      endAllActiveConversations,
+    }: {
+      id: string;
+      version: number;
+      /** Ends the agent's active conversations — only after the user confirmed it. */
+      endAllActiveConversations?: boolean;
+    }) =>
+      endAllActiveConversations
+        ? deleteAgent(id, version, { endAllActiveConversations: true })
+        : deleteAgent(id, version),
+    onSuccess: (_result, { id }) => {
+      // The deleted agent's own entries go, rather than being refetched into a 404.
+      queryClient.removeQueries({ queryKey: agentKeys.detail(id) });
+      queryClient.removeQueries({ queryKey: agentKeys.descriptor(id) });
+      invalidateAll(queryClient, AGENT_MUTATION_INVALIDATIONS);
+      invalidateAll(queryClient, AGENT_DELETE_EXTRA_INVALIDATIONS);
     },
   });
 }
@@ -380,7 +414,7 @@ export function useDuplicateAgent() {
       deepCopy?: boolean;
     }) => duplicateAgent(id, version, deepCopy),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: agentKeys.all });
+      invalidateAll(queryClient, AGENT_MUTATION_INVALIDATIONS);
     },
   });
 }

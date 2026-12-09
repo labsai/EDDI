@@ -52,29 +52,66 @@ public interface IUserMemoryStore {
     }
 
     /**
-     * Refuses a {@linkplain #isReservedKey reserved key}. For callers that validate
-     * before reaching the store (REST, MCP, the LLM tool) so they can answer with a
-     * readable refusal rather than a store failure.
+     * Prefix of the conversation properties the engine keeps for itself, such as
+     * the rolling summary ({@code conversation:running_summary}) and the step it
+     * covers ({@code conversation:summary_through_step}). See {@link #isEngineKey}.
+     */
+    String ENGINE_KEY_PREFIX = "conversation:";
+
+    /**
+     * Whether a key names one of the engine's own conversation properties. User
+     * memories are loaded into the conversation's properties, so a memory under
+     * such a key would overwrite the engine's value — a planted
+     * {@code conversation:summary_through_step} hid the whole history from the
+     * model, a planted {@code conversation:running_summary} put text into the
+     * system prompt (A6). Such keys are refused on every write and skipped when
+     * memories are loaded into a conversation; unlike {@linkplain #isReservedKey
+     * reserved GDPR keys} an existing entry under one may still be deleted.
+     * <p>
+     * Exact prefix match, case-sensitive, after trimming.
+     */
+    static boolean isEngineKey(String key) {
+        return key != null && key.trim().startsWith(ENGINE_KEY_PREFIX);
+    }
+
+    /**
+     * Whether no memory may be written under {@code key}: a
+     * {@linkplain #isReservedKey GDPR key} (written only through
+     * {@link #upsertReserved}) or an {@linkplain #isEngineKey engine key}.
+     */
+    static boolean isRefusedWriteKey(String key) {
+        return isReservedKey(key) || isEngineKey(key);
+    }
+
+    /**
+     * Refuses a {@linkplain #isRefusedWriteKey key no memory may be written under}.
+     * The stores call it on every ordinary write; callers that validate before
+     * reaching the store (REST, MCP, the LLM tool) call it too, so they can answer
+     * with a readable refusal rather than a store failure.
      *
      * @throws ReservedMemoryKeyException
      *             if {@code key} is reserved
      */
     static void rejectReservedKey(String key) {
-        if (isReservedKey(key)) {
+        if (isRefusedWriteKey(key)) {
             throw new ReservedMemoryKeyException(key);
         }
     }
 
     /**
-     * A write named a key reserved for GDPR bookkeeping. Unchecked, and an
-     * {@link IllegalArgumentException}, because it is a caller error that no retry
-     * fixes — REST surfaces map it to 400.
+     * A write named a key reserved for GDPR bookkeeping or for the engine's own
+     * conversation properties. Unchecked, and an {@link IllegalArgumentException},
+     * because it is a caller error that no retry fixes — REST surfaces map it to
+     * 400.
      */
     final class ReservedMemoryKeyException extends IllegalArgumentException {
 
         public ReservedMemoryKeyException(String key) {
-            super("Memory keys starting with '" + RESERVED_KEY_PREFIX + "' are reserved for GDPR bookkeeping and cannot be written "
-                    + "or deleted here (key: '" + key + "').");
+            super(isEngineKey(key)
+                    ? "Memory keys starting with '" + ENGINE_KEY_PREFIX + "' are the engine's own conversation properties and cannot be "
+                            + "stored as memories (key: '" + key + "')."
+                    : "Memory keys starting with '" + RESERVED_KEY_PREFIX + "' are reserved for GDPR bookkeeping and cannot be written "
+                            + "or deleted here (key: '" + key + "').");
         }
     }
 
@@ -411,6 +448,27 @@ public interface IUserMemoryStore {
      * Returns all entries for a user (admin/export use case).
      */
     List<UserMemoryEntry> getAllEntries(String userId) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * One page of a user's entries, <b>newest first</b> (by last update, then by
+     * id, so entries updated at the same instant keep their places and no entry is
+     * skipped or repeated between two pages of an unchanged store), read in the
+     * store so that only the page is loaded. Scoped exactly as
+     * {@link #getAllEntries}: the user's own entries, nothing else. The default
+     * reads everything and slices; both datastores override it, with an index on
+     * that order.
+     *
+     * @param offset
+     *            entries to skip (negative counts as 0)
+     * @param limit
+     *            most entries to return (below 1 returns none)
+     */
+    default List<UserMemoryEntry> getEntriesPage(String userId, int offset, int limit) throws IResourceStore.ResourceStoreException {
+        List<UserMemoryEntry> all = getAllEntries(userId);
+        int from = Math.min(Math.max(offset, 0), all.size());
+        int to = limit < 1 ? from : (int) Math.min((long) from + limit, all.size());
+        return List.copyOf(all.subList(from, to));
+    }
 
     // === GDPR ===
 

@@ -284,3 +284,25 @@ describe("ConversationViewer — structured outcomes", () => {
     expect(screen.queryByTestId("task-board-empty")).not.toBeInTheDocument();
   });
 });
+
+/**
+ * The header badge said "Completed" in green for a COMPLETED discussion whose
+ * latest round did not answer, while the transcript below said "No answer" or
+ * that the round failed. It reads the outcome like the sessions list.
+ */
+describe("ConversationViewer — state badge", () => {
+  it.each([
+    { outcome: "NO_ANSWER", text: "No answer" },
+    { outcome: "FAILED", text: "Round failed" },
+    { outcome: "ANSWERED", text: "Completed" },
+    { outcome: undefined, text: "Completed" },
+  ])("reads a COMPLETED discussion with outcome $outcome as $text", async ({ outcome, text }) => {
+    server.use(
+      http.get("*/groups/:groupId/conversations/:convId", () =>
+        HttpResponse.json(conversation(outcome ? { outcome } : {})),
+      ),
+    );
+    renderWithProviders(<ConversationViewer groupId="group1" conversationId="gconv-rich" />);
+    expect(await screen.findByTestId("conversation-viewer-state")).toHaveTextContent(text);
+  });
+});

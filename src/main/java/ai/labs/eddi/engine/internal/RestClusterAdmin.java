@@ -31,6 +31,7 @@ import jakarta.ws.rs.sse.Sse;
 import jakarta.ws.rs.sse.SseEventSink;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -189,7 +190,13 @@ public class RestClusterAdmin implements IRestClusterAdmin {
         sent.exceptionally(error -> {
             LOGGER.debugf(error, "Could not send the %s event before closing the stream", event);
             return null;
-        }).thenRun(sink::close);
+        }).thenRun(() -> {
+            try {
+                sink.close();
+            } catch (IOException e) {
+                LOGGER.debugf(e, "Could not close the stream after the %s event", event);
+            }
+        });
     }
 
     private void expire(SseEventSink sink) {
@@ -213,7 +220,11 @@ public class RestClusterAdmin implements IRestClusterAdmin {
         for (Map.Entry<SseEventSink, Long> e : Map.copyOf(expiries).entrySet()) {
             if (now >= e.getValue()) {
                 drop(e.getKey());
-                e.getKey().close();
+                try {
+                    e.getKey().close();
+                } catch (IOException ignored) {
+                    // already gone
+                }
                 closed++;
             }
         }
@@ -227,7 +238,7 @@ public class RestClusterAdmin implements IRestClusterAdmin {
             drop(sink);
             try {
                 sink.close();
-            } catch (RuntimeException ignored) {
+            } catch (IOException | RuntimeException ignored) {
                 // shutting down
             }
         }

@@ -5,11 +5,15 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.connections.ConnectionException;
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.connections.MailboxGrants;
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
@@ -25,8 +29,11 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -53,6 +60,25 @@ public class EmailChannelSupport {
      */
     @Inject
     Instance<IEmailSuppressionStore> suppressions;
+
+    /** The sender-list audit; field-injected for the same reason. */
+    @Inject
+    Instance<EmailSenderListAudit> senderListAudit;
+
+    /**
+     * The grants of {@code MAILBOX} connections, read for the
+     * {@link EmailChannelSettings#WARNING_MAILBOX_NOT_LINKED} warning.
+     * Field-injected for the same reason as {@link #suppressions}.
+     */
+    @Inject
+    Instance<MailboxGrants> mailboxGrants;
+
+    /**
+     * Names an address in the log without disclosing it. Field-injected for the
+     * same reason as {@link #suppressions}.
+     */
+    @Inject
+    Instance<GdprPseudonymizer> pseudonymizer;
 
     /** S/MIME signing (v3 phase C2); field-injected like {@link #suppressions}. */
     @Inject
@@ -84,6 +110,23 @@ public class EmailChannelSupport {
      *             naming every rule that failed
      */
     public void validateAgainstDeployment(ChannelIntegrationConfiguration configuration, String excludeId) {
+        validateAgainstDeployment(configuration, excludeId, null);
+    }
+
+    /**
+     * {@link #validateAgainstDeployment(ChannelIntegrationConfiguration, String)}
+     * for an update: the refusal of targets whose agent holds a guarded tool looks
+     * only at the targets this save adds or repoints, not at those that already
+     * pointed at the same agent in {@code previous}. An edit that changes no
+     * target, such as tightening the sender lists, therefore stays possible for
+     * exactly the integration whose agent gained such a tool since it was saved;
+     * the runtime refusal is the boundary either way.
+     *
+     * @param previous
+     *            the stored version this save replaces; null on create or when it
+     *            could not be read, and then every target is inspected
+     */
+    public void validateAgainstDeployment(ChannelIntegrationConfiguration configuration, String excludeId, ChannelIntegrationConfiguration previous) {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration);
         List<String> errors = new ArrayList<>();
         try {
@@ -135,8 +178,72 @@ public class EmailChannelSupport {
                 break;
             }
         }
+        for (EmailIntegration other : others) {
+            if (other.id().equals(excludeId)) {
+                continue;
+            }
+            // An address is one integration's own: mail from it is refused as a loop, and
+            // mail to it addresses that integration. Two claiming it would each treat the
+            // other's mail as their own. Checked both ways: this integration's aliases
+            // against the other's address and aliases, and its address against the other's
+            // aliases. A plus-address of a mailbox address addresses that integration too
+            // (EmailAddressing), so an alias that is one claims it as well.
+            boolean clash = settings.aliases().stream()
+                    .anyMatch(alias -> other.settings().isOwnAddress(alias)
+                            || EmailChannelSettings.isPlusAddressOf(alias, other.settings().address()))
+                    || (settings.address() != null && other.settings().aliases().contains(settings.address()))
+                    || other.settings().aliases().stream().anyMatch(alias -> EmailChannelSettings.isPlusAddressOf(alias, settings.address()));
+            if (clash) {
+                errors.add("An address in platformConfig.aliases (or platformConfig.address) is already the address or an alias of "
+                        + "another email integration. Each address belongs to one integration.");
+                break;
+            }
+        }
+        // Email plan v3 §5.3, best effort: an agent a mail can reach must not hold a
+        // tool that changes channel integrations or decides approvals. The runtime
+        // refusal is the boundary; this tells the author at save time.
+        List<String> guarded = toolsInspector.targetsHoldingGuardedTools(targetsNotIn(configuration.getTargets(), previous));
+        if (!guarded.isEmpty()) {
+            errors.add("A mail-started turn may never change channel integrations or their senders, nor decide approvals, and these "
+                    + "targets give their agent such a tool: " + String.join("; ", guarded) + ". Remove the tool from that agent, or "
+                    + "point the target at an agent without it.");
+        }
         if (!errors.isEmpty()) {
             throw new BadRequestException(String.join(" ", errors));
+        }
+    }
+
+    /**
+     * The targets of {@code targets} whose type and target id {@code previous} did
+     * not already have.
+     */
+    static List<ChannelTarget> targetsNotIn(List<ChannelTarget> targets, ChannelIntegrationConfiguration previous) {
+        if (targets == null || previous == null || previous.getTargets() == null) {
+            return targets;
+        }
+        Set<String> known = new HashSet<>();
+        for (ChannelTarget target : previous.getTargets()) {
+            if (target != null && target.getTargetId() != null) {
+                known.add(target.getType() + ":" + target.getTargetId());
+            }
+        }
+        List<ChannelTarget> added = new ArrayList<>();
+        for (ChannelTarget target : targets) {
+            if (target == null || target.getTargetId() == null || !known.contains(target.getType() + ":" + target.getTargetId())) {
+                added.add(target);
+            }
+        }
+        return added;
+    }
+
+    /**
+     * Records a change of the integration's sender lists in the audit ledger
+     * ({@link EmailSenderListAudit}). Never throws.
+     */
+    public void auditSenderListChange(String integrationId, Integer previousVersion, Integer newVersion, List<String> added,
+                                      List<String> removed, String reason, boolean allowlistEmptied) {
+        if (senderListAudit != null && senderListAudit.isResolvable()) {
+            senderListAudit.get().changed(integrationId, previousVersion, newVersion, added, removed, reason, allowlistEmptied);
         }
     }
 
@@ -254,6 +361,11 @@ public class EmailChannelSupport {
             LOGGER.warnf("Email integration '%s' accepts unauthenticated mail from any sender: anyone on the internet can make its agent "
                     + "run. Set a senderAllowlist, or requireAuthentication: true.", sanitize(configuration.getName()));
         }
+        if (mailboxNotLinked(settings)) {
+            warnings.add(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED);
+            LOGGER.warnf("Email integration '%s' uses a MAILBOX connection, and its mailbox is not linked yet: polling fails as not "
+                    + "connected until an administrator links it under Connections → Mailbox grants.", sanitize(configuration.getName()));
+        }
         List<String> ungated = toolsInspector.targetsWithUngatedTools(configuration.getTargets());
         if (!ungated.isEmpty()) {
             warnings.add(EmailChannelSettings.WARNING_TOOLS_WITHOUT_APPROVALS);
@@ -262,6 +374,30 @@ public class EmailChannelSupport {
                     sanitize(String.join(", ", ungated)));
         }
         return warnings;
+    }
+
+    /**
+     * Whether the integration's connection is {@code MAILBOX}-bound and holds no
+     * usable grant for its address. A save is never refused for it — the connection
+     * may be saved before the mailbox is linked, and polling backs off as
+     * {@code NOT_CONNECTED} until it is — so the answer is a warning, and any
+     * failure to tell is no warning rather than a failed save.
+     */
+    private boolean mailboxNotLinked(EmailChannelSettings settings) {
+        if (connectionResolver == null || !connectionResolver.isResolvable() || mailboxGrants == null || !mailboxGrants.isResolvable()
+                || settings.connection() == null) {
+            return false;
+        }
+        try {
+            if (connectionResolver.get().bindingOf("${connection:" + settings.connection() + "}").orElse(null) != Binding.MAILBOX) {
+                return false;
+            }
+            return !mailboxGrants.get().isLinked(settings.connection(), settings.address());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not tell whether the mailbox of connection '%s' is linked: %s", sanitize(settings.connection()),
+                    e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /**
@@ -315,9 +451,23 @@ public class EmailChannelSupport {
             throw new BadRequestException("'address' must be a plain email address.");
         }
         boolean removed = requireSuppressions().remove(integrationId, normalized);
-        LOGGER.infof("Email integration %s: suppression of %s %s by an administrator", sanitize(integrationId),
-                IEmailSuppressionStore.hash(normalized), removed ? "cleared" : "not found");
+        LOGGER.infof("Email integration %s: suppression of %s %s by an administrator", sanitize(integrationId), addressPseudonym(normalized),
+                removed ? "cleared" : "not found");
         return removed;
+    }
+
+    /**
+     * The address as the log may name it: its {@link GdprPseudonymizer} pseudonym,
+     * the token the bounce line in {@code EmailReplySender} logs. Never the address
+     * and never {@link IEmailSuppressionStore#hash}, an unkeyed SHA-256 that anyone
+     * reading the log could confirm a guessed address against. Without a
+     * pseudonymizer the line names no address at all.
+     */
+    private String addressPseudonym(String normalized) {
+        if (pseudonymizer == null || !pseudonymizer.isResolvable()) {
+            return "an address";
+        }
+        return pseudonymizer.get().pseudonymFor(normalized.toLowerCase(Locale.ROOT));
     }
 
     private IEmailSuppressionStore requireSuppressions() {
