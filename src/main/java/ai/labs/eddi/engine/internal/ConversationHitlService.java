@@ -1250,6 +1250,12 @@ class ConversationHitlService {
                                         "system:no-progress");
                                 return;
                             }
+                            if (noProgress == NoProgressOutcome.DEMOTED_WAIT) {
+                                // The guard demoted the pause to WAIT_INDEFINITELY, which would
+                                // drop the email gate's expiry: a mail's pause must still end by
+                                // itself. A pause the email gate did not cause is left demoted.
+                                applyEmailGateTimeout(memory, emailGateExpiry(conversationService.emailGateExpiry));
+                            }
                         }
                         // Persist ONLY while we still own IN_PROGRESS — the state the
                         // AWAITING_HUMAN->IN_PROGRESS CAS set at resume start. The

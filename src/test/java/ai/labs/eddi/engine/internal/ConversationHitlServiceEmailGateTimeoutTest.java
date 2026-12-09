@@ -92,6 +92,19 @@ class ConversationHitlServiceEmailGateTimeoutTest {
     }
 
     @Test
+    @DisplayName("a no-progress demotion to WAIT_INDEFINITELY keeps the email expiry of a gated pause only")
+    void noProgressDemotionKeepsEmailExpiry() {
+        toolPause(EmailApprovalGate.GATE_REASON, HitlTimeoutPolicy.WAIT_INDEFINITELY);
+        ConversationHitlService.applyEmailGateTimeout(memory, "PT72H");
+        assertEquals(HitlTimeoutPolicy.AUTO_REJECT, memory.getHitlTimeoutPolicy());
+        assertEquals("PT72H", memory.getHitlApprovalTimeout());
+
+        toolPause("createOrder", HitlTimeoutPolicy.WAIT_INDEFINITELY);
+        ConversationHitlService.applyEmailGateTimeout(memory, "PT72H");
+        assertEquals(HitlTimeoutPolicy.WAIT_INDEFINITELY, memory.getHitlTimeoutPolicy());
+    }
+
+    @Test
     @DisplayName("an untainted turn keeps the agent's timeout")
     void untainted() {
         memory = new ConversationMemory("conv2", "agent1", 1, "user1");
