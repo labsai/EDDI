@@ -101,3 +101,4 @@ Each follows in its own package.
   - `GET /agentstore/agents/descriptors` logged `Org default bound for RestAgentStore.readAgentDescriptors`;
   - `GET /administration/version`, which is platform plane, logged no binding;
   - both answered 200.
+- **Merge with main:** `McpHealthTools` (landed on main after the binding sweep) delegates to the `@OrgBound` health resources, so it is `@OrgBound` too; `OrgEntryPointBindingTest` had caught it.
