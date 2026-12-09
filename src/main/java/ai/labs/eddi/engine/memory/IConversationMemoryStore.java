@@ -18,9 +18,11 @@ import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * @author ginccc
@@ -166,6 +168,31 @@ public interface IConversationMemoryStore {
             }
         }
         return summaries;
+    }
+
+    /**
+     * Which of {@code conversationIds} are stored, read from the authoritative
+     * copy: on MongoDB the replica-set primary with the default read concern,
+     * whatever the client's read preference (nearest); on PostgreSQL the database
+     * itself. For a caller that deletes what is <em>not</em> stored — the Agent
+     * Health orphan sweep — a lagging secondary that has not seen a new
+     * conversation yet would read as "deleted" and cost it its history. A majority
+     * read concern is deliberately not used: a conversation written a moment ago
+     * may not be majority-committed yet, and here a false "missing" deletes, while
+     * a false "exists" only keeps rows until the next check.
+     * <p>
+     * The default answers from {@link #loadListingSummaries} and is only there so a
+     * test fake keeps working; both stores override it with a single query that
+     * reads the ids only.
+     *
+     * @param conversationIds
+     *            the conversations to look up
+     * @return the ids that are stored; an id the store does not hold — or cannot
+     *         hold, such as a malformed one — is absent. Never a partial answer: a
+     *         read that fails throws.
+     */
+    default Set<String> existingConversationIds(Collection<String> conversationIds) throws IResourceStore.ResourceStoreException {
+        return new HashSet<>(loadListingSummaries(conversationIds).keySet());
     }
 
     /**

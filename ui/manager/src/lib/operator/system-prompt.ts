@@ -801,7 +801,7 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
 
 /**
- * Agent Health — gated on {@link grantsHealthReads}: it names all five health
+ * Agent Health — gated on {@link grantsHealthReads}: it names all seven health
  * reads, so the section is absent rather than wrong when they are not granted.
  * Kept short for the cost budget; the diagnosis routine is in the docs page.
  * Self-contained on purpose (many changes touch this file).
@@ -809,9 +809,13 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 const BODY_HEALTH = `Agent Health (docs page "agent-health", section "Diagnosing a worse agent"):
 - \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
   \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\`.
-- GREY = informational (no thresholds) or too little data. Null \`status\` and
-  effectiveness are expected.
-- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.`;
+- GREY = informational (no thresholds) or too little data. Null \`status\` is expected.
+- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.
+- Outcomes: \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\`
+  = assumptions; say so. Null rates: suggest a \`healthConfig.outcomes\` mapping
+  from \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
+  \`GET /agents/{agentId}/health/sessions\` needs EDIT and review (403
+  \`reason\`: explain, no retry).`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert

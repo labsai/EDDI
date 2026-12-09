@@ -6,8 +6,11 @@ package ai.labs.eddi.engine.health;
 
 import ai.labs.eddi.engine.health.model.HealthDirtyDay;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
@@ -22,18 +25,43 @@ import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * One pass of the {@value HealthSchedules#SCHEDULE_NAME} system job.
  * <ol>
- * <li><b>Self-heal</b>: re-marks dirty the (agent, day) pairs of turn rows
- * written, or discarded by an undo, since the last pass (a durable watermark in
- * the dirty store, minus a {@link #SELF_HEAL_GRACE} so a row whose own mark is
- * still on its way is covered next time). A mark lost on a node — killed before
- * its debounced flush — therefore never leaves a day stale; the re-mark of a
- * day already dirty only gives its entry a new token. At most
+ * <li><b>Outcomes</b> (H3): the session outcome evaluation
+ * ({@link HealthOutcomeEvaluator}) runs first, within {@link #OUTCOME_BUDGET}
+ * of the pass — under the same schedule claim, so one node judges sessions at a
+ * time without a job of its own. Outcomes are read from their own rows by the
+ * views, so they mark no day dirty. It runs on a thread of its own that the
+ * pass waits for only until its deadline (plus {@link #OUTCOME_WAIT_SLACK}):
+ * the evaluator checks its deadline between store calls only, so a call that
+ * blocks would otherwise hold the pass, and the drain behind it, until the
+ * scheduler interrupts the fire. A pass that stops waiting goes on with a WARN
+ * and counts no sessions; while that evaluation is still running no other one
+ * starts on this node — the next passes skip the step and only drain. Such an
+ * evaluation outlives the schedule claim, so until its blocked call returns
+ * (and it stops at its deadline) another node's pass may evaluate at the same
+ * time; that is harmless, as the evaluation is idempotent and resumes from its
+ * stored cursor.</li>
+ * <li><b>Self-heal</b> — run <em>after</em> the drain below, and only while the
+ * pass's bound has not passed, so it never takes from the drain's reserve; the
+ * days it marks are drained right after it while the drain's deadline leaves
+ * time, and by the next pass otherwise: re-marks dirty the (agent, day) pairs
+ * of turn rows written, or discarded by an undo, since the last pass (a durable
+ * watermark in the dirty store, minus a {@link #SELF_HEAL_GRACE} so a row whose
+ * own mark is still on its way is covered next time). A mark lost on a node —
+ * killed before its debounced flush — therefore never leaves a day stale; the
+ * re-mark of a day already dirty only gives its entry a new token. At most
  * {@link #SELF_HEAL_MAX} pairs per pass: a window holding more is halved until
  * one fits, and the watermark moves only to the end of what was marked; a
  * window already {@link #SELF_HEAL_MIN_WINDOW} wide that still holds more is
@@ -69,7 +97,26 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Idempotent</b>: a day recomputed twice from the same rows produces the
  * same rows, so a retried pass or a duplicated schedule does no harm, and the
  * fence keeps two overlapping rollups of a day from storing the older result. A
- * pass stops after {@link #TIME_BUDGET} and leaves the rest for the next.
+ * pass aims to stop {@link #TIME_BUDGET} after it started and leaves the rest
+ * for the next — but the drain gets {@link #DRAIN_MIN_BUDGET} from its own
+ * start, so an outcome evaluation that used its wait slack (bounded by the wait
+ * above) moves the pass's end later (up to 95 seconds with the defaults)
+ * instead of starving the drain. The self-heal runs after the drain and takes
+ * nothing from its reserve. The drain's deadline never passes
+ * {@code eddi.schedule.fire-timeout} (the poller interrupts a fire after it
+ * plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}. The wait for the outcome
+ * evaluation always ends {@link #DRAIN_MIN_BUDGET} before that bound — or half
+ * of the pass before it, when the pass is shorter than twice that
+ * ({@link #outcomeWaitUntil}) — so the drain keeps that much however the
+ * evaluation blocks; with a fire timeout too short for both budgets the outcome
+ * evaluation gets half of the pass and the wait loses its slack. The bound is a
+ * deadline the drain checks between store calls, not a guaranteed end: a
+ * daily-row store call, or the self-heal after the drain, is synchronous and
+ * not interrupted by this class, so a single blocked call can run past it. Nor
+ * is the poller's fire timeout an end bound: its interrupt is a best-effort
+ * cancellation, and a store call that ignores interruption keeps running past
+ * the timeout and the schedule's lease. The evaluation's own thread bounds only
+ * the wait for the outcome evaluation.
  */
 @ApplicationScoped
 public class HealthRollupService {
@@ -88,6 +135,12 @@ public class HealthRollupService {
      * time — or, for a late row, of its write — less the clock skew between nodes.
      */
     static final Duration SELF_HEAL_GRACE = Duration.ofMinutes(1);
+    /**
+     * How long before the pass's bound the first drain stops, at most, so the
+     * self-heal gets its turn even while the dirty-day queue stays busy
+     * ({@link #selfHealSlice}).
+     */
+    static final Duration SELF_HEAL_SLICE = Duration.ofSeconds(10);
     /** How far back the first self-heal pass looks. */
     static final Duration SELF_HEAL_FIRST_WINDOW = Duration.ofDays(1);
     /** The most (agent, day) pairs one self-heal pass re-marks. */
@@ -98,18 +151,77 @@ public class HealthRollupService {
      */
     static final Duration SELF_HEAL_MIN_WINDOW = Duration.ofSeconds(1);
 
+    /** How much of a pass the outcome evaluation may take. */
+    static final Duration OUTCOME_BUDGET = Duration.ofSeconds(45);
+
+    /**
+     * How long the drain may run from its own start, however long the outcome
+     * evaluation took before it — unless the fire timeout's bound
+     * ({@link #FIRE_TIMEOUT_MARGIN}) comes first: the part of {@link #TIME_BUDGET}
+     * the outcome evaluation does not get. The pass stops waiting for an evaluation
+     * past its deadline, so a blocked outcome store call cannot use up the drain's
+     * time.
+     */
+    static final Duration DRAIN_MIN_BUDGET = TIME_BUDGET.minus(OUTCOME_BUDGET);
+
+    /**
+     * How long past its deadline the pass still waits for the outcome evaluation:
+     * the evaluator stops at its deadline only once the store call it is in
+     * returns. Shortened, down to none, where it would cut into the drain's reserve
+     * ({@link #outcomeWaitUntil}).
+     */
+    static final Duration OUTCOME_WAIT_SLACK = Duration.ofSeconds(5);
+
+    /**
+     * How far below {@code eddi.schedule.fire-timeout} a pass ends, at most a
+     * quarter of the timeout: room for the fire's dispatch before the pass started,
+     * the drain's last store call and the fire's own bookkeeping.
+     */
+    static final Duration FIRE_TIMEOUT_MARGIN = Duration.ofSeconds(30);
+
+    /** {@code eddi.schedule.fire-timeout}'s default. */
+    static final Duration DEFAULT_FIRE_TIMEOUT = Duration.ofMinutes(5);
+
     /**
      * What one pass did; {@link #isEmpty()} when nothing at all.
      *
      * @param superseded
      *            days whose result was not stored because a newer rollup of the
      *            same day claimed it meanwhile
+     * @param sessions
+     *            session outcome rows the outcome evaluation wrote
      */
-    public record Result(int days, int rows, int skipped, int failed, int superseded, long pending) {
+    public record Result(int days, int rows, int skipped, int failed, int superseded, long pending, int sessions) {
+
+        public Result(int days, int rows, int skipped, int failed, int superseded, long pending) {
+            this(days, rows, skipped, failed, superseded, pending, 0);
+        }
+
         public boolean isEmpty() {
-            return days == 0 && skipped == 0 && failed == 0 && superseded == 0;
+            return days == 0 && skipped == 0 && failed == 0 && superseded == 0 && sessions == 0;
         }
     }
+
+    /**
+     * The outcome evaluation, run at the start of every pass. Field-injected and
+     * null-checked: tests build this class by hand.
+     */
+    @Inject
+    Instance<HealthOutcomeEvaluator> outcomeEvaluator;
+
+    /** The budgets; package-private so a test can shorten them. */
+    Duration outcomeBudget = OUTCOME_BUDGET;
+    Duration drainMinBudget = DRAIN_MIN_BUDGET;
+    Duration outcomeWaitSlack = OUTCOME_WAIT_SLACK;
+
+    private volatile Duration fireTimeout = DEFAULT_FIRE_TIMEOUT;
+
+    private final Object evaluationLock = new Object();
+    /** Runs the outcome evaluation; created on first use. */
+    private ExecutorService evaluationExecutor;
+    /** The latest outcome evaluation, possibly still running. */
+    private Future<HealthOutcomeEvaluator.Result> evaluation;
+    private boolean stopped;
 
     private final IHealthTurnStore turnStore;
     private final IHealthDailyStore dailyStore;
@@ -135,17 +247,120 @@ public class HealthRollupService {
         metrics.registerBacklog(dirtyStore, clock);
     }
 
+    /**
+     * The poller's {@code eddi.schedule.fire-timeout}, which bounds the pass; set
+     * by CDI after construction so the test constructor stays as it is.
+     */
+    @Inject
+    void fireTimeout(@ConfigProperty(name = "eddi.schedule.fire-timeout", defaultValue = "5m") Duration fireTimeout) {
+        this.fireTimeout = fireTimeout == null || fireTimeout.isNegative() || fireTimeout.isZero() ? DEFAULT_FIRE_TIMEOUT : fireTimeout;
+    }
+
+    @PreDestroy
+    void stop() {
+        ExecutorService executor;
+        synchronized (evaluationLock) {
+            stopped = true;
+            executor = evaluationExecutor;
+        }
+        if (executor == null) {
+            return;
+        }
+        executor.shutdown();
+        try {
+            if (!executor.awaitTermination(OUTCOME_WAIT_SLACK.toMillis(), TimeUnit.MILLISECONDS)) {
+                executor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
     public Result run() {
         Instant started = clock.instant();
-        selfHeal(started);
-        Instant deadline = started.plus(TIME_BUDGET);
+        Instant bound = passBound(started, fireTimeout);
+        int sessions = 0;
+        if (outcomeEvaluator != null && outcomeEvaluator.isResolvable()) {
+            Instant outcomeDeadline = outcomeDeadline(started, bound, outcomeBudget);
+            Instant waitUntil = outcomeWaitUntil(started, outcomeDeadline, bound, outcomeWaitSlack, drainMinBudget);
+            try {
+                sessions = evaluateOutcomes(outcomeEvaluator.get(), outcomeDeadline, waitUntil);
+            } catch (InterruptedException e) {
+                // The fire is being cut off (the poller's watchdog, or shutdown): end the
+                // pass; the dirty days wait for the next one.
+                // Not an empty pass: the fire is recorded FAILED, and the thread keeps its
+                // interrupt flag for whoever cut it off.
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("The Agent Health rollup pass was interrupted while waiting for the outcome evaluation; the "
+                        + "next pass drains", e);
+            }
+        }
+        // The drain gets drainMinBudget of its own: an outcome evaluation that ran long
+        // must not leave the dirty days unrolled pass after pass. The fire timeout's
+        // bound still ends the pass; the wait above stopped early enough to leave the
+        // drain its reserve before it. The self-heal runs after that drain, so however
+        // long it takes it cannot eat into the reserve; what it marks is drained right
+        // after it while the same deadline leaves time, and by the next pass otherwise.
+        Instant deadline = drainDeadline(started, clock.instant(), outcomeBudget, drainMinBudget, bound);
+        // Days whose rollup failed in this pass wait for the next, in either drain.
+        Set<String> deferred = new HashSet<>();
+        // The first drain stops a self-heal slice before the bound, so a queue that
+        // stays busy cannot keep the self-heal — the only thing that finds a write
+        // whose
+        // mark never reached the store — from running pass after pass.
+        Instant firstDeadline = earlier(deadline, bound.minus(selfHealSlice(started, bound)));
+        Result drained = drain(started, firstDeadline, deferred);
+        if (!clock.instant().isBefore(bound)) {
+            LOGGER.debugf("The Agent Health rollup pass reached its bound %s in the drain; the self-heal runs in the next pass", bound);
+            return recorded(started, withSessions(drained, sessions));
+        }
+        selfHeal(clock.instant());
+        if (!clock.instant().isBefore(deadline)) {
+            return recorded(started, withSessions(drained, sessions));
+        }
+        Result healed = drain(started, deadline, deferred);
+        return recorded(started, new Result(drained.days() + healed.days(), drained.rows() + healed.rows(),
+                drained.skipped() + healed.skipped(), drained.failed() + healed.failed(), drained.superseded() + healed.superseded(),
+                healed.pending(), sessions));
+    }
+
+    /** One duration sample per pass, covering both drains and the self-heal. */
+    private Result recorded(Instant started, Result result) {
+        metrics.rolledUp(result.days(), result.rows(), result.failed(), Duration.between(started, clock.instant()));
+        return result;
+    }
+
+    /**
+     * The time kept for the self-heal at the end of the pass:
+     * {@link #SELF_HEAL_SLICE}, or an eighth of the pass when that is shorter.
+     */
+    static Duration selfHealSlice(Instant started, Instant bound) {
+        Duration eighth = Duration.between(started, bound).dividedBy(8);
+        return SELF_HEAL_SLICE.compareTo(eighth) < 0 ? SELF_HEAL_SLICE : eighth;
+    }
+
+    private static Instant earlier(Instant a, Instant b) {
+        return a.isBefore(b) ? a : b;
+    }
+
+    private static Result withSessions(Result drained, int sessions) {
+        return new Result(drained.days(), drained.rows(), drained.skipped(), drained.failed(), drained.superseded(), drained.pending(), sessions);
+    }
+
+    /**
+     * The drain of the dirty-day queue, until {@code deadline}, leaving out the
+     * days in {@code deferred} — those whose rollup failed earlier in this pass —
+     * and adding the ones that fail now.
+     */
+    private Result drain(Instant started, Instant deadline, Set<String> deferred) {
+        Set<String> seen = new HashSet<>();
         LocalDate oldestRollable = LocalDate.ofInstant(started, ZoneOffset.UTC).minusDays(settings.factsRetentionDays());
         int days = 0;
         int rows = 0;
         int skipped = 0;
         int failed = 0;
         int superseded = 0;
-        Set<String> seen = new HashSet<>();
         boolean more = true;
         while (more && clock.instant().isBefore(deadline)) {
             List<HealthDirtyDay> batch = dirtyStore.oldest(BATCH);
@@ -156,7 +371,8 @@ public class HealthRollupService {
                     more = false;
                     break;
                 }
-                if (!seen.add(entry.agentId() + "|" + entry.day())) {
+                String key = entry.agentId() + "|" + entry.day();
+                if (deferred.contains(key) || !seen.add(key)) {
                     // Deferred earlier in this pass and back at the head: next pass.
                     continue;
                 }
@@ -187,6 +403,7 @@ public class HealthRollupService {
                 } catch (RuntimeException e) {
                     failed++;
                     progress++;
+                    deferred.add(key);
                     defer(entry, e);
                 }
             }
@@ -194,7 +411,6 @@ public class HealthRollupService {
                 more = false;
             }
         }
-        metrics.rolledUp(days, rows, failed, Duration.between(started, clock.instant()));
         long pending = 0;
         try {
             pending = dirtyStore.count();
@@ -202,6 +418,112 @@ public class HealthRollupService {
             LOGGER.debugf("Could not count dirty Agent Health days: %s", e.getMessage());
         }
         return new Result(days, rows, skipped, failed, superseded, pending);
+    }
+
+    /**
+     * Runs the outcome evaluation on its own thread and waits for it until
+     * {@code waitUntil}.
+     *
+     * @return the sessions it wrote; 0 when it was skipped (one still running),
+     *         failed, or did not return in time
+     */
+    private int evaluateOutcomes(HealthOutcomeEvaluator evaluator, Instant deadline, Instant waitUntil) throws InterruptedException {
+        Future<HealthOutcomeEvaluator.Result> running;
+        synchronized (evaluationLock) {
+            if (stopped) {
+                return 0;
+            }
+            if (evaluation != null && !evaluation.isDone()) {
+                LOGGER.info("The previous Agent Health outcome evaluation has not returned yet (a store call that blocked); this pass skips "
+                        + "the evaluation and only rolls up the dirty days");
+                return 0;
+            }
+            if (evaluationExecutor == null) {
+                evaluationExecutor = Executors.newSingleThreadExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "health-outcome-evaluation");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+            }
+            try {
+                running = evaluationExecutor.submit(() -> evaluator.run(deadline));
+            } catch (RejectedExecutionException e) {
+                return 0;
+            }
+            evaluation = running;
+        }
+        long waitNanos = Math.max(0L, Duration.between(clock.instant(), waitUntil).toNanos());
+        try {
+            HealthOutcomeEvaluator.Result result = running.get(waitNanos, TimeUnit.NANOSECONDS);
+            return result == null ? 0 : result.sessions();
+        } catch (TimeoutException e) {
+            LOGGER.warnf("The Agent Health outcome evaluation has not returned by its deadline %s (a store call that blocked); this pass rolls "
+                    + "up the dirty days without it, and no evaluation starts on this node until it has returned", deadline);
+            return 0;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            LOGGER.warnf("The Agent Health outcome evaluation failed; the next pass retries: %s", sanitize(cause.getMessage()));
+            return 0;
+        }
+    }
+
+    /**
+     * The latest a pass started at {@code started} may run: the fire timeout less
+     * {@link #FIRE_TIMEOUT_MARGIN} (at most a quarter of it).
+     */
+    static Instant passBound(Instant started, Duration fireTimeout) {
+        Duration quarter = fireTimeout.dividedBy(4);
+        Duration margin = FIRE_TIMEOUT_MARGIN.compareTo(quarter) < 0 ? FIRE_TIMEOUT_MARGIN : quarter;
+        return started.plus(fireTimeout.minus(margin));
+    }
+
+    /**
+     * The outcome evaluation's deadline: {@code budget} after the pass started, but
+     * never more than half of what the pass may run, so the drain keeps the other
+     * half even under a short fire timeout.
+     */
+    static Instant outcomeDeadline(Instant started, Instant bound, Duration budget) {
+        Instant half = started.plus(Duration.between(started, bound).dividedBy(2));
+        Instant budgeted = started.plus(budget);
+        return budgeted.isBefore(half) ? budgeted : half;
+    }
+
+    /**
+     * How long a pass waits for the outcome evaluation: {@code slack} past its
+     * deadline, but never into the drain's reserve before {@code bound} —
+     * {@code drainMinBudget}, or half of the pass when the pass is shorter than
+     * twice that (a fire timeout under two minutes with the defaults). Then the
+     * slack shrinks, down to none: the pass waits no longer than the evaluation's
+     * deadline (at most half of the pass, {@link #outcomeDeadline}), so a blocked
+     * evaluation can never use up the time the drain keeps.
+     */
+    static Instant outcomeWaitUntil(Instant started, Instant outcomeDeadline, Instant bound, Duration slack, Duration drainMinBudget) {
+        Duration half = Duration.between(started, bound).dividedBy(2);
+        Duration reserve = drainMinBudget.compareTo(half) < 0 ? drainMinBudget : half;
+        Instant latest = bound.minus(reserve);
+        Instant wanted = outcomeDeadline.plus(slack);
+        return wanted.isBefore(latest) ? wanted : latest;
+    }
+
+    /**
+     * When the drain stops: {@link #TIME_BUDGET} after the pass started, but never
+     * sooner than {@link #DRAIN_MIN_BUDGET} after the drain itself starts.
+     */
+    static Instant drainDeadline(Instant passStarted, Instant drainStarted) {
+        return drainDeadline(passStarted, drainStarted, OUTCOME_BUDGET, DRAIN_MIN_BUDGET, Instant.MAX);
+    }
+
+    /**
+     * When the drain stops: the two budgets after the pass started, but never
+     * sooner than {@code drainMinBudget} after the drain itself starts — and never
+     * later than {@code bound}, the fire timeout's, which wins over the drain's
+     * reserved time.
+     */
+    static Instant drainDeadline(Instant passStarted, Instant drainStarted, Duration outcomeBudget, Duration drainMinBudget, Instant bound) {
+        Instant budgeted = passStarted.plus(outcomeBudget).plus(drainMinBudget);
+        Instant reserved = drainStarted.plus(drainMinBudget);
+        Instant deadline = reserved.isAfter(budgeted) ? reserved : budgeted;
+        return deadline.isAfter(bound) ? bound : deadline;
     }
 
     /**

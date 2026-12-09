@@ -21,6 +21,8 @@ import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
+import ai.labs.eddi.engine.health.HealthRollupService;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
@@ -2075,6 +2077,39 @@ class ScheduleFireExecutorTest {
             assertEquals(FireStatus.FAILED.name(), result.status());
             assertTrue(Thread.currentThread().isInterrupted(),
                     "the Dream fast-path must still re-assert the interrupt flag its catch consumed");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /**
+     * The health rollup throws with the interrupt flag still set when its outcome
+     * wait is interrupted; the FAILED fire log must be written first.
+     */
+    @Test
+    @Timeout(10)
+    void fire_healthRollupInterrupted_writesFireLogBeforeRestoringTheFlag() throws Exception {
+        var rollup = mock(HealthRollupService.class);
+        setField(executor, "healthRollupService", rollup);
+        var schedule = new ScheduleConfiguration();
+        schedule.setId("health");
+        schedule.setName(HealthSchedules.SCHEDULE_NAME);
+        schedule.setMetadata(HealthSchedules.rollupMetadata());
+        when(rollup.run()).thenAnswer(inv -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted");
+        });
+
+        List<ScheduleFireLog> persisted = interruptSensitiveFireLogStore();
+
+        assertFalse(Thread.currentThread().isInterrupted(), "precondition: flag starts clear");
+        try {
+            ScheduleFireLog result = executor.fire(schedule, "instance-1", 3);
+
+            assertEquals(1, persisted.size(), "the FAILED pass must be logged before the flag is re-asserted");
+            assertEquals(FireStatus.FAILED.name(), persisted.get(0).status());
+            assertEquals(FireStatus.FAILED.name(), result.status());
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt must still reach the caller");
         } finally {
             Thread.interrupted();
         }

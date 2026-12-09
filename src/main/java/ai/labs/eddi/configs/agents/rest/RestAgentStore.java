@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
+import ai.labs.eddi.configs.agents.mongo.AgentStore;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
@@ -21,6 +22,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
@@ -286,6 +288,7 @@ public class RestAgentStore implements IRestAgentStore {
     public Response updateAgent(String id, Integer version, AgentConfiguration agentConfiguration, Boolean compatible) {
         checkCredentials(agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
+        HealthConfigValidator.validate(agentConfiguration);
         // The agent's own EDIT check first: the workflow lookup below answers "exists
         // / does not exist", which a caller with no rights to this agent must not be
         // able to use as an oracle for arbitrary workflow ids — and the signing-key
@@ -489,6 +492,7 @@ public class RestAgentStore implements IRestAgentStore {
         checkCredentials(agentConfiguration);
         validateSecurityFlags(null, agentConfiguration);
         RatingConfigValidator.validate(agentConfiguration);
+        HealthConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
         requireMayAuthorProvider(agentConfiguration, null);
         requireSlackNotifyUse(agentConfiguration);
@@ -543,6 +547,7 @@ public class RestAgentStore implements IRestAgentStore {
             // credentials. A marker can only be here if something stored one.
             RedactionMarkerGuard.requireNone(agentConfig);
             RatingConfigValidator.validate(agentConfig);
+            HealthConfigValidator.validate(agentConfig);
             requireMayAuthorProvider(agentConfig, null);
             // The copy is an agent a person made, not one create_sub_agent
             // provisioned: it must not inherit the original's provenance.
@@ -1138,6 +1143,34 @@ public class RestAgentStore implements IRestAgentStore {
     @Override
     public IResourceId getCurrentResourceId(String id) throws IResourceStore.ResourceNotFoundException {
         return agentStore.getCurrentResourceId(id);
+    }
+
+    /**
+     * Every check {@link #updateAgent} — here and in {@code AgentStore.update} —
+     * applies to an agent's own settings, as opposed to its workflow list, other
+     * than the signing check: {@code ratingConfig}, {@code healthConfig}, the HITL
+     * config, the Dream settings, the continuation bounds and the presentation
+     * blocks. Whether {@code signInterAgentMessages} can stay on depends on the
+     * target's own keys, so {@code UpgradeExecutor} turns it off with a warning
+     * instead ({@link #signingKeyProblem(String)}).
+     * <p>
+     * An upgrade or a sync ({@code UpgradeExecutor}) writes snippets, extensions
+     * and workflows before the agent, so it runs these on the settings it is about
+     * to adopt before its first write. Otherwise a refusal came only at the agent
+     * update, wrapped into a 500, with everything before it left in place.
+     *
+     * @throws BadRequestException
+     *             naming the offending field
+     */
+    public static void validateSettings(AgentConfiguration config) {
+        RatingConfigValidator.validate(config);
+        HealthConfigValidator.validate(config);
+        try {
+            AgentStore.validateSettings(config);
+        } catch (IllegalArgumentException e) {
+            // A 400 like the one IllegalArgumentExceptionMapper gives the update.
+            throw new BadRequestException(e.getMessage(), ErrorResponses.badRequest(e.getMessage()));
+        }
     }
 
     @Override
