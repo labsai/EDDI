@@ -172,7 +172,7 @@ public final class HealthStatusRules {
             candidates.clear();
             needsAttention = false;
             watch = false;
-            candidates.add(new Candidate(notEnoughData(counted, profile), 1, false, 0, -1));
+            candidates.add(new Candidate(notEnoughData(counted), 1, false, 0, -1));
         } else if (needsAttention) {
             status = HealthDefaults.STATUS_NEEDS_ATTENTION;
         } else if (watch) {
@@ -221,7 +221,7 @@ public final class HealthStatusRules {
                 "Resolution rests mostly on silence: " + share + " % of resolved sessions are assumed because people went quiet", null);
     }
 
-    private static Reason notEnoughData(List<Measure> counted, EffectiveHealthProfile profile) {
+    private static Reason notEnoughData(List<Measure> counted) {
         for (Measure m : counted) {
             if (m.critical() && m.hint() != null) {
                 return new Reason(m.id(), INFO, "Not enough data: " + lowerFirst(m.hint()), null);

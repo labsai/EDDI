@@ -185,3 +185,4 @@ business owner without Manager access can read a **branded, read-only report** t
 - The portfolio order keeps main's agent-id tie-break after the status order.
 - The Platform Operator's health, health-write and `HEALTH`-alert text is shortened to fit the cost budget main's prompt
   growth left (the detail is on the docs page). Operator revision 102 (main is at 101).
+- CI fix after the main merge: `HealthOutcomeStoreContract.countsForAgents` called the store's two-argument `upsert` with one argument (it uses the contract's `upsert` helper again); code-quality findings: the unused `profile` parameter of `HealthStatusRules.notEnoughData` is gone and `HealthReportService.withoutHints(List)` is renamed `withoutHintsOf` so it no longer overloads the `Object` variant.

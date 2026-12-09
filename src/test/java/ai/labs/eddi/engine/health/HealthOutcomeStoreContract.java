@@ -403,7 +403,7 @@ public interface HealthOutcomeStoreContract {
     @Test
     @DisplayName("countsForAgents counts per agent and origin, within the days and origins (H4 portfolio)")
     default void countsForAgents() {
-        store().upsert(List.of(closed("c1", 0, Instant.parse("2026-11-08T10:00:00Z"), "FAILED", "structural"),
+        upsert(List.of(closed("c1", 0, Instant.parse("2026-11-08T10:00:00Z"), "FAILED", "structural"),
                 closed("c2", 0, Instant.parse("2026-11-09T10:00:00Z"), "FAILED", "structural"),
                 closed("c3", 0, Instant.parse("2026-11-01T10:00:00Z"), "FAILED", "structural"),
                 session("c4", 0, "agent", "u", Instant.parse("2026-11-09T10:00:00Z"), "schedule", false, null, null, false, null),

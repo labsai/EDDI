@@ -304,15 +304,15 @@ public class HealthReportService {
 
     private static Object withoutHints(Object content) {
         if (content instanceof Section s) {
-            return new Section(s.restricted(), withoutHints(s.measures()));
+            return new Section(s.restricted(), withoutHintsOf(s.measures()));
         }
         if (content instanceof EffectivenessSection e) {
-            return new EffectivenessSection(e.restricted(), e.coverage(), withoutHints(e.measures()));
+            return new EffectivenessSection(e.restricted(), e.coverage(), withoutHintsOf(e.measures()));
         }
         return content;
     }
 
-    private static List<Measure> withoutHints(List<Measure> measures) {
+    private static List<Measure> withoutHintsOf(List<Measure> measures) {
         if (measures == null) {
             return null;
         }
