@@ -4970,7 +4970,8 @@
       "thumbprintFormat": "Não é uma impressão digital do tamanho certo: x5t#S256 exige a impressão SHA-256 e x5t a SHA-1 — em hexadecimal ou base64url.",
       "thumbprintRequiredEntra": "O Microsoft Entra só identifica a chave pela impressão digital do seu certificado. Cole a impressão digital do certificado que carregou no registo da aplicação.",
       "accountCheckRequired": "Uma conexão de caixa dedicada deve indicar como a conta vinculada é verificada como sendo a caixa.",
-      "accountCheckOriginRequired": "Adicione https://gmail.googleapis.com às origens permitidas: a conta da caixa é lida pela API do Gmail."
+      "accountCheckOriginRequired": "Adicione https://gmail.googleapis.com às origens permitidas: a conta da caixa é lida pela API do Gmail.",
+      "originNotSmtp": "Um certificado de assinatura lista os relays SMTP cujos e-mails assina: smtps://host ou smtp://host:587."
     },
     "backToList": "Voltar para Conexões",
     "headerSecret": "Segredo guardado",
@@ -5043,7 +5044,11 @@
       "unlinkTitle": "Desvincular esta caixa?",
       "unlinkBody": "{{address}} não poderá mais ser lida por esta conexão, e sua integração de e-mail falhará como não conectada até a caixa ser vinculada de novo.",
       "linked": "Caixa vinculada a \"{{name}}\". Sua integração de e-mail lê mensagens a partir da próxima verificação."
-    }
+    },
+    "smimeHint": "Guarde primeiro o certificado no cofre: um repositório de chaves PKCS#12 (.p12/.pfx) em base64, ou texto PEM com a chave privada seguida da cadeia de certificados. O certificado deve ser emitido para o endereço da caixa de correio que assina com ele.",
+    "smimeCertificate": "Certificado e chave privada",
+    "smimePassword": "Senha do repositório de chaves ou da chave (opcional)",
+    "smimeOriginsHint": "Liste os relays SMTP cujos e-mails este certificado pode assinar, p. ex. smtp://smtp.office365.com:587 ou smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "Todos os espaços",
@@ -6067,7 +6072,9 @@
       "targetAddressInvalid": "Cada endereço de destino deve ser um endereço de e-mail válido.",
       "targetAddressNotReceived": "Um endereço de destino deve ser um dos aliases ou um endereço com + da caixa, para que a caixa o receba.",
       "targetAddressDuplicate": "Cada endereço de destino só pode endereçar um destino.",
-      "targetAllowedSendersInvalid": "Cada remetente permitido de um destino deve ser user@domain, *@domain ou *@*.domain."
+      "targetAllowedSendersInvalid": "Cada remetente permitido de um destino deve ser user@domain, *@domain ou *@*.domain.",
+      "smimeConnectionRequired": "A assinatura 'required' precisa de uma conexão de assinatura: sem ela, todo e-mail enviado ficaria retido.",
+      "smimeConnectionInvalid": "Um nome de conexão tem apenas letras, dígitos, '.', '_' e '-'."
     },
     "warning": {
       "openTrigger": "Salvo, mas qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail não autenticado é processado.",
@@ -6076,7 +6083,11 @@
       "honorReplyTo": "Salvo, mas as respostas vão para o endereço Reply-To, que o DMARC não autentica: quem puder enviar e-mail autenticado de um domínio permitido decide para onde vai a resposta.",
       "allowlistEmptied": "Salvo, mas a lista de permitidos agora está vazia: qualquer remetente pode fazer o agente agir, limitado apenas pela autenticação do remetente, e só se esta estiver ativada.",
       "allowlistBroad": "Salvo, mas uma entrada da lista de permitidos admite todo um sufixo público (como *@*.co.uk) ou o próprio domínio desta integração. Prefira endereços exatos.",
-      "mailboxNotLinked": "Salvo, mas a caixa ainda não está vinculada à sua conexão de caixa dedicada, então não pode ser lida. Um administrador a vincula em Conexões → Concessões de caixa de correio."
+      "mailboxNotLinked": "Salvo, mas a caixa ainda não está vinculada à sua conexão de caixa dedicada, então não pode ser lida. Um administrador a vincula em Conexões → Concessões de caixa de correio.",
+      "smimeNoCertificate": "Salvo, mas os e-mails saem sem assinatura: a assinatura S/MIME está ativada e nenhuma conexão SMIME_SIGNING foi indicada. Adicione uma em Assinatura S/MIME ou desative a assinatura.",
+      "smimeCertificateUnusable": "Salvo, mas o certificado S/MIME não pode assinar os e-mails desta caixa (endereço errado, uso de chave ausente, expirado ou cadeia incompleta), então os e-mails saem sem assinatura.",
+      "smimeCertificateExpiring": "Salvo. O certificado S/MIME expira em até 30 dias: renove-o e atualize a conexão SMIME_SIGNING.",
+      "smimeUntrustedChain": "Salvo, mas o certificado S/MIME não leva a uma raiz publicamente confiável, então os clientes de e-mail dos destinatários mostrarão a assinatura como não confiável."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
     "triggerLabel": "Plus-tags ou palavras do assunto",
@@ -6128,7 +6139,52 @@
     "targetAllowedSenders": "Remetentes permitidos para este destino",
     "targetAllowedSendersHint": "Quando definido, apenas remetentes autenticados que correspondam a um destes chegam a este destino, seja qual for o encaminhamento. Os outros são recusados, nunca enviados ao destino padrão em seu lugar.",
     "mailboxLinked": "Esta caixa está vinculada à conexão.",
-    "mailboxNotLinked": "Esta caixa ainda não está vinculada à conexão, então não pode ser lida. Vincule-a em Conexões → Concessões de caixa de correio."
+    "mailboxNotLinked": "Esta caixa ainda não está vinculada à conexão, então não pode ser lida. Vincule-a em Conexões → Concessões de caixa de correio.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "O DKIM assina para o seu domínio",
+        "dkimUnaligned": "O DKIM assina para outro domínio",
+        "dkimMissing": "Sem assinatura DKIM",
+        "dkimInconclusive": "DKIM: inconclusivo dentro do Microsoft 365",
+        "dkimFailed": "A assinatura DKIM não é verificada",
+        "dkimDnsTemporary": "Falha numa consulta DNS",
+        "smimeVerified": "Assinatura S/MIME verificada",
+        "smimeMissing": "Era esperada uma assinatura S/MIME, nenhuma chegou",
+        "smimeOff": "Sem assinatura S/MIME",
+        "smimeInvalid": "A assinatura S/MIME não é verificada",
+        "smimeWrongSigner": "O certificado S/MIME é de outro endereço",
+        "smimeUntrustedRoot": "Assinatura S/MIME verificada; a raiz não é publicamente confiável",
+        "smimeChainBroken": "Assinatura S/MIME verificada, mas a cadeia de certificados está quebrada",
+        "dmarcPresent": "Registro DMARC publicado",
+        "dmarcAbsent": "Sem registro DMARC",
+        "dmarcUnknown": "Não foi possível verificar o DMARC",
+        "sendFailed": "Não foi possível enviar o e-mail de teste",
+        "testExpired": "O e-mail de teste não voltou"
+      },
+      "rateLimited": "No máximo 5 autotestes por hora. Tente novamente mais tarde.",
+      "hint": "Envia um e-mail curto da caixa para ela mesma pelo seu relay SMTP, lê-o de volta na próxima consulta e informa como o seu provedor o assina (DKIM, DMARC) e se a assinatura S/MIME é válida. Nunca inicia uma conversa com um agente.",
+      "noSmtp": "Defina primeiro um host SMTP e salve: o teste é enviado por ele.",
+      "unsaved": "O teste usa as configurações salvas; salve primeiro as suas alterações para testá-las.",
+      "run": "Executar autoteste",
+      "waiting": "E-mail de teste enviado. Aguardando a próxima consulta da caixa para lê-lo de volta…",
+      "done": "O e-mail de teste voltou.",
+      "expired": "O e-mail de teste não voltou em 15 minutos.",
+      "sendFailed": "Não foi possível enviar o e-mail de teste.",
+      "sentSigned": "(enviado com assinatura S/MIME)",
+      "sentUnsigned": "(enviado sem assinatura)",
+      "title": "Autoteste da saúde de envio"
+    },
+    "sendingSection": "Envio (SMTP)",
+    "smtpTriggerHint": "Opcional no modo gatilho, que nunca responde: o relay é usado apenas para o autoteste da saúde de envio.",
+    "smimeSection": "Assinatura S/MIME",
+    "smimeSign": "Assinar e-mails enviados",
+    "smimeSignOn": "Ativada — assinar quando houver um certificado configurado (padrão)",
+    "smimeSignRequired": "Obrigatória — nunca enviar e-mail sem assinatura",
+    "smimeSignOff": "Desativada",
+    "smimeSignRequiredHint": "Um certificado ausente, expirado ou incompatível retém os e-mails enviados e avisa os responsáveis; nada sai sem assinatura.",
+    "smimeSignHint": "Os clientes de e-mail dos destinatários mostram os e-mails assinados como vindos desta caixa. Os e-mails do remetente do sistema (avisos aos responsáveis) não são assinados.",
+    "smimeConnection": "Conexão do certificado de assinatura",
+    "smimeConnectionHint": "O nome de uma conexão SMIME_SIGNING com um certificado emitido para o endereço da caixa; a sua lista de permissões deve conter a origem SMTP."
   },
   "emailSenders": {
     "loading": "Carregando as listas de remetentes…",
