@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -151,6 +152,30 @@ class PostgresHealthTurnStoreTest {
         assertThrows(HealthStoreException.class, () -> store.forEachConversationUpdatedSince(Instant.now(), 10, id -> {
         }));
         assertEquals(0L, store.markDiscarded(turn(), List.of()));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the schema DDL is bounded only for ingestion writes; deletes and counts wait for it unbounded")
+    void schemaDeadlineOnlyBoundsIngestion() throws Exception {
+        Instance<DataSource> instance = mock(Instance.class);
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        Statement ddl = mock(Statement.class);
+        PreparedStatement delete = mock(PreparedStatement.class);
+        when(instance.get()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(ddl);
+        when(connection.prepareStatement(any(String.class))).thenReturn(delete);
+
+        new PostgresHealthTurnStore(instance).deleteByUserId("u");
+        verify(ddl, atLeastOnce()).execute(any(String.class));
+        verify(ddl, never()).setQueryTimeout(anyInt());
+
+        Statement boundedDdl = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(boundedDdl);
+        new PostgresHealthTurnStore(instance).upsert(turn());
+        verify(boundedDdl, atLeastOnce()).setQueryTimeout(anyInt());
     }
 
     @Test
