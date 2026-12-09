@@ -42,11 +42,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -245,8 +249,7 @@ public class ImapMailTransport implements MailTransport {
             store.connect(endpoint.host(), endpoint.port(), login[0], login[1]);
         } catch (AuthenticationFailedException e) {
             closeQuietly(store);
-            throw new MailboxException(MailboxException.Category.AUTHENTICATION,
-                    "The IMAP server " + endpoint.host() + " refused the login of connection '" + settings.connection() + "'.", e);
+            throw loginRefused(endpoint.host(), settings.connection(), login[2], e);
         } catch (MessagingException e) {
             closeQuietly(store);
             throw new MailboxException(MailboxException.Category.CONNECTION,
@@ -320,6 +323,51 @@ public class ImapMailTransport implements MailTransport {
             return resolver.resolveMailboxAccessToken(reference, target, settings.address(), EMAIL_CHANNEL);
         }
         return resolver.resolveAccessToken(reference, target, null, EMAIL_CHANNEL);
+    }
+
+    /**
+     * The IMAP response codes of RFC 5530 that classify a refused login. Only these
+     * are copied out of the server's reply.
+     */
+    private static final Set<String> LOGIN_RESPONSE_CODES = Set.of("AUTHENTICATIONFAILED", "AUTHORIZATIONFAILED", "EXPIRED", "PRIVACYREQUIRED",
+            "CONTACTADMIN", "UNAVAILABLE");
+
+    private static final Pattern RESPONSE_CODE = Pattern.compile("\\[([A-Za-z]+)[\\] ]");
+
+    /**
+     * The failure of a refused IMAP login: a fixed sentence naming the host, the
+     * connection and the mechanisms EDDI offered, plus the RFC 5530 response code
+     * of the server's reply when it carries one of {@link #LOGIN_RESPONSE_CODES}.
+     * <p>
+     * The server's own text is never copied: the poller stores this message in the
+     * mailbox state and writes it to the log, and a server's reply to a failed
+     * login can echo what it was sent, the password or token included. The
+     * exception keeps it only as its cause, which neither sink reads.
+     */
+    public static MailboxException loginRefused(String host, String connection, String mechanisms, AuthenticationFailedException e) {
+        StringBuilder message = new StringBuilder("The IMAP server ").append(host).append(" refused the login of connection '").append(connection)
+                .append("' (").append(mechanisms).append(")");
+        responseCode(e).ifPresent(code -> message.append(": [").append(code).append("]"));
+        return new MailboxException(MailboxException.Category.AUTHENTICATION, message.append('.').toString(), e);
+    }
+
+    /** The first allow-listed response code anywhere in the cause chain. */
+    private static Optional<String> responseCode(Throwable e) {
+        Set<Throwable> seen = new HashSet<>();
+        for (Throwable cause = e; cause != null && seen.add(cause); cause = cause.getCause()) {
+            String text = cause.getMessage();
+            if (text == null) {
+                continue;
+            }
+            Matcher matcher = RESPONSE_CODE.matcher(text);
+            while (matcher.find()) {
+                String code = matcher.group(1).toUpperCase(Locale.ROOT);
+                if (LOGIN_RESPONSE_CODES.contains(code)) {
+                    return Optional.of(code);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private static String rootMessage(Throwable e) {

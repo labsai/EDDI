@@ -13,10 +13,13 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
+import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.transport.UidFolderSession;
+import ai.labs.eddi.utils.LogCaptureSupport;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.mail.AuthenticationFailedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -196,6 +199,23 @@ class EmailMailboxPollerTest {
         assertEquals(0, transport.opened, "still backing off");
         assertEquals(Duration.ofSeconds(120), EmailMailboxPoller.backoff(60, 2));
         assertEquals(Duration.ofHours(1), EmailMailboxPoller.backoff(60, 30));
+    }
+
+    @Test
+    @DisplayName("a refused IMAP login whose server reply echoes the password reaches neither the mailbox state nor the log")
+    void refusedLoginDoesNotLeakServerText() {
+        String password = "Hunter2-fake-imap-pw";
+        transport.failure = ImapMailTransport.loginRefused("imap.example.com", "support-mailbox", "PLAIN LOGIN",
+                new AuthenticationFailedException("[AUTHENTICATIONFAILED] LOGIN support@company.example " + password + " rejected"));
+
+        List<String> logged = LogCaptureSupport.captureLogsOf(EmailMailboxPoller.class, () -> poller.poll(ID));
+
+        String lastError = state.read(ID).orElseThrow().lastError();
+        assertTrue(lastError.startsWith("AUTHENTICATION"), lastError);
+        assertTrue(lastError.contains("[AUTHENTICATIONFAILED]"), "the response code survives for diagnosis: " + lastError);
+        assertFalse(lastError.contains(password), "mailbox state: " + lastError);
+        assertTrue(logged.stream().anyMatch(line -> line.contains("refused the login")), "the failure is logged: " + logged);
+        assertTrue(logged.stream().noneMatch(line -> line.contains(password)), "log: " + logged);
     }
 
     @Test

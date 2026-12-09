@@ -26,6 +26,7 @@ import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Supplier;
 import java.util.List;
 import java.util.Optional;
 
@@ -141,17 +142,82 @@ public class EmailInboundSweeper {
     @Scheduled(every = "${eddi.email.inbound.sweep-interval:5m}", delayed = "60s", identity = "email-inbound-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
-        Instant now = Instant.now();
+        Instant now = clock.get();
         try {
             resolveStranded(now);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (stranded turns) failed: %s", e.getMessage());
         }
+        // One read of the directory serves both phases below: the digest phase used
+        // to scan it a second time on every sweep, opted in or not. A fresh read,
+        // never the directory's last-good fallback: a stale list could still name an
+        // owner an editor removed. A failed read skips both this tick (the next one
+        // retries; nothing was claimed).
+        List<EmailIntegration> integrations;
         try {
-            ensureSchedules();
+            integrations = directory.scan();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email inbound sweep (integration directory) failed: %s", e.getMessage());
+            return;
+        }
+        try {
+            ensureSchedules(integrations);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (poll schedules) failed: %s", e.getMessage());
         }
+        // Last in the tick, so a slow digest send (the system mailer is synchronous)
+        // never delays this tick's stranded-turn recovery or schedule repair. With
+        // concurrentExecution SKIP the node skips every tick that starts while the
+        // digests are still being sent: integrations and owners are mailed one after
+        // another, so with many opted in a slow relay can cost several ticks.
+        try {
+            sendDigests(integrations, clock);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email inbound sweep (owner digests) failed: %s", e.getMessage());
+        }
+    }
+
+    /**
+     * The time each digest is judged at, read right before its send: earlier sends
+     * in one sweep take time, and a sweep that started before midnight must not
+     * judge a later integration by the previous day.
+     */
+    Supplier<Instant> clock = Instant::now;
+
+    /**
+     * Sends the daily owner digest of every integration that asked for one and has
+     * not had today's yet ({@code ownerDigest: daily}); the notifier claims each
+     * once cluster-wide. Returns how many went out.
+     */
+    int sendDigests(List<EmailIntegration> integrations, Supplier<Instant> clock) {
+        int sent = 0;
+        // integrations: the sweep's fresh directory read (see sweep()). Nothing else
+        // is read for an integration that did not opt in.
+        for (EmailIntegration listed : integrations) {
+            if (listed.settings() == null || !listed.settings().dailyOwnerDigest()) {
+                continue;
+            }
+            try {
+                // Read again right before this integration's send: earlier sends in the
+                // loop take time, and an owner removed meanwhile must not be mailed.
+                EmailIntegration integration = directory.find(listed.id()).orElse(null);
+                EmailChannelSettings settings = integration == null ? null : integration.settings();
+                if (settings == null || !settings.dailyOwnerDigest()) {
+                    continue;
+                }
+                // ...and again before each owner's send (the notifier counts the ledger
+                // and mails owners one after another): an owner removed or a digest
+                // switched off during that time is not mailed.
+                String id = integration.id();
+                if (ownerNotifier.sendDigestIfDue(id, integration.configuration().getName(), settings,
+                        () -> directory.find(id).map(EmailIntegration::settings).orElse(null), clock.get())) {
+                    sent++;
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: its daily digest failed: %s", sanitize(listed.id()), e.getMessage());
+            }
+        }
+        return sent;
     }
 
     /**
@@ -418,9 +484,9 @@ public class EmailInboundSweeper {
     /**
      * Creates the poll schedule of every email integration that lacks one.
      */
-    int ensureSchedules() {
+    int ensureSchedules(List<EmailIntegration> integrations) {
         int created = 0;
-        for (EmailIntegration integration : directory.scan()) {
+        for (EmailIntegration integration : integrations) {
             EmailChannelSettings settings = integration.settings();
             if (settings.mode() == null
                     || !EmailChannelSettings.validate(integration.configuration()).isEmpty()) {
