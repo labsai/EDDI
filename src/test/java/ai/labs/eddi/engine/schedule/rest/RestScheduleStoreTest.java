@@ -1746,8 +1746,8 @@ class RestScheduleStoreTest {
 
         assertEquals(200, rest.enableSchedule("en-1").getStatus());
 
-        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2099-01-01T00:00:00Z"), ScheduleTiming.of(before), any());
-        verify(scheduleStore).enableIfTimingUnchanged("en-1", Instant.parse("2098-06-01T00:00:00Z"), ScheduleTiming.of(edited), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("en-1"), eq(Instant.parse("2099-01-01T00:00:00Z")), eq(ScheduleTiming.of(before)), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("en-1"), eq(Instant.parse("2098-06-01T00:00:00Z")), eq(ScheduleTiming.of(edited)), any());
         verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any());
     }
 

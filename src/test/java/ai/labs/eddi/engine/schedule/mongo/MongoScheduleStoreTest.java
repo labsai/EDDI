@@ -434,7 +434,11 @@ class MongoScheduleStoreTest {
         ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         verify(scheduleCollection).updateOne(filter.capture(), anyList());
         BsonDocument condition = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry());
-        assertEquals(Set.of("_id"), condition.keySet(), "matched by id alone, so a missing row is a 404: " + condition.toJson());
+        // A clean write is conditional on the stored row not being email-tainted; a
+        // miss falls through to an id-only write, which is where a missing row is a
+        // 404.
+        assertEquals(Set.of("$and"), condition.keySet(), condition.toJson());
+        assertEquals(new BsonDocument("_id", new BsonString("sched-1")), condition.getArray("$and").get(0), condition.toJson());
 
         BsonDocument set = pipelineSet();
         assertEquals("edited", literalOf(set, "name").asString().getValue(), "the configuration is in the same write");
@@ -792,8 +796,9 @@ class MongoScheduleStoreTest {
 
         assertSame(decoded, replicaSetStore.readScheduleFromPrimary("continuation-row"));
         verify(nearestView, never()).find(any(Bson.class));
-        // readSchedule itself keeps the nearest member.
-        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> replicaSetStore.readSchedule("continuation-row"));
+        // readSchedule reads the primary too: a fire and /enable re-arm from it.
+        assertSame(decoded, replicaSetStore.readSchedule("continuation-row"));
+        verify(nearestView, never()).find(any(Bson.class));
     }
 
     @Test
