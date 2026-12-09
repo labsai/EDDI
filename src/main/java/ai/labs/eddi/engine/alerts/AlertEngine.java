@@ -264,7 +264,7 @@ public class AlertEngine {
      */
     Optional<AlertEvent> fire(AlertRule rule, AlertMatch match, String agentId, Integer agentVersion, String conversationId,
                               String subjectUserId, UnaryOperator<AlertEvent> afterInsert) {
-        return fire(rule, match, agentId, agentVersion, conversationId, subjectUserId, afterInsert, conversationId);
+        return fire(rule, match, agentId, agentVersion, conversationId, subjectUserId, afterInsert, conversationId, false);
     }
 
     /**
@@ -280,11 +280,31 @@ public class AlertEngine {
      * @return the event as stored, or empty when it was a duplicate
      */
     public Optional<AlertEvent> fireHealth(AlertRule rule, AlertMatch match, String agentId, String condition) {
-        return fire(rule, match, agentId, null, null, null, UnaryOperator.identity(), "health:" + condition);
+        return fireHealth(rule, match, agentId, condition, null);
+    }
+
+    /**
+     * As {@link #fireHealth(AlertRule, AlertMatch, String, String)}, for one
+     * <em>transition</em>: with a non-null {@code transition} (what the evaluation
+     * started from, e.g. the evaluation time of the stored state it read) the
+     * dedupe key names the transition and no throttle window, so a retry of the
+     * same transition — after an interruption between recording the event and
+     * storing the new state — is a duplicate in whichever window it runs, while the
+     * next transition of the same condition (a later starting state) is a new
+     * alert.
+     *
+     * @param transition
+     *            identity of the state the transition left; null keys the alert by
+     *            the throttle window alone
+     */
+    public Optional<AlertEvent> fireHealth(AlertRule rule, AlertMatch match, String agentId, String condition, String transition) {
+        return fire(rule, match, agentId, null, null, null, UnaryOperator.identity(),
+                transition == null ? "health:" + condition : "health:" + condition + "@" + transition, transition != null);
     }
 
     private Optional<AlertEvent> fire(AlertRule rule, AlertMatch match, String agentId, Integer agentVersion, String conversationId,
-                                      String subjectUserId, UnaryOperator<AlertEvent> afterInsert, String dedupeSubject) {
+                                      String subjectUserId, UnaryOperator<AlertEvent> afterInsert, String dedupeSubject,
+                                      boolean windowless) {
         Instant now = clock.instant();
         AlertRule.Throttle throttle = rule.effectiveThrottle();
         Duration window = Duration.ofMinutes(Math.max(1, throttle.windowMinutes()));
@@ -296,7 +316,8 @@ public class AlertEngine {
         }
         AlertEvent event = new AlertEvent(null, rule.id(), rule.name(), rule.source(), AlertEvent.Kind.ALERT, agentId, agentVersion,
                 conversationId, now, AlertMatchers.summary(rule, match, agentId, agentVersion), match, deliveries, AlertEvent.State.PENDING,
-                deliveries.isEmpty() ? null : now.plus(settings.claimLease()), dedupeKey(rule.id(), agentId, dedupeSubject, windowStart), 0,
+                deliveries.isEmpty() ? null : now.plus(settings.claimLease()),
+                dedupeKey(rule.id(), agentId, dedupeSubject, windowless ? Instant.EPOCH : windowStart), 0,
                 null, null, null, null, 0, subjectUserId, null);
 
         Optional<AlertEvent> inserted = eventStore.insert(event);

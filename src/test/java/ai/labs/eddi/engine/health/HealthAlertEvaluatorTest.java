@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -287,7 +288,7 @@ class HealthAlertEvaluatorTest {
             List<Fired> fired = evaluator.evaluateRules();
 
             assertEquals(1, fired.size());
-            verify(engine).fireHealth(eq(health), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"));
+            verify(engine).fireHealth(eq(health), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq("0"));
             ArgumentCaptor<Collection<HealthAlertState>> states = ArgumentCaptor.forClass(Collection.class);
             verify(stateStore).write(states.capture());
             assertEquals("NEEDS_ATTENTION", states.getValue().iterator().next().status());
@@ -309,7 +310,7 @@ class HealthAlertEvaluatorTest {
         @Test
         @DisplayName("a fire that fails is not remembered: the status, the burn and the trend fire again on the next pass")
         void failedFireRetries() {
-            when(engine.fireHealth(any(), any(), anyString(), anyString())).thenThrow(new IllegalStateException("outbox down"));
+            when(engine.fireHealth(any(), any(), anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("outbox down"));
             AlertRule all = rule(List.of(HealthTrigger.STATUS_CHANGE, HealthTrigger.BURN_RATE, HealthTrigger.CRITICAL_TREND), null);
             Measure worse = new Measure("agentFailureRate", "Agent-caused failures", "SCORED", true, "ratio", 0.08, 1000, null, 0.01, 0.07, true,
                     true, "RED", new Thresholds(0.01, 0.05, false), null, null);
@@ -326,6 +327,18 @@ class HealthAlertEvaluatorTest {
             assertEquals(List.of("status:NEEDS_ATTENTION", "burn", "trend:agentFailureRate"), retried.stream().map(Fired::condition).toList());
             assertEquals("NEEDS_ATTENTION", lastState.status());
             assertEquals(List.of("burn", "trend:agentFailureRate"), lastState.active());
+        }
+
+        @Test
+        @DisplayName("a pass interrupted after the event was recorded but before the state was written fires the same transition identity again")
+        void interruptedPassKeepsTransitionIdentity() {
+            AlertRule rule = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            HealthAlertState before = state("WATCH", List.of());
+            run(rule, assessment("NEEDS_ATTENTION"), before);
+            // the state was never written: the next pass reads the same stored state
+            run(rule, assessment("NEEDS_ATTENTION"), before);
+            String from = String.valueOf(before.evaluatedAt().toEpochMilli());
+            verify(engine, times(2)).fireHealth(eq(rule), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq(from));
         }
 
         @Test
@@ -372,7 +385,7 @@ class HealthAlertEvaluatorTest {
         void neverThrows() {
             when(ruleStore.findEnabled()).thenThrow(new IllegalStateException("down"));
             evaluator.evaluate();
-            verify(engine, never()).fireHealth(any(), any(), anyString(), anyString());
+            verify(engine, never()).fireHealth(any(), any(), anyString(), anyString(), anyString());
         }
     }
 }

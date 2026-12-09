@@ -32,6 +32,7 @@ import static ai.labs.eddi.engine.alerts.AlertTestData.AGENT;
 import static ai.labs.eddi.engine.alerts.AlertTestData.NOW;
 import static ai.labs.eddi.engine.alerts.AlertTestData.RULE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -119,6 +120,25 @@ class HealthAlertSourceTest {
         assertEquals("Health: status WATCH → NEEDS_ATTENTION, Resolution 41 % (agent " + AGENT + ")", event.summary());
         assertEquals(1.0, registry.counter(AlertMetrics.FIRED, "source", "HEALTH").count());
         verify(delivery).deliver(any(), eq(rule));
+    }
+
+    @Test
+    @DisplayName("a transition's dedupe key names the transition, not the throttle window: a retry in a later window is a duplicate")
+    void transitionKeyIgnoresWindow() {
+        AlertRule rule = health(AlertCondition.health(List.of(HealthTrigger.STATUS_CHANGE), null), DeliveryTarget.slack("C0123ABC"));
+        when(store.incrementWindow(any(), any(), any())).thenReturn(1L);
+        AlertMatch match = AlertMatch.health(List.of("status WATCH → NEEDS_ATTENTION"), "NEEDS_ATTENTION", "WATCH", null);
+        engine.fireHealth(rule, match, AGENT, "status:NEEDS_ATTENTION", "1000");
+        AlertEngine later = new AlertEngine(mock(AlertRuleCache.class), store, delivery, AlertSettings.defaults(), new AlertMetrics(registry), null,
+                null, null, Clock.fixed(Instant.parse("2026-10-25T09:00:00Z"), ZoneOffset.UTC));
+        later.fireHealth(rule, match, AGENT, "status:NEEDS_ATTENTION", "1000");
+        later.fireHealth(rule, match, AGENT, "status:NEEDS_ATTENTION", "2000");
+
+        ArgumentCaptor<AlertEvent> inserted = ArgumentCaptor.forClass(AlertEvent.class);
+        verify(store, times(3)).insert(inserted.capture());
+        assertEquals(inserted.getAllValues().get(0).dedupeKey(), inserted.getAllValues().get(1).dedupeKey());
+        assertNotEquals(inserted.getAllValues().get(1).dedupeKey(), inserted.getAllValues().get(2).dedupeKey(),
+                "the next transition of the same condition is a new alert");
     }
 
     @Test

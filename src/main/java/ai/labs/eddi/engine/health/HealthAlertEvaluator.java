@@ -236,6 +236,10 @@ public class HealthAlertEvaluator {
         String status = a.verdict().status();
         List<String> active = new ArrayList<>();
         List<String> wasActive = before == null ? List.of() : before.active();
+        // What this evaluation starts from: a retry after an interruption reads the
+        // same
+        // stored state, so its alerts carry the same transition identity and dedupe.
+        String from = before == null || before.evaluatedAt() == null ? "0" : String.valueOf(before.evaluatedAt().toEpochMilli());
 
         if (triggers.contains(HealthTrigger.STATUS_CHANGE)) {
             List<String> statuses = rule.condition().healthStatuses() == null
@@ -246,7 +250,7 @@ public class HealthAlertEvaluator {
                 List<String> matched = new ArrayList<>();
                 matched.add("status " + (previous == null ? "" : previous + " → ") + status);
                 a.verdict().reasons().stream().filter(r -> !"INFO".equals(r.severity())).limit(2).map(Reason::text).forEach(matched::add);
-                if (!fire(rule, AlertMatch.health(matched, status, previous, null), agentId, "status:" + status, fired)) {
+                if (!fire(rule, AlertMatch.health(matched, status, previous, null), agentId, "status:" + status, from, fired)) {
                     // Not recorded: keep what the rule saw, so the next pass fires again.
                     status = previous;
                 }
@@ -256,7 +260,7 @@ public class HealthAlertEvaluator {
             Burn burn = burn(a.rows(), today, a.profile());
             if (burn.active() && (wasActive.contains(CONDITION_BURN) || fire(rule,
                     AlertMatch.health(List.of(burn.describe(a.profile())), a.verdict().status(), null, "agentFailureRate"), agentId,
-                    CONDITION_BURN, fired))) {
+                    CONDITION_BURN, from, fired))) {
                 active.add(CONDITION_BURN);
             }
         }
@@ -272,7 +276,7 @@ public class HealthAlertEvaluator {
                 }
                 String text = HealthStatusRules.reason(m, HealthStatusRules.AMBER, true, null).text();
                 if (fire(rule, AlertMatch.health(List.of("critical measure worse: " + text), a.verdict().status(), null, m.id()), agentId, key,
-                        fired)) {
+                        from, fired)) {
                     active.add(key);
                 }
             }
@@ -287,14 +291,15 @@ public class HealthAlertEvaluator {
      *         — {@code false} when the engine failed or is not there, so the caller
      *         leaves the condition unseen and the next pass tries again
      */
-    private boolean fire(AlertRule rule, AlertMatch match, String agentId, String condition, List<Fired> fired) {
+    private boolean fire(AlertRule rule, AlertMatch match, String agentId, String condition, String from,
+                         List<Fired> fired) {
         if (engine == null || !engine.isResolvable()) {
             LOGGER.debugf("No alert engine; the HEALTH alert of rule %s for agent %s waits for the next pass", sanitize(rule.id()),
                     sanitize(agentId));
             return false;
         }
         try {
-            engine.get().fireHealth(rule, match, agentId, condition);
+            engine.get().fireHealth(rule, match, agentId, condition, from);
             fired.add(new Fired(rule.id(), agentId, condition, match));
             return true;
         } catch (RuntimeException e) {
