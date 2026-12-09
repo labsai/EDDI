@@ -110,3 +110,5 @@ the four delete callers, [`agent-health.md`](../agent-health.md).
 ```
 
 **Review round 2 (PR #1641):** the golden-suite scan stops on an empty page, not a short one (the run store omits unreadable runs); the portfolio traffic batch key carries the read range, so a request after UTC midnight does not reuse a batch whose baseline was still countable; `PostgresHealthTurnStore` bounds its first-write schema DDL with its own 15 s budget; the timeout test asserts the value instead of an always-true comparison.
+
+Test fix: `portfolioSessionsBatchKeyCarriesTheReadRange` used a window whose baseline stayed inside the retention the next day too (an off-by-one), so it could not observe the batch key changing at UTC midnight; the window is now `[TODAY-45, TODAY-1]`, whose baseline starts exactly on today's retention cutoff.

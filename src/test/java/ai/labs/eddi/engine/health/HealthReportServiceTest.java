@@ -336,9 +336,9 @@ class HealthReportServiceTest {
             }
         };
         when(turns.portfolioSessions(any(), any(), any(), any(), any(), any())).thenReturn(slow);
-        // [TODAY-44, TODAY]: its baseline starts on the retention cutoff today, and is
-        // past it tomorrow.
-        Window window = new Window(TODAY.minusDays(44), TODAY);
+        // [TODAY-45, TODAY-1] is 45 days, so its baseline starts at TODAY-90: on the
+        // retention cutoff today, and one day past it tomorrow.
+        Window window = new Window(TODAY.minusDays(45), TODAY.minusDays(1));
         AtomicReference<HealthPortfolioSessions> today = new AtomicReference<>();
         AtomicReference<HealthPortfolioSessions> tomorrow = new AtomicReference<>();
         Thread first = new Thread(() -> today.set(service.portfolioSessions(List.of("a"), window).get("a")));
