@@ -189,6 +189,32 @@
       "olderVersion": "이전 버전(v{{shown}})입니다. 현재 버전은 v{{current}}입니다.",
       "showCurrent": "현재 버전 보기",
       "historyTrimmed": "v{{oldest}} 이전 버전은 더 이상 보관되지 않습니다."
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "답변했지만 중간에 중단됨",
+        "noAnswer": "답변 없음",
+        "roundFailed": "이번 라운드가 실패했습니다",
+        "failed": "토론이 실패했습니다"
+      },
+      "continuable": "이전 라운드에서 답변이 나왔습니다. 토론을 계속할 수 있습니다.",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "어떤 멤버도 답변하지 않았습니다.",
+        "NO_DECISION": "투표나 판정이 결정 없이 끝났고, 이어지는 종합도 없었습니다.",
+        "SYNTHESIS_FAILED": "종합 차례가 실패하여 최종 답변이 없습니다.",
+        "SYNTHESIS_NOT_RUN": "종합 단계가 실행되지 않아 최종 답변이 없습니다.",
+        "TURN_LIMIT_REACHED": "차례 한도로 인해 토론이 일찍 끝났습니다.",
+        "COST_CEILING_REACHED": "비용 한도로 인해 토론이 일찍 끝났습니다.",
+        "DISCUSSION_ERROR": "토론이 오류로 중단되었습니다.",
+        "REJECTED_BY_HUMAN": "검토자가 결과를 거부했습니다.",
+        "APPROVAL_TIMED_OUT": "승인 시간이 초과되어 결과가 거부되었습니다.",
+        "NO_PROGRESS": "작업 승인이 진행되지 않아 토론이 종료되었습니다."
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "건너뜀",
+      "FAILED": "실패",
+      "TIMED_OUT": "시간 초과"
     }
   },
   "taskBoard": {

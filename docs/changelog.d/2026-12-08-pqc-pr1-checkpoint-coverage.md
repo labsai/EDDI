@@ -13,3 +13,5 @@
 - **Docs:** `docs/audit-ledger.md` says what covers an entry, and that a redaction-shaped row is checked only as far as the leaf reaches.
 
 **Not changed, on purpose:** the window still is not bound to a database snapshot (the docs limit its claim to the entries the scan observed, and the look-back covers late flushes), and the window scan of `verify` is not charged to the per-call leaf budget. Both are follow-ups.
+
+- **Merge of main (2026-12-09) and the verification fix.** Operator revision 100 (main was at 99), the dashboard split regenerated from main's docs/monitoring file (it carries the continuation `recovered` and `deferred` series), and `SchedulePollerService` imports both schedule helpers. `AuditCheckpointIT.tamperingInTheDatabase_isFound` failed because verification listed an entry whose HMAC was overwritten after the checkpoint as changed *and* as uncovered. Verification now leaves an entry the checkpoint signs a leaf for out of its uncovered list: it is already counted as intact, redacted or changed.

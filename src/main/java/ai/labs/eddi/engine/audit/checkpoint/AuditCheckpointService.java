@@ -970,10 +970,14 @@ public class AuditCheckpointService {
         if (checkpoint.toExclusive() <= checkpoint.fromInclusive()) {
             return;
         }
+        // An entry this checkpoint signs a leaf for is already counted as intact,
+        // redacted or changed above; one that was altered since no longer matches any
+        // leaf, but it is not an entry nobody covered.
+        Map<String, AuditCheckpointLeaf> own = trusted.getOrDefault(checkpoint.number(), Map.of());
         scan(checkpoint.fromInclusive(), checkpoint.toExclusive(), page -> {
             Set<String> covered = covered(page, trusted);
             for (AuditEntryRef ref : page) {
-                if (!covered.contains(ref.id())) {
+                if (!covered.contains(ref.id()) && !own.containsKey(ref.id())) {
                     check.uncovered++;
                     EntryCheck.sample(check.uncoveredIds, ref.id());
                 }

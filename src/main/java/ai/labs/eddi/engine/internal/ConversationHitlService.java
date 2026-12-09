@@ -15,6 +15,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlPauseIdPolicy;
 import ai.labs.eddi.engine.hitl.HitlPlanBinding;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
@@ -77,6 +78,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -84,6 +86,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import java.security.NoSuchAlgorithmException;
 import java.security.MessageDigest;
@@ -211,23 +214,33 @@ class ConversationHitlService {
      * cancelled-resume settle); what is left here is raising the flag (idempotent)
      * and withdrawing queued self-continuations.
      * <p>
-     * The withdrawal deletes by conversation in the shared schedule store, so it is
-     * also fenced against other nodes: a turn whose conversation lease is lost only
-     * gets its flag. Another node may already run a later turn of the conversation
-     * and arm that turn's continuation, which this one must not delete. While the
-     * lease is not lost no other node can hold it — a holder that cannot renew
-     * counts its lease lost before the lease store would let another node take it
-     * over (KvLeaseManager) — and the check sits under the same per-conversation
-     * lock as the withdrawal.
+     * The withdrawal waits (bounded) for a continuation the turn decided before the
+     * flag to be stored, and then depends on whether this node still holds the
+     * conversation's lease. While it does, no other node can — a holder that cannot
+     * renew counts its lease lost before the lease store would let another node
+     * take it over (KvLeaseManager) — so every continuation of the conversation is
+     * withdrawn, by conversation, in the shared schedule store. Once the lease is
+     * lost, another node may already run a later turn and have stored and armed
+     * that turn's continuation, which a withdrawal by conversation would delete:
+     * then only the decision this turn holds is withdrawn, by its id
+     * ({@code ConversationContinuations#disarmDecision}) — the one it stored, or
+     * the one it was loaded with — and a newer one stays. The lease is read after
+     * the wait, under the same per-conversation lock as the withdrawal.
      *
      * @return {@link IConversationService.CancelOutcome#NOTHING_TO_CANCEL} once the
      *         turn no longer runs here
+     * @throws ResourceStoreException
+     *             when the withdrawal failed: the flag is raised, but a decision
+     *             the turn already stored may still be armed by the recovery sweep,
+     *             so the cancel is not confirmed — as on the other cancel paths
      */
-    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy) {
+    public IConversationService.CancelOutcome cancelLocalTurn(String conversationId, Object turn, String cancelledBy)
+            throws ResourceStoreException {
         if (turn == null || conversationId == null) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
         var acted = new AtomicBoolean();
+        var withdrawalFailed = new AtomicBoolean();
         // The identity check, the flag and the withdrawal run under the map's lock for
         // this conversation: while they do, the turn cannot be unregistered and no
         // later
@@ -238,8 +251,21 @@ class ConversationHitlService {
         inFlightConversations.computeIfPresent(conversationId, (id, inFlightMemory) -> {
             if (inFlightMemory == turn) {
                 inFlightMemory.setCancelled(true);
-                if (!inFlightMemory.isLeaseLost()) {
-                    conversationService.disarmContinuations(id);
+                // The turn may be storing a continuation it decided before the flag went
+                // up: wait for that write (bounded), so the withdrawal finds it. A turn
+                // that decides after the flag stores none. The turn takes no lock of
+                // this map while it writes, and the wait is bounded either way.
+                boolean settled = ConversationService.awaitContinuationCommit(inFlightMemory);
+                // Read after the wait: a lease lost during it may already have a successor
+                // that stored its own decision. Then only this turn's decision goes.
+                int withdrawn = inFlightMemory.isLeaseLost()
+                        ? conversationService.disarmOwnDecision(id, inFlightMemory)
+                        : conversationService.disarmContinuations(id);
+                if (withdrawn == ConversationContinuations.WITHDRAWAL_FAILED || !settled) {
+                    // Thrown once the map's lock is released: a checked exception cannot
+                    // leave the lambda. A turn still writing may store a decision this
+                    // withdrawal could not see: not a confirmed cancel either.
+                    withdrawalFailed.set(true);
                 }
                 acted.set(true);
             }
@@ -247,6 +273,9 @@ class ConversationHitlService {
         });
         if (!acted.get()) {
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+        }
+        if (withdrawalFailed.get()) {
+            throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
         }
         LOGGER.infof("Signalled in-flight cancellation of conversation %s (%s)", sanitize(conversationId), cancelledBy);
         return IConversationService.CancelOutcome.CANCELLED;
@@ -298,13 +327,26 @@ class ConversationHitlService {
         // regular surface (no per-conversation future handle to interrupt).
         // A paused-only cancel never signals: an executing turn is not its to stop.
         var inFlightMemory = pausedOnly ? null : inFlightConversations.get(conversationId);
+        // Whether a signalled turn is past the write of a continuation it decided
+        // before the flag went up (ConversationService#awaitContinuationCommit): only
+        // then does the withdrawal below see every decision the turn stores.
+        boolean commitSettled = true;
         if (inFlightMemory != null) {
             inFlightMemory.setCancelled(true);
+            commitSettled = ConversationService.awaitContinuationCommit(inFlightMemory);
             LOGGER.infof("Signalled in-flight cancellation (%s) for conversation %s", mode, conversationId);
         }
         // Cluster mode: the turn may be running on another node (the lease holder) —
         // ask that node to signal it. Always false on a single node.
-        boolean remoteSignalled = !pausedOnly && inFlightMemory == null && conversationService.signalRemoteInFlight(conversationId);
+        var remote = !pausedOnly && inFlightMemory == null ? conversationService.signalRemoteInFlightForCancel(conversationId) : null;
+        boolean remoteSignalled = remote != null && remote.signalled();
+        if (remote != null) {
+            // Signalled: whether that turn is past its write. Not signalled: settled,
+            // unless the node holding the conversation did not answer at all — then a
+            // turn may be running there, about to store a decision, and nothing here
+            // is confirmed (InFlightSignal.UNANSWERED).
+            commitSettled = remote.settled();
+        }
 
         if (expectedPauseId != null && currentState == ConversationState.AWAITING_HUMAN && !isCurrentPause(conversationId, expectedPauseId)) {
             // Paused, but on another pause than the one this cancel was decided for.
@@ -347,9 +389,12 @@ class ConversationHitlService {
             // finished pause is harmless: its fire finds nothing awaiting a decision
             // and completes.
             deleteHitlTimeoutSchedule(conversationId);
-            if (!pausedOnly) {
-                conversationService.disarmContinuations(conversationId);
-            }
+            // A withdrawal that failed leaves a decision the recovery sweep could arm once
+            // the conversation is READY again (an admin reset): the cancel is not
+            // confirmed, as in the branches below — but only after the audit, the
+            // notification and the bookmark, which this state change already owes.
+            boolean withdrawalFailed = !pausedOnly
+                    && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED;
             conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
             if (pauseCancelled) {
                 // A pending human approval was terminally resolved outside resume:
@@ -368,14 +413,38 @@ class ConversationHitlService {
                     LOGGER.warnf("Failed to clear HITL bookmark on cancel of %s: %s", conversationId, e.getMessage());
                 }
             }
+            if (withdrawalFailed) {
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
+            }
+            if (!commitSettled) {
+                // As below: the signalled turn was still writing a continuation it decided
+                // before the signal, past the wait, so the withdrawal may have run before
+                // that decision was stored. The state change stands; the cancel is not
+                // confirmed, and a repeat finds the decision stored and withdraws it. Or
+                // the node holding the conversation did not answer the signal at all.
+                throw new ResourceStoreException(inFlightMemory == null && !remoteSignalled
+                        ? "The node holding the conversation did not answer the cancel; the cancel could not be confirmed"
+                        : "The running turn was still storing its continuation; the cancel could not be confirmed");
+            }
             return IConversationService.CancelOutcome.CANCELLED;
         }
         if (inFlightMemory != null || remoteSignalled) {
             // Nothing persisted to flip, but a running pipeline was signalled —
             // it will stop at the next task boundary and persist its own state.
-            // A cancelled job must not start its next turn either.
-            if (!pausedOnly) {
-                conversationService.disarmContinuations(conversationId);
+            // A cancelled job must not start its next turn either. The turn may have
+            // settled READY already and still be registered — committed, its arm
+            // attempted — so the signal no longer reaches its decision: a withdrawal
+            // that failed leaves a decision the recovery sweep could arm, and the
+            // cancel is not confirmed, exactly as between two turns.
+            if (!pausedOnly && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED) {
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
+            }
+            if (!commitSettled) {
+                // The turn was still writing a continuation it decided before the signal,
+                // past the wait: the withdrawal may have run before that decision was
+                // stored, and the recovery sweep could arm it. Not confirmed; a repeat
+                // finds the decision stored and withdraws it.
+                throw new ResourceStoreException("The running turn was still storing its continuation; the cancel could not be confirmed");
             }
             return IConversationService.CancelOutcome.CANCELLED;
         }
@@ -383,12 +452,41 @@ class ConversationHitlService {
         // paused, but the job is still live: its next turn is queued. Withdrawing it
         // is what cancelling that job means. Never on the approver's paused-only
         // cancel, which may stop a pending approval and nothing else.
-        if (!pausedOnly && conversationService.disarmContinuations(conversationId) > 0) {
-            return IConversationService.CancelOutcome.CANCELLED;
+        if (!pausedOnly) {
+            int withdrawn = conversationService.disarmContinuations(conversationId);
+            if (withdrawn == ConversationContinuations.WITHDRAWAL_FAILED) {
+                // The stored decision is still there (the conversation stays READY, so
+                // the recovery sweep could arm the job again), or a schedule that can
+                // still fire could not be deleted. Not a cancel to confirm — the caller
+                // retries.
+                throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
+            }
+            if (!commitSettled) {
+                // The node holding the conversation did not answer the signal: a turn may
+                // be running there and store a decision after this withdrawal. Neither
+                // CANCELLED nor "nothing to cancel" can be confirmed; a repeat reaches
+                // that node or finds it gone, and withdraws what it stored.
+                throw new ResourceStoreException(
+                        "The node holding the conversation did not answer the cancel; the cancel could not be confirmed");
+            }
+            if (withdrawn > 0) {
+                return IConversationService.CancelOutcome.CANCELLED;
+            }
         }
         // READY / ENDED / ERROR / EXECUTION_INTERRUPTED: nothing paused, nothing
         // running. Use endConversation to close a READY conversation.
         return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+    }
+
+    /**
+     * Releases a turn's continuation commit lock if this thread still holds it —
+     * once, whichever of the write's callback and the turn's {@code finally} comes
+     * first.
+     */
+    private static void releaseCommitLock(ReentrantLock commitLock) {
+        if (commitLock.isHeldByCurrentThread()) {
+            commitLock.unlock();
+        }
     }
 
     /**
@@ -1161,17 +1259,28 @@ class ConversationHitlService {
                         // compare-and-store lets the terminal writer win; when it does,
                         // discard the resumed outcome (no persist, no schedule/notify).
                         // A resumed turn that settled may ask to continue, like any turn:
-                        // decided before the store, armed below once it is committed.
-                        if (!rePaused) {
-                            conversationService.decideContinuation(memory);
-                        }
+                        // decided before the store, armed below once it is committed. From
+                        // the decision until the write lands it holds the continuation commit
+                        // lock, as a say turn does: a turn-bound cancel (which does not move
+                        // the stored state) waits for it before it withdraws.
+                        // Never null here (a memory without one gets a lock of its own), so it
+                        // is taken unconditionally, right before the try that releases it.
+                        ReentrantLock commitLock = Objects.requireNonNullElseGet(memory.continuationCommitLock(), ReentrantLock::new);
                         boolean persisted;
+                        commitLock.lock();
                         try {
+                            if (!rePaused) {
+                                conversationService.decideContinuation(memory, environment);
+                            }
                             // Committed is recorded as soon as the write lands, before the
                             // long-term writes it deferred: a watchdog that expires during
-                            // them must not mark the stored resume interrupted.
+                            // them must not mark the stored resume interrupted. The commit
+                            // lock is released there too, not after those writes.
                             persisted = conversationService.storeConversationMemoryIfState(memory, environment, ConversationState.IN_PROGRESS,
-                                    () -> committedResumeState.set(memory.getConversationState()));
+                                    () -> {
+                                        committedResumeState.set(memory.getConversationState());
+                                        releaseCommitLock(commitLock);
+                                    });
                         } catch (ConversationFencedException e) {
                             // A6: another node holds the conversation now and has started on
                             // it. Not an ERROR (the document is the newer holder's): the resume
@@ -1180,6 +1289,8 @@ class ConversationHitlService {
                             resumeFenced.set(e);
                             LOGGER.errorf("Resume of conversation %s was NOT persisted: %s", sanitize(conversationId), e.getMessage());
                             return;
+                        } finally {
+                            releaseCommitLock(commitLock);
                         }
                         if (!persisted) {
                             LOGGER.infof("Resume of conversation %s not persisted: a concurrent writer moved it off "

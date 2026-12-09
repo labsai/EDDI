@@ -794,6 +794,8 @@ class AuditCheckpointServiceTest {
             assertEquals(1, result.changedEntries());
             assertEquals(4, result.intactEntries());
             assertEquals(List.of(victim.id()), result.changedEntryIds());
+            assertEquals(0, result.uncoveredEntries(), "a changed entry is reported as changed, not also as one nobody covered");
+            assertEquals(List.of(), result.uncoveredEntryIds());
             assertFalse(service.verify(0, 10).allValid());
         }
 

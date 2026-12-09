@@ -99,6 +99,8 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
 
     private final ModifiableHistorizedResourceStore<T> descriptorResourceStore;
     private final IResourceStorage<T> resourceStorage;
+    /** Built on first use by {@link #readDescriptorFromPrimary}. */
+    private volatile HistorizedResourceStore<T> primaryDescriptorStore;
 
     public DescriptorStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder, Class<T> documentType) {
         this(storageFactory, documentBuilder, documentType, COLLECTION_DESCRIPTORS);
@@ -265,6 +267,24 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
     public T readDescriptor(String resourceId, Integer version)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         return descriptorResourceStore.read(resourceId, version);
+    }
+
+    /**
+     * {@link #readDescriptor}, served by the authoritative copy
+     * ({@link IResourceStorage#primaryReads()}: the replica-set primary on MongoDB)
+     * rather than the nearest member, which may not have applied a descriptor
+     * written a moment ago. For a caller that acts on a missing descriptor as
+     * final.
+     */
+    public T readDescriptorFromPrimary(String resourceId, Integer version)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        HistorizedResourceStore<T> primary = primaryDescriptorStore;
+        if (primary == null) {
+            IResourceStorage<T> storage = resourceStorage.primaryReads();
+            primary = storage == resourceStorage ? descriptorResourceStore : new HistorizedResourceStore<>(storage);
+            primaryDescriptorStore = primary;
+        }
+        return primary.read(resourceId, version);
     }
 
     @Override

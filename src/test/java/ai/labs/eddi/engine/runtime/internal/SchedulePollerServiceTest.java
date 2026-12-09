@@ -8,6 +8,7 @@ import org.mockito.stubbing.Answer;
 import java.util.Map;
 import java.util.HashMap;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -694,6 +695,32 @@ class SchedulePollerServiceTest {
         verify(scheduleStore).markSkipped(eq("checkpoint-1"), any(), any());
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markFailed(any(), any(), any());
+    }
+
+    @Test
+    void poll_deferredContinuation_isReArmedShortly_neverRetried() throws Exception {
+        // A continuation fire deferred behind a newer, unarmed decision is SKIPPED: its
+        // one-shot has no next cadence, and the retry ladder would dead-letter the
+        // older decision that may still have to carry the job on.
+        var schedule = makeCronSchedule("cont-1", null, null);
+        schedule.setCronExpression(null);
+        schedule.setOneTimeAt(Instant.now().minusSeconds(5).toString());
+        schedule.setNextFire(Instant.now().minusSeconds(5));
+        schedule.setMetadata(ConversationContinuations.metadata("conv-1", 2, 5, "decision-A"));
+        schedule.setFailCount(4); // would dead-letter on the retry path
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("cont-1", FireStatus.SKIPPED.name()));
+
+        Instant before = Instant.now();
+        poller.pollAndAwait();
+
+        var retryAt = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).markSkipped(eq("cont-1"), any(), retryAt.capture());
+        assertFalse(retryAt.getValue().isBefore(before.plus(ConversationContinuations.DEFER_INTERVAL)), "re-armed at the defer interval");
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
+        verify(scheduleStore, never()).markCompleted(any(), any(), any());
     }
 
     @Test
