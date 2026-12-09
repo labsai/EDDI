@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.health.HealthConfigPolicy.Resolved;
 import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthFeedCursor;
 import ai.labs.eddi.engine.health.model.HealthOutcome;
+import ai.labs.eddi.engine.health.model.HealthOutcomeRevision;
 import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.ratings.ConversationRatingSaved;
 import ai.labs.eddi.engine.ratings.ConversationRatingWithdrawn;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -54,6 +56,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -97,17 +102,21 @@ class HealthOutcomeEvaluatorTest {
         cursors = new ArrayList<>();
         when(outcomes.feedCursor()).thenAnswer(inv -> Optional.ofNullable(cursor));
         doAnswer(inv -> {
-            cursor = inv.getArgument(0);
+            cursor = inv.getArgument(1);
             cursors.add(cursor);
-            return null;
-        }).when(outcomes).setFeedCursor(any());
+            return true;
+        }).when(outcomes).setFeedCursor(any(), any());
         evaluator = new HealthOutcomeEvaluator(turns, outcomes, policy, ratings, fence, HealthSettings.defaults(), new HealthMetrics(registry),
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     static HealthTurn turn(String conversation, int step, Instant at, boolean input, boolean question, String user) {
-        return new HealthTurn(conversation, step, "e" + step, "agent", 1, null, user, "api", LocalDate.ofInstant(at, ZoneOffset.UTC), at, at, 0.01,
-                null, null, null, null, 100L, null, false, List.of(), false, 0, 0, 0, 0, input, true, question, List.of("act"), false);
+        return turn(conversation, step, at, input, question, user, 1);
+    }
+
+    static HealthTurn turn(String conversation, int step, Instant at, boolean input, boolean question, String user, int version) {
+        return new HealthTurn(conversation, step, "e" + step, "agent", version, null, user, "api", LocalDate.ofInstant(at, ZoneOffset.UTC), at, at,
+                0.01, null, null, null, null, 100L, null, false, List.of(), false, 0, 0, 0, 0, input, true, question, List.of("act"), false);
     }
 
     static HealthTurn discarded(String conversation, int step, Instant at) {
@@ -128,7 +137,7 @@ class HealthOutcomeEvaluatorTest {
     @SuppressWarnings("unchecked")
     private List<HealthOutcome> upserted() {
         ArgumentCaptor<Collection<HealthOutcome>> rows = ArgumentCaptor.forClass(Collection.class);
-        verify(outcomes, atLeastOnce()).upsert(rows.capture());
+        verify(outcomes, atLeastOnce()).upsert(rows.capture(), any());
         List<HealthOutcome> all = new ArrayList<>();
         rows.getAllValues().forEach(all::addAll);
         return all;
@@ -137,7 +146,7 @@ class HealthOutcomeEvaluatorTest {
     @SuppressWarnings("unchecked")
     private Set<Integer> deleted() {
         ArgumentCaptor<Collection<Integer>> keys = ArgumentCaptor.forClass(Collection.class);
-        verify(outcomes, atLeastOnce()).deleteSessions(eq("c1"), keys.capture());
+        verify(outcomes, atLeastOnce()).deleteObservedSessions(eq("c1"), keys.capture(), any());
         Set<Integer> all = new HashSet<>();
         keys.getAllValues().forEach(all::addAll);
         return all;
@@ -182,11 +191,28 @@ class HealthOutcomeEvaluatorTest {
             assertEquals(HealthOutcomes.ASSUMED_RESOLVED, s.outcome());
             assertEquals(HealthOutcomes.EVIDENCE_SILENCE, s.evidence());
             assertTrue(s.engaged());
-            assertEquals(NOW, s.evaluatedAt(), "the evaluation's start: a mark after it survives the upsert");
+            assertEquals(NOW, s.evaluatedAt(), "the evaluation's start: a losing write makes the session due from it");
             assertEquals(HealthFeedCursor.at(NOW.minus(HealthOutcomeEvaluator.GRACE)), cursor);
             assertEquals(1, result.conversations());
             assertEquals(1, result.sessions());
             assertEquals(1.0, registry.get(HealthMetrics.OUTCOME_SESSIONS).counter().count());
+        }
+
+        @Test
+        @DisplayName("the cursor is written only over the one the pass read — none on the first pass — and a pass that lost the "
+                + "compare-and-set leaves the newer cursor and does not fail")
+        void cursorIsCompareAndSet() {
+            when(turns.conversationsUpdatedBetween(any(), any(), any(), anyInt())).thenReturn(List.of());
+
+            evaluator.run(NOW.plusSeconds(60));
+            HealthFeedCursor first = HealthFeedCursor.at(NOW.minus(HealthOutcomeEvaluator.GRACE));
+            verify(outcomes).setFeedCursor(isNull(), eq(first));
+
+            // Another pass moves the cursor while this one runs.
+            doReturn(false).when(outcomes).setFeedCursor(any(), any());
+            HealthOutcomeEvaluator.Result result = evaluator.run(NOW.plusSeconds(60));
+            verify(outcomes, atLeastOnce()).setFeedCursor(eq(first), any());
+            assertEquals(0, result.failed());
         }
 
         @Test
@@ -336,7 +362,7 @@ class HealthOutcomeEvaluatorTest {
         void nothingPastTheDeadline() {
             HealthOutcomeEvaluator.Result result = evaluator.run(NOW);
             verify(turns, never()).conversationsUpdatedBetween(any(), any(), any(), anyInt());
-            verify(outcomes, never()).setFeedCursor(any());
+            verify(outcomes, never()).setFeedCursor(any(), any());
             assertTrue(result.isEmpty());
         }
 
@@ -591,6 +617,30 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a capture the replay failed on does not hide a newer capture of the same conversation the forward feed reads in the "
+                + "same pass")
+        void newerCaptureAfterAFailedReplay() {
+            Instant watermark = NOW.minus(Duration.ofMinutes(10));
+            cursor = HealthFeedCursor.at(watermark);
+            List<ConversationActivity> feed = new ArrayList<>(List.of(new ConversationActivity("bad", watermark.minus(Duration.ofMinutes(5)))));
+            List<String> evaluated = new ArrayList<>();
+            fakeFeed(feed, evaluated, Set.of("bad"));
+            // While the replay evaluates it, the conversation gets a newer turn, which
+            // the forward feed then reads past the watermark.
+            Instant newer = watermark.plus(Duration.ofMinutes(2));
+            doAnswer(inv -> {
+                evaluated.add("bad");
+                feed.set(0, new ConversationActivity("bad", newer));
+                throw new HealthStoreException("down", null);
+            }).when(outcomes).findByConversation("bad");
+
+            evaluator.run(NOW.plusSeconds(60));
+
+            assertEquals(2, evaluated.stream().filter("bad"::equals).count(), "the replay's capture and the newer one: " + evaluated);
+            assertEquals(watermark.minus(Duration.ofMinutes(5)), cursor.replayAt(), "retried from its first failed capture: " + cursor);
+        }
+
+        @Test
         @DisplayName("M4: due sessions are judged before the feed, so a backfill cannot starve them")
         void dueFirst() {
             HealthOutcome due = stored("c1", 0, NOW.minus(Duration.ofDays(2)));
@@ -712,6 +762,76 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a re-keyed session whose old row could not be deleted is made due first, so the due pass deletes it while the new key "
+                + "stays — the feed's retry, starting from the new key, never would")
+        void failedStaleDeleteIsLeftToTheDuePass() {
+            Instant at = NOW.minus(Duration.ofDays(2));
+            serve(List.of(discarded("c1", 10, at.minusSeconds(60)), turn("c1", 11, at, true, true, "user")));
+            HealthOutcome old = stored("c1", 10, at.minusSeconds(60));
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(old));
+            when(outcomes.deleteObservedSessions(eq("c1"), eq(Set.of(10)), any())).thenThrow(new HealthStoreException("down", null));
+
+            assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
+
+            InOrder order = inOrder(outcomes);
+            order.verify(outcomes).scheduleDue("c1", Set.of(10), NOW);
+            order.verify(outcomes).upsert(any(), any());
+            order.verify(outcomes).deleteObservedSessions(eq("c1"), eq(Set.of(10)), any());
+            HealthOutcome rekeyed = upserted().get(0);
+            assertEquals(11, rekeyed.sessionNo());
+
+            // The due pass judges session 10's own range, up to 11: only the undone turn.
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(old, rekeyed));
+            doReturn(1L).when(outcomes).deleteObservedSessions(eq("c1"), any(), any());
+            evaluator.evaluate("c1", 10);
+
+            verify(turns).findByConversationSteps("c1", 10, 11, LIMIT);
+            verify(outcomes, times(2)).deleteObservedSessions(eq("c1"), eq(Set.of(10)), any());
+            assertEquals(Set.of(10), deleted(), "session 11 stays");
+            verify(outcomes, times(1)).upsert(any(), any());
+        }
+
+        @Test
+        @DisplayName("the write is fenced on the revisions observed before anything was read; when a session loses, the stale rows are "
+                + "left to the due pass instead of being deleted from an outdated view")
+        void lostWriteLeavesStaleRowsToTheDuePass() {
+            Instant at = NOW.minus(Duration.ofDays(2));
+            serve(List.of(discarded("c1", 10, at.minusSeconds(60)), turn("c1", 11, at, true, true, "user")));
+            HealthOutcome old = stored("c1", 10, at.minusSeconds(60));
+            Map<Integer, HealthOutcomeRevision> observed = Map.of(10, new HealthOutcomeRevision(3, null));
+            when(outcomes.revisions("c1")).thenReturn(observed);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(old));
+            // Another node inserted session 11 meanwhile.
+            when(outcomes.upsert(any(), eq(observed))).thenReturn(Set.of(11));
+
+            assertEquals(0, evaluator.evaluate("c1", null), "nothing written");
+
+            InOrder order = inOrder(outcomes, turns);
+            order.verify(outcomes).revisions("c1");
+            order.verify(outcomes).findByConversation("c1");
+            order.verify(turns).findByConversationSteps(eq("c1"), anyInt(), any(), anyInt());
+            order.verify(outcomes).scheduleDue("c1", Set.of(10), NOW);
+            order.verify(outcomes).upsert(any(), eq(observed));
+            verify(outcomes, never()).deleteSessions(any(), any());
+            verify(outcomes, never()).deleteObservedSessions(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("the deletes are fenced like the write: the stale delete and the delete of an emptied range carry the revisions "
+                + "observed before anything was read")
+        void deletesCarryTheObservedRevisions() {
+            Map<Integer, HealthOutcomeRevision> observed = Map.of(3, new HealthOutcomeRevision(7, null));
+            when(outcomes.revisions("c1")).thenReturn(observed);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored("c1", 3, NOW)));
+            when(turns.findByConversationSteps("c1", 3, null, LIMIT)).thenReturn(List.of());
+
+            assertEquals(0, evaluator.evaluate("c1", null));
+
+            verify(outcomes).deleteObservedSessions("c1", Set.of(3), observed);
+            verify(outcomes, never()).deleteSessions(any(), any());
+        }
+
+        @Test
         @DisplayName("m2: a stored session whose first turns the retention removed keeps its key")
         void retentionKeepsKey() {
             HealthOutcome latest = stored("c1", 4, NOW.minus(Duration.ofDays(89)));
@@ -741,14 +861,33 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("an undone due session is deleted only once the previous session's evaluation is stored: a failure before that keeps "
+                + "its row, and with it the due time that brings it back")
+        void undoneDueSessionKeptUntilItsFallbackIsStored() {
+            Instant at = NOW.minus(Duration.ofDays(2));
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored("c1", 0, at), stored("c1", 5, at.plusSeconds(600))));
+            when(turns.findByConversationSteps("c1", 5, null, LIMIT)).thenReturn(List.of(discarded("c1", 5, at.plusSeconds(600))));
+            List<HealthTurn> all = new ArrayList<>(closedConversation("c1"));
+            all.add(discarded("c1", 5, at.plusSeconds(600)));
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(all);
+            // The previous session cannot be judged: its healthConfig is unavailable.
+            when(policy.require(anyString(), any())).thenThrow(new HealthStoreException("down", null));
+
+            assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", 5));
+
+            verify(outcomes, never()).deleteObservedSessions(anyString(), any(), any());
+            verify(outcomes, never()).upsert(any(), any());
+        }
+
+        @Test
         @DisplayName("every turn from the only session on undone: its sessions are deleted, nothing written")
         void everythingUndone() {
             HealthOutcome latest = stored("c1", 3, NOW);
             when(outcomes.findByConversation("c1")).thenReturn(List.of(latest));
             when(turns.findByConversationSteps("c1", 3, null, LIMIT)).thenReturn(List.of());
             assertEquals(0, evaluator.evaluate("c1", null));
-            verify(outcomes).deleteSessions("c1", Set.of(3));
-            verify(outcomes, never()).upsert(any());
+            verify(outcomes).deleteObservedSessions(eq("c1"), eq(Set.of(3)), any());
+            verify(outcomes, never()).upsert(any(), any());
         }
 
         @Test
@@ -757,7 +896,7 @@ class HealthOutcomeEvaluatorTest {
             when(policy.require(anyString(), any())).thenThrow(new HealthStoreException("down", null));
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
-            verify(outcomes, never()).upsert(any());
+            verify(outcomes, never()).upsert(any(), any());
         }
 
         @Test
@@ -766,9 +905,18 @@ class HealthOutcomeEvaluatorTest {
             Resolved v1 = new Resolved(Map.of(), false, Map.of(), false);
             when(policy.require("agent", 1)).thenReturn(v1);
             when(policy.require("agent", 2)).thenReturn(Resolved.DEFAULTS);
-            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
+            // Two closed sessions, two days apart: the first on version 1, the second on
+            // version 2 — an evaluator using one version for both gets one of them wrong.
+            Instant first = NOW.minus(Duration.ofDays(4));
+            Instant second = NOW.minus(Duration.ofDays(2));
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(List.of(turn("c1", 0, first, false, false, "user", 1),
+                    turn("c1", 1, first.plusSeconds(60), true, false, "user", 1), turn("c1", 2, second, false, false, "user", 2),
+                    turn("c1", 3, second.plusSeconds(60), true, false, "user", 2)));
             evaluator.evaluate("c1", null);
-            assertEquals(HealthOutcomes.ENDED_QUIETLY, upserted().get(0).outcome(), "v1 turned the silence assumption off");
+            List<HealthOutcome> sessions = upserted();
+            assertEquals(List.of(0, 2), sessions.stream().map(HealthOutcome::sessionNo).toList());
+            assertEquals(HealthOutcomes.ENDED_QUIETLY, sessions.get(0).outcome(), "v1 turned the silence assumption off");
+            assertEquals(HealthOutcomes.ASSUMED_RESOLVED, sessions.get(1).outcome(), "v2 keeps the default silence assumption");
         }
     }
 
@@ -782,7 +930,7 @@ class HealthOutcomeEvaluatorTest {
             fence.tombstoneUser("user", List.of());
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
-            verify(outcomes, never()).upsert(any());
+            verify(outcomes, never()).upsert(any(), any());
         }
 
         @Test
@@ -795,7 +943,7 @@ class HealthOutcomeEvaluatorTest {
                     resumed, 0.01, null, null, null, null, 100L, null, false, List.of(), false, 0, 0, 0, 0, true, true, false, List.of("act"), false);
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(List.of(turn));
             evaluator.evaluate("c1", null);
-            verify(outcomes).upsert(any());
+            verify(outcomes).upsert(any(), any());
         }
 
         @Test
@@ -805,7 +953,7 @@ class HealthOutcomeEvaluatorTest {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             int[] done = {0, 0, 0};
             assertFalse(evaluator.evaluateSafely("c1", null, done));
-            verify(outcomes, never()).upsert(any());
+            verify(outcomes, never()).upsert(any(), any());
         }
 
         @Test
@@ -814,7 +962,7 @@ class HealthOutcomeEvaluatorTest {
             tombstones.failReads = true;
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
-            verify(outcomes, never()).upsert(any());
+            verify(outcomes, never()).upsert(any(), any());
         }
 
         @Test
@@ -824,7 +972,7 @@ class HealthOutcomeEvaluatorTest {
             doAnswer(inv -> {
                 fence.tombstoneUser("user", List.of("c1"));
                 return null;
-            }).when(outcomes).upsert(any());
+            }).when(outcomes).upsert(any(), any());
             assertEquals(0, evaluator.evaluate("c1", null));
             List<HealthOutcome> written = upserted();
             assertFalse(written.isEmpty());
@@ -840,7 +988,7 @@ class HealthOutcomeEvaluatorTest {
             doAnswer(inv -> {
                 fence.tombstoneConversation("c1");
                 return null;
-            }).when(outcomes).upsert(any());
+            }).when(outcomes).upsert(any(), any());
             when(outcomes.deleteSessions(eq("c1"), eq(List.of(0)))).thenThrow(new HealthStoreException("down", null));
             assertEquals(0, evaluator.evaluate("c1", null));
             assertEquals(1, tombstones.pendingCount());
@@ -853,9 +1001,12 @@ class HealthOutcomeEvaluatorTest {
             doAnswer(inv -> {
                 fence.tombstoneConversation("c1");
                 throw new HealthStoreException("partial", null);
-            }).when(outcomes).upsert(any());
+            }).when(outcomes).upsert(any(), any());
             assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
             verify(outcomes, atLeastOnce()).deleteSessions(eq("c1"), eq(List.of(0)));
+            // Withheld: the conversation is erased, so no rating mark is deferred for it.
+            evaluator.drainDeferredRatings();
+            verify(outcomes, never()).markDue(anyString(), any(), any());
         }
 
         @Test
@@ -868,7 +1019,7 @@ class HealthOutcomeEvaluatorTest {
                 inUpsert.countDown();
                 release.await(5, TimeUnit.SECONDS);
                 return null;
-            }).when(outcomes).upsert(any());
+            }).when(outcomes).upsert(any(), any());
             Thread worker = new Thread(() -> evaluator.evaluate("c1", null));
             worker.start();
             assertTrue(inUpsert.await(5, TimeUnit.SECONDS));
@@ -912,9 +1063,10 @@ class HealthOutcomeEvaluatorTest {
             HealthOutcomeEvaluator.Result result = evaluator.run(NOW.plusSeconds(60));
 
             assertEquals(3, result.failed());
-            verify(outcomes).markDue("old", List.of(0), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MAX));
-            verify(outcomes).markDue("recent", List.of(3), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MIN));
-            verify(outcomes).markDue("middle", List.of(0), NOW.plus(Duration.ofHours(1)));
+            verify(outcomes).scheduleDue("old", List.of(0), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MAX));
+            verify(outcomes).scheduleDue("recent", List.of(3), NOW.plus(HealthOutcomeEvaluator.DUE_RETRY_MIN));
+            verify(outcomes).scheduleDue("middle", List.of(0), NOW.plus(Duration.ofHours(1)));
+            verify(outcomes, never()).markDue(anyString(), any(), any());
         }
 
         @Test
@@ -924,27 +1076,75 @@ class HealthOutcomeEvaluatorTest {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
             ConversationRating negative = new ConversationRating("r", "c1", 1, "agent", 1, "production", "api", "user", null, 0, 0.0, List.of(),
                     null, NOW, NOW);
-            when(ratings.readByConversation("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
 
             evaluator.evaluate("c1", null);
 
-            verify(ratings, times(2)).readByConversation("c1");
+            verify(ratings, times(2)).readByConversationCommitted("c1");
             verify(outcomes).markDue("c1", List.of(0), NOW);
         }
 
         @Test
-        @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark survives the upsert): no extra mark")
+        @DisplayName("a recheck mark the store fails to take is deferred, not lost: the evaluation succeeds and the next drain marks the "
+                + "conversation")
+        void recheckMarkFailureIsDeferred() {
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
+            ConversationRating negative = new ConversationRating("r", "c1", 1, "agent", 1, "production", "api", "user", null, 0, 0.0, List.of(),
+                    null, NOW, NOW);
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of()).thenReturn(List.of(negative));
+            when(outcomes.markDue(eq("c1"), anyCollection(), any())).thenThrow(new HealthStoreException("down", null));
+
+            assertEquals(1, evaluator.evaluate("c1", null));
+
+            verify(outcomes).markDue("c1", List.of(0), NOW);
+            evaluator.drainDeferredRatings();
+            verify(outcomes).markDue(eq("c1"), isNull(), eq(NOW));
+        }
+
+        @Test
+        @DisplayName("a write that fails part-way after the ratings were read defers a mark of the whole conversation: a new final row may "
+                + "have landed, a rating changed meanwhile marked no session, and no recheck runs")
+        void failedWriteAfterReadingRatingsDefersAMark() {
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of());
+            doThrow(new HealthStoreException("partial", null)).when(outcomes).upsert(any(), any());
+
+            assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
+
+            assertEquals(1.0, registry.get(HealthMetrics.RATING_OVERFLOW).tag("result", HealthMetrics.RESULT_DEFERRED).counter().count());
+            evaluator.drainDeferredRatings();
+            verify(outcomes).markDue(eq("c1"), isNull(), eq(NOW));
+        }
+
+        @Test
+        @DisplayName("a write that fails before the ratings were read defers nothing: no session was judged from them")
+        void failedWriteWithoutRatingsDefersNothing() {
+            // An open session: its window has not closed, so the ratings are not read.
+            Instant at = NOW.minusSeconds(60);
+            when(turns.findByConversationSteps("c1", 0, null, LIMIT))
+                    .thenReturn(List.of(turn("c1", 0, at, false, false, "user"), turn("c1", 1, at.plusSeconds(10), true, true, "user")));
+            doThrow(new HealthStoreException("partial", null)).when(outcomes).upsert(any(), any());
+
+            assertThrows(HealthStoreException.class, () -> evaluator.evaluate("c1", null));
+
+            verify(ratings, never()).readByConversationCommitted(anyString());
+            evaluator.drainDeferredRatings();
+            verify(outcomes, never()).markDue(anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("ratings unchanged during the evaluation, or a session that existed before (its mark moves its revision, so the write loses and leaves it due): no extra mark")
         void ratingsUnchangedNoMark() {
             when(turns.findByConversationSteps("c1", 0, null, LIMIT)).thenReturn(closedConversation("c1"));
-            when(ratings.readByConversation("c1")).thenReturn(List.of());
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of());
             evaluator.evaluate("c1", null);
             verify(outcomes, never()).markDue(anyString(), any(), any());
 
             when(outcomes.findByConversation("c2")).thenReturn(List.of(stored("c2", 0, NOW.minus(Duration.ofDays(2)))));
             when(turns.findByConversationSteps("c2", 0, null, LIMIT)).thenReturn(closedConversation("c2"));
-            when(ratings.readByConversation("c2")).thenReturn(List.of());
+            when(ratings.readByConversationCommitted("c2")).thenReturn(List.of());
             evaluator.evaluate("c2", null);
-            verify(ratings, times(1)).readByConversation("c2");
+            verify(ratings, times(1)).readByConversationCommitted("c2");
             verify(outcomes, never()).markDue(anyString(), any(), any());
         }
 
@@ -1097,6 +1297,60 @@ class HealthOutcomeEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a graceful shutdown stores the rating marks it accepted: the queued one, and the one it had to interrupt")
+        void shutdownKeepsAcceptedMarks() throws Exception {
+            ThreadPoolExecutor executor = HealthOutcomeEvaluator.newRatingExecutor(10);
+            evaluator.ownRatingExecutor(executor);
+            evaluator.shutdownGrace(Duration.ofMillis(200));
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            when(outcomes.findByConversation("busy")).thenAnswer(inv -> {
+                started.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    // Interrupted by the shutdown: as if the store call was cut off.
+                    throw new HealthStoreException("interrupted", e);
+                }
+                return List.of(stored("busy", 0, NOW));
+            });
+            when(outcomes.findByConversation("queued")).thenReturn(List.of(stored("queued", 0, NOW)));
+            try {
+                evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("busy", 3));
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+                // Accepted while the thread is busy: queued, not deferred.
+                evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("queued", 3));
+                verify(outcomes, never()).markDue(eq("queued"), any(), any());
+
+                evaluator.stop();
+
+                assertTrue(executor.isShutdown());
+                verify(outcomes, atLeastOnce()).markDue(eq("queued"), isNull(), eq(NOW));
+                verify(outcomes, atLeastOnce()).markDue(eq("busy"), isNull(), eq(NOW));
+            } finally {
+                release.countDown();
+                executor.shutdownNow();
+            }
+        }
+
+        @Test
+        @DisplayName("a graceful shutdown lets the queue run out first, and a rating arriving after it began is still stored")
+        void shutdownRunsTheQueueOut() {
+            ThreadPoolExecutor executor = HealthOutcomeEvaluator.newRatingExecutor(10);
+            evaluator.ownRatingExecutor(executor);
+            when(outcomes.findByConversation("c1")).thenReturn(List.of(stored("c1", 0, NOW)));
+            evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("c1", 3));
+            evaluator.stop();
+            verify(outcomes).markDue("c1", List.of(0), NOW);
+            assertTrue(executor.isTerminated());
+
+            // Refused by the stopped queue: deferred, and stored by the next drain.
+            evaluator.onRatingWithdrawn(new ConversationRatingWithdrawn("late", 3));
+            evaluator.drainDeferredRatings();
+            verify(outcomes).markDue(eq("late"), isNull(), eq(NOW));
+        }
+
+        @Test
         @DisplayName("the production hand-off refuses a task when its queue is full, rather than discarding it unseen")
         void productionExecutorRefusesWhenFull() throws Exception {
             ThreadPoolExecutor executor = HealthOutcomeEvaluator.newRatingExecutor(1);
@@ -1133,14 +1387,14 @@ class HealthOutcomeEvaluatorTest {
                     NOW, NOW);
             ConversationRating positive = new ConversationRating("r3", "c1", 3, "agent", 1, "production", "api", "user", null, 1, 1.0, List.of(),
                     null, NOW, NOW);
-            when(ratings.readByConversation("c1")).thenReturn(List.of(conversation, reply, positive));
+            when(ratings.readByConversationCommitted("c1")).thenReturn(List.of(conversation, reply, positive));
             HealthSessionEvaluator.Ratings lazy = evaluator.new LazyRatings("c1");
             assertTrue(lazy.negative(0, 2, from, until), "the conversation rating fell into this session");
             assertFalse(lazy.negative(3, 5, until, until.plusSeconds(60)), "positive reply, conversation rating elsewhere");
             assertTrue(lazy.negative(6, 8, until, until.plusSeconds(60)), "the thumbs-down on step 7");
-            verify(ratings, times(1)).readByConversation("c1");
+            verify(ratings, times(1)).readByConversationCommitted("c1");
 
-            when(ratings.readByConversation("c2")).thenThrow(new RuntimeException("down"));
+            when(ratings.readByConversationCommitted("c2")).thenThrow(new RuntimeException("down"));
             assertThrows(HealthStoreException.class, () -> evaluator.new LazyRatings("c2").negative(0, 9, from, until),
                     "unknown is not \"not negative\": the evaluation fails and is retried");
         }

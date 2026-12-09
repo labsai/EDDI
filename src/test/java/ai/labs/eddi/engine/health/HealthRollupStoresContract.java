@@ -28,6 +28,7 @@ import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -61,35 +62,88 @@ public interface HealthRollupStoresContract {
 
     // ------------------------------------------------------------------ daily rows
 
+    /**
+     * A rollup's write: claims the day, then replaces its rows under that claim.
+     */
+    private void put(String agentId, LocalDate day, List<HealthTurnAggregate> rows) {
+        assertTrue(daily().replaceDay(agentId, day, daily().claimDay(agentId, day), rows), "the latest claim writes");
+    }
+
+    @Test
+    @DisplayName("replaceDay is fenced: only the day's latest claim writes, and a stale one cannot overwrite, add or restore rows")
+    default void dailyFence() {
+        HealthTurnAggregate v1 = aggregate(1, "api", DAY, 10, Map.of());
+        HealthTurnAggregate extra = aggregate(null, "schedule", DAY, 4, Map.of());
+        HealthTurnAggregate v2 = aggregate(2, "api", DAY, 12, Map.of());
+
+        long stale = daily().claimDay("agent", DAY);
+        long newer = daily().claimDay("agent", DAY);
+        assertTrue(newer > stale, "every claim is newer than the last");
+        assertTrue(daily().replaceDay("agent", DAY, newer, List.of(v2)));
+        assertFalse(daily().replaceDay("agent", DAY, stale, List.of(v1, extra)), "a stale rollup stores nothing");
+        assertEquals(List.of(v2), daily().find("agent", DAY, DAY), "neither overwritten nor a row added");
+        assertTrue(daily().replaceDay("agent", DAY, newer, List.of(v2)), "a retry under the same claim is idempotent");
+
+        // A newer rollup finds the day empty (an erasure removed its turns); an older
+        // one,
+        // finishing late, must not bring the rows back.
+        long older = daily().claimDay("agent", DAY);
+        long latest = daily().claimDay("agent", DAY);
+        assertTrue(daily().replaceDay("agent", DAY, latest, List.of()));
+        assertFalse(daily().replaceDay("agent", DAY, older, List.of(v1)));
+        assertTrue(daily().find("agent", DAY, DAY).isEmpty());
+        assertTrue(daily().claimDay("agent", DAY) > latest, "the claim outlives an empty day");
+
+        assertTrue(daily().find("agent", DAY.minusDays(1), DAY.minusDays(1)).isEmpty(), "another day is untouched");
+        assertFalse(daily().replaceDay("agent", DAY.minusDays(1), 1, List.of(v1)), "a day never claimed takes no rows");
+    }
+
+    @Test
+    @DisplayName("a claim made after retention deleted the day's claim is not the stalled rollup's: the stale replace stores nothing")
+    default void dailyFenceAcrossRetention() {
+        HealthTurnAggregate stale = aggregate(1, "api", DAY, 10, Map.of());
+        HealthTurnAggregate fresh = aggregate(2, "api", DAY, 12, Map.of());
+
+        long stalled = daily().claimDay("agent", DAY);
+        daily().deleteOlderThan(DAY.plusDays(1));
+        assertFalse(daily().replaceDay("agent", DAY, stalled, List.of(stale)), "its claim is gone with the day");
+
+        long recreated = daily().claimDay("agent", DAY);
+        assertNotEquals(stalled, recreated, "the recreated claim does not restart where the deleted one began");
+        assertTrue(daily().replaceDay("agent", DAY, recreated, List.of(fresh)));
+        assertFalse(daily().replaceDay("agent", DAY, stalled, List.of(stale)), "the stalled rollup cannot overwrite the newer rows");
+        assertEquals(List.of(fresh), daily().find("agent", DAY, DAY));
+    }
+
     @Test
     @DisplayName("replaceDay inserts, replaces and removes the agent-day's other rows; every counter round-trips")
     default void dailyReplace() {
         HealthTurnAggregate v1 = aggregate(1, "api", DAY, 10, Map.of("RATE_LIMITED", 3L));
         HealthTurnAggregate none = aggregate(null, "schedule", DAY, 4, Map.of());
-        daily().replaceDay("agent", DAY, List.of(v1, none));
-        daily().replaceDay("agent", DAY.minusDays(1), List.of(aggregate(1, "api", DAY.minusDays(1), 7, Map.of())));
+        put("agent", DAY, List.of(v1, none));
+        put("agent", DAY.minusDays(1), List.of(aggregate(1, "api", DAY.minusDays(1), 7, Map.of())));
 
         List<HealthTurnAggregate> found = sorted(daily().find("agent", DAY, DAY));
         assertEquals(List.of(none, v1).stream().sorted(order()).toList(), found);
 
         HealthTurnAggregate v2 = aggregate(2, "api", DAY, 12, Map.of());
-        daily().replaceDay("agent", DAY, List.of(v2));
-        daily().replaceDay("agent", DAY, List.of(v2));
+        put("agent", DAY, List.of(v2));
+        put("agent", DAY, List.of(v2));
         assertEquals(List.of(v2), daily().find("agent", DAY, DAY));
         assertEquals(1, daily().find("agent", DAY.minusDays(1), DAY.minusDays(1)).size(), "another day is untouched");
 
-        daily().replaceDay("agent", DAY, List.of());
+        put("agent", DAY, List.of());
         assertTrue(daily().find("agent", DAY, DAY).isEmpty());
     }
 
     @Test
     @DisplayName("rows of several agents, the first day of each version, and retention by day")
     default void dailyQueries() {
-        daily().replaceDay("agent", DAY.minusDays(3), List.of(aggregate(1, "api", DAY.minusDays(3), 5, Map.of())));
-        daily().replaceDay("agent", DAY, List.of(aggregate(1, "api", DAY, 5, Map.of()), aggregate(2, "api", DAY, 5, Map.of())));
+        put("agent", DAY.minusDays(3), List.of(aggregate(1, "api", DAY.minusDays(3), 5, Map.of())));
+        put("agent", DAY, List.of(aggregate(1, "api", DAY, 5, Map.of()), aggregate(2, "api", DAY, 5, Map.of())));
         HealthTurnAggregate other = new HealthTurnAggregate("other", 1, "api", DAY, 1, 1, 1, 0, Map.of(), 0, 0, Map.of(), 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, List.of(), 4000, 0, 0);
-        daily().replaceDay("other", DAY, List.of(other));
+        put("other", DAY, List.of(other));
 
         assertEquals(4, daily().findForAgents(List.of("agent", "other"), DAY.minusDays(5), DAY).size());
         assertEquals(1, daily().findForAgents(List.of("other"), DAY, DAY).size());
@@ -101,8 +155,8 @@ public interface HealthRollupStoresContract {
 
         // A golden-suite run of version 3 two days before it went live is not its first
         // turn.
-        daily().replaceDay("agent", DAY.minusDays(2), List.of(aggregate(3, "agent-test", DAY.minusDays(2), 5, Map.of())));
-        daily().replaceDay("agent", DAY.plusDays(1), List.of(aggregate(3, "api", DAY.plusDays(1), 5, Map.of())));
+        put("agent", DAY.minusDays(2), List.of(aggregate(3, "agent-test", DAY.minusDays(2), 5, Map.of())));
+        put("agent", DAY.plusDays(1), List.of(aggregate(3, "api", DAY.plusDays(1), 5, Map.of())));
         assertEquals(DAY.plusDays(1), daily().firstDayByVersion("agent", List.of("api", "v1")).get(3));
         assertEquals(DAY.minusDays(2), daily().firstDayByVersion("agent", List.of("api", "agent-test")).get(3));
         assertTrue(daily().firstDayByVersion("agent", List.of()).isEmpty());
@@ -309,6 +363,33 @@ public interface HealthRollupStoresContract {
         assertTrue(later.isEmpty(), later.toString());
         // The row's write-ordering time is untouched.
         assertEquals(old.atStartOfDay(ZoneOffset.UTC).toInstant(), turns().findByConversation("c9", 10).get(0).updatedAt());
+    }
+
+    @Test
+    @DisplayName("the candidate read's limit counts conversations: a conversation of two agents comes whole and takes one place")
+    default void candidateLimitCountsConversations() {
+        HealthTurn first = turn("c1", 0, "e0", "alice", DAY, 1, "api", true, true, false);
+        HealthTurn second = turn("c1", 1, "e1", "alice", DAY, 1, "api", true, true, false);
+        turns().upsert(first);
+        turns().upsert(new HealthTurn(second.conversationId(), second.stepIndex(), second.executionId(), "other", second.agentVersion(),
+                second.previousAgentVersion(), second.userId(), second.origin(), second.day(), second.timestamp(), second.updatedAt(),
+                second.costUsd(), second.discardedCostUsd(), second.inputTokens(), second.outputTokens(), second.totalTokens(),
+                second.durationMs(), second.errorKind(), second.paused(), second.failures(), second.fallbackServed(), second.toolCalls(),
+                second.toolFailures(), second.toolRefusals(), second.guardrailTrips(), second.userInput(), second.agentOutput(),
+                second.lastOutputWasQuestion(), second.actions(), second.discarded(), second.selfReportedOutcome()));
+        turns().upsert(turn("c2", 0, "e0", "bob", DAY, 1, "api", true, true, false));
+        Instant since = DAY.minusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant();
+
+        Map<String, Set<String>> both = new HashMap<>();
+        turns().forEachConversationAgentUpdatedSince(since, 2,
+                (conversation, agent) -> both.computeIfAbsent(conversation, k -> new TreeSet<>()).add(agent));
+        assertEquals(Map.of("c1", Set.of("agent", "other"), "c2", Set.of("agent")), both);
+
+        Map<String, Set<String>> one = new HashMap<>();
+        turns().forEachConversationAgentUpdatedSince(since, 1,
+                (conversation, agent) -> one.computeIfAbsent(conversation, k -> new TreeSet<>()).add(agent));
+        assertEquals(1, one.size(), one.toString());
+        assertEquals(one.containsKey("c1") ? Set.of("agent", "other") : Set.of("agent"), one.values().iterator().next());
     }
 
     @Test

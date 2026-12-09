@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.admin.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.admin.IRestOrphanAdmin;
 import ai.labs.eddi.configs.admin.model.OrphanInfo;
 import ai.labs.eddi.configs.admin.model.OrphanReport;
@@ -20,6 +21,7 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration.WorkflowStep;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -62,6 +64,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * @since 6.0.0
  */
 @ApplicationScoped
+@OrgBound
 public class RestOrphanAdmin implements IRestOrphanAdmin {
 
     private static final Logger log = Logger.getLogger(RestOrphanAdmin.class);
@@ -543,7 +546,9 @@ public class RestOrphanAdmin implements IRestOrphanAdmin {
             return;
         }
         try {
-            documentDescriptorStore.deleteAllDescriptor(resourceId.getId());
+            // NONE: the permanent delete through the REST facade just before this
+            // (RestVersionInfo) recorded it; removing the descriptor is its cleanup.
+            documentDescriptorStore.deleteAllDescriptor(resourceId.getId(), ChangeKind.NONE);
         } catch (Exception e) {
             log.warnf("Purged resource %s but could not remove its descriptor; it will be re-reported as an orphan: %s", resourceId.getId(),
                     e.getMessage());

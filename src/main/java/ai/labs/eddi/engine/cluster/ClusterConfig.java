@@ -599,6 +599,11 @@ public class ClusterConfig {
         return this;
     }
 
+    public ClusterConfig withLeaseHandoffGrace(Duration grace) {
+        this.leaseHandoffGrace = grace;
+        return this;
+    }
+
     public ClusterConfig withNatsUrl(String url) {
         this.natsUrl = url;
         return this;

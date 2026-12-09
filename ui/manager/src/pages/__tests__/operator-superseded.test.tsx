@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { OperatorPage } from "../operator";
 import { defaultOperatorConfig, OPERATOR_VARIABLE_KEY } from "@/lib/api/operator";
 import type { OperatorConfig } from "@/lib/api/operator";
-import type { ActivationOutcome } from "@/hooks/use-operator";
+import { runPostActivationProbes } from "@/hooks/use-operator";
+import type { ActivationOutcome, PostActivationProbeCallbacks } from "@/hooks/use-operator";
 import { useOperatorChatStore } from "@/hooks/use-operator-chat";
 import { serveTrustedOperator } from "@/test/operator-trust";
 
@@ -148,5 +149,62 @@ describe("OperatorPage — superseded operator banner", () => {
     await reconfigure();
     await waitFor(() => expect(screen.queryByTestId("operator-activate")).not.toBeInTheDocument());
     expect(screen.queryByTestId("operator-superseded-warning")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * The read canary reports a pass silently, so the page records where it is in
+ * `data-read-canary`: the operator E2E waits for it before asserting that no
+ * canary warning appeared.
+ */
+describe("OperatorPage — read canary status", () => {
+  beforeEach(() => {
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+    useOperatorChatStore.getState().reset();
+    server.resetHandlers();
+    serveTrustedOperator("op-old");
+    serveTrustedOperator("op-new");
+    server.use(
+      http.get(VAR_URL, () =>
+        HttpResponse.json({ key: OPERATOR_VARIABLE_KEY, value: JSON.stringify(activeConfig()) }),
+      ),
+      http.get("*/administration/:env/deploymentstatus/:agentId", () => HttpResponse.json({ status: "READY" })),
+      http.get("*/secretstore/secrets/health", () =>
+        HttpResponse.json({ status: "UP", provider: "local", available: true }),
+      ),
+      http.get("*/secretstore/secrets/default", () => HttpResponse.json([])),
+    );
+  });
+
+  async function activateCapturingProbes(): Promise<PostActivationProbeCallbacks> {
+    let callbacks: PostActivationProbeCallbacks | null = null;
+    vi.mocked(runPostActivationProbes).mockImplementationOnce((_outcome, cb) => {
+      callbacks = cb;
+      return Promise.resolve();
+    });
+    outcome.current = outcomeWith(null);
+    await reconfigure();
+    await waitFor(() => expect(callbacks).not.toBeNull());
+    return callbacks as unknown as PostActivationProbeCallbacks;
+  }
+
+  it("is running until the read canary reports, then pass", async () => {
+    const callbacks = await activateCapturingProbes();
+    const pageRoot = await screen.findByTestId("operator-page");
+    expect(pageRoot).toHaveAttribute("data-read-canary", "running");
+
+    act(() => callbacks.onReadResult({ ok: true, toolCalls: 1 }));
+
+    await waitFor(() => expect(pageRoot).toHaveAttribute("data-read-canary", "pass"));
+    expect(screen.queryByTestId("operator-canary-warning")).not.toBeInTheDocument();
+  });
+
+  it("is fail, with the warning shown, when the read canary fails", async () => {
+    const callbacks = await activateCapturingProbes();
+
+    act(() => callbacks.onReadResult({ ok: false, toolCalls: 0, error: "could not read the platform" }));
+
+    await waitFor(() => expect(screen.getByTestId("operator-page")).toHaveAttribute("data-read-canary", "fail"));
+    expect(screen.getByTestId("operator-canary-warning")).toHaveTextContent("could not read the platform");
   });
 });

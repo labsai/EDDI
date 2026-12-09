@@ -62,7 +62,7 @@ class McpToolAuditCoverageTest {
             "list_all_group_pending_approvals", "get_group_approval_status", "get_agent_test_run", "list_agent_test_runs",
             // agent health: GET-only IRestAgentHealth / IRestHealthPortfolio reads of the
             // rollup
-            "read_agent_health", "list_agent_health", "compare_agent_versions_health");
+            "read_agent_health", "list_agent_health", "compare_agent_versions_health", "list_agent_health_sessions", "suggest_outcome_mappings");
 
     /**
      * Reads with a deterministic, system-driven write the caller does not direct:

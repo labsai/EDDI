@@ -174,3 +174,14 @@ business owner without Manager access can read a **branded, read-only report** t
   report-link lines in the same style; the profile write section is unchanged. Operator revision 96 (h3 is at 95).
 - `docs/agent-health.md` "Diagnosing a worse agent" no longer says a null `status` is expected: H4 computes it.
 - MCP tool count 131, as `McpToolContractTest` counts it.
+
+### Merge of `main` after #1389 (2026-12-09)
+
+- #1389 (Agent Health 4/N) was squash-merged; this branch is merged onto `main` and keeps only its own status, profile,
+  presets, `HEALTH` alert and owner-report-link package on top of main's health code.
+- `StoreParameterChecks.EDDI_TABLES` lists main's `health_daily_fence` and `health_pending_marks` plus this PR's
+  `health_alert_state`, `health_profiles` and `health_report_links`.
+- The `HEALTH` alert evaluation and the report-link purge run at the end of every rollup pass, in main's `recorded(...)`.
+- The portfolio order keeps main's agent-id tie-break after the status order.
+- The Platform Operator's health, health-write and `HEALTH`-alert text is shortened to fit the cost budget main's prompt
+  growth left (the detail is on the docs page). Operator revision 102 (main is at 101).

@@ -17,8 +17,10 @@ import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -60,6 +62,10 @@ public class EmailChannelSupport {
      */
     @Inject
     Instance<IEmailSuppressionStore> suppressions;
+
+    /** The message ledger, for the mail log. Field-injected like the above. */
+    @Inject
+    Instance<IEmailMessageLedger> ledger;
 
     /** The sender-list audit; field-injected for the same reason. */
     @Inject
@@ -454,6 +460,56 @@ public class EmailChannelSupport {
         LOGGER.infof("Email integration %s: suppression of %s %s by an administrator", sanitize(integrationId), addressPseudonym(normalized),
                 removed ? "cleared" : "not found");
         return removed;
+    }
+
+    /**
+     * One page of the integration's mail log (its ledger rows, newest first).
+     */
+    public IEmailMessageLedger.LedgerPage mailLog(String integrationId, IEmailMessageLedger.LedgerQuery query) {
+        return requireLedger().findByIntegration(integrationId, query);
+    }
+
+    /**
+     * The integration's ledger rows of one Message-ID, inbound first: a mail it
+     * received, or a reply or notice it sent (EDDI mints its own Message-IDs, so
+     * the two directions rarely share one; {@code conversationId} links a mail to
+     * its reply). {@code <left@right>}, a bare {@code left@right}, and the
+     * synthetic keys the ledger gives a mail without a Message-ID are accepted.
+     * Signature marker rows ({@link IEmailMessageLedger#MARKER_REASON}) are never
+     * returned.
+     *
+     * @throws BadRequestException
+     *             when {@code messageId} is blank, too long or contains a NUL
+     *             (which PostgreSQL refuses in a text parameter)
+     */
+    public List<IEmailMessageLedger.LedgerEntry> lookup(String integrationId, String messageId) {
+        if (messageId == null || messageId.isBlank() || messageId.length() > 2 * MessageIds.MAX_ID_LENGTH) {
+            throw new BadRequestException("The body must name the Message-ID to look up: {\"messageId\": \"<...@...>\"}.");
+        }
+        if (messageId.indexOf('\0') >= 0) {
+            throw new BadRequestException("'messageId' must not contain a NUL character.");
+        }
+        String trimmed = messageId.trim();
+        String key = MessageIds.parseFirst(trimmed).orElse(trimmed);
+        IEmailMessageLedger ledger = requireLedger();
+        List<IEmailMessageLedger.LedgerEntry> rows = new ArrayList<>();
+        // A signature marker row (a replay guard's dedup record keyed by the DKIM
+        // signature) is not a mail: hidden here as in the list, so its key finds
+        // nothing.
+        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.IN, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
+        ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.OUT, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
+        return rows;
+    }
+
+    private static boolean isMarker(IEmailMessageLedger.LedgerEntry row) {
+        return IEmailMessageLedger.MARKER_REASON.equals(row.lastError());
+    }
+
+    private IEmailMessageLedger requireLedger() {
+        if (ledger == null || !ledger.isResolvable()) {
+            throw new ServiceUnavailableException("The email message ledger is not available on this node.");
+        }
+        return ledger.get();
     }
 
     /**

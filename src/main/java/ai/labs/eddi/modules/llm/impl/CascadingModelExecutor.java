@@ -53,8 +53,11 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.function.BooleanSupplier;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * Executes a multi-model cascade: tries a cheap/fast model first, evaluates
@@ -124,6 +127,14 @@ class CascadingModelExecutor {
      * only uses them when its {@code circuitBreaker.enabled} is true.
      */
     private volatile LlmCircuitBreakers circuitBreakers;
+    /**
+     * The millisecond clock the cascade measures itself with: the duration ceiling
+     * ({@code maxTotalDurationMs}), the remaining budget a step's timeout is capped
+     * to, and each step's traced duration. Always the wall clock in production; a
+     * test replaces it so the ceiling can be driven without real waits. It does not
+     * replace the real-time bound on a step's future.
+     */
+    private volatile LongSupplier clock = System::currentTimeMillis;
 
     CascadingModelExecutor(ChatModelRegistry registry, GlobalVariableResolver globalVariableResolver, ITemplatingEngine templatingEngine,
             LegacyChatExecutor legacyChatExecutor, StreamingLegacyChatExecutor streamingLegacyChatExecutor, MeterRegistry meterRegistry,
@@ -151,6 +162,11 @@ class CascadingModelExecutor {
 
     void setCircuitBreakers(LlmCircuitBreakers circuitBreakers) {
         this.circuitBreakers = circuitBreakers;
+    }
+
+    /** Test seam: replaces the cascade's clock; null restores the wall clock. */
+    void setClock(LongSupplier clock) {
+        this.clock = clock != null ? clock : System::currentTimeMillis;
     }
 
     /**
@@ -463,7 +479,7 @@ class CascadingModelExecutor {
         // Build the judge model once if the effective strategy needs it.
         ChatModel judgeModel = null;
         if (EvaluationStrategy.fromConfig(effectiveStrategy) == EvaluationStrategy.JUDGE_MODEL && cascade.getJudgeModel() != null) {
-            judgeModel = buildJudgeModel(cascade.getJudgeModel(), templateDataObjects, memory);
+            judgeModel = buildJudgeModel(cascade.getJudgeModel(), heuristicConfig, templateDataObjects, memory);
         }
 
         ConversationEventSink eventSink = memory.getEventSink();
@@ -482,7 +498,7 @@ class CascadingModelExecutor {
 
         Long maxTotalDurationMs = cascade.getMaxTotalDurationMs();
         Double maxCostPerRun = cascade.getMaxCostPerRun();
-        long cascadeStart = System.currentTimeMillis();
+        long cascadeStart = clock.getAsLong();
         // The turn's deadline caps the cascade's own duration ceiling: time spent by
         // earlier tasks (a slow HTTP call, a previous LLM task) is already gone from
         // what remains, so the cascade is shrunk by it without being told.
@@ -516,7 +532,7 @@ class CascadingModelExecutor {
 
             // Ceiling checks before starting a step (step 0 always runs).
             if (i > 0) {
-                long elapsed = System.currentTimeMillis() - cascadeStart;
+                long elapsed = clock.getAsLong() - cascadeStart;
                 if (maxTotalDurationMs != null && elapsed >= maxTotalDurationMs) {
                     LOGGER.warnf("Cascade duration ceiling reached (%dms >= %dms) before step %d; returning best so far", elapsed, maxTotalDurationMs,
                             i);
@@ -599,7 +615,7 @@ class CascadingModelExecutor {
             }
 
             LOGGER.debugf("Cascade step %d/%d: trying %s/%s", i, steps.size() - 1, modelType, modelName);
-            long stepStart = System.currentTimeMillis();
+            long stepStart = clock.getAsLong();
 
             Map<String, Object> stepTrace = new LinkedHashMap<>();
             stepTrace.put("step", i);
@@ -690,7 +706,7 @@ class CascadingModelExecutor {
                 } else {
                     stepTimeout = step.getTimeoutMs() != null ? step.getTimeoutMs() : 30000L;
                     if (maxTotalDurationMs != null) {
-                        long remaining = maxTotalDurationMs - (System.currentTimeMillis() - cascadeStart);
+                        long remaining = maxTotalDurationMs - (clock.getAsLong() - cascadeStart);
                         stepTimeout = Math.max(1L, Math.min(stepTimeout, remaining));
                     }
                 }
@@ -761,7 +777,7 @@ class CascadingModelExecutor {
                             effectiveToolApprovals, llmTaskIndex, transcriptMaxBytes, carried, stepExchange, stepRecovery);
                 }
 
-                long durationMs = System.currentTimeMillis() - stepStart;
+                long durationMs = clock.getAsLong() - stepStart;
                 double stepCost = computeCost(step, cascade, stepResult.tokenUsage);
                 // The judge's tokens are real spend of this step too (M-H11b).
                 double judgeCost = judgeCost(cascade.getJudgeModel(), stepResult.judgeTokenUsage);
@@ -936,7 +952,7 @@ class CascadingModelExecutor {
                 totals.llmCostUsd += stepPrices.cost(abandonedUsage);
                 mergeTokenUsage(totals.tokenUsage, abandonedUsage);
                 carryCompletedExchange(cascade, totals, carried, stepExchange, stepTrace);
-                long durationMs = System.currentTimeMillis() - stepStart;
+                long durationMs = clock.getAsLong() - stepStart;
                 stepTrace.put("status", "timeout");
                 stepTrace.put("durationMs", durationMs);
                 // The live final step was abandoned after part of its answer reached the
@@ -1020,7 +1036,7 @@ class CascadingModelExecutor {
                 totals.toolTrace.addAll(UnrecordedToolTrace.drain(e));
                 totals.llmCostUsd += failedStep.llmCostUsd();
                 mergeTokenUsage(totals.tokenUsage, failedStep.tokenUsage());
-                long durationMs = System.currentTimeMillis() - stepStart;
+                long durationMs = clock.getAsLong() - stepStart;
                 // A step stopped because the turn was cancelled is not a model failure:
                 // no escalation, no "best so far", no circuit-breaker strike. The text it
                 // had streamed is already kept as error detail by its stream policy.
@@ -1204,7 +1220,7 @@ class CascadingModelExecutor {
         // #8: resolve step type through global variables (parity with the standard
         // path).
         String rawType = step.getType() != null ? step.getType() : task.getType();
-        String modelType = globalVariableResolver.resolveValue(rawType);
+        String modelType = ProviderTypes.resolve(globalVariableResolver, rawType);
         // #8: template step param values (parity with task params), then merge.
         // Credentials and endpoints are inherited only from a task of the same
         // provider.
@@ -1330,19 +1346,39 @@ class CascadingModelExecutor {
         return TokenPricing.cost(judge.getInputPricePer1M(), judge.getOutputPricePer1M(), judgeTokenUsage);
     }
 
-    /** Build the judge model from its config, resolving type + templated params. */
-    private ChatModel buildJudgeModel(JudgeModelConfig judgeConfig, Map<String, Object> templateDataObjects, IConversationMemory memory) {
+    /**
+     * Build the judge model from its config, resolving type + templated params.
+     *
+     * @throws LifecycleException
+     *             when the judge's {@code type} reaches a restricted provider only
+     *             through {@code ${vars:…}} ({@link ProviderTypes}) and the
+     *             heuristic is not set to stand in: a configured judge refused for
+     *             that reason would otherwise leave every answer unjudged while the
+     *             cascade went on — a judge stored before the refusal existed
+     *             included, so an upgrade must not turn it off quietly
+     */
+    private ChatModel buildJudgeModel(JudgeModelConfig judgeConfig, HeuristicConfig heuristicConfig, Map<String, Object> templateDataObjects,
+                                      IConversationMemory memory)
+            throws LifecycleException {
         if (isBlank(judgeConfig.getType())) {
             LOGGER.warn("judge_model configured without a type; falling back to heuristic");
             return null;
+        }
+        // Resolved once: the refusal decision and the build below use the same value,
+        // so a variable written in between cannot pass the check and then fail the
+        // build into a heuristic fallback the author did not opt into.
+        ProviderTypes.Resolution judgeType = ProviderTypes.resolveChecked(globalVariableResolver, judgeConfig.getType());
+        if (judgeType.refused() && !(heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable()))) {
+            throw new LifecycleException("The cascade judge's type '" + sanitize(judgeConfig.getType())
+                    + "' reaches a restricted provider only through a global variable and is refused, so no answer could be judged. "
+                    + "Write the judge's provider type literally, or set heuristic.fallbackWhenJudgeUnavailable=true.");
         }
         // Outside the try below on purpose: a credential reference conversation data
         // put into a judge parameter must fail the turn, not quietly fall back to the
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
-            String type = globalVariableResolver.resolveValue(judgeConfig.getType());
-            return registry.getOrCreate(type, params != null ? params : new HashMap<>());
+            return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>());
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; falling back to heuristic", e.getMessage());
             return null;

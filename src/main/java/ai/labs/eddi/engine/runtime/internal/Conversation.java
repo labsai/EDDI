@@ -539,25 +539,36 @@ public class Conversation implements IConversation {
      */
     private static final List<String> RERUN_RESTART_TASK_TYPES = List.of("langchain", "output", "quickReplies");
 
+    /**
+     * Step data a rerun drops before re-executing that is not a rendered result:
+     * the model's own claim of how the conversation went
+     * ({@code report_conversation_outcome}). The rerun replaces the run that made
+     * it, so the claim must come from the new run or not at all — else Agent Health
+     * would record the old run's claim on the replacement turn.
+     */
+    private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME);
+
     @Override
     public void rerun(final Map<String, Context> contexts) throws ConversationNotReadyException, LifecycleException {
-        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_RESTART_TASK_TYPES);
+        runStep("", contexts, false, RERUN_CLEARED_RESULT_TYPES, RERUN_CLEARED_STEP_KEYS, RERUN_RESTART_TASK_TYPES);
     }
 
     @Override
     public void say(final String message, final Map<String, Context> contexts) throws LifecycleException, ConversationNotReadyException {
-        runStep(message, contexts, true, new LinkedList<>(), new LinkedList<>());
+        runStep(message, contexts, true, new LinkedList<>(), List.of(), new LinkedList<>());
     }
 
     /**
      * @param clearedResultTypes
      *            task-type results to drop from the current step before executing
+     * @param clearedStepKeys
+     *            further step data to drop from the current step before executing
      * @param restartTaskTypes
      *            the pipeline restarts at the first task matching one of these;
      *            empty means "run every task"
      */
     private void runStep(String message, Map<String, Context> contexts, boolean startNewStep,
-                         List<String> clearedResultTypes, List<String> restartTaskTypes)
+                         List<String> clearedResultTypes, List<String> clearedStepKeys, List<String> restartTaskTypes)
             throws ConversationNotReadyException, LifecycleException {
 
         // Auto-recover from transient interrupted state
@@ -577,6 +588,7 @@ public class Conversation implements IConversation {
                 // The turn's starting point for undo — see recordPropertyChanges.
                 propertiesAtTurnStart = conversationMemory instanceof ConversationMemory cm ? cm.serializedProperties() : null;
             }
+            clearedStepKeys.forEach(conversationMemory.getCurrentStep()::removeData);
             var lifecycleData = prepareLifecycleData(message, contexts, clearedResultTypes);
             executeConversationStep(lifecycleData, restartTaskTypes);
 
@@ -672,11 +684,25 @@ public class Conversation implements IConversation {
             storePropertiesPermanently(owed);
             return;
         }
-        // The keys the deferred write rewrites are no longer contested (it records them
-        // as ACCEPTED); decided now so the stored document agrees. The owed markers
-        // stay
-        // in the stored document until the write has succeeded (S5).
-        liftContestedMarkers(longTermKeysToWrite(owed));
+        // The keys this turn rewrites are no longer contested (the write records them
+        // as ACCEPTED); decided now so the stored document agrees. A make-up write is
+        // not: the store may still refuse it (the slot changed or was removed), and
+        // then
+        // nothing was accepted, so the marker is lifted only when the write confirms it
+        // (see storePropertiesPermanently). The owed markers stay in the stored
+        // document
+        // until the write has succeeded (S5).
+        Set<String> rewritten = longTermKeysToWrite(owed);
+        rewritten.removeIf(key -> isMakeUp(owed, key, conversationMemory.getConversationProperties().get(key)));
+        liftContestedMarkers(rewritten);
+    }
+
+    /**
+     * Whether the write of {@code key} is a make-up write: owed by an earlier turn
+     * and not changed by this one.
+     */
+    private boolean isMakeUp(Set<String> owed, String key, Property property) {
+        return owed.contains(key) && property != null && property.equals(longTermAtTurnStart.get(key));
     }
 
     /**
@@ -777,19 +803,34 @@ public class Conversation implements IConversation {
         if (!parsedAttachments.isEmpty()) {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
-                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn());
+                    conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
+                    propertiesHandler.getAttachmentPartResolver());
 
-            if (!extraction.errors().isEmpty()) {
+            // Supplied attachments replace a rerun's earlier ones, even when every one is
+            // refused: a refused replacement must not leave the previous run's file, or its
+            // notes, readable by this run's tasks. Overwritten by exact key, since
+            // removeData is a prefix match and would also drop attachments:shared etc.
+            boolean replacesEarlier = currentStep.getData(MemoryKeys.ATTACHMENTS.key()) != null
+                    || currentStep.getData(MemoryKeys.ATTACHMENT_ERRORS.key()) != null;
+            if (!extraction.errors().isEmpty() || replacesEarlier) {
                 extraction.errors().forEach(err -> LOGGER.warnv("Attachment issue in conversation {0}: {1}",
-                        conversationMemory.getConversationId(), err));
+                        conversationMemory.getConversationId(), sanitize(err)));
                 var errorData = new Data<>(MemoryKeys.ATTACHMENT_ERRORS.key(), extraction.errors());
                 errorData.setPublic(false);
                 currentStep.storeData(errorData);
             }
-            if (!extraction.attachments().isEmpty()) {
+            if (!extraction.attachments().isEmpty() || replacesEarlier) {
                 var data = new Data<>(MemoryKeys.ATTACHMENTS.key(), extraction.attachments());
                 data.setPublic(true);
                 currentStep.storeData(data);
+            }
+            // The text extracted from the earlier run's files goes with them: the history
+            // and the conversation log read it from this step, so a replacement whose files
+            // are refused (or yield no text) would otherwise still hand it to the model.
+            if (currentStep.getData(MemoryKeys.ATTACHMENT_EXTRACTS.key()) != null) {
+                var extracts = new Data<List<String>>(MemoryKeys.ATTACHMENT_EXTRACTS.key(), List.of());
+                extracts.setPublic(false);
+                currentStep.storeData(extracts);
             }
         }
 
@@ -1099,7 +1140,8 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
-                if (writeOwed && property.equals(longTermAtTurnStart.get(propertyEntry.getKey()))) {
+                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
+                if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been
                     // written since by another conversation of this user — then that newer
@@ -1125,7 +1167,23 @@ public class Conversation implements IConversation {
                 // be a fact the user just gave it, and the write makes it the value's
                 // writer, so the agent is shown the value again.
                 UserMemoryEntry entry = UserMemoryEntry.fromProperty(property, userId, agentId, conversationId, vis, groupIds);
-                store.upsert(entry);
+                if (makeUp) {
+                    // Only if the slot still holds what was read (null: it was empty): a value
+                    // another conversation wrote between the read and this write is newer
+                    // than the owed one, so it stands — a plain upsert here overwrote it. An
+                    // entry deleted in between (by the user, an erasure, retention) stays
+                    // deleted: writing it back could restore erased data. The slot is looked
+                    // up by the entry's own key, the one the store checks.
+                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
+                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
+                        propertiesHandler.countLongTermWrite("skipped_newer");
+                        pending.remove(propertyEntry.getKey());
+                        continue;
+                    }
+                } else {
+                    store.upsert(entry);
+                }
                 pending.remove(propertyEntry.getKey());
                 written.add(propertyEntry.getKey());
             }
@@ -1162,16 +1220,8 @@ public class Conversation implements IConversation {
             return false;
         }
         long since = changedAt != null ? changedAt : 0L;
-        for (UserMemoryEntry entry : stored) {
-            if (entry == null || !key.equals(entry.key())) {
-                continue;
-            }
-            boolean sameSlot = visibility == Visibility.global
-                    ? entry.visibility() == Visibility.global
-                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
-            if (!sameSlot) {
-                continue;
-            }
+        UserMemoryEntry entry = slotEntry(stored, key, visibility, agentId);
+        if (entry != null) {
             // Scalars are compared as text (the stores decode numbers to whatever type
             // they like); lists and maps as decoded values, since ["a, b"] and
             // ["a", "b"] print alike.
@@ -1190,6 +1240,30 @@ public class Conversation implements IConversation {
             return entry.updatedAt() != null && entry.updatedAt().toEpochMilli() > since;
         }
         return false;
+    }
+
+    /**
+     * The entry among {@code stored} that a write of {@code key} with
+     * {@code visibility} by {@code agentId} replaces — the shared global one for a
+     * global write, the agent's own non-global one otherwise (the stores' upsert
+     * identity) — or {@code null} if there is none.
+     */
+    static UserMemoryEntry slotEntry(List<UserMemoryEntry> stored, String key, Visibility visibility, String agentId) {
+        if (stored == null) {
+            return null;
+        }
+        for (UserMemoryEntry entry : stored) {
+            if (entry == null || !key.equals(entry.key())) {
+                continue;
+            }
+            boolean sameSlot = visibility == Visibility.global
+                    ? entry.visibility() == Visibility.global
+                    : entry.visibility() != Visibility.global && Objects.equals(agentId, entry.sourceAgentId());
+            if (sameSlot) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1292,7 +1366,7 @@ public class Conversation implements IConversation {
 
     /** Spend and usage records the secret-context scrub leaves alone. */
     private static final Set<String> ACCOUNTING_KEYS = Set.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_METERED_COST,
-            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
+            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
 
     private boolean isSecretContextKey(String dataKey) {
         return dataKey.startsWith(KEY_CONTEXT + ":") && secretContextKeys.contains(dataKey.substring(KEY_CONTEXT.length() + 1));
@@ -1519,7 +1593,10 @@ public class Conversation implements IConversation {
                     || MemoryKeys.PROPERTIES_EXTRACTED.key().equals(key)) {
                 writable.setResult(List.of());
                 writable.setPossibleResults(null);
-            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":")) {
+            } else if (searched && !key.startsWith(KEY_PROPERTIES + ":") && !ACCOUNTING_KEYS.contains(key)) {
+                // Accounting records are numbers the engine wrote, not client text: a
+                // secret that happens to read "0.125" must not turn a recorded cost into
+                // a placeholder every spend reader then skips.
                 Object cleaned = scrubSecretInputFrom(datum.getResult(), needles, tokens);
                 if (cleaned != null) {
                     writable.setResult(cleaned);

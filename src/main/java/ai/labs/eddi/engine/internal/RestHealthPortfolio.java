@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.health.HealthPeriods;
 import ai.labs.eddi.engine.health.HealthPortfolioService;
 import ai.labs.eddi.engine.health.HealthReportService;
 import ai.labs.eddi.engine.health.report.HealthReports.Portfolio;
+import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -25,6 +26,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * @see IRestHealthPortfolio
  */
 @ApplicationScoped
+@OrgBound
 public class RestHealthPortfolio implements IRestHealthPortfolio {
 
     static final int DEFAULT_LIMIT = 100;

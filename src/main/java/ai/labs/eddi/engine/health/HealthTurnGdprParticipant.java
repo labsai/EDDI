@@ -96,7 +96,21 @@ public class HealthTurnGdprParticipant implements IGdprParticipant {
         if (userId == null || userId.isBlank()) {
             return 0L;
         }
-        HealthDeletedRows deleted = store.deleteByUserIdReturningDays(userId);
+        HealthDeletedRows deleted;
+        try {
+            deleted = store.deleteByUserIdReturningDays(userId);
+        } catch (HealthStoreException e) {
+            // The delete may have removed rows before it failed: their days still need
+            // recomputing, or the daily rows keep counts the retry no longer finds.
+            if (e.mayHaveDeleted() != null && dirtyDays != null && dirtyDays.isResolvable()) {
+                try {
+                    dirtyDays.get().markErasedRows(Set.of(), e.mayHaveDeleted());
+                } catch (RuntimeException markFailure) {
+                    e.addSuppressed(markFailure);
+                }
+            }
+            throw e;
+        }
         long count = deleted == null ? 0L : deleted.deleted();
         if (dirtyDays != null && dirtyDays.isResolvable() && count > 0) {
             dirtyDays.get().markErasedRows(Set.of(), deleted);

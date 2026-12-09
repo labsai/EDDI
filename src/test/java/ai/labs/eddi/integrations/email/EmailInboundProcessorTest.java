@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
@@ -324,6 +325,20 @@ class EmailInboundProcessorTest {
             verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "supplier.com");
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), now.plus(Duration.ofMinutes(6))));
             verify(conversations).startConversation(any(), eq(AGENT), eq("email:" + INTEGRATION + ":alice@supplier.com"), any());
+        }
+
+        @Test
+        @DisplayName("an automated mail is refused as a loop even under a temporary verdict, not deferred (the digest would count it)")
+        void temporaryVerdictStillRefusesLoops() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "dns", true, List.of());
+            EmailTestMail mail = EmailTestMail.mail().header("Auto-Submitted: auto-generated");
+
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+            assertEquals(State.REFUSED, row(mail).state());
+            assertEquals("loop:auto_submitted", row(mail).lastError());
+            assertEquals("refused:loop", IEmailMessageLedger.outcomeKey(row(mail).state(), row(mail).lastError()),
+                    "the digest leaves loop refusals out");
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
         }
 
         @Test

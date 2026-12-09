@@ -48,12 +48,13 @@ public class HealthConfig {
      * (they otherwise count as {@code ASSUMED_RESOLVED} from {@code agent_closed});
      * the other reserved actions may not.
      */
+    /** A copy: the configuration changes only through {@link #setOutcomes}. */
     public Map<String, String> getOutcomes() {
-        return outcomes;
+        return new LinkedHashMap<>(outcomes);
     }
 
     public void setOutcomes(Map<String, String> outcomes) {
-        this.outcomes = outcomes == null ? new LinkedHashMap<>() : outcomes;
+        this.outcomes = outcomes == null ? new LinkedHashMap<>() : new LinkedHashMap<>(outcomes);
     }
 
     /**
@@ -76,12 +77,16 @@ public class HealthConfig {
      * deployment's window for that origin ({@code api: 12}, {@code email: 96}). 1
      * to 720 hours. Absent origins keep the deployment default.
      */
+    /**
+     * A copy: the configuration changes only through
+     * {@link #setInactivityWindowHours}.
+     */
     public Map<String, Integer> getInactivityWindowHours() {
-        return inactivityWindowHours;
+        return new LinkedHashMap<>(inactivityWindowHours);
     }
 
     public void setInactivityWindowHours(Map<String, Integer> inactivityWindowHours) {
-        this.inactivityWindowHours = inactivityWindowHours == null ? new LinkedHashMap<>() : inactivityWindowHours;
+        this.inactivityWindowHours = inactivityWindowHours == null ? new LinkedHashMap<>() : new LinkedHashMap<>(inactivityWindowHours);
     }
 
     /**

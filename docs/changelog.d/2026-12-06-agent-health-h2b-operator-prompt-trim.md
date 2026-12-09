@@ -14,6 +14,10 @@ Review follow-up (CodeRabbit on `51e91000d9`): `GREY` has two causes, not one ‚Ä
 
 Merging `main` again (#1606, #1607 and the operator revision 93 it reached): the merged revision is 94 with a refreshed fingerprint, and the prompt lineage is regenerated through revision 94 and unioned with both sides' existing lines. #1607's prompt trim leaves this branch's `BODY_HEALTH` section untouched. The operator prompt's `GREY` line now matches `HealthMeasures.measure` too: "GREY = informational (no thresholds) or too little data".
 
+Merging `main` again (2026-12-08): `main` had also reached operator revision 94, so the merged revision is 95 with a refreshed fingerprint, and the prompt lineage is regenerated through revision 95. `ConversationPurgeService` keeps both the health agent lookup and `main`'s standalone sub-agent clean-up before the snapshot is deleted; `tool-scopes.ts` keeps `grantsHealthReads` next to `main`'s `grantsVectorSpaceReads` and `grantsReembed`.
+
+Review follow-up (CodeRabbit architecture finding on `fcce508f45`): [`docs/agent-health.md`](../agent-health.md#daily-rollup) now says that a day a purge or erasure marked while inside `eddi.health.facts-retention` is cleared without a correction if it crosses the cutoff before a rollup pass drains it, so its daily rows keep the deleted rows' counts (counts only, no ids) until `eddi.health.daily-retention`. Not changed in code: the turn rows that would let the day be recomputed are past their retention by then.
+
 ## üêõ fix(health): an agent-test purge deletes its health rows even when neither agent nor days can be read (2026-12-06)
 
 **Repo:** EDDI (`feat/agent-health-h2b`)

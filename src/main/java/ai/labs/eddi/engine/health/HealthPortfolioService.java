@@ -210,12 +210,16 @@ public class HealthPortfolioService {
     private static Comparator<Row> comparator(String sort) {
         Comparator<Row> byName = Comparator.comparing(r -> r.item().agentName() == null ? "" : r.item().agentName().toLowerCase(Locale.ROOT));
         Comparator<Row> byTraffic = Comparator.comparingLong(Row::traffic).reversed();
+        // The agent id breaks every remaining tie: two agents of one name and equal
+        // numbers keep one order across pages, so the offset cursor neither repeats
+        // nor skips one of them.
+        Comparator<Row> byId = Comparator.comparing(r -> r.item().agentId());
         return switch (sort) {
-            case "name" -> byName.thenComparing(r -> r.item().agentId());
-            case "traffic" -> byTraffic.thenComparing(byName);
+            case "name" -> byName.thenComparing(byId);
+            case "traffic" -> byTraffic.thenComparing(byName).thenComparing(byId);
             default -> Comparator.comparingInt((Row r) -> r.verdict().rank()).reversed()
                     .thenComparing(Comparator.comparingDouble((Row r) -> r.verdict().worsening()).reversed()).thenComparing(byTraffic)
-                    .thenComparing(byName);
+                    .thenComparing(byName).thenComparing(byId);
         };
     }
 

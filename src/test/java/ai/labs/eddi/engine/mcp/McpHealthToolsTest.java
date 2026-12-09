@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -86,7 +87,8 @@ class McpHealthToolsTest {
                 Response.status(403).entity(Map.of("error", "forbidden", "reason", "REVIEW_DISABLED", "message", "review is off")).build()))
                 .when(health).listSessions(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
         String refused = tools.listAgentHealthSessions("agent", null, null, null, null, null, null, null);
-        assertTrue(refused.contains("REVIEW_DISABLED") && refused.contains("review is off"), refused);
+        assertTrue(refused.contains("REVIEW_DISABLED") && refused.contains("Conversation review is not enabled"), refused);
+        assertFalse(refused.contains("review is off"), "the response's own message is not echoed: " + refused);
     }
 
     @Test

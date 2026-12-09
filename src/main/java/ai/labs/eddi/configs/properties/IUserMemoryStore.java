@@ -347,6 +347,74 @@ public interface IUserMemoryStore {
     }
 
     /**
+     * Writes {@code entry} at its upsert identity (see {@link #upsert}) only if
+     * that identity still holds what the caller read: nothing at all when
+     * {@code expected} is {@code null}, otherwise the entry {@code expected} — the
+     * same id with the same {@code updatedAt}. The compare-and-set counterpart of
+     * {@link #upsert}, for a writer that decided from a read that its value may be
+     * written and must lose to anything written after that read.
+     * <p>
+     * The owed long-term make-up write of a conversation is such a writer: it reads
+     * the user's entries, finds nothing newer than its change, and writes. With a
+     * plain {@link #upsert} another conversation's value written between the read
+     * and the write was overwritten by the older one.
+     * <p>
+     * An empty slot is filled with {@link #insertIfAbsent}, an occupied one through
+     * {@link #replaceIfUnchanged}, so the write is atomic in every store that
+     * overrides both — the MongoDB and PostgreSQL stores do. On MongoDB, filling an
+     * empty slot is atomic only under its unique identity indexes
+     * ({@code UserMemoryIdentityIndexes}), which a deployment still holding
+     * duplicate entries it could not merge runs without. A {@code null}
+     * {@code updatedAt} on {@code expected} matches an entry stored without one.
+     * Refuses a {@linkplain #isRefusedWriteKey reserved key} like {@link #upsert}.
+     *
+     * @param expected
+     *            the entry read at {@code entry}'s identity, or {@code null} if the
+     *            read found none
+     * @return true if the entry was written; false if the identity changed since
+     *         the read (an entry appeared, was rewritten, or was deleted) and
+     *         nothing was written
+     * @throws IllegalArgumentException
+     *             if {@code expected} is not at {@code entry}'s identity
+     */
+    default boolean upsertIfUnchanged(UserMemoryEntry entry, UserMemoryEntry expected) throws IResourceStore.ResourceStoreException {
+        checkConditionalUpsert(entry, expected);
+        if (expected == null) {
+            return insertIfAbsent(entry) != null;
+        }
+        return replaceIfUnchanged(expected.id(), entry, expected.updatedAt());
+    }
+
+    /**
+     * Argument checks of {@link #upsertIfUnchanged}: {@code expected}, when given,
+     * must be the entry an {@link #upsert} of {@code entry} would replace — same
+     * user and key, and the shared global entry for a global write or the writing
+     * agent's own non-global entry otherwise.
+     */
+    static void checkConditionalUpsert(UserMemoryEntry entry, UserMemoryEntry expected) {
+        if (entry == null) {
+            throw new IllegalArgumentException("entry must not be null");
+        }
+        if (entry.userId() == null || entry.key() == null) {
+            throw new IllegalArgumentException("upsertIfUnchanged needs a userId and a key");
+        }
+        rejectReservedKey(entry.key());
+        if (expected == null) {
+            return;
+        }
+        if (expected.id() == null) {
+            throw new IllegalArgumentException("upsertIfUnchanged: the expected entry has no id");
+        }
+        boolean global = entry.visibility() == Visibility.global;
+        boolean sameIdentity = entry.userId().equals(expected.userId()) && entry.key().equals(expected.key()) && (global
+                ? expected.visibility() == Visibility.global
+                : expected.visibility() != Visibility.global && Objects.equals(entry.sourceAgentId(), expected.sourceAgentId()));
+        if (!sameIdentity) {
+            throw new IllegalArgumentException("upsertIfUnchanged: the expected entry is not at the entry's upsert identity");
+        }
+    }
+
+    /**
      * Sets the {@linkplain UserMemoryEntry#assessment() assessment} (and
      * {@code supersededBy}) of the entry {@code entryId} only if its
      * {@code updatedAt} still equals {@code expectedUpdatedAt}; {@code conflicted}

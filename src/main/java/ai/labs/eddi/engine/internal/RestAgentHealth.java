@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.health.report.HealthReports.HealthSeries;
 import ai.labs.eddi.engine.health.report.HealthReports.OutcomeSuggestions;
 import ai.labs.eddi.engine.health.report.HealthReports.ReportLinkInfo;
 import ai.labs.eddi.engine.health.report.HealthReports.SessionPage;
+import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -47,6 +48,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * @see IRestAgentHealth
  */
 @ApplicationScoped
+@OrgBound
 public class RestAgentHealth implements IRestAgentHealth {
 
     private static final Logger LOGGER = Logger.getLogger(RestAgentHealth.class);

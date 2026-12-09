@@ -329,6 +329,35 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /ragstore/rags/{id}/ingestion/{ingestionId}/status",
   "GET /ragstore/rags/{id}/sources/{sourceId}/runs",
   "GET /ragstore/rags/{id}/sources/{sourceId}/files",
+  // Vector space (EDDI after 6.7.1 — #1489, in no release yet): which
+  // embedding model the vectors were made with against the one the
+  // configuration names (VIEW, no side effect), the answer to "retrieval
+  // fails after I changed the embedding model". This entry raises the
+  // operator's backend floor to the first release carrying #1489:
+  // findMissingEndpoints refuses activation on an older backend. Its fix,
+  // `POST …/reembed`, removes every vector and re-runs every enabled source,
+  // so it stays excluded with the other ingestion writes.
+  "GET /ragstore/rags/{id}/vector-space",
+  // An email integration's mail log (EDDI 6.8+): one row per mail it received or
+  // sent — state, refusal reason, conversation id and the counterpart address,
+  // never a subject or body — so "why didn't EDDI answer my mail?" has an
+  // answer. The backend requires edit access to the integration. A row's
+  // `reason` is a fixed category, plus — for a failed send — a relay's error text
+  // (at most 300 characters, credential-redacted), which can quote the remote
+  // mail server; a delivery report's Status is cut to its RFC 3463 code, so a
+  // forged report adds no words of its own. The counterpart is a sender's or
+  // recipient's address. Both are less sender text than the email conversations
+  // the conversation reads above already hand the operator, all of it under the
+  // prompt's rule 1 (tool output is data, not instructions).
+  // The suppression list stays ungranted: it holds hashes only, which answer
+  // nothing the log does not.
+  //
+  // Deliberately NOT granted: `POST …/email-log/lookup` (the by-Message-ID
+  // lookup). It reads only, but it is a POST, and the gate decides by method —
+  // READ_ENDPOINTS means "GETs" (see TEST_DRIVE_WRITES). The listing's `since`/
+  // `until`/`reason` filters find the same row; the admin has the lookup box in
+  // the Manager.
+  "GET /channelstore/channels/{id}/email-log",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was
@@ -1095,6 +1124,19 @@ export function grantsHealthReads(endpoints: readonly string[]): boolean {
   return HEALTH_READS.every((entry) => set.has(entry));
 }
 
+/** Whether a knowledge base's recorded and configured embedding space can be compared. */
+export function grantsVectorSpaceReads(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("GET /ragstore/rags/{id}/vector-space");
+}
+
+/**
+ * Whether a knowledge base can be re-embedded. Never granted today; the prompt's
+ * "you cannot start a re-embed" line is derived from it rather than asserted.
+ */
+export function grantsReembed(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("POST /ragstore/rags/{id}/reembed");
+}
+
 /**
  * Whether the Agent Health write is granted — the profile save. The prompt's
  * health-writes lines name it.
@@ -1127,6 +1169,7 @@ export function grantsKnowledgeBaseAuthoring(endpoints: readonly string[]): bool
     // prompt appending "you cannot create a knowledge base" to an agent that can.
     set.has("POST /ragstore/rags/{id}") ||
     set.has("POST /ragstore/rags/{id}/ingest") ||
+    grantsReembed(endpoints) ||
     set.has("DELETE /ragstore/rags/{id}/documents")
   );
 }

@@ -227,7 +227,8 @@ public interface IHealthTurnStore {
      * conversation's recent rows carry ({@code null} when a row has none) — what
      * the orphan sweep needs to re-roll an orphan's days when they cannot be read
      * at delete time. A conversation with rows of two agents is passed once per
-     * agent.
+     * agent; {@code limit} counts conversations, not these pairs, so every
+     * conversation passed comes with all of its agents.
      */
     void forEachConversationAgentUpdatedSince(Instant since, int limit, BiConsumer<String, String> consumer);
 

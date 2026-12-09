@@ -31,7 +31,9 @@ import java.util.List;
  * place for REST and MCP:
  * <ul>
  * <li>the whole view needs {@code VIEW} on the agent (like {@code GET
- * /agents/{agentId}/usage}) — else 403; an unknown agent is 404;</li>
+ * /agents/{agentId}/usage}) — else 403; an unknown agent is 404 for a caller
+ * the access check admits (one who sees every agent, or legacy visibility), 403
+ * for everyone else, as {@link ResourceAccessGuard} answers everywhere;</li>
  * <li>the quality section (ratings) follows the ratings rule exactly: role
  * {@code eddi-admin} or {@code eddi-editor} (viewers are excluded), and
  * {@code EDIT} on the agent unless the caller sees every agent. A caller who
@@ -68,7 +70,11 @@ public class HealthAccess {
 
     /**
      * Requires {@code VIEW} on the agent and answers its name; 403 without access,
-     * 404 for an agent that does not exist.
+     * 404 for an agent that does not exist — and for the id of a resource that is
+     * not an agent (a workflow, a dictionary), which has no health. A caller the
+     * access check refuses gets 403 whether or not the id exists, as from
+     * {@link ResourceAccessGuard#requireAccess} everywhere else: telling the two
+     * apart would answer "does this id exist" to anyone.
      */
     public String requireView(String agentId) {
         if (agentId == null || agentId.isBlank()) {
@@ -77,6 +83,9 @@ public class HealthAccess {
         accessGuard.requireAccess(agentId, AccessLevel.VIEW, "agent");
         try {
             DocumentDescriptor descriptor = descriptorStore.readCurrentDescriptor(agentId);
+            if (descriptor != null && descriptor.getResource() != null && !AGENT_DESCRIPTOR_TYPE.equals(descriptor.getResource().getHost())) {
+                throw new NotFoundException(notFound("Agent not found: " + agentId));
+            }
             return descriptor == null ? null : descriptor.getName();
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException(notFound("Agent not found: " + agentId));

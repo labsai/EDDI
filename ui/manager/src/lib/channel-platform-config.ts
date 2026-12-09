@@ -21,6 +21,7 @@ const CHANNEL_PLATFORM_KEYS: Record<string, readonly string[]> = {
     "eventTypeHeader",
     "eventTypePath",
   ],
+  teams: ["appId", "tenantId", "connection", "allowedTenantIds", "conversationId", "hitlApprovalConversationId", "hitlApproverAadObjectIds"],
 };
 
 /** The keys an email integration reads (the backend refuses any other). */
@@ -28,7 +29,7 @@ const EMAIL_KEYS = [
   "mode", "transport", "connection", "host", "port", "address", "folder", "processedAction",
   "pollSeconds", "requireAuthentication", "senderAllowlist", "senderBlocklist", "identityMode",
   "correlateThreads", "attachments", "attachmentMimeTypes", "maxMessageBytes", "stripQuotedHistory",
-  "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses",
+  "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses", "ownerDigest",
   ...EMAIL_CONVERSATION_KEYS,
 ];
 
@@ -67,6 +68,23 @@ export function platformConfigForType(
 }
 
 const SENDER_KEYS = ["senderAllowlist", "senderBlocklist"];
+
+function hasSenderEntries(list: string | undefined): boolean {
+  return (list ?? "").split(",").some((entry) => entry.trim() !== "");
+}
+
+/**
+ * Whether saving `next` over the stored `stored` platform config removes the
+ * last entry of a non-empty email sender allowlist — which opens the
+ * integration to every sender, and which the backend saves only with
+ * `confirmOpen`.
+ */
+export function emptiesSenderAllowlist(
+  stored: Record<string, string> | undefined,
+  next: Record<string, string> | undefined,
+): boolean {
+  return hasSenderEntries(stored?.senderAllowlist) && !hasSenderEntries(next?.senderAllowlist);
+}
 
 /**
  * The draft after the page adopts a newer stored version (the one a targeted

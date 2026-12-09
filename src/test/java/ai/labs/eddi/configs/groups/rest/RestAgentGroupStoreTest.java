@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.groups.lessons.ILessonHistoryStore;
 import ai.labs.eddi.engine.groups.outcomes.OutcomeEventService;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
@@ -17,6 +18,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionStyle;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -50,6 +52,18 @@ class RestAgentGroupStoreTest {
         scheduleStore = mock(IScheduleStore.class);
         restStore = new RestAgentGroupStore(groupStore, documentDescriptorStore, jsonSchemaCreator, workspaceStore, scheduleStore,
                 mock(ResourceAccessGuard.class));
+    }
+
+    @Test
+    @DisplayName("updateGroup refuses a caller without EDIT before it reads the stored version for its checks")
+    void updateChecksEditAccessBeforeReading() throws Exception {
+        var guard = mock(ResourceAccessGuard.class);
+        doThrow(new ForbiddenException("no access")).when(guard).requireAccess(eq("g1"), eq(AccessLevel.EDIT), anyString());
+        var store = new RestAgentGroupStore(groupStore, documentDescriptorStore, jsonSchemaCreator, workspaceStore, scheduleStore, guard);
+
+        assertThrows(ForbiddenException.class, () -> store.updateGroup("g1", 1, new AgentGroupConfiguration()));
+        verify(groupStore, never()).read(anyString(), anyInt());
+        verify(groupStore, never()).update(anyString(), anyInt(), any());
     }
 
     @Nested
@@ -300,7 +314,7 @@ class RestAgentGroupStoreTest {
             // Capture the descriptor that was created
             var descriptorCaptor = org.mockito.ArgumentCaptor.forClass(
                     DocumentDescriptor.class);
-            verify(documentDescriptorStore).createDescriptor(eq(newId), eq(newVersion), descriptorCaptor.capture());
+            verify(documentDescriptorStore).createDescriptor(eq(newId), eq(newVersion), descriptorCaptor.capture(), any());
 
             var descriptor = descriptorCaptor.getValue();
             assertNotNull(descriptor.getResource(), "Descriptor resource URI must not be null");

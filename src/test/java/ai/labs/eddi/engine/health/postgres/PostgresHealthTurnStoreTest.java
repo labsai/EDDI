@@ -31,10 +31,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -173,6 +176,30 @@ class PostgresHealthTurnStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    @DisplayName("the schema DDL is bounded only for ingestion writes; deletes and counts wait for it unbounded")
+    void schemaDeadlineOnlyBoundsIngestion() throws Exception {
+        Instance<DataSource> instance = mock(Instance.class);
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        Statement ddl = mock(Statement.class);
+        PreparedStatement delete = mock(PreparedStatement.class);
+        when(instance.get()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(ddl);
+        when(connection.prepareStatement(any(String.class))).thenReturn(delete);
+
+        new PostgresHealthTurnStore(instance).deleteByUserId("u");
+        verify(ddl, atLeastOnce()).execute(any(String.class));
+        verify(ddl, never()).setQueryTimeout(anyInt());
+
+        Statement boundedDdl = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(boundedDdl);
+        new PostgresHealthTurnStore(instance).upsert(turn());
+        verify(boundedDdl, atLeastOnce()).setQueryTimeout(anyInt());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     @DisplayName("the orphan sweep binds the instant twice and the limit, streams in a transaction, and restores auto-commit")
     void forEachConversationUpdatedSince() throws Exception {
         Instance<DataSource> instance = mock(Instance.class);
@@ -285,6 +312,16 @@ class PostgresHealthTurnStoreTest {
         verify(discard).setLong(5, written.toEpochMilli());
         store.markDiscarded(turn(), List.of("old"));
         verify(discard).setLong(5, turn().updatedAt().toEpochMilli());
+
+        // Every write is bounded, lock waits included, so a row cannot commit after the
+        // self-heal has scanned past its time.
+        verify(upsert, times(2)).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
+        verify(insert).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
+        verify(discard, times(2)).setQueryTimeout(PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS);
+        assertEquals(15, PostgresHealthTurnStore.WRITE_TIMEOUT_SECONDS, "the bound the self-heal grace is sized for");
+        // The first write's schema DDL is bounded too: each statement carries a
+        // timeout.
+        verify(ddl, atLeastOnce()).setQueryTimeout(anyInt());
 
         Instant since = Instant.parse("2026-11-10T11:00:00Z");
         Instant until = Instant.parse("2026-11-10T11:10:00Z");

@@ -230,8 +230,11 @@ They are recomputed, never incremented:
    `eddi.health.daily-retention`.
 2. The `health-rollup` system schedule (a heartbeat, every
    `eddi.health.rollup-interval`, default 5 minutes; created at startup, run by
-   one node at a time under the schedule store's claim) first **self-heals** —
-   it re-marks dirty the (agent, day) pairs of turn rows written, or discarded
+   one node at a time under the schedule store's claim) **self-heals** — after
+   its drain (below), while the pass's deadline has not passed, so a slow
+   self-heal never takes from the drain's time; the days it marks are drained
+   right after it while the drain's deadline leaves time, and by the next pass
+   otherwise. It re-marks dirty the (agent, day) pairs of turn rows written, or discarded
    by an undo, since its last pass. A discard leaves the row's write time
    alone, so the time a row was first discarded is stored with it for this
    (a watermark kept in `healthrollupstate` / `health_rollup_state`, one
@@ -256,39 +259,82 @@ They are recomputed, never incremented:
    costs nothing extra. **What this rests on:** a row is found only if its
    write commits within the one-minute grace of the time the self-heal goes by
    — the capture for an on-time row, the start of the write for a late one —
-   less the clock skew between nodes. A write that takes longer than that, on
-   a node that then stops before its flush, can still be missed, for late and
-   on-time rows alike. Then it drains the
-   queue: for
-   each entry it streams that agent-day's turn rows, **replaces** the day's
-   daily rows with the result, and clears the entry **only if it was not marked
-   again meanwhile** (a token per mark). A turn written while its day was being
-   recomputed therefore keeps the day dirty for the next pass. A pass stops after
-   90 seconds and leaves the rest for the next. A day whose rollup fails moves
+   less the clock skew between nodes. On PostgreSQL every turn-row write is
+   cancelled after 15 seconds (lock waits included), so a write blocked on a
+   row lock fails — the row is then not stored, counted in
+   `eddi_health_dropped_total` — instead of committing after the self-heal has
+   passed its time. On MongoDB a write that takes longer than the grace, on a
+   node that then stops before its flush, can still be missed. The **drain** of the
+   queue, which runs before the self-heal: for
+   each entry it **claims** the agent-day (a generation per day, advanced
+   atomically), streams that day's turn rows, **replaces** the day's daily rows
+   with the result, and clears the entry **only if it was not marked again
+   meanwhile** (a token per mark). A turn written while its day was being
+   recomputed therefore keeps the day dirty for the next pass. The replace is
+   **fenced** by the claim: it applies only while the rollup's claim is still
+   the day's latest. A rollup that stalls past the schedule's lease (a wedged
+   store call, a paused node) while another pass claims and recomputes the same
+   day stores nothing when it finishes — it claimed the day first — and
+   leaves the dirty entry to the newer rollup; if that one fails, the entry
+   stays queued. A superseded day counts as `superseded` in the pass's result,
+   not as a failure. A pass aims to
+   stop 90 seconds after it started and leaves the rest for the next — but the
+   drain gets 45 seconds from its own start, as far as the pass's deadline
+   below leaves room, so the 90 seconds can stretch: with the defaults, an
+   evaluation that uses its 5 seconds of wait slack starts the drain 50 seconds
+   in, and the drain may run until 95 seconds. The
+   outcome evaluation runs on its own thread, and the pass stops waiting for it
+   5 seconds after its deadline, and never later than 45 seconds before the
+   pass's deadline, so one blocked store call cannot starve the drain; no new
+   evaluation starts on that node until it has returned. **The exception is a
+   short fire timeout**: when the pass is shorter than 90 seconds
+   (`eddi.schedule.fire-timeout` under two minutes) the drain keeps half of the
+   pass instead of 45 seconds, the evaluation gets the other half, and the wait
+   for it loses its 5 seconds of slack. The self-heal runs after the drain and
+   takes nothing from its reserved share; the drain before it stops 10 seconds
+   (an eighth of a shorter pass) before the pass's deadline, so a queue that
+   stays busy cannot keep the self-heal from running. The pass's deadline is
+   30 seconds (at most a quarter of the timeout) before
+   `eddi.schedule.fire-timeout` — a deadline the drain checks **between store
+   calls, not a guaranteed end**: a daily-row store call (or the self-heal after
+   the drain) that blocks runs past it. Nor does the scheduler's fire timeout
+   end the pass for certain: its interrupt is a best-effort cancellation, and a
+   store call that ignores interruption keeps running past the timeout and the
+   schedule's lease. The evaluation's
+   separate thread bounds only the wait for the outcome evaluation. A day whose rollup fails moves
    to the back of the queue, so it cannot block the days behind it. It is never
    dropped, because the day may have no later write to mark it again: it is
    retried every pass, with a WARN once it has failed five times.
 3. A dirty day older than the turn-row retention (`eddi.health.facts-retention`)
    is dropped from the queue without recomputing: its turns are gone, and the
-   daily rows it already has are kept.
+   daily rows it already has are kept. The age is checked again after the
+   rollup has read the turn rows, so a day that crossed the cutoff (and lost
+   its rows to the retention sweep) while it was read keeps its daily rows
+   too. This also applies to a day a deletion
+   (purge or erasure) marked while it was still inside the retention: if the
+   day crosses the retention cutoff before a pass drains its entry (a backlog
+   that outlasts the day, or the schedule not running), the mark is cleared
+   without a correction, and the daily rows keep the deleted rows' counts
+   until `eddi.health.daily-retention`. The deleted turn rows themselves are
+   gone either way; the daily rows hold counts only, no user or conversation
+   ids.
 
 The rollup is idempotent for passes that run one after another: recomputing a
 day from unchanged turn rows writes the same rows, so a retried pass does no
-harm. Overlapping passes are not fenced: the daily-row replacement carries no
-version check, so a rollup of a day that stalls past the schedule's lease (the
-poller's fire timeout, a wedged store call) and finishes after a newer rollup of
-the same day overwrites that day's rows with what it read earlier. The newer
-rollup has already cleared the dirty entry, so the day keeps the older counts
-until a later turn marks it again. On MongoDB a day's replacement is also not
-atomic — each version and origin row is written on its own before the obsolete
-ones are removed — so a reader can see a day half replaced while a pass runs,
-and until a later pass when it fails midway (the day stays queued); PostgreSQL
-replaces a day in one transaction. The
+harm. Overlapping passes are fenced (see the claim above): a rollup of a day
+that stalls past the schedule's lease (the poller's fire timeout, a wedged
+store call) and finishes after a newer rollup claimed the same day stores
+nothing, so it cannot overwrite the newer counts. A day is replaced as one unit
+on both stores — one generation-filtered update on MongoDB, one transaction that
+holds the day's claim on PostgreSQL — so a reader never sees a day half
+replaced; a pass that fails midway leaves the day queued for the next one. The
 schedule is server-managed like `alerts-maintenance`: it cannot be created,
 changed or deleted over REST or MCP (`SYSTEM_SCHEDULE`), only fired, and the
 name `health-rollup` (and the `healthType` metadata key) is reserved — a user
 schedule cannot take it. A changed `eddi.health.rollup-interval` updates the
-schedule at the next start.
+schedule at the next start. When the schedule cannot be looked up or created at
+startup (the database is not reachable yet), the node tries again every minute
+until it succeeds, so no restart is needed once the store is back.
 
 `dataThrough` in a report is the day before the earliest day of the agent that
 has waited for the rollup longer than one rollup interval, else today: a day
@@ -322,8 +368,43 @@ on, so a new mapping applies to sessions that end on the new version.
 
 | Datastore | Daily rows | Dirty days | Change markers |
 | --- | --- | --- | --- |
-| MongoDB | `healthdaily` (`_id` `agent\|version\|origin\|day`, counters in a sub-document) | `healthdirty` | `healthmarkers` |
-| PostgreSQL | `health_daily` (primary key `(agent_id, agent_version, origin, day)`, counters as `JSONB`) | `health_dirty` | `health_markers` |
+| MongoDB | `healthdaily` (one document per agent-day, `_id` `agent\|day`: the day's claim `generation` and its `rows`, each version and origin with counters in a sub-document) | `healthdirty` | `healthmarkers` |
+| PostgreSQL | `health_daily` (primary key `(agent_id, agent_version, origin, day)`, counters as `JSONB`), and the day's claim in `health_daily_fence` (primary key `(agent_id, day)`) | `health_dirty` | `health_markers` |
+
+MongoDB keeps an agent-day in one document because it updates one document
+atomically and needs a transaction for more: the fenced replace is a single
+update filtered on the claimed generation, so a superseded rollup can neither
+overwrite the day nor leave a row of its own behind. PostgreSQL locks the
+day's claim row in the transaction that replaces the rows; a newer claim waits
+for that commit. The claim outlives a day with no rows, and the daily
+retention deletes it with the day — on PostgreSQL in one transaction, claims
+first, so a replace in flight either finishes before its rows are deleted or
+finds no claim and stores nothing. A day without a claim starts at a random
+generation, not at 1, so a claim made after retention never equals one a
+stalled rollup still holds.
+
+**Upgrading a MongoDB deployment that ran an earlier `main` build.** No release
+carries it, but `main` builds between the first Agent Health rollup (#1388)
+and the agent-day layout stored `healthdaily` as one document per row (`_id`
+`agent|version|origin|day`, no `rows`). The new build reads such a document as
+a day without rows — the day looks empty until it is rolled up again — and
+retention removes it with its day. To rebuild those days:
+
+1. Stop every node of the old build before the first new one starts. Do not
+   run the two side by side: an old node's rollup deletes an agent-day
+   document, claim included, when it replaces its own rows. A rollback to the
+   old build cannot read the new documents either.
+2. Drop the old rows: `db.healthdaily.drop()`.
+3. Move the self-heal watermark back to before the first old build started,
+   so the next passes re-mark every day with turn rows written since:
+   `db.healthrollupstate.updateOne({_id: "self-heal"}, {$set: {at: ISODate("<time>")}}, {upsert: true})`.
+   The upsert creates the watermark when a failed write left none behind;
+   without it the next pass falls back to a one-day window.
+   An earlier time only makes the first scan longer.
+
+Days whose turn rows are already past `eddi.health.facts-retention` cannot be
+rebuilt. PostgreSQL needs no step: `health_daily` keeps its layout and
+`health_daily_fence` is created when the store starts.
 
 ## Conversation outcomes
 
@@ -412,7 +493,9 @@ agent version sets `healthConfig.selfReportTool: true`, and the LLM task has
 `builtInToolsWhitelist`) — the gate of the user-memory tool. The claim is stored
 on the step (`health:self_reported_outcome`) and reaches the turn row; the
 session's **last** claim counts (a second call in the same turn replaces the
-first, so a model calling it in a loop changes one value). It is weak evidence:
+first, so a model calling it in a loop changes one value). A **rerun** drops the
+earlier run's claim before it re-executes: the replacement turn carries a claim
+only if the new run makes one. It is weak evidence:
 below a mapped action, never counted as *confirmed*, always shown as
 `selfReported`. The tool takes **no reason**: a reason would be text the model
 derived from the conversation, and health rows hold no conversation content.
@@ -439,8 +522,9 @@ real coverage, map the actions that end sessions —
 A row holds the agent and its version at the session's end, the user id (GDPR
 only), origin, engaged, start and end, turns, spend, failed turns, outcome,
 evidence, `provisional`, the end day (`day`, what a period counts by), when it
-must be judged again (`dueAt`), and the action names of the session's last turn
-(for mapping suggestions) — no text.
+must be judged again (`dueAt`), the time of a rating change not yet judged
+(`ratingMarkAt` / `rating_mark_ms`, internal), and the action names of the
+session's last turn (for mapping suggestions) — no text.
 
 ### The evaluation
 
@@ -453,26 +537,73 @@ Per pass (at most 45 s of it, then the daily-row drain runs):
    withdrawn rating its session (a withdrawn or changed conversation rating
    every session of the conversation — a changed one counts at its new time, and
    the session it was in before is not known). The rating request never waits
-   for this: the mark is handed to a worker thread. A mark that arrives while its
-   session is being evaluated survives that evaluation's write, even when the
-   session was already overdue: a mark always sets the session due at its own
-   time. A session the evaluation creates did not exist to take a mark, so when
+   for this: the mark is handed to a worker thread. Besides its due time, a
+   session holds the time of the latest rating mark not yet judged, which only
+   ever moves forward — an older mark stored late never replaces a newer one —
+   and a store-internal **revision**, which every mark and every write of the
+   session moves on (a back-off does not). An evaluation observes the revisions
+   (and marks) of the conversation's sessions **before** it reads anything, and
+   its write of a session is conditional on both being unchanged — checked by
+   the database at the write, not by any clock. So the write clears only a mark
+   the evaluation observed (it read the ratings after it); a session marked
+   while it ran, even by a node whose clock runs behind, or written meanwhile by
+   another node's evaluation (one that outlived its schedule claim, say), is not
+   overwritten: it keeps what is stored and becomes due at once, so the next
+   pass judges it with what changed. Sessions the evaluation would have deleted
+   (see below) are then left to the due pass too, and a session deleted
+   meanwhile is not written back. The evaluation's deletes are fenced the same
+   way: a stale session, or one whose turns are gone, is deleted only while it
+   is still as observed. During a rolling upgrade a node that predates
+   revisions writes without this check, as before, and its marks do not move a
+   revision; the stored mark is compared as well, so such a mark is still
+   caught unless the session already held a later one. A session the evaluation creates did not exist to take a mark, so when
    such a new row is written final from ratings it read, the ratings are read
    once more after the write, and a change makes the row due. A mark that cannot
    be stored when it arrives — the worker's queue (1,000) is full, or the store
    fails — is deferred on that node (up to 10,000 conversations) and stored,
    marking every session of the conversation, after the worker's next mark or
    at the start of the node's next pass, before the due sessions are read; it
-   stays deferred until that write succeeds (see [Metrics](#metrics)). Each due session is
+   stays deferred until that write succeeds (see [Metrics](#metrics)). On a
+   graceful shutdown the worker gets up to 5 seconds to empty its queue; the
+   marks it could not run are deferred, and every deferred mark is then stored
+   (on a thread of its own, waited for up to 5 seconds more, so a store call
+   that hangs cannot hold the shutdown up) before the node stops. What is still
+   deferred then is **kept** in one bulk write, given up to 5 seconds more
+   (`healthpendingmarks` / `health_pending_marks`, one entry per conversation —
+   its id, a time (the later one when another node kept one too) and a random
+   revision every keep sets anew — at most
+   10,000 per shutdown and 50,000 in all, the oldest removed beyond that — by
+   the shutdown, within the same 5 seconds as the write, and again by any pass
+   that finds more than a page of them, after its replay). The
+   write keeps no mark of a conversation that was erased or permanently deleted
+   (its tombstones are read for the whole batch first; when they cannot be read
+   nothing is kept), and an erasure or delete that starts meanwhile waits for
+   the write, as it waits for an evaluation. The next pass on whichever node
+   runs it **replays** them right after its own deferred marks: up to 1,000 per
+   pass, oldest first, each marking every session of its conversation at the
+   replay's time, then removed (only while it still has the revision the
+   replay read, so one kept again meanwhile — even by a node whose clock is
+   behind — is replayed again). A mark of a conversation erased or deleted since is
+   removed without a replay. A replay is just a mark, so replaying one twice is
+   harmless; a replay that fails stops there and the rest wait for the next
+   pass. Only a mark that this write too cannot store (the store is down at
+   shutdown) is lost with the node, with a WARN. Each due session is
    judged over its own steps only, up to the next stored session. A due session
    whose evaluation fails is made due again later — 15 minutes at the least,
    growing with the time since it was last judged, up to 6 hours — so sessions
    that keep failing cannot fill every pass's page of 1,000 and starve the rest.
+   The back-off moves only the due time; a pending rating mark stays until an
+   evaluation that saw it is stored. Sessions an evaluation replaces (an undo
+   re-keyed or emptied them) are made due before the new rows are written and
+   deleted only after them, so a failure in between leaves them to the due
+   pass, which judges their own steps again and removes them.
 2. **The feed** — conversations with turn rows captured up to a minute ago,
    paged by each conversation's newest capture (then its id), oldest first.
    Where it stands is a **cursor** of two such (capture, conversation) pairs
    (`healthrollupstate` document `outcomes` / `health_rollup_state` rows
-   `outcomes` and `outcomes.replay`, written together), so a pass can stop
+   `outcomes` and `outcomes.replay`, written together, and only while they are
+   still what the pass read at its start — a pass that ran past its schedule
+   claim never sets back a cursor a later pass moved on), so a pass can stop
    anywhere — even inside a run of more than a page, or more than a pass, of
    conversations sharing one capture millisecond — and the next resumes right
    after the last conversation read. Each pass has two parts:
@@ -572,7 +703,8 @@ Every timestamp is ISO-8601 UTC and every day `YYYY-MM-DD` (UTC).
 | `GET` | `/health/reports/{token}` | **Unauthenticated**: the report a link shows |
 
 **Query parameters.** `period=7d|30d|90d` (default `30d`; the portfolio `7d`)
-ending today, or `from`/`to` (both, at most 90 days, not after today);
+ending today, or `from`/`to` (both, at most 90 days, not after today, and
+`from` not before 2000-01-01);
 `version=<n>`; `origin=<id>` repeatable. Without `origin` the **preset's**
 default applies: an agent with interactive traffic in the period or its
 baseline (or none) is `support` and
@@ -585,9 +717,15 @@ equal length.
 
 **Compare.** The newer of the two versions is measured since its first turn
 (at most 90 days), the older one over its last `days` days before the newer took
-over. A version without turns gets empty sections, not an error. Each side is
-computed on its own; `deltas` lists every measure with a value on both sides,
-with `significant` and `better` (null for a measure with no direction).
+over. A version without turns in its window — none rolled up and none counted
+— gets a side whose every measure is `value: null` ("This version has no turns
+in this window"), never zeros, and therefore no `deltas`; not an error. Each
+side is computed on its own; `deltas` lists every measure with a value on both
+sides, with `significant` and `better` (null for a measure with no direction).
+`from` and `to` are each side's own value; for a count (`sessions`,
+`engagedSessions`, `distinctUsers`) `delta` is taken at equal exposure — the
+newer version's 3 days against 3 days' worth of the older one's 14 — and Apdex
+has no delta when the two sides were rolled up with different T values.
 
 **Portfolio.** `sessions` is null (with a `hint`) when the period reaches past
 the turn-row retention, and `sessionsDelta` when its baseline does — so the
@@ -609,7 +747,7 @@ daily granularity, because that is what the rollup keeps.
 
 | Part | Rule |
 | --- | --- |
-| Every endpoint | Roles `eddi-admin`, `eddi-editor`, `eddi-viewer`, and **`VIEW` on the agent** — the rule of `GET /agents/{agentId}/usage`. `403` without it, `404` for an unknown agent |
+| Every endpoint | Roles `eddi-admin`, `eddi-editor`, `eddi-viewer`, and **`VIEW` on the agent** — the rule of `GET /agents/{agentId}/usage`. `403` without it. An unknown agent, or the id of a resource that is not an agent, is `404` for a caller the access check admits; a caller it refuses gets `403` whether or not the id exists, as everywhere else (answering `404` would tell anyone which ids exist) |
 | Quality section (ratings) | The [ratings rule](conversation-ratings.md#analyzing-and-triaging-the-people-running-the-agent) exactly: `eddi-admin` or `eddi-editor` (never `eddi-viewer`), and `EDIT` on the agent unless the caller sees every agent. Anyone else gets `{"restricted": true, "measures": []}`, and rating series points are `null` |
 | Portfolio | Only agents the caller may `VIEW`; platform incidents are computed over those agents only |
 | Session drill-down | The [conversation-review rule](workspaces.md): the caller **maintains** the agent (`EDIT`), else `403 {"reason": "FORBIDDEN"}`, and conversation review is enabled on the version asked for — without `version`, on the agent's current version — else `403 {"reason": "REVIEW_DISABLED"}`. Without `version` the page lists only sessions of versions that have review enabled (of the 100 newest). The version checked is the one of the session's **last** turn: a session that moved from a version without review to one with it is listed. The rows carry ids, counts and outcomes, no content; reading the conversation itself goes through the conversation endpoints, which apply the review rule to the conversation's own version |
@@ -635,7 +773,7 @@ says otherwise; the defaults below are the `support` preset's.
 | --- | --- | --- | --- |
 | Reliability | `agentFailureRate` | Failed turns the agent is accountable for ÷ turns (see attribution below) | Scored, **critical**: green ≤ 1 %, red ≥ 5 %, min 30 turns |
 | | `platformFailureRate` | Turns touched by a provider or platform failure — a platform-caused failure, or any failed attempt of class `TRANSIENT`, `RATE_LIMITED` or `TIMEOUT`, **recovered or not** — ÷ turns; `breakdown` lists failed attempts per class | Informational |
-| | `apdex` | (satisfied + tolerating ÷ 2) ÷ timed turns, with satisfied ≤ T and tolerating ≤ 4T (`eddi.health.apdex-t`, 4 s). The label names T ("Response time (Apdex, T = 4 s)"). A period whose days were rolled up with different T values is `null` with a hint rather than a mix. A paused turn is not a latency sample | Scored: green ≥ 0.85, red ≤ 0.70 |
+| | `apdex` | (satisfied + tolerating ÷ 2) ÷ timed turns, with satisfied ≤ T and tolerating ≤ 4T (`eddi.health.apdex-t`, 4 s). The label names T ("Response time (Apdex, T = 4 s)"). A period whose days were rolled up with different T values is `null` with a hint rather than a mix; a period and a baseline (or two compared versions) rolled up with different T values each keep their score but are not compared — no `baseline`, `delta` or `significant`. A paused turn is not a latency sample | Scored: green ≥ 0.85, red ≤ 0.70 |
 | | `turnDurationP95` | The 95th percentile of turn duration, **approximate**: interpolated inside fixed buckets (100 ms … 5 min) | Informational |
 | | `fallbackRate` | Turns that served the configured fallback ÷ turns | Scored: green ≤ 2 %, red ≥ 10 % |
 | Effectiveness | `resolutionRate` | `RESOLVED` + `ASSUMED_RESOLVED` ÷ closed, engaged sessions of judged origins (`n`). `breakdown` always has four parts, each a share of `n` that add up to the rate: `confirmed` (mapped agent actions; external events in H5), `selfReported`, `agentClosed`, `silence`. A rate resting mostly on `silence` is an assumption, not a result | Scored, **critical**: green ≥ 70 %, red ≤ 40 %, min 30 sessions; `null` below the coverage minimum |
@@ -645,7 +783,7 @@ says otherwise; the defaults below are the `support` preset's.
 | | `ratingResponseRate` | Conversation ratings ÷ sessions | Informational |
 | | `replyThumbsUp` | Thumbs-up reply ratings ÷ reply ratings | Scored: green ≥ 80 %, red ≤ 60 %, min 10 |
 | | `guardrailTripRate` | Guardrail trips per turn (can exceed 1) | Informational |
-| Efficiency | `costPerSession` | Spend of every row (undone executions included, so it matches the conversations' cost) ÷ sessions | Informational; scored with `budgets.costPerSessionUsd` |
+| Efficiency | `costPerSession` | Spend of every row (undone executions included, so it matches the conversations' cost) ÷ sessions. The spend comes from the daily rows and the sessions from the session rows: while none of the counted turns has been rolled up yet, the value is `null` ("Not rolled up yet"), not `$0`. A window whose turns are only partly rolled up (today, between two passes) divides the spend rolled up so far — `dataThrough` says how far that is | Informational; scored with `budgets.costPerSessionUsd` |
 | | `costPerResolvedSession` | The period's spend (the selected origins) ÷ resolved sessions — what one resolution costs, failures included | Informational; scored with `budgets.costPerResolvedUsd` |
 | | `tokensPerTurn` | Tokens ÷ turns | Informational; scored with `budgets.tokensPerTurn` |
 | Adoption | `sessions`, `engagedSessions` | Sessions that **ended** in the period (open ones included), from the outcome rows; engaged as [defined above](#sessions) | Informational |
@@ -711,7 +849,11 @@ both.
 `goldenSuite` is the newest finished [agent test](agent-testing.md) run of the
 version deployed to production (any version when none is deployed): `PASS` or
 `FAIL`, `UNKNOWN` when no run finished (an `ERROR`, aborted or cancelled run
-says nothing about the agent), `stale` when older than 14 days.
+says nothing about the agent), `stale` when older than 14 days. The runs are
+looked through newest first until one qualifies, so newer runs of another
+version do not hide the deployed one's. When the deployments cannot be read
+the check is `UNKNOWN` — a run of whatever version ran last is never taken
+for the deployed one's.
 
 ## Status and reasons
 
@@ -1009,7 +1151,7 @@ names. See [MCP Server](mcp-server.md#health-tools-8).
 | `eddi.health.queue-capacity` | `10000` | Rows the health worker may have waiting; past it a row is dropped (`eddi_health_dropped_total`), never waited for |
 | `eddi.health.facts-retention` | `90d` | How long turn rows are kept, in whole UTC days. Also the oldest day the rollup recomputes, and how far back sessions and users are counted |
 | `eddi.health.orphan-sweep-window` | `48h` | How far back the daily orphan sweep looks, by the time each row was **captured** on the turn's thread (its `updatedAt`, set before the row is queued for the health worker): the conversations of those rows are checked, and the rows of those that no longer exist deleted |
-| `eddi.health.orphan-sweep-max` | `50000` | The most conversations one orphan sweep checks; past it a WARN. The sweep keeps no cursor, so the excess is **not** guaranteed a later check: what leaves the window unchecked stays until `eddi.health.facts-retention` |
+| `eddi.health.orphan-sweep-max` | `50000` | The most conversations one orphan sweep checks; past it a WARN. The windowed sweep keeps no cursor, so the excess is **not** guaranteed a later check: turn rows that leave the window unchecked stay until `eddi.health.facts-retention`. Also the page size of the daily full scan of the session outcomes, which keeps its position in the database and walks the whole table |
 | `eddi.health.rollup-interval` | `5m` | How often the `health-rollup` job runs — the normal cadence at which today's numbers catch up, not a bound on their lag (failed or queued days wait for a later pass). At least 15 s; read when the schedule is created |
 | `eddi.health.daily-retention` | `730d` | How long daily rows and change markers are kept |
 | `eddi.health.cache-ttl` | `60s` | How long the views cache what they read from the stores; `0` switches the cache off |
@@ -1039,7 +1181,9 @@ conversations of the rows (and discard markers) captured within
 `eddi.health.orphan-sweep-window` (48 hours) — and of the session outcomes
 evaluated within it, since an evaluation that read a conversation's rows just
 before its delete can write its sessions after it — asks the conversation store
-which of them still exist — one projected read per 500 ids — and deletes the
+which of them still exist — one read of the ids per 500, from the
+authoritative copy (on MongoDB the primary, never a secondary that may not
+have seen a new conversation yet) — and deletes the
 rows (turns and sessions) of those that do not, counted (in rows) as
 `eddi_health_dropped_total{reason="orphaned"}`. Only a definite "does not
 exist" deletes: a batch the conversation store cannot answer keeps its rows,
@@ -1054,8 +1198,9 @@ with their count) rather than deleted without a way to correct the daily rows,
 the sessions being the next sweep's way back to turn rows outside its window.
 At most
 `eddi.health.orphan-sweep-max` conversations are checked per run (a WARN when
-there were more); the sweep keeps no cursor, so conversations past the cap are
-not guaranteed a check before they leave the window, and their rows then stay
+there were more); the windowed sweep keeps no cursor, so conversations past the
+cap are not guaranteed a check before they leave the window (the full scan
+below still reaches those with sessions), and their turn rows then stay
 until retention. The window is measured by **capture** time — `updatedAt` is
 set when the turn's thread captures the row, before it is queued — so a row
 delayed long enough on a queue can be written after its conversation was
@@ -1065,6 +1210,28 @@ covered by the [erasure guarantee](#gdpr), so the sweep matters only for that
 one: an agent-test conversation, purged without a tombstone (its user is
 synthetic), whose row was still queued.
 
+The same job then runs the **full scan**, for rows no delete reached at all:
+an erasure or a permanent conversation delete coordinated by a node of a
+release without session outcomes — during a rolling upgrade, or after a
+rollback with the data left in place — deletes the conversations but not their
+`agentHealthOutcomes` rows, however long ago those were evaluated. Each run
+checks one page of up to `eddi.health.orphan-sweep-max` of the conversations
+that have session outcomes, walking the table in id order from where the last
+run stopped. The position is kept in the database (`health_rollup_state` /
+`healthrollupstate`, shared by every node), and after the last page the next
+run starts over. An orphan found this way loses its turn rows (their days
+re-rolled), its sessions and any pending rating mark, under the same rules as
+above: only a definite "does not exist" deletes, and the position does not move
+past a batch the conversation store could not answer. The position moves only
+from the one the run read (a compare-and-set), so a node that read the same
+position and got less far never sets back another node's advance. A user erasure deletes
+all of the user's conversations, so the sessions it left are orphans too; a
+returning user's newer conversations exist and are never touched. A pass over
+the table takes about (conversations with sessions ÷
+`eddi.health.orphan-sweep-max`) days, and the retention removes whatever is
+older in any case. Removals count as
+`eddi_health_dropped_total{reason="orphaned"}`, like the windowed sweep's.
+
 ## GDPR
 
 Turn rows are personal data about a user's use of an agent:
@@ -1073,7 +1240,12 @@ Turn rows are personal data about a user's use of an agent:
   participant `agentHealthTurns`. Group member conversations are owned by the
   discussion's user and are covered by the same erasure. The delete returns the
   (agent, day)s of the deleted rows, and those days are re-rolled without the
-  user. If the days cannot be read, the rows are deleted all the same, but the
+  user. On MongoDB, which has no delete that returns what it deleted, the
+  delete reads the (agent, day)s first and removes only the rows on those
+  days, repeating while rows remain (up to three rounds) — so a row written
+  between the read and the delete is never removed with a day nobody re-rolls;
+  and a delete that fails part-way still has the days it read re-rolled before
+  the erasure is retried. If the days cannot be read, the rows are deleted all the same, but the
   participant has no agent to fall back on, so those days are **not** re-rolled.
   The rows of the user's own conversations are normally gone before the
   participant runs: the cascade erases them through the erasure guarantee while
@@ -1106,7 +1278,19 @@ Turn rows are personal data about a user's use of an agent:
   each session it wrote, or records a pending removal. The `agentHealthOutcomes`
   step then verifies that no session of the user is left, and a conversation
   delete that none of the conversation is. Their deletes re-roll no day: the
-  daily rows hold no outcome counts.
+  daily rows hold no outcome counts. A rating mark kept across a shutdown
+  (`healthpendingmarks` / `health_pending_marks`) holds only a conversation id,
+  a time and a random revision — no user id, no content; a permanent conversation delete removes
+  it with the sessions, and its verification counts it, so a mark a shutdown
+  writes while the delete runs fails the step and the delete is retried. The
+  shutdown's write keeps no mark of a tombstoned conversation and is tracked by
+  the same drain barrier as the evaluations; the replay drops the mark of a
+  tombstoned conversation, and one whose sessions an erasure removed matches
+  nothing when replayed (a mark only updates stored sessions, never creates
+  one) and is removed then. An erasure or permanent delete coordinated by an
+  older release, which does not know this participant, leaves the sessions of
+  the conversations it deleted; the [full scan](#retention) removes them
+  (see [GDPR → Rolling upgrades](gdpr-compliance.md#residual-limits-of-the-erasure-guarantee)).
 - **Health profiles and report links** (`agentHealthAdministration`) hold only the
   account name of whoever last saved a profile (`updatedBy`) or created a link
   (`createdBy`, with the team snapshot and administrator flag taken when the
@@ -1188,7 +1372,7 @@ eddi_health_rollup_lag_seconds       # Gauge: age of the oldest waiting agent da
 eddi_health_outcomes_sessions_total  # Session outcome rows the outcome evaluation wrote (each re-evaluation counts)
 eddi_health_outcomes_failures_total  # Conversation evaluations that failed, also those the erasure guard refused (the feed retries them for up to an hour)
 eddi_health_outcomes_lag_seconds     # Gauge: how far the outcome evaluation's watermark is behind the clock
-eddi_health_outcomes_rating_overflow_total  # Rating changes the outcome hand-off queue had no room for; tag: result (deferred|dropped)
+eddi_health_outcomes_rating_overflow_total  # Rating changes the outcome hand-off queue had no room for; tag: result (deferred|dropped|trimmed)
 ```
 
 A rating saved or withdrawn marks its session for another look on a hand-off
@@ -1197,7 +1381,26 @@ is full, or the store fails to take the mark, the conversation is deferred
 (`deferred`) and marked — every session of it — once the thread runs its next
 mark or the node runs its next outcome pass; it leaves the deferred set only
 once that mark is stored. Only past 10,000 deferred conversations is a mark
-lost (`dropped`, with a WARN at most once a minute). Both should stay at zero.
+lost (`dropped`, with a WARN at most once a minute) — or at a shutdown that
+could not keep it for the next pass (`dropped` too, with a WARN). The marks
+shutdowns keep are bounded at 50,000 in all: after each keep, and after a pass
+that found more than a page of them to replay, the oldest beyond
+that are removed (`trimmed`, with a WARN), so repeated shutdowns with no pass
+in between cannot grow the table without bound. A trim runs within what is left
+of the shutdown's grace, or of the pass's time (at most 30 s); one cut short
+leaves the rest to the next. On PostgreSQL it holds other writers of the table
+off and is exact. On MongoDB, trims and the replay's removals take turns under
+an expiring lease (`pendingmarks.removal` in `healthrollupstate`, 60 s): without
+it, three shutdowns that each counted a surplus of 100 before any deleted could
+each remove 50 different marks and leave 50 marks fewer than the cap. A trim
+waits for the lease up to 5 s within its budget and otherwise leaves the work
+to the next trim; a replay that finds it held leaves its marks for the next
+pass, which replays them again. Under the lease the trim counts the surplus
+before every round and removes at most half of it per round, so a conversation
+delete meanwhile shortens the trim — except in the last round, where it can
+still cost one mark. A lease holder blocked past the 60 s (judged by the clocks
+of the nodes involved) no longer keeps the others out.
+All should stay at zero.
 
 `eddi_health_dropped_total` should stay at zero for `queue_full`, `store_error`
 and `shutdown`. `erased` and `orphaned` are rows withheld or removed because
