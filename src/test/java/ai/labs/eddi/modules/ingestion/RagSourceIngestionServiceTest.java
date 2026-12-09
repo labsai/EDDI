@@ -122,6 +122,25 @@ class RagSourceIngestionServiceTest {
 
     private static final Duration CLAIM_LEASE = Duration.ofMinutes(25);
 
+    /**
+     * A file store whose first version-checked delete fails, as an unwell store
+     * would; the cleanup lists the files and deletes each by version, so this is
+     * where a failure has to be injected. Later calls behave as the in-memory store
+     * does.
+     */
+    private static final class FailsOnceOnDeleteVersion extends InMemoryIngestedFileStore {
+        private boolean failed;
+
+        @Override
+        public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
+            if (!failed) {
+                failed = true;
+                throw new IllegalStateException("file store unwell");
+            }
+            return super.deleteVersion(sourceKey, listed);
+        }
+    }
+
     private ManualHeartbeat heartbeats;
 
     /** The claims' heartbeat, ticked by hand. */
@@ -1353,6 +1372,41 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a file listing that fails does not hold back the vectors' removal; the files stay owed on their own (#1179)")
+        void aFailedFileListingDoesNotBlockTheVectors() throws Exception {
+            var source = uploadSource("src-files");
+            var failing = new java.util.concurrent.atomic.AtomicBoolean(false);
+            fileStore = new InMemoryIngestedFileStore() {
+                @Override
+                public synchronized List<StoredFile> list(String sourceKey) {
+                    if (failing.get()) {
+                        failing.set(false);
+                        throw new IllegalStateException("file store unwell");
+                    }
+                    return super.list(sourceKey);
+                }
+            };
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            refusedOnce();
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            currentIs(knowledgeBase());
+            failing.set(true);
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            verify(pipeline, times(1)).removeSourceVectors(anyString(), any(), any(), any());
+            assertTrue(owed().vectorsRemoved(), "the vectors are acknowledged though the files could not be listed");
+            assertEquals(1, fileStore.list(keyOf(source)).size(), "the files wait for a retry that can list them");
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertTrue(fileStore.list(keyOf(source)).isEmpty());
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
         @DisplayName("a source handed back after its vectors went loses its stale state, so its runs embed again")
         void aHandoffAfterTheVectorsWentForgetsTheState() throws Exception {
             var source = uploadSource("src-files");
@@ -1402,12 +1456,7 @@ class RagSourceIngestionServiceTest {
         @DisplayName("files a removal could not delete are recorded, though the vectors went")
         void undeletedFilesOfASettledRemovalAreRecorded() throws Exception {
             var source = uploadSource("src-files");
-            fileStore = new InMemoryIngestedFileStore() {
-                @Override
-                public long deleteAll(String sourceKey) {
-                    throw new IllegalStateException("file store unwell");
-                }
-            };
+            fileStore = new FailsOnceOnDeleteVersion();
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
@@ -1586,12 +1635,7 @@ class RagSourceIngestionServiceTest {
         @DisplayName("a record of files only purges nothing, even when a source of the same id has run since (#1179)")
         void aFilesOnlyRecordKeepsTheStateOfALaterRun() throws Exception {
             var source = uploadSource("src-files");
-            fileStore = new InMemoryIngestedFileStore() {
-                @Override
-                public long deleteAll(String sourceKey) {
-                    throw new IllegalStateException("file store unwell");
-                }
-            };
+            fileStore = new FailsOnceOnDeleteVersion();
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
@@ -1614,16 +1658,12 @@ class RagSourceIngestionServiceTest {
         @DisplayName("a record of files only reaches the file store when its store parameters no longer resolve (#1179)")
         void aFilesOnlyRecordNeedsNoDestination() throws Exception {
             var source = uploadSource("src-files");
-            fileStore = new InMemoryIngestedFileStore() {
-                @Override
-                public long deleteAll(String sourceKey) {
-                    throw new IllegalStateException("file store unwell");
-                }
-            };
+            fileStore = new FailsOnceOnDeleteVersion();
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
             service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            assertTrue(owed().vectorsRemoved(), "the files are owed, so the retry has something to do");
             // The global variable its store parameters use was deleted, or repointed.
             doThrow(new IllegalStateException("${vars:store-host} is not defined")).when(pipeline).pinDestination(anyString(), any());
             doThrow(new IllegalStateException("${vars:store-host} is not defined")).when(pipeline).destinationOf(anyString(), any());
@@ -1893,12 +1933,7 @@ class RagSourceIngestionServiceTest {
         @DisplayName("a file-only record is kept when the destination cannot be told as it is recorded, and its retry needs none (#1179)")
         void aFilesOnlyRecordSurvivesAnUnresolvableDestination() throws Exception {
             var source = uploadSource("src-files");
-            fileStore = new InMemoryIngestedFileStore() {
-                @Override
-                public long deleteAll(String sourceKey) {
-                    throw new IllegalStateException("file store unwell");
-                }
-            };
+            fileStore = new FailsOnceOnDeleteVersion();
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);

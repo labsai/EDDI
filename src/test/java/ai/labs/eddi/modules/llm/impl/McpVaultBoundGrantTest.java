@@ -174,7 +174,8 @@ class McpVaultBoundGrantTest {
         assertEquals(KEY, kept.getApiKey());
         assertEquals(McpServerConfig.class, kept.getClass());
         assertEquals(McpToolProviderManager.cacheKey(bound), McpToolProviderManager.cacheKey(kept), "the cache key is unchanged");
-        // A rebuild after a rotation reads whatever the secret is now, as it always did.
+        // A rebuild after a rotation reads whatever the secret is now, as it always
+        // did.
         when(secrets.resolveValue(eq(KEY), any())).thenReturn("rotated");
         buildTransport(kept);
         verify(secrets, never()).resolveWithBinding(eq(KEY), any());

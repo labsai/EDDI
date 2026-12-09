@@ -788,7 +788,8 @@ class ConnectionResolverGrantTest {
 
         assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
         verify(provider, never()).resolve(new SecretReference("default", "client-secret"));
-        // Bound as checked, it resolves for the agent; without a fingerprint it is resolve().
+        // Bound as checked, it resolves for the agent; without a fingerprint it is
+        // resolve().
         register(staticHeader());
         assertEquals("Bearer plain-token", resolver.resolveBound("${connection:crm}", GRAPH, null, agent, checked).headerValue());
         assertEquals("Bearer plain-token", resolver.resolveBound("${connection:crm}", GRAPH, null, agent, null).headerValue());

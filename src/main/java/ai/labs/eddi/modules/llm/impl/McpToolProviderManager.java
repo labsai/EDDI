@@ -2036,6 +2036,19 @@ public class McpToolProviderManager {
 
         @Override
         public String execute(ToolExecutionRequest request, Object memoryId) {
+            return run(request, memoryId, null);
+        }
+
+        /**
+         * Resolves the connection document {@code checkedBinding} names, or refuses the
+         * call: the result cache partitioned it by that binding (#1179).
+         */
+        @Override
+        public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+            return run(request, memoryId, checkedBinding);
+        }
+
+        private String run(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
             try {
                 validateSecretGrant(config, access);
             } catch (IllegalArgumentException e) {
@@ -2050,8 +2063,14 @@ public class McpToolProviderManager {
             // The agent travels with the call, so the request's own credential lookup
             // checks it on the connection document it resolves: an edit landing
             // between the check above and that lookup is refused there.
-            InvocationContext context = InvocationContext.builder().chatMemoryId(memoryId)
-                    .invocationParameters(InvocationParameters.from(SECRET_ACCESS_PARAMETER, access)).build();
+            String fingerprint = checkedFingerprint(config.getApiKey(), checkedBinding);
+            Map<String, Object> parameters = new HashMap<>();
+            parameters.put(SECRET_ACCESS_PARAMETER, access);
+            if (fingerprint != null) {
+                parameters.put(CHECKED_BINDING_PARAMETER, fingerprint);
+            }
+            InvocationContext context = InvocationContext.builder().chatMemoryId(memoryId).invocationParameters(InvocationParameters.from(parameters))
+                    .build();
             return executor.executeWithContext(request, context).resultText();
         }
     }
@@ -2328,6 +2347,32 @@ public class McpToolProviderManager {
      * the one thing the header supplier sees that belongs to a single call.
      */
     static final String SECRET_ACCESS_PARAMETER = "eddi.mcp.secretAccess";
+
+    /**
+     * The invocation parameter carrying the connection document fingerprint a
+     * call's grant was checked on: the call resolves exactly that document or is
+     * refused, so a connection rebound between the check and the call cannot send
+     * its new credential under the old binding's result cache partition (#1179).
+     */
+    static final String CHECKED_BINDING_PARAMETER = "eddi.mcp.checkedBinding";
+
+    /**
+     * The connection fingerprint inside {@link #grantedBinding}'s value for
+     * {@code apiKey}, or {@code null} when there is none.
+     */
+    static String checkedFingerprint(String apiKey, String checkedBinding) {
+        String prefix = apiKey + "|";
+        return apiKey != null && checkedBinding != null && checkedBinding.startsWith(prefix) ? checkedBinding.substring(prefix.length()) : null;
+    }
+
+    static String checkedBindingOf(McpCallContext callContext) {
+        if (callContext == null || callContext.invocationContext() == null || callContext.invocationContext().invocationParameters() == null) {
+            return null;
+        }
+        return callContext.invocationContext().invocationParameters().get(CHECKED_BINDING_PARAMETER) instanceof String fingerprint
+                ? fingerprint
+                : null;
+    }
 
     /**
      * The agent a tool call runs for, as {@link #grantChecked} attached it, or
@@ -2870,7 +2915,10 @@ public class McpToolProviderManager {
             // No principal offered: the resolver reads the turn's bound one, which is
             // the only place a per-user decision can be taken from here. The agent's
             // grant is read on the very document resolved (#1179).
-            var credential = connectionResolver.resolve(configuredKey, URI.create(config.getUrl()), null, callerAccess(callContext));
+            String checked = checkedBindingOf(callContext);
+            var credential = checked == null
+                    ? connectionResolver.resolve(configuredKey, URI.create(config.getUrl()), null, callerAccess(callContext))
+                    : connectionResolver.resolveBound(configuredKey, URI.create(config.getUrl()), null, callerAccess(callContext), checked);
             return Map.of(credential.headerName(), credential.headerValue());
         }
         if (!callerBound) {

@@ -1043,7 +1043,9 @@ operator removes them from the vector store by hand.
   back under the same id and type at the same store takes its documents over, and the record is
   dropped. Added back at another store, only the old store's vectors are removed. Added back with
   the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
-  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed. The
+  `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed, when the
+  owed removal is at the same store or cannot be told apart from it; one owed at a store that is
+  certainly another does not block the run. The
   run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
   repointed between the request and the run cannot let it write where the removal is owed. Uploaded
   files are deleted only in the version the retry listed, and the version check is part of the

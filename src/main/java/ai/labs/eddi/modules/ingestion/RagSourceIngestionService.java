@@ -1553,7 +1553,7 @@ public class RagSourceIngestionService {
         // Before the configuration is read: a file uploaded after the read belongs to
         // a source re-added after it, and must not be among those deleted.
         List<StoredFile> files = source.isUpload()
-                ? fileStore.list(IngestionPipeline.stateKey(ragConfigId, source))
+                ? listFilesOrNull(ragConfigId, source)
                 : List.of();
         RagConfiguration knowledgeBase = currentKnowledgeBase(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
@@ -1736,7 +1736,7 @@ public class RagSourceIngestionService {
         }
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         List<StoredFile> files = source.isUpload()
-                ? fileStore.list(sourceKey)
+                ? listFilesOrNull(ragConfigId, source)
                 : List.of();
         RagConfiguration knowledgeBase = currentKnowledgeBase(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
@@ -1907,9 +1907,16 @@ public class RagSourceIngestionService {
      * replacement — identical bytes included — is a version of its own and is left,
      * as the re-added source's.
      *
+     * @param files
+     *            what was listed, or {@code null} when the listing failed (they
+     *            stay owed)
      * @return whether they are all gone
      */
     private boolean deleteFiles(String ragConfigId, IngestionSource source, List<StoredFile> files) {
+        if (files == null) {
+            // The listing failed: which files are owed is not known, so they stay owed.
+            return false;
+        }
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         int deleted = 0;
         for (StoredFile file : files) {
@@ -1930,6 +1937,22 @@ public class RagSourceIngestionService {
             LOGGER.infof("Deleted %d uploaded file(s) of source %s", deleted, LogSanitizer.sanitize(source.getName()));
         }
         return true;
+    }
+
+    /**
+     * The uploaded files of {@code source}, or {@code null} when the file store
+     * could not list them. A failed listing must not stop the vectors' removal: the
+     * files then stay owed on their own (a files-only record), and the version
+     * checks run on the listing of the retry that finds the store well again.
+     */
+    private List<StoredFile> listFilesOrNull(String ragConfigId, IngestionSource source) {
+        try {
+            return fileStore.list(IngestionPipeline.stateKey(ragConfigId, source));
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Could not list the uploaded files of removed source %s of knowledge base %s; they stay owed",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return null;
+        }
     }
 
     private static ScheduleConfiguration buildSchedule(String ragConfigId, Integer version, String sourceId,

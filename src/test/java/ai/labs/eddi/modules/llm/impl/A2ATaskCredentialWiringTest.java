@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -270,7 +271,14 @@ class A2ATaskCredentialWiringTest {
             var executor = manager().discoverTools(List.of(config("${connection:sf}")), AGENT_A).executors().get("peer_lookup");
 
             when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.SERVICE));
-            assertNotNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"), "a SERVICE credential is partitioned, not bypassed");
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A))).thenReturn("fingerprint-one");
+            String first = ToolLoopRunner.credentialPartition(executor, "peer_lookup");
+            when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A))).thenReturn("fingerprint-two");
+            String second = ToolLoopRunner.credentialPartition(executor, "peer_lookup");
+            assertNotNull(first, "a SERVICE credential is partitioned, not bypassed");
+            assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, first);
+            assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, second);
+            assertNotEquals(first, second, "a different credential is a different partition");
 
             when(connectionResolver.bindingOf("${connection:sf}")).thenReturn(Optional.of(Binding.CALLER_SUPPLIED));
             assertNull(ToolLoopRunner.credentialPartition(executor, "peer_lookup"),

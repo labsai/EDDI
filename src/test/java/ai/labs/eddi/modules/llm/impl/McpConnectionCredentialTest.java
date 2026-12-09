@@ -52,6 +52,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -554,6 +555,28 @@ class McpConnectionCredentialTest {
             // keeps the session's
             // access; the per-call check is what covers it.
             assertEquals(Map.of("Authorization", "Bearer live-token"), headerFor(config("${connection:crm}"), toolCall()));
+        }
+
+        @Test
+        @DisplayName("a call handed the binding its grant was checked on is refused when the connection is another by the time it resolves (#1179)")
+        void callResolvesTheCheckedConnectionOrIsRefused() {
+            register(serviceConnection());
+            InvocationContext invocation = InvocationContext.builder().chatMemoryId("m")
+                    .invocationParameters(InvocationParameters.from(Map.<String, Object>of(McpToolProviderManager.SECRET_ACCESS_PARAMETER,
+                            SecretAccess.agent(GRANTED), McpToolProviderManager.CHECKED_BINDING_PARAMETER, "fingerprint-of-another-connection")))
+                    .build();
+
+            var e = assertThrows(ConnectionException.class, () -> headerFor(config("${connection:crm}"), new McpCallContext(invocation, null)));
+
+            assertEquals(ConnectionException.Reason.SECRET_CHANGING, e.getReason());
+        }
+
+        @Test
+        @DisplayName("the checked fingerprint is the part of the grant binding after the apiKey, and only for a connection key")
+        void checkedFingerprintIsTheConnectionPart() {
+            assertEquals("fp", McpToolProviderManager.checkedFingerprint("${connection:crm}", "${connection:crm}|fp"));
+            assertNull(McpToolProviderManager.checkedFingerprint("${vault:k}", "${vault:k}"));
+            assertNull(McpToolProviderManager.checkedFingerprint("${connection:crm}", null));
         }
 
         @Test
