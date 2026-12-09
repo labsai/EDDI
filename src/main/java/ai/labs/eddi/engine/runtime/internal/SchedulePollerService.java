@@ -5,12 +5,14 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -314,10 +316,11 @@ public class SchedulePollerService {
                 }
                 boolean handedOver = false;
                 try {
-                    // Read BEFORE the claim overwrites it: a due row still CLAIMED is one
-                    // whose lease expired with no outcome recorded.
-                    boolean staleClaim = schedule.getFireStatus() == FireStatus.CLAIMED;
                     if (claimSchedule(schedule, now)) {
+                        // The status the row had before this claim overwrote it (the claim
+                        // returns it, see tryClaimFor): a due row still CLAIMED is one whose
+                        // lease expired with no outcome recorded.
+                        boolean staleClaim = schedule.getFireStatus() == FireStatus.CLAIMED;
                         if (staleClaim) {
                             onUnreportedFire(schedule);
                         } else {
@@ -424,18 +427,21 @@ public class SchedulePollerService {
      */
     private boolean tryClaimFor(ScheduleConfiguration schedule, Instant now, boolean dueOnly)
             throws IResourceStore.ResourceStoreException {
-        boolean claimed = dueOnly
-                ? scheduleStore.tryClaim(schedule.getId(), instanceId, now, effectiveLeaseTimeout)
+        Optional<ScheduleConfiguration> claimed = dueOnly
+                // Conditional on the due time read with the row: the fire's run id derives
+                // from it (ScheduleFireExecutor.runIdOf).
+                ? scheduleStore.tryClaim(schedule.getId(), instanceId, now, effectiveLeaseTimeout, schedule.getNextFire())
                 : scheduleStore.tryClaimAnyTime(schedule.getId(), instanceId, now, effectiveLeaseTimeout);
-        if (!claimed) {
+        if (claimed.isEmpty()) {
             return false;
         }
-        // tryClaim() returns only a boolean; it does not hand back the fireId it
-        // just persisted. Without this, the in-memory ScheduleConfiguration keeps
-        // its stale pre-claim fireId (often null), which ScheduleFireExecutor uses
-        // for fire-log correlation and injects into the agent context — the fired
-        // turn couldn't be correlated to the claimed DB row. Both MongoScheduleStore
-        // and PostgresScheduleStore derive the persisted fireId identically as
+        adoptClaimedState(schedule, claimed.get());
+        // The claim hands back the row as it stood BEFORE it, not the fireId it just
+        // persisted. Without this, the in-memory ScheduleConfiguration keeps its stale
+        // pre-claim fireId (often null), which ScheduleFireExecutor uses for fire-log
+        // correlation and injects into the agent context — the fired turn couldn't be
+        // correlated to the claimed DB row. Both MongoScheduleStore and
+        // PostgresScheduleStore derive the persisted fireId identically as
         // `scheduleId + "_" + now` — mirror that here to keep the in-memory copy in
         // sync with what was actually written.
         schedule.setFireId(IScheduleStore.fireIdOf(schedule.getId(), now));
@@ -443,22 +449,81 @@ public class SchedulePollerService {
     }
 
     /**
+     * Replaces the fire state of the copy the caller read with that of the row the
+     * claim matched (see {@link IScheduleStore#tryClaim}).
+     * <p>
+     * The poll reads where it is cheapest, so its copy can lag the primary; a
+     * manual fire's copy is a plain read as well. What the fire derives its run id
+     * and its conversation from — the pre-claim status, the occurrence record, the
+     * persistent conversation — and the attempt number must come from the row that
+     * was claimed: from a lagging copy a retry of a manual fire missed that fire's
+     * run id, and a persistent schedule started a second conversation over the one
+     * an earlier attempt had recorded, so the occurrence's key could not find the
+     * turn that attempt committed and the input ran twice. The configuration the
+     * caller already judged (owner, agent, message) stays as it read it.
+     * <p>
+     * The origin taint (email plan v3 §5.3) is taken from the claimed row as well,
+     * added to whatever the caller's copy carries: a schedule that gained
+     * {@code metadata.turnOrigin} after that copy was read — a tainted retry,
+     * enable or manual fire stamped it — fires tainted. It is only ever added,
+     * never removed.
+     */
+    static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
+        if (claimed == schedule) {
+            return;
+        }
+        schedule.setEnabled(claimed.isEnabled());
+        schedule.setNextFire(claimed.getNextFire());
+        schedule.setLastFired(claimed.getLastFired());
+        schedule.setFireStatus(claimed.getFireStatus());
+        schedule.setClaimedBy(claimed.getClaimedBy());
+        schedule.setClaimedAt(claimed.getClaimedAt());
+        schedule.setFailCount(claimed.getFailCount());
+        schedule.setNextRetryAt(claimed.getNextRetryAt());
+        schedule.setPersistentConversationId(claimed.getPersistentConversationId());
+        schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
+        schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
+        schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata())));
+    }
+
+    /**
      * One fire handed to the executor: it releases its slot and its bookkeeping
      * exactly once, whether it ended normally or was cut off by the watchdog.
+     * <p>
+     * Whoever wins {@link #finished} owns the outcome. The worker wins it by ending
+     * ({@link #finish}); the watchdog wins it by timing the fire out
+     * ({@link #claimTimeout}), and then counts the timeout <em>before</em> it
+     * interrupts the worker and frees the slot. (It used to interrupt first and
+     * count afterwards, so the interrupted worker's own {@code finish()} could free
+     * the slot before the timeout was counted; and a fire that ended between an
+     * {@code isDone()} check and the cancel was counted as timed out.)
      */
     private final class InFlightFire {
         private final AtomicBoolean finished = new AtomicBoolean();
         private volatile ScheduledFuture<?> deadline;
 
+        /** The fire ended on its own; a no-op once the watchdog has claimed it. */
         void finish() {
             if (finished.compareAndSet(false, true)) {
-                ScheduledFuture<?> watch = deadline;
-                if (watch != null) {
-                    watch.cancel(false);
-                }
-                inFlight.remove(this);
-                fireSlots.release();
+                release();
             }
+        }
+
+        /**
+         * The watchdog's claim on the outcome: {@code true} only if the fire had not
+         * ended yet, in which case the caller must {@link #release} it.
+         */
+        boolean claimTimeout() {
+            return finished.compareAndSet(false, true);
+        }
+
+        void release() {
+            ScheduledFuture<?> watch = deadline;
+            if (watch != null) {
+                watch.cancel(false);
+            }
+            inFlight.remove(this);
+            fireSlots.release();
         }
     }
 
@@ -489,16 +554,22 @@ public class SchedulePollerService {
         inFlight.add(fire);
         try {
             Duration deadline = batchDeadline();
+            // Before the watchdog is armed, so the fire's turn gives up (origin + fire
+            // timeout) no later than the watchdog interrupts it (origin + fire timeout +
+            // grace): ScheduleFireExecutor counts its give-up time from here.
+            schedule.setDispatchedAt(Instant.now());
             fire.deadline = fireWatchdog.schedule(() -> {
-                if (!task.isDone()) {
-                    task.cancel(true);
+                if (fire.claimTimeout()) {
+                    // Counted before the slot is freed: whatever sees the slot back
+                    // sees the timeout too.
                     fireTimedOutCounter.increment();
+                    task.cancel(true);
                     LOGGER.errorf("[SCHEDULE] A fire exceeded eddi.schedule.fire-timeout (%s, plus %s grace) and was interrupted. "
                             + "If it honours the interrupt it is recorded FAILED and retried with backoff; if it ignores it, nothing "
                             + "is recorded until its %s lease expires, and the re-claim then counts it as a failed attempt. Raise "
                             + "eddi.schedule.fire-timeout for jobs that legitimately run longer (the lease follows it).", fireTimeout,
                             batchGrace, effectiveLeaseTimeout);
-                    fire.finish();
+                    fire.release();
                 }
             }, Math.max(deadline.toNanos(), 1_000_000L), TimeUnit.NANOSECONDS);
             fireWorkers.execute(task);
@@ -550,6 +621,11 @@ public class SchedulePollerService {
     @PreDestroy
     void shutdownFires() {
         stopping = true;
+        if (fireExecutor != null) {
+            // A drain interrupt is not a timeout: the turns it cuts short must not be
+            // cancelled.
+            fireExecutor.beginShutdown();
+        }
         if (fireWorkers == null) {
             return;
         }
@@ -653,12 +729,24 @@ public class SchedulePollerService {
      * tight re-fire loop. Those fall through to {@link #onFireFailed}, which
      * retries them with backoff and eventually dead-letters: for a one-shot that is
      * the honest outcome, because the single delivery it existed for really never
-     * happened.
+     * happened. The exception is a self-continuation: its fire is skipped only when
+     * it was deferred behind a newer decision that is not armed yet
+     * ({@code ContinuationFireHandler}), and it is re-armed
+     * {@link ConversationContinuations#DEFER_INTERVAL} later, like a HITL timeout,
+     * without counting a failure. The handler bounds how long that goes on.
      */
     private void onFireSkipped(ScheduleConfiguration schedule) {
         try {
             Instant due = schedule.getNextFire();
             Instant nextFire = due != null && due.isAfter(Instant.now()) ? due : computeNextFire(schedule);
+            if (nextFire == null && ConversationContinuations.isContinuationSchedule(schedule.getMetadata())) {
+                Instant retryAt = Instant.now().plus(ConversationContinuations.DEFER_INTERVAL);
+                scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+                fireSkippedCounter.increment();
+                LOGGER.infof("[SCHEDULE] Continuation schedule '%s' (id=%s) deferred behind a newer decision; re-armed for %s",
+                        schedule.getName(), schedule.getId(), retryAt);
+                return;
+            }
             if (nextFire == null) {
                 onFireFailed(schedule);
                 return;
@@ -672,16 +760,59 @@ public class SchedulePollerService {
         }
     }
 
+    /**
+     * Release the claim of a fire that completed and arm its next one.
+     * <p>
+     * The fire has already happened, so nothing in here may make it happen again. A
+     * next fire that cannot be computed (a cron with no match any more, or a stored
+     * expression that no longer parses) used to throw before the claim was
+     * released: the row stayed CLAIMED, its lease ran out, and the schedule was
+     * fired again — a real LLM turn each time — until it dead-lettered. Now the
+     * fire is recorded as completed and the schedule ends DISABLED with
+     * {@link ScheduleConfiguration#DISABLED_NO_NEXT_FIRE}. A store write that fails
+     * is retried a few times for the same reason; only a store that stays down
+     * leaves the claim to its lease.
+     */
     private void onFireCompleted(ScheduleConfiguration schedule) {
+        Instant nextFire = null;
+        boolean exhausted = false;
         try {
-            Instant nextFire = computeNextFire(schedule);
-            scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire);
-            // Note: markCompleted with null nextFire auto-disables (fix #5 in
-            // MongoScheduleStore)
-        } catch (Exception e) {
-            LOGGER.errorf(e, "[SCHEDULE] Failed to mark completed: %s", schedule.getId());
+            nextFire = computeNextFire(schedule);
+        } catch (RuntimeException e) {
+            exhausted = true;
+            meterRegistry.counter("eddi.schedule.nextfire.exhausted").increment();
+            LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) fired, but no next fire time exists (%s) — it is disabled with reason '%s'",
+                    schedule.getName(), schedule.getId(), e.getMessage(), ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
+        }
+        // markCompleted with a null nextFire disables the schedule (fix #5 in the
+        // stores). An exhausted cron records its reason in that same write, fenced on
+        // this fire's claim: a separate disable by id afterwards overwrote an operator
+        // who re-enabled the schedule or changed its cron in between. A retry below is
+        // fenced the same way, so it cannot land after such a change either.
+        for (int attempt = 1; attempt <= COMPLETE_ATTEMPTS; attempt++) {
+            try {
+                if (exhausted) {
+                    scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), null, ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
+                } else {
+                    scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire);
+                }
+                return;
+            } catch (Exception e) {
+                LOGGER.errorf(e, "[SCHEDULE] Failed to mark completed (attempt %d/%d): %s", attempt, COMPLETE_ATTEMPTS, schedule.getId());
+                if (attempt < COMPLETE_ATTEMPTS) {
+                    try {
+                        Thread.sleep(COMPLETE_RETRY_PAUSE_MILLIS * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
         }
     }
+
+    private static final int COMPLETE_ATTEMPTS = 3;
+    private static final long COMPLETE_RETRY_PAUSE_MILLIS = 200;
 
     /**
      * Compute next fire time based on trigger type. Fix #13: handle heartbeat and
@@ -926,7 +1057,15 @@ public class SchedulePollerService {
      *             if the claim could not be attempted at all
      */
     public boolean claimForManualFire(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
-        return tryClaimFor(schedule, Instant.now(), false);
+        boolean claimed = tryClaimFor(schedule, Instant.now(), false);
+        if (claimed) {
+            // Its turn gets a key of its own: a manual fire is one click, not a retry.
+            schedule.setManualFire(true);
+            // The origin of its give-up time, taken before runWithinDeadline starts the
+            // bound the caller waits on (see dispatch).
+            schedule.setDispatchedAt(Instant.now());
+        }
+        return claimed;
     }
 
     /**

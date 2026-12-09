@@ -10,6 +10,7 @@ import { formatDuration, formatUsd } from "@eddi/app-kit/lib/utils";
 import { renderValue } from "@/lib/agent-test-utils";
 import type {
   AgentTestRun,
+  ApprovalRecord,
   AttemptResult,
   CaseResult,
   ExpectationFailure,
@@ -70,6 +71,95 @@ function FailureRow({ failure }: { failure: ExpectationFailure }) {
           </pre>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Tool call arguments and approvals ─────────────────────────────────────
+
+/** The run record's enum values in the reader's language; an unknown value as it is. */
+function useValueLabel(): (value?: string) => string | undefined {
+  const { t } = useTranslation();
+  return (value) => {
+    switch (value) {
+      case "APPROVED":
+        return t("agentTests.result.value.APPROVED", "Approved");
+      case "REJECTED":
+        return t("agentTests.result.value.REJECTED", "Rejected");
+      case "TIMEOUT":
+        return t("agentTests.result.value.TIMEOUT", "Timed out");
+      case "MOCKED":
+        return t("agentTests.result.value.MOCKED", "Mocked");
+      case "LIVE":
+        return t("agentTests.result.value.LIVE", "Live");
+      case "NOT_EXECUTED":
+        return t("agentTests.result.value.NOT_EXECUTED", "Not executed");
+      case "BLOCKED":
+        return t("agentTests.result.value.BLOCKED", "Blocked");
+      case "TOOL_CALL":
+        return t("agentTests.result.value.TOOL_CALL", "Tool call");
+      case "RULE":
+        return t("agentTests.result.value.RULE", "Rule");
+      case "WAIT_INDEFINITELY":
+        return t("agentTests.result.value.WAIT_INDEFINITELY", "Wait indefinitely");
+      case "AUTO_APPROVE":
+        return t("agentTests.result.value.AUTO_APPROVE", "Auto-approve");
+      case "AUTO_REJECT":
+        return t("agentTests.result.value.AUTO_REJECT", "Auto-reject");
+      case "ABORT":
+        return t("agentTests.result.value.ABORT", "Abort");
+      default:
+        return value;
+    }
+  };
+}
+
+function CallArguments({ tool, args, truncated, tag }: { tool: string; args?: string; truncated?: boolean; tag?: string }) {
+  const { t } = useTranslation();
+  const label = useValueLabel();
+  return (
+    <div className="text-xs" data-testid="call-arguments">
+      <code className="rounded bg-secondary px-1 font-semibold">{tool}</code>
+      {tag && (
+        <span className="ms-1.5 text-[10px] uppercase tracking-wider text-muted-foreground" data-value={tag}>
+          {label(tag)}
+        </span>
+      )}
+      {args !== undefined ? (
+        <pre className="mt-0.5 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-background p-1.5 font-mono">{args}</pre>
+      ) : (
+        <em className="ms-1.5 text-muted-foreground">{t("agentTests.result.argumentsOmitted", "(arguments not recorded)")}</em>
+      )}
+      {truncated && <span className="text-[10px] text-muted-foreground">{t("agentTests.result.argumentsTruncated", "(cut)")}</span>}
+    </div>
+  );
+}
+
+function ApprovalBlock({ approval }: { approval: ApprovalRecord }) {
+  const { t } = useTranslation();
+  const label = useValueLabel();
+  return (
+    <div className="rounded-md border border-border p-1.5" data-testid="approval-record" data-decision={approval.decision ?? "NONE"}>
+      <p className="flex flex-wrap items-center gap-1.5 text-xs">
+        <code className="rounded bg-secondary px-1">{label(approval.pauseType) ?? "—"}</code>
+        <span className="font-semibold text-foreground" data-testid="approval-decision">
+          {label(approval.decision) ?? t("agentTests.result.approvalUndecided", "not decided")}
+        </span>
+        {approval.timeoutPolicy && (
+          <span className="text-muted-foreground" data-testid="approval-timeout-policy">
+            ({label(approval.timeoutPolicy)})
+          </span>
+        )}
+        {approval.stateAfter && (
+          <span className="text-muted-foreground">
+            → <code>{approval.stateAfter}</code>
+          </span>
+        )}
+      </p>
+      {approval.error && <p className="mt-1 text-xs text-destructive">{approval.error}</p>}
+      {(approval.calls ?? []).map((c, i) => (
+        <CallArguments key={`${c.tool}-${i}`} tool={c.tool} args={c.arguments} truncated={c.argumentsTruncated} tag={c.decision} />
+      ))}
     </div>
   );
 }
@@ -150,6 +240,38 @@ function TurnRow({ turn, unmocked }: { turn: TurnResult; unmocked: string[] }) {
                 })
               )}
             </dd>
+            {(turn.toolCallDetails ?? []).length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t("agentTests.result.callArguments", "Arguments")}</dt>
+                <dd className="space-y-1" data-testid="turn-call-details">
+                  {turn.toolCallDetails!.map((c, i) => (
+                    <CallArguments key={`${c.tool}-${i}`} tool={c.tool} args={c.arguments} truncated={c.argumentsTruncated} tag={c.outcome} />
+                  ))}
+                </dd>
+              </>
+            )}
+            {(turn.approvals ?? []).length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t("agentTests.result.approvals", "Approvals")}</dt>
+                <dd className="space-y-1.5" data-testid="turn-approvals">
+                  {turn.approvals!.map((a, i) => (
+                    <ApprovalBlock key={i} approval={a} />
+                  ))}
+                </dd>
+              </>
+            )}
+            {turn.captured && Object.keys(turn.captured).length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t("agentTests.result.captured", "Captured")}</dt>
+                <dd className="flex flex-wrap gap-1" data-testid="turn-captured">
+                  {Object.entries(turn.captured).map(([name, value]) => (
+                    <code key={name} className="rounded bg-secondary px-1">
+                      {name} = {value}
+                    </code>
+                  ))}
+                </dd>
+              </>
+            )}
             {turn.conversationState && (
               <>
                 <dt className="text-muted-foreground">{t("agentTests.result.state", "State after")}</dt>

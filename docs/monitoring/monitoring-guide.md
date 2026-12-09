@@ -112,6 +112,7 @@ can reach EDDI.
 |--------|------|-------------|
 | `eddi_tool_execution_failure` | Counter | Failed tool executions (by tool name) |
 | `eddi_tool_execution_ratelimited` | Counter | Rate-limited tool executions |
+| `eddi_tool_execution_escalation_refused` | Counter | Calls refused because an email-started turn tried to change a channel integration or decide an approval (by tool name) |
 | `eddi_tool_quota_decisions` | Counter | `toolQuotas` decisions per call (tags `tool`, `outcome`: `allowed`, `refused`, `precheck_refused`, `unavailable`, `released`) |
 | `eddi_tool_quota_store_failures` | Counter | `toolQuotas` counter-store operations that failed; the call was refused (fail closed). Tag `operation` |
 | `eddi_tool_ratelimit_allowed` | Counter | Allowed rate limit checks (by tool) |
@@ -252,8 +253,13 @@ Rules that apply to all of them:
 ```properties
 # application.properties — OTel is disabled by default
 quarkus.otel.service.name=eddi
+quarkus.otel.exporter.otlp.protocol=grpc
 quarkus.otel.exporter.otlp.endpoint=http://localhost:4317
 quarkus.otel.sdk.disabled=true
+# Every trace is kept; the ratio can be lowered at runtime
+# (QUARKUS_OTEL_TRACES_SAMPLER_ARG=0.1 keeps 10%).
+quarkus.otel.traces.sampler=parentbased_traceidratio
+quarkus.otel.traces.sampler.arg=1.0
 
 # Enable via env var when a collector is available:
 #   QUARKUS_OTEL_SDK_DISABLED=false
@@ -284,7 +290,7 @@ table, not a `/v1/traces` URL.
 ```bash
 QUARKUS_OTEL_SDK_DISABLED=false
 QUARKUS_OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<endpoint>
-QUARKUS_OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=<grpc|http/protobuf>   # default grpc
+QUARKUS_OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=<grpc|http/protobuf>   # EDDI sets grpc; Quarkus 4 itself defaults to http/protobuf
 QUARKUS_OTEL_EXPORTER_OTLP_TRACES_HEADERS=<name>=<value>          # only where a backend needs auth
 ```
 

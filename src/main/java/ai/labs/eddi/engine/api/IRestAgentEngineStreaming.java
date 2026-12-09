@@ -45,7 +45,10 @@ public interface IRestAgentEngineStreaming {
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.SERVER_SENT_EVENTS)
     @Operation(summary = "Send message with SSE streaming", description = "Send user input and receive streaming SSE response "
-            + "with workflow events and LLM tokens.")
+            + "with workflow events and LLM tokens. Add the query parameter retractable=true when the client handles the "
+            + "stream_retracted event (it removes the given number of trailing characters from the reply); without it an answer "
+            + "that may still be replaced after streaming (a re-asking streamTextField task, a retract output guardrail) is "
+            + "buffered and sent once.")
     void sayStreaming(@PathParam("conversationId") String conversationId, @QueryParam("returnDetailed")
     @DefaultValue("false") Boolean returnDetailed,
                       @QueryParam("returnCurrentStepOnly")
@@ -65,7 +68,8 @@ public interface IRestAgentEngineStreaming {
                        + "owner-or-admin access that say needs: an approver-only caller (eddi-approver, neither owner nor admin) gets 403 and the pause "
                        + "is not consumed - such callers decide with the plain POST /agents/{conversationId}/resume. Once the decision is accepted the stream carries hitl_resume, "
                        + "then the turn's task_start / tool_call / tool_result / token / task_complete events, "
-                       + "approval_required when the turn pauses again, and finally done (or error).")
+                       + "approval_required when the turn pauses again, and finally done (or error). retractable=true opts in to "
+                       + "stream_retracted, as on POST /agents/{conversationId}/stream.")
     void resumeStreaming(@PathParam("conversationId") String conversationId, HitlDecision decision,
                          @QueryParam("returnDetailed")
                          @DefaultValue("false") Boolean returnDetailed,

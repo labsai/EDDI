@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import java.util.Optional;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.backup.model.UpgradeResult;
@@ -68,6 +69,7 @@ import static org.mockito.Mockito.when;
  * reason to read this instance's log.
  */
 @DisplayName("RestImportService — connections")
+@SharedWorkingDirTmp
 class RestImportServiceConnectionsTest {
 
     private static final String AGENT_ORIGIN_ID = "aabb11112222333344445555";
@@ -164,7 +166,7 @@ class RestImportServiceConnectionsTest {
         // so the import writes one: without it the name never resolves —
         // ${connection:jira} is found through the descriptor index, and no response
         // filter runs on an in-process call.
-        verify(documentDescriptorStore).createDescriptor(eq(CREATED_CONNECTION_ID), eq(1), any());
+        verify(documentDescriptorStore).createDescriptor(eq(CREATED_CONNECTION_ID), eq(1), any(), any());
     }
 
     @Test
@@ -205,7 +207,7 @@ class RestImportServiceConnectionsTest {
         }
 
         assertEquals(201, response.getStatus());
-        verify(documentDescriptorStore, never()).createDescriptor(eq(CREATED_CONNECTION_ID), any(), any());
+        verify(documentDescriptorStore, never()).createDescriptor(eq(CREATED_CONNECTION_ID), any(), any(), any());
     }
 
     @Test
@@ -244,7 +246,7 @@ class RestImportServiceConnectionsTest {
         assertEquals(201, response.getStatus());
         assertEquals("1", response.getHeaderString("X-Connections-Skipped"));
         verify(agentStore).create(any());
-        verify(documentDescriptorStore, never()).createDescriptor(eq(CREATED_CONNECTION_ID), any(), any());
+        verify(documentDescriptorStore, never()).createDescriptor(eq(CREATED_CONNECTION_ID), any(), any(), any());
     }
 
     @Test
@@ -262,7 +264,7 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
     }
 
     @Test
@@ -292,7 +294,7 @@ class RestImportServiceConnectionsTest {
         when(restConnectionStore.createConnection(any()))
                 .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
         doThrow(new IllegalStateException("descriptor store down")).when(documentDescriptorStore).createDescriptor(eq(CREATED_CONNECTION_ID),
-                eq(1), any());
+                eq(1), any(), any());
 
         try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
                 connectionStore)) {
@@ -301,7 +303,7 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
         verify(agentStore, never()).create(any());
     }
 
@@ -357,7 +359,7 @@ class RestImportServiceConnectionsTest {
         }
 
         verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
     }
 
     private static UpgradeResult upgraded() {

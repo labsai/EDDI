@@ -28,8 +28,9 @@ import java.util.Optional;
 /**
  * MongoDB implementation of {@link IConnectionGrantStore}.
  * <p>
- * The two conditional updates below are the ones that matter; everything else
- * is ordinary document mapping.
+ * The conditional updates of the refresh (the claim, the keep, the bind and the
+ * release) and the re-seal are the ones that matter; everything else is
+ * ordinary document mapping.
  */
 @ApplicationScoped
 @DefaultBean
@@ -54,6 +55,12 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     private static final String FIELD_VERSION = "version";
     private static final String FIELD_REFRESH_IN_PROGRESS = "refreshInProgress";
     private static final String FIELD_LEASE_EXPIRES = "refreshLeaseExpiresAt";
+    /**
+     * Added after the collection shipped; a document without it is an unbound
+     * grant, read as {@code null} (see
+     * {@link ConnectionGrant#getCredentialBinding}).
+     */
+    private static final String FIELD_CREDENTIAL_BINDING = "credentialBinding";
 
     private final MongoCollection<Document> grants;
 
@@ -87,7 +94,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
                 Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()), Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()),
                 Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()), Updates.set(FIELD_DEK, grant.getDekId()),
                 Updates.set(FIELD_EXPIRES, toDate(grant.getExpiresAt())), Updates.set(FIELD_SCOPES, grant.getScopes()),
-                Updates.set(FIELD_STATUS, grant.statusName()),
+                Updates.set(FIELD_STATUS, grant.statusName()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding()),
                 Updates.set(FIELD_UPDATED, Date.from(now)), Updates.setOnInsert(FIELD_CREATED, Date.from(now)),
                 Updates.set(FIELD_LAST_REFRESH, toDate(grant.getLastRefreshAt())),
                 // The lease is cleared on any upsert: a fresh grant written by the
@@ -124,38 +131,98 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         Bson filter = Filters.and(key(tenantId, connectionName, principal), free);
         // A pipeline update, the only form in which $$NOW can be written. The
         // claimant id goes through $literal because a pipeline reads any string
-        // starting with '$' as a field path.
+        // starting with '$' as a field path. The version advances: it is the claim
+        // generation (see IConnectionGrantStore), so a former claimant's writes,
+        // guarded by the version it read, miss from here on.
         List<Bson> update = List.of(new Document("$set", new Document(FIELD_REFRESH_IN_PROGRESS, new Document("$literal", claimantId))
-                .append(FIELD_LEASE_EXPIRES, new Document("$add", List.of("$$NOW", lease.toMillis())))));
+                .append(FIELD_LEASE_EXPIRES, new Document("$add", List.of("$$NOW", lease.toMillis())))
+                .append(FIELD_VERSION, new Document("$add", List.of(new Document("$ifNull", List.of("$" + FIELD_VERSION, 0L)), 1L)))));
         // Deliberately NOT an upsert: claiming a refresh on a grant that does not
         // exist would create an empty row and make "not connected" look like
         // "connected but unusable".
         //
-        // matchedCount, not modifiedCount: Mongo reports zero MODIFIED when an update
-        // would write the values already there, which is what a re-claim by the same
-        // claimant within the same millisecond does. That reads as a lost claim, and
-        // the caller then waits for a refresh only it was going to perform. Matching
-        // the filter IS winning the claim — the filter is what encodes "the lease was
-        // free".
+        // matchedCount, not modifiedCount: matching the filter IS winning the claim —
+        // the filter is what encodes "the lease was free".
         return grants.updateOne(filter, update).getMatchedCount() == 1;
     }
 
     @Override
-    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion) {
-        Instant now = Instant.now();
+    public boolean renewRefreshClaim(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                                     Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        checkNotNull(claimantId, "claimantId");
+        // The claim's own holder at the version it read, or nothing (see the
+        // interface). A pipeline update, the only form that can write $$NOW: the
+        // lease is renewed on the clock the claim was taken with. The version is
+        // left alone.
+        Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_VERSION, expectedVersion),
+                Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId));
+        Document set = new Document(FIELD_LEASE_EXPIRES, new Document("$add", List.of("$$NOW", lease.toMillis())));
+        return writeRefreshed(filter, set);
+    }
+
+    @Override
+    public boolean storeRefreshedHoldingClaim(ConnectionGrant grant, long expectedVersion, String claimantId, Duration lease) {
+        checkNotNull(lease, "lease");
+        if (lease.isNegative() || lease.isZero()) {
+            throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
+        }
+        checkNotNull(claimantId, "claimantId");
+        // Only the claim's own holder, at the version it read after claiming: a
+        // claimant whose lease was taken over writes nothing (see the interface). An
+        // expired lease nobody else took is still this claim, and is renewed.
         Bson filter = Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
-                Filters.eq(FIELD_VERSION, expectedVersion));
-        Bson update = Updates.combine(Updates.set(FIELD_ACCESS, grant.getEncryptedAccessToken()),
-                Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()), Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()),
-                Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()), Updates.set(FIELD_DEK, grant.getDekId()),
-                Updates.set(FIELD_EXPIRES, toDate(grant.getExpiresAt())), Updates.set(FIELD_SCOPES, grant.getScopes()),
-                Updates.set(FIELD_STATUS, grant.statusName()), Updates.set(FIELD_UPDATED, Date.from(now)),
-                Updates.set(FIELD_LAST_REFRESH, Date.from(now)), Updates.unset(FIELD_REFRESH_IN_PROGRESS), Updates.unset(FIELD_LEASE_EXPIRES),
-                Updates.inc(FIELD_VERSION, 1L));
-        // matchedCount for the same reason as the claim above: a CAS that rewrites
-        // identical values still won its version, and reporting a loss would send the
-        // caller down the "another writer was ahead" path when nobody was.
-        return grants.updateOne(filter, update).getMatchedCount() == 1;
+                Filters.eq(FIELD_VERSION, expectedVersion), Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId));
+        Document set = refreshedTokens(grant).append(FIELD_LEASE_EXPIRES, new Document("$add", List.of("$$NOW", lease.toMillis())));
+        return writeRefreshed(filter, set);
+    }
+
+    @Override
+    public boolean completeRefresh(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv, String claimantId) {
+        checkNotNull(claimantId, "claimantId");
+        // Every condition in the one filter, so the claim, its lease, the version and
+        // the sealed token are judged on the row the write lands on. The lease is
+        // compared with $$NOW, the clock the claim wrote it with. eq(field, null) also
+        // matches a document without the field: a row with no access token, which is
+        // what a null expected IV names.
+        Bson filter = Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
+                Filters.eq(FIELD_VERSION, expectedVersion), Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId),
+                Filters.expr(new Document("$gt", List.of("$" + FIELD_LEASE_EXPIRES, "$$NOW"))), Filters.eq(FIELD_ACCESS_IV, expectedAccessTokenIv));
+        // $$REMOVE drops the field: the claim the filter proved is this one's.
+        Document set = refreshedTokens(grant).append(FIELD_REFRESH_IN_PROGRESS, "$$REMOVE").append(FIELD_LEASE_EXPIRES, "$$REMOVE");
+        return writeRefreshed(filter, set);
+    }
+
+    /**
+     * The token and lifecycle fields a refresh write sets, and the next version.
+     * Every value is wrapped in {@code $literal}: these go into a pipeline update
+     * (the only form that can write {@code $$NOW} or {@code $$REMOVE}), and a
+     * pipeline reads a string starting with '$' as a field path.
+     */
+    private static Document refreshedTokens(ConnectionGrant grant) {
+        Date now = new Date();
+        return new Document(FIELD_ACCESS, literal(grant.getEncryptedAccessToken())).append(FIELD_ACCESS_IV, literal(grant.getAccessTokenIv()))
+                .append(FIELD_REFRESH, literal(grant.getEncryptedRefreshToken())).append(FIELD_REFRESH_IV, literal(grant.getRefreshTokenIv()))
+                .append(FIELD_DEK, literal(grant.getDekId())).append(FIELD_EXPIRES, literal(toDate(grant.getExpiresAt())))
+                .append(FIELD_SCOPES, literal(grant.getScopes())).append(FIELD_STATUS, literal(grant.statusName()))
+                .append(FIELD_CREDENTIAL_BINDING, literal(grant.getCredentialBinding())).append(FIELD_UPDATED, literal(now))
+                .append(FIELD_LAST_REFRESH, literal(now)).append(FIELD_VERSION, new Document("$add", List.of("$" + FIELD_VERSION, 1L)));
+    }
+
+    /**
+     * One single-stage pipeline update. matchedCount for the same reason as the
+     * claim above: a write that matched its guard won it, whatever Mongo counts as
+     * modified.
+     */
+    private boolean writeRefreshed(Bson filter, Document set) {
+        return grants.updateOne(filter, List.of(new Document("$set", set))).getMatchedCount() == 1;
+    }
+
+    private static Document literal(Object value) {
+        return new Document("$literal", value);
     }
 
     @Override
@@ -180,6 +247,21 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_ACCESS_IV, accessTokenIv));
+        return grants.deleteOne(filter).getDeletedCount() > 0;
+    }
+
+    @Override
+    public boolean deleteIfClaimed(String tenantId, String connectionName, String principal, String claimantId, long expectedVersion,
+                                   String accessTokenIv) {
+        if (claimantId == null || accessTokenIv == null) {
+            // eq(field, null) also matches a document without the field: a null here
+            // must name no claim and no write, not every row that lacks one.
+            return false;
+        }
+        // One filter, so the claim, the version and the sealed token are judged on
+        // the row the delete removes (see the interface).
+        Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId),
+                Filters.eq(FIELD_VERSION, expectedVersion), Filters.eq(FIELD_ACCESS_IV, accessTokenIv));
         return grants.deleteOne(filter).getDeletedCount() > 0;
     }
 
@@ -225,13 +307,15 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     public boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
         // No version bump and no lease field in the update: a re-seal must be
         // invisible to a refresh that is mid-flight, or it turns a rotation into a
-        // lost token.
+        // lost token. The credential binding is written because it is tied to the
+        // access token's IV, which a re-seal changes; the credential it names does
+        // not change (see ConnectionGrantResealer).
         var result = grants.updateOne(
                 Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
                         Filters.eq(FIELD_VERSION, expectedVersion)),
                 Updates.combine(Updates.set(FIELD_ACCESS, grant.getEncryptedAccessToken()), Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()),
                         Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()), Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()),
-                        Updates.set(FIELD_DEK, grant.getDekId())));
+                        Updates.set(FIELD_DEK, grant.getDekId()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding())));
         // matchedCount for the same reason as the claim and the CAS above.
         return result.getMatchedCount() == 1;
     }
@@ -270,6 +354,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         grant.setVersion(version instanceof Number number ? number.longValue() : 0L);
         grant.setRefreshInProgress(document.getString(FIELD_REFRESH_IN_PROGRESS));
         grant.setRefreshLeaseExpiresAt(toInstant(document.getDate(FIELD_LEASE_EXPIRES)));
+        grant.setCredentialBinding(document.getString(FIELD_CREDENTIAL_BINDING));
         return grant;
     }
 

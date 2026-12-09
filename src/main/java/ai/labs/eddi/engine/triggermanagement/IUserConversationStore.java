@@ -15,6 +15,18 @@ public interface IUserConversationStore {
     UserConversation readUserConversation(String intent, String userId) throws IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #readUserConversation}, read where a write that just committed is
+     * certain to be visible. The MongoDB client reads from the nearest member, and
+     * a lagging secondary can answer "no mapping" for one the primary already
+     * holds; the claim path decides on this read whether to end a conversation, so
+     * it reads the primary. The default is the plain read, for a store without
+     * replicas.
+     */
+    default UserConversation readUserConversationFromPrimary(String intent, String userId) throws IResourceStore.ResourceStoreException {
+        return readUserConversation(intent, userId);
+    }
+
+    /**
      * Reverse lookup: find the managed-conversation mapping that references the
      * given conversationId. Used to resolve a conversation back to its originating
      * channel/thread (e.g. after a HITL resume, to push the outcome to Slack).
@@ -39,9 +51,17 @@ public interface IUserConversationStore {
      * <p>
      * <b>The caller owns the conversation it started.</b> When the returned mapping
      * names a different conversation than {@code candidate}, nothing points at the
-     * caller's own conversation any more, and the caller must end it. The same goes
-     * when this method throws, and not only the checked exception: the MongoDB
-     * store lets driver failures through unchecked.
+     * caller's own conversation any more, and the caller must end it.
+     * <p>
+     * <b>A throw is ambiguous.</b> It does not prove that {@code candidate} was not
+     * stored: an insert can commit and the store still fail afterwards (an
+     * acknowledgement or a connection close that throws), and a concurrent caller
+     * may already have adopted the committed mapping. So after a throw — checked or
+     * unchecked, as the MongoDB store lets driver failures through unchecked — the
+     * caller re-reads the mapping with {@link #readUserConversationFromPrimary} and
+     * ends its own conversation only when no mapping exists or the mapping names
+     * another conversation. When the mapping names the caller's conversation, or
+     * the re-read fails too, the caller leaves its conversation running.
      *
      * @return {@code candidate} if it was stored, otherwise the mapping that won
      * @throws IResourceStore.ResourceStoreException
@@ -53,7 +73,7 @@ public interface IUserConversationStore {
             createUserConversation(candidate);
             return candidate;
         } catch (ResourceAlreadyExistsException e) {
-            UserConversation winner = readUserConversation(candidate.getIntent(), candidate.getUserId());
+            UserConversation winner = readUserConversationFromPrimary(candidate.getIntent(), candidate.getUserId());
             if (winner == null) {
                 throw new IResourceStore.ResourceStoreException(
                         "The managed conversation mapping was claimed concurrently and removed again before it could be read");
@@ -79,6 +99,16 @@ public interface IUserConversationStore {
      */
     boolean deleteUserConversationIfMatches(String intent, String userId, String conversationId)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Clear the {@link UserConversation#getSilentObserver() silentObserver} marker
+     * of the (intent, userId) mapping, as one atomic update that leaves every other
+     * field alone — so a concurrent reader never sees the mapping missing. A
+     * mapping without the marker, or no mapping, is left as it is.
+     *
+     * @return {@code true} if a marked mapping was cleared
+     */
+    boolean confirmThreadParticipation(String intent, String userId) throws IResourceStore.ResourceStoreException;
 
     // === GDPR ===
 

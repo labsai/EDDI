@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.openai;
 
+import ai.labs.eddi.engine.internal.SseStreams;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionResponse;
@@ -23,6 +24,7 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -94,6 +96,14 @@ public class RestOpenAiAdapter {
         this.inFlight = new Semaphore(Math.max(1, config.getMaxConcurrentRequests()));
     }
 
+    /**
+     * The node's stream registry — a {@code stream=true} completion takes one of
+     * its slots. Field-injected so the direct-construction tests keep their
+     * constructor; they get an unmetered registry.
+     */
+    @Inject
+    SseStreams sseStreams = SseStreams.unmetered();
+
     @GET
     @NoCache
     @Path("/models")
@@ -158,21 +168,32 @@ public class RestOpenAiAdapter {
                                     @Context HttpHeaders httpHeaders,
                                     @Context ContainerRequestContext requestContext) {
         requireEnabled();
+        if (request == null) {
+            throw OpenAiApiException.badRequest(OpenAiErrorResponse.CODE_INVALID_REQUEST_FIELD, "Request body is required.");
+        }
 
-        var model = applyStatelessOverride(resolveOrFail(request == null ? null : request.model()), request);
+        var model = applyStatelessOverride(resolveOrFail(request.model()), request);
         String userId = requireUserId(requestContext);
         Map<String, String> headers = flatten(httpHeaders);
 
         if (!inFlight.tryAcquire()) {
             throw OpenAiApiException.busy("Too many concurrent requests. Please retry shortly.");
         }
+        // A stream counts against the node's stream cap (eddi.streaming.max-concurrent-
+        // streams) like every other: refused with 503 before the turn is prepared.
+        SseStreams.Slot slot = null;
         try {
+            if (request.isStreaming()) {
+                slot = acquireStreamSlot();
+            }
             var turn = bridge.prepare(model, request, headers, userId);
             String completionId = "chatcmpl-eddi-" + UUID.randomUUID();
             long created = Instant.now().getEpochSecond();
 
-            if (request.isStreaming()) {
-                return streamingResponse(turn, completionId, request.model(), created, request.includeUsage());
+            if (slot != null) {
+                Response response = streamingResponse(turn, completionId, request.model(), created, request.includeUsage(), slot);
+                slot = null;
+                return response;
             }
 
             var outcome = bridge.say(turn, model, userId, headers, request);
@@ -191,6 +212,38 @@ public class RestOpenAiAdapter {
             // would 429 permanently after enough of them. The stream acquires its
             // own permit instead (see streamingResponse).
             inFlight.release();
+            if (slot != null) {
+                // Taken, but no response body owns it: prepare refused the turn.
+                slot.releaseFailed();
+            }
+        }
+    }
+
+    /**
+     * A slot of the node's stream cap, or the cap's refusal in the OpenAI error
+     * envelope: {@link SseStreams#acquireSlot} refuses with EDDI's native 503 body,
+     * which OpenAI SDKs and Open WebUI cannot parse. The refusal keeps its status
+     * and its {@code Retry-After}, as {@code capacity_exceeded} — what the node
+     * answers when its turn capacity is spent.
+     */
+    private SseStreams.Slot acquireStreamSlot() {
+        try {
+            return sseStreams.acquireSlot(SseStreams.Kind.OPENAI, SseStreams.SLOT_BODY_START_GRACE_MILLIS);
+        } catch (WebApplicationException e) {
+            Response refused = e.getResponse();
+            if (refused == null || refused.getStatus() != Response.Status.SERVICE_UNAVAILABLE.getStatusCode()) {
+                throw e;
+            }
+            var atCapacity = OpenAiApiException.capacityExceeded("Too many open streams on this server. Please retry shortly.");
+            String retryAfter = refused.getHeaderString("Retry-After");
+            if (retryAfter != null) {
+                try {
+                    atCapacity.withRetryAfter(Integer.parseInt(retryAfter.trim()));
+                } catch (NumberFormatException notSeconds) {
+                    // Not a number of seconds: the default of capacityExceeded stands.
+                }
+            }
+            throw atCapacity;
         }
     }
 
@@ -208,19 +261,43 @@ public class RestOpenAiAdapter {
      * {@code bridge.stream} would otherwise have ended it.
      */
     private Response streamingResponse(OpenAiConversationBridge.PreparedTurn turn,
-                                       String completionId, String model, long created, boolean includeUsage) {
+                                       String completionId, String model, long created, boolean includeUsage,
+                                       SseStreams.Slot slot) {
+        // A body that never starts in time: the slot frees itself and a stateless
+        // turn's
+        // throwaway conversation, which only bridge.stream would otherwise have ended,
+        // is ended here.
+        slot.onExpired(() -> bridge.abandon(turn));
         StreamingOutput body = out -> {
-            var writer = new OpenAiSseWriter(out, objectMapper, completionId, model, created, includeUsage);
-            if (!inFlight.tryAcquire()) {
-                bridge.abandon(turn);
-                writer.error(OpenAiApiException.busy("Too many concurrent requests. Please retry shortly.")
-                        .toErrorResponse());
+            // The body owns the stream slot from here and frees it in the finally. Start
+            // and expiry compete: a body that lost writes nothing, since the slot's
+            // capacity may already be another stream's (onExpired settled the turn).
+            if (!slot.bodyStarted()) {
                 return;
             }
+            boolean completed = false;
             try {
-                bridge.stream(turn, writer);
+                var writer = new OpenAiSseWriter(out, objectMapper, completionId, model, created, includeUsage);
+                if (!inFlight.tryAcquire()) {
+                    bridge.abandon(turn);
+                    writer.error(OpenAiApiException.busy("Too many concurrent requests. Please retry shortly.")
+                            .toErrorResponse());
+                    return;
+                }
+                try {
+                    // Completed only when the turn ended with its answer or pause: a
+                    // timeout, error or vanished client is a failed stream in the slot
+                    // metrics (its in-band error and [DONE] are written either way).
+                    completed = bridge.stream(turn, writer);
+                } finally {
+                    inFlight.release();
+                }
             } finally {
-                inFlight.release();
+                if (completed) {
+                    slot.releaseCompleted();
+                } else {
+                    slot.releaseFailed();
+                }
             }
         };
         return Response.ok(body)
@@ -307,8 +384,16 @@ public class RestOpenAiAdapter {
      */
     private void requireEnabled() {
         if (!config.isEnabled()) {
-            throw OpenAiApiException.notFound(OpenAiErrorResponse.CODE_UNKNOWN_ENDPOINT,
-                    "The OpenAI-compatible API is disabled. Set eddi.openai-compat.enabled=true to enable it.");
+            throw disabledError();
         }
+    }
+
+    /**
+     * The answer to every {@code /v1} request while the adapter is off. Shared with
+     * {@link OpenAiAuthFilter}, which gives it before the request body is read.
+     */
+    static OpenAiApiException disabledError() {
+        return OpenAiApiException.notFound(OpenAiErrorResponse.CODE_UNKNOWN_ENDPOINT,
+                "The OpenAI-compatible API is disabled. Set eddi.openai-compat.enabled=true to enable it.");
     }
 }

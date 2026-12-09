@@ -37,6 +37,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -150,6 +151,36 @@ class DatastoreParityTest extends MongoTestBase {
 
         store.deleteAllPermanently(id);
         assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.getNewestVersionIncludingDeleted(id), backend);
+    }
+
+    /**
+     * Finishing a partial permanent delete: the history goes only while the id has
+     * no current version, and a current version is never removed.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("resourceStorages")
+    @DisplayName("history-only removal: refused while a current version exists, done once it is gone")
+    void historyIsRemovedOnlyWithoutACurrentVersion(String backend, Supplier<IResourceStorage<Map<String, Object>>> factory) throws Exception {
+        var storage = factory.get();
+        var store = new HistorizedResourceStore<>(storage);
+        String id = store.create(new HashMap<>(Map.of("name", "first"))).getId();
+        store.update(id, 1, new HashMap<>(Map.of("name", "second")));
+
+        assertFalse(store.deleteHistoryIfNoCurrentVersion(id), backend + ": a current version refuses the removal");
+        assertTrue(store.hasCurrentVersionOnPrimary(id), backend);
+        assertEquals(2, storage.getCurrentVersion(id), backend + ": the current version is untouched");
+        assertNotNull(storage.readHistory(id, 1), backend + ": and so is the history");
+
+        // The first step of a permanent delete went through, the second did not.
+        storage.remove(id);
+        assertFalse(store.hasCurrentVersionOnPrimary(id), backend);
+        assertTrue(store.deleteHistoryIfNoCurrentVersion(id), backend);
+        assertNull(storage.readHistoryLatest(id), backend + ": no history left");
+        assertTrue(store.deleteHistoryIfNoCurrentVersion(id), backend + ": idempotent");
+
+        for (String unknown : FOREIGN_OR_MALFORMED_IDS) {
+            assertTrue(storage.removeHistoryIfNoCurrentVersion(unknown), backend + " " + unknown);
+        }
     }
 
     // ─── sort order ─────────────────────────────────────────────

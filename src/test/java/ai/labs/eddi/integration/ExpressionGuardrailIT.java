@@ -276,7 +276,7 @@ public class ExpressionGuardrailIT extends BaseIntegrationIT {
     // ====================
     //
     // The expression, issue code and fix are checked when the agent is deployed
-    // (docs/langchain.md: "All three are checked at deploy time"), not when the
+    // (docs/guardrails.md: "All three are checked at deploy time"), not when the
     // langchain resource is stored: the store accepts the document (201) and the
     // deployment lands in ERROR, so the agent cannot serve a single turn.
 

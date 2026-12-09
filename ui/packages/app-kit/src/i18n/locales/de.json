@@ -31,7 +31,11 @@
     "initFailedBody": "Der Manager konnte die Anmeldung nicht abschließen. Der Anmeldedienst ist möglicherweise nicht erreichbar oder Ihre Sitzung wurde abgelehnt.",
     "signInAgain": "Erneut anmelden",
     "sessionExpiredTitle": "Ihre Sitzung ist abgelaufen.",
-    "sessionExpiredBody": "Nicht gespeicherte Änderungen sind noch auf dieser Seite – kopieren Sie, was Sie brauchen, bevor Sie sich erneut anmelden."
+    "sessionExpiredBody": "Nicht gespeicherte Änderungen sind noch auf dieser Seite – kopieren Sie, was Sie brauchen, bevor Sie sich erneut anmelden.",
+    "logout": "Abmelden",
+    "userMenu": "Benutzermenü",
+    "signedIn": "Angemeldet",
+    "initFailedBodyWorkforce": "Workforce konnte die Anmeldung nicht abschließen. Der Anmeldedienst ist möglicherweise nicht erreichbar oder Ihre Sitzung wurde abgelehnt."
   },
   "nav": {
     "modeManager": "Manager",
@@ -325,7 +329,9 @@
     "runSkipConflict": "{{codes}} steht auch in der Überspringen-Liste – diese Anweisung wird dafür nie ausgeführt.",
     "httpCodeFilterSkipSet": "Ein leeres „Bei Codes ausführen“ verwendet 200, 201; ein leeres „Bei Codes überspringen“ überspringt nichts.",
     "useDefaultSkipCodes": "Standard-Überspringliste verwenden",
-    "scope": "Gültigkeitsbereich"
+    "scope": "Gültigkeitsbereich",
+    "retryIdempotency": "{{method}} ist nicht idempotent: Eine wiederholte Anfrage wurde möglicherweise bereits verarbeitet (doppelte Bestellung, Abbuchung oder Nachricht). Aktivieren Sie Wiederholungen nur, wenn der Endpunkt Wiederholungen ignoriert, z. B. über einen Idempotenzschlüssel.",
+    "bodyEscapeHelp": "Werte werden so eingefügt, wie sie sind, sofern der Server sie nicht escaped; ein Wert mit Anführungszeichen kann daher aus einem JSON-String ausbrechen. Zum eigenen Escapen verwenden Sie json:serialize ohne eigene Anführungszeichen, z. B. {json:serialize(memory.current.input)}."
   },
   "llmEditor": {
     "unknownType": "{{type}} (benutzerdefiniert)"
@@ -771,7 +777,20 @@
     "finishEditingFirst": "Speichern oder verwerfen Sie zuerst den Abschnitt, den Sie gerade bearbeiten",
     "editBasics": "Name, Mitglieder und Einstellungen bearbeiten",
     "hitlApprovalCompletesBacklogTask": "Freigabe gilt im Backlog als erledigt",
-    "hitlApprovalCompletesBacklogTaskHelp": "Ständige Teams: Eine Aufgabe, die eine Person freigibt, bleibt beim Zurückschreiben des Kadenzlaufs erledigt, statt ins Backlog zurückzukehren und erneut zu laufen. Automatische Freigaben nach Zeitüberschreitung zählen nicht."
+    "hitlApprovalCompletesBacklogTaskHelp": "Ständige Teams: Eine Aufgabe, die eine Person freigibt, bleibt beim Zurückschreiben des Kadenzlaufs erledigt, statt ins Backlog zurückzukehren und erneut zu laufen. Automatische Freigaben nach Zeitüberschreitung zählen nicht.",
+    "endConversationsTitle": "Aktive Unterhaltungen beenden?",
+    "endConversationsDesc": "Diese Mitglieds-Agenten sind bereitgestellt und haben aktive Unterhaltungen, deshalb wurden sie nicht gelöscht. Wenn du sie löschst, werden diese Unterhaltungen beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
+    "activeConversationsN": "aktive Unterhaltungen: {{n}}",
+    "endConversationsConfirm": "Unterhaltungen beenden und löschen",
+    "keepTheseAgents": "Diese Agenten behalten",
+    "endConversationsUnavailable": "Die Frage zu Mitgliedern mit aktiven Unterhaltungen konnte nicht geladen werden, vermutlich wurde EDDI aktualisiert. Diese Mitglieder wurden nicht gelöscht. Laden Sie die Seite neu und löschen Sie sie erneut.",
+    "reloadPage": "Seite neu laden",
+    "deleteMembersKeptOpenConversations": "Diese Mitglieds-Agenten wurden behalten, weil sie aktive Unterhaltungen haben: {{names}}.",
+    "deleteGroupDeletedState": "Die Gruppe wurde gelöscht.",
+    "deleteGroupKeptState": "Die Gruppe wurde behalten.",
+    "inputDisabledNoAnswer": "Diskussion ohne Antwort beendet",
+    "stateNoAnswer": "Keine Antwort",
+    "stateRoundFailed": "Runde fehlgeschlagen"
   },
   "taskBoard": {
     "failed": "Fehlgeschlagen",
@@ -868,7 +887,18 @@
     "confirmCancelGroupButton": "Diskussion abbrechen",
     "noticeAutoApprove": "Wird um {{time}} automatisch genehmigt, sofern niemand vorher entscheidet",
     "noticeAutoReject": "Wird um {{time}} automatisch abgelehnt, sofern niemand vorher entscheidet",
-    "noticeAutoAbort": "Wird um {{time}} automatisch beendet, sofern niemand vorher entscheidet"
+    "noticeAutoAbort": "Wird um {{time}} automatisch beendet, sofern niemand vorher entscheidet",
+    "slackNotifyEmpty": "Geben Sie eine Slack-Integration an oder schalten Sie dies aus, um den Standard der Installation zu verwenden (falls gesetzt).",
+    "slackNotifyPipe": "Der Name enthält '|', das Freigabe-Schaltflächen nicht transportieren können — benennen Sie die Integration um.",
+    "slackNotifyTooLong": "Höchstens {{max}} Zeichen.",
+    "slackNotifyEnableGroup": "Eine bestimmte Slack-Integration für die Freigabekarten dieser Gruppe verwenden",
+    "slackNotifyEnableAgent": "Eine bestimmte Slack-Integration für die Freigabekarten dieses Agenten verwenden",
+    "slackNotifyIntegration": "Name der Slack-Integration",
+    "slackNotifyPlaceholder": "ops-slack",
+    "slackNotifyOffHint": "Ist dies aus, gilt die Standard-Integration der Installation (eddi.slack.hitl.notify.default-integration); ohne sie bekommt nur eine Pause, die eine Slack-Nachricht gestartet hat, eine Karte – über die Integration, aus der sie kam.",
+    "slackNotifyHint": "Die genannte Slack-Kanalintegration postet dieselbe Freigabekarte wie bei einer in Slack gestarteten Pause — auch für geplante Läufe, Team-Kadenzen, Webhooks, REST und MCP. Ihre eigenen Einstellungen bestimmen den Kanal (hitlApprovalChannel), wer die Schaltflächen drücken darf (hitlApproverUserIds) und ob der Freigabekontext angezeigt wird. Die Karte wird aktualisiert, wenn die Anfrage an anderer Stelle entschieden wird. Ist dies aus, gilt die Standard-Integration der Installation (eddi.slack.hitl.notify.default-integration); ohne sie bekommt nur eine Pause, die eine Slack-Nachricht gestartet hat, eine Karte – über die Integration, aus der sie kam.",
+    "discussionStopping": "Diskussion wird gestoppt – sie endet, sobald der laufende Zug abgeschlossen ist",
+    "discussionAlreadyEnded": "Die Diskussion war bereits beendet"
   },
   "chatDrawer": {
     "timeout": "Zeitüberschreitung bei der Bereitstellung"
@@ -906,7 +936,11 @@
     "restricted_other": "Auf {{count}} Agenten beschränkt",
     "restrictedTooltip": "Freigegeben für: {{agents}}",
     "notGrantedAdmin": "Diesem Agenten ist der Schlüssel noch nicht freigegeben. Bei der Bereitstellung werden Sie gefragt, ob er hinzugefügt werden soll.",
-    "notGrantedNonAdmin": "Diesem Agenten ist der Schlüssel noch nicht freigegeben. Bitten Sie vor der Bereitstellung einen Administrator um die Freigabe."
+    "notGrantedNonAdmin": "Diesem Agenten ist der Schlüssel noch nicht freigegeben. Bitten Sie vor der Bereitstellung einen Administrator um die Freigabe.",
+    "createAllAgents": "Dieses Feld weiß nicht, zu welchem Agent es gehört, deshalb wird das Secret für alle Agents angelegt. Schränken Sie es anschließend unter Secrets ein.",
+    "literalNudge": "Das sieht nach einem im Klartext eingegebenen Secret aus. Es würde in der Konfiguration, ihrem Versionsverlauf und in Exporten gespeichert. Legen Sie es besser im Tresor ab und verweisen Sie darauf.",
+    "literalStoreInVault": "Im Tresor ablegen",
+    "literalKeepPlain": "Als Klartext behalten"
   },
   "Workforce": {
     "advisor": {
@@ -951,7 +985,8 @@
       "useDefaultKey": "Voreingestellter Schlüssel der Belegschaft",
       "useExisting": "Vorhandenen Agenten verwenden",
       "useStarterPrompt": "Start-Prompt einfügen",
-      "yourAdvisors": "Ihre Berater"
+      "yourAdvisors": "Ihre Berater",
+      "createNeedsAdmin": "Ein neuer Berater kann nur von einem Administrator erstellt werden. Nutzen Sie stattdessen einen vorhandenen Agenten."
     }
   },
   "connections": {
@@ -972,7 +1007,8 @@
     "binding": {
       "perUser": "Pro Person",
       "service": "Gemeinsam",
-      "callerSupplied": "Vom Aufrufer mitgegeben"
+      "callerSupplied": "Vom Aufrufer mitgegeben",
+      "mailbox": "Dediziertes Postfach"
     },
     "status": {
       "active": "Verknüpft",

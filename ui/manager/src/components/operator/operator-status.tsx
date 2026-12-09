@@ -67,7 +67,7 @@ export function OperatorStatusPanel({
   const state = status?.status;
 
   return (
-    <Card className="h-fit">
+    <Card className="h-fit" data-testid="operator-status-card">
       <CardHeader>
         <CardTitle className="text-base">{t("operator.status.title", "Operator")}</CardTitle>
       </CardHeader>
