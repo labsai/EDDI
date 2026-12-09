@@ -2532,7 +2532,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             IRestConnectionStore restConnectionStore = getRestResourceStore(IRestConnectionStore.class);
             IConnectionStore connectionStore = getRestResourceStore(IConnectionStore.class);
             IConnectionNameClaimStore nameClaims = getRestResourceStore(IConnectionNameClaimStore.class);
-            for (Path file : files) {
+            // Directory order is filesystem-dependent; a fixed order keeps it reproducible
+            // which connections already exist when a later one fails.
+            List<Path> ordered = new ArrayList<>();
+            files.forEach(ordered::add);
+            ordered.sort(Comparator.comparing(p -> p.getFileName().toString()));
+            for (Path file : ordered) {
                 String name = null;
                 try {
                     ConnectionConfiguration connection = jsonSerialization.deserialize(normalizeVaultReferences(readFile(file)),

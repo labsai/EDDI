@@ -21,6 +21,8 @@ import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
+import ai.labs.eddi.engine.health.HealthRollupService;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
@@ -2030,12 +2032,12 @@ class ScheduleFireExecutorTest {
     @Test
     @Timeout(10)
     void fire_healthRollupInterrupted_writesFireLogBeforeRestoringTheFlag() throws Exception {
-        var rollup = mock(ai.labs.eddi.engine.health.HealthRollupService.class);
+        var rollup = mock(HealthRollupService.class);
         setField(executor, "healthRollupService", rollup);
         var schedule = new ScheduleConfiguration();
         schedule.setId("health");
-        schedule.setName(ai.labs.eddi.engine.health.HealthSchedules.SCHEDULE_NAME);
-        schedule.setMetadata(ai.labs.eddi.engine.health.HealthSchedules.rollupMetadata());
+        schedule.setName(HealthSchedules.SCHEDULE_NAME);
+        schedule.setMetadata(HealthSchedules.rollupMetadata());
         when(rollup.run()).thenAnswer(inv -> {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("interrupted");
