@@ -119,7 +119,23 @@ public class RestAgentHealth implements IRestAgentHealth {
     public Response updateProfile(String agentId, HealthProfile profile) {
         access.requireEdit(agentId);
         try {
-            HealthProfile saved = profiles.save(agentId, profile, access.callerName(), reports.autoPreset(agentId));
+            HealthProfile saved;
+            try {
+                saved = profiles.save(agentId, profile, access.callerName(), reports.autoPreset(agentId));
+            } catch (InvalidProfileException e) {
+                throw e; // validated before anything was written: nothing to fence
+            } catch (RuntimeException e) {
+                // The save may have written before it threw (its read-back can fail): the
+                // fence still runs, and the original exception is what the caller gets.
+                try {
+                    if (permanentlyDeleted(agentId)) {
+                        profiles.delete(agentId);
+                    }
+                } catch (RuntimeException fenceFailure) {
+                    e.addSuppressed(fenceFailure);
+                }
+                throw e;
+            }
             if (permanentlyDeleted(agentId)) {
                 // The access check passed before a permanent delete, and the save landed
                 // after the delete's profile cleanup: it would keep a retired agent's

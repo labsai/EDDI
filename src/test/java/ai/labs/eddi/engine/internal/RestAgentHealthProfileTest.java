@@ -122,6 +122,24 @@ class RestAgentHealthProfileTest {
     }
 
     @Test
+    @DisplayName("a save that throws after writing, for a permanently deleted agent, still removes the row and propagates the error")
+    void saveThrowsAfterPermanentDelete() throws Exception {
+        IAgentStore agentStore = mock(IAgentStore.class);
+        rest.agentStore = agentStore;
+        HealthProfile in = empty();
+        IllegalStateException boom = new IllegalStateException("read-back failed");
+        when(profiles.save("a", in, "alice", "support")).thenThrow(boom);
+
+        when(agentStore.getNewestVersionIncludingDeleted("a")).thenReturn(3);
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> rest.updateProfile("a", in)));
+        verify(profiles, never()).delete("a");
+
+        when(agentStore.getNewestVersionIncludingDeleted("a")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> rest.updateProfile("a", in)));
+        verify(profiles).delete("a");
+    }
+
+    @Test
     @DisplayName("DELETE answers 204 whether or not a profile was stored")
     void delete() {
         assertEquals(204, rest.deleteProfile("a").getStatus());
