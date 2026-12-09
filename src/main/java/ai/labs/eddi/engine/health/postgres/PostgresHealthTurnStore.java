@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -182,6 +183,23 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     static final String DELETE_USER_RETURNING = "DELETE FROM health_turns WHERE user_id = ? RETURNING agent_id, day";
     static final String DELETE_OLDER = "DELETE FROM health_turns WHERE day < ? OR (day IS NULL AND discarded_at_ms < ?)";
 
+    /**
+     * The longest a turn-row write (and a discard batch) may run, lock waits
+     * included, before PostgreSQL cancels it — and with it the uncommitted row. The
+     * rollup's self-heal scans for rows by their capture or write time, one minute
+     * ({@code HealthRollupService.SELF_HEAL_GRACE}) behind the clock; the recorder
+     * treats a row more than half that old as late and stamps it with the time its
+     * write starts. A write that waited on a row lock for longer than the rest of
+     * the grace would commit a row whose time the self-heal had already scanned
+     * past, and if the node then stopped before its dirty mark was flushed, the
+     * day's counts would stay stale. Bounded here, such a write fails instead
+     * (counted in {@code eddi_health_dropped_total}). The first ingestion write
+     * after a start also runs the schema DDL, which has its own budget of the same
+     * length, so such a write is bounded at twice that (plus a wait on another
+     * thread's DDL): still inside the rest of the grace.
+     */
+    static final int WRITE_TIMEOUT_SECONDS = 15;
+
     /** Rows fetched per round trip while a rollup streams an agent-day. */
     static final int STREAM_FETCH_SIZE = 500;
 
@@ -193,17 +211,37 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         this.dataSourceInstance = dataSourceInstance;
     }
 
-    private synchronized void ensureSchema() {
+    /**
+     * Creates the schema if this node has not, with no time bound: reads, deletes
+     * and the erasure verification counts must reach their statement even on a
+     * replica whose index build or DDL lock wait is slow, so they wait for the DDL
+     * as they did before the ingestion bound existed.
+     */
+    private void ensureSchema() {
+        ensureSchema(false);
+    }
+
+    /**
+     * The schema step of an ingestion write (a turn row or a discard batch): the
+     * DDL shares a budget of {@link #WRITE_TIMEOUT_SECONDS}, so a first write stays
+     * inside the self-heal grace. Only these writes carry the bound.
+     */
+    private void ensureSchemaBounded() {
+        ensureSchema(true);
+    }
+
+    private synchronized void ensureSchema(boolean bounded) {
         if (schemaInitialized) {
             return;
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
+            long deadline = bounded ? System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS) : 0L;
+            executeDdl(statement, CREATE_TABLE, bounded, deadline);
             for (String column : ADD_COLUMNS) {
-                statement.execute(column);
+                executeDdl(statement, column, bounded, deadline);
             }
             for (String index : CREATE_INDEXES) {
-                statement.execute(index);
+                executeDdl(statement, index, bounded, deadline);
             }
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -211,6 +249,22 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
             // schemaInitialized stays false so the next call retries the DDL.
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
         }
+    }
+
+    /**
+     * One schema statement. On an ingestion write it is bounded by what is left of
+     * the schema budget, so a lock wait in the first write's DDL cannot outlast
+     * {@link #WRITE_TIMEOUT_SECONDS}; on every other path it is unbounded.
+     */
+    private static void executeDdl(Statement statement, String sql, boolean bounded, long deadlineNanos) throws SQLException {
+        if (bounded) {
+            long remaining = deadlineNanos - System.nanoTime();
+            if (remaining <= 0) {
+                throw new SQLException("The " + TABLE + " schema setup exceeded " + WRITE_TIMEOUT_SECONDS + "s");
+            }
+            statement.setQueryTimeout((int) Math.max(1, TimeUnit.NANOSECONDS.toSeconds(remaining)));
+        }
+        statement.execute(sql);
     }
 
     @Override
@@ -224,8 +278,9 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     private void write(String sql, HealthTurn turn, Instant lateWrittenAt) {
-        ensureSchema();
+        ensureSchemaBounded();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
             bind(connection, statement, turn);
             setLong(statement, WRITTEN.size() + 1, millis(lateWrittenAt));
             statement.executeUpdate();
@@ -307,10 +362,11 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         if (replacing == null || replacing.conversationId() == null || executionIds == null || executionIds.isEmpty()) {
             return 0L;
         }
-        ensureSchema();
+        ensureSchemaBounded();
         long at = (lateWrittenAt != null ? lateWrittenAt : replacing.updatedAt() != null ? replacing.updatedAt() : Instant.now()).toEpochMilli();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(MARK_DISCARDED)) {
+            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
             Set<String> ids = new LinkedHashSet<>(executionIds);
             for (String executionId : ids) {
                 statement.setString(1, replacing.conversationId());

@@ -224,6 +224,15 @@ public class HealthTurnRetention {
                     deleted = store.deleteConversationReturningDays(conversationId);
                 } catch (RuntimeException e) {
                     failedDeletes++;
+                    // Part of the rows may be gone already: have their days recomputed.
+                    if (e instanceof HealthStoreException failure && failure.mayHaveDeleted() != null && dirtyDays != null
+                            && dirtyDays.isResolvable()) {
+                        try {
+                            dirtyDays.get().markDeletedRows(conversationId, agents, failure.mayHaveDeleted());
+                        } catch (RuntimeException markFailure) {
+                            LOGGER.debugf("Could not mark the days of partly deleted Agent Health rows dirty: %s", markFailure.getMessage());
+                        }
+                    }
                     continue;
                 }
                 removed += deleted == null ? 0 : deleted.deleted();
