@@ -8,7 +8,7 @@ Phases H4 and H4b of [`planning/agent-health-plan.md`](../../planning/agent-heal
 **status with reasons**, judged by its own **health profile**; health changes can raise **`HEALTH` alerts**; and a
 business owner without Manager access can read a **branded, read-only report** through a link. Documented in
 [`docs/agent-health.md`](../agent-health.md#status-and-reasons); the backend's answers and deviations are in the new
-§14 of [`planning/agent-health-api.md`](../../planning/agent-health-api.md).
+§15 of [`planning/agent-health-api.md`](../../planning/agent-health-api.md).
 
 - **Status** (`HealthStatusRules`, pure): every counted measure `GREY` → `NOT_ENOUGH_DATA`; a critical measure `RED` →
   `NEEDS_ATTENTION`; any counted measure `AMBER`/`RED`, or a significant change for the worse of at least 2 pp (rates)
