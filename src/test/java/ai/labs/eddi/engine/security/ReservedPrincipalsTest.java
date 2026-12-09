@@ -53,6 +53,8 @@ class ReservedPrincipalsTest {
             Map.entry("conversation:", "attachment lock key"),
             Map.entry("session:",
                     "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),
+            Map.entry("refused:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
+            Map.entry("deferred:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
             Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("derived:", "ConversationListing de-duplication key of a recorded derived selector, never a principal"),
