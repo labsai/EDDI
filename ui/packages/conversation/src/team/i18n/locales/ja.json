@@ -189,6 +189,32 @@
       "olderVersion": "これは以前のバージョン（v{{shown}}）です。現在のバージョンは v{{current}} です。",
       "showCurrent": "現在のバージョンを表示",
       "historyTrimmed": "v{{oldest}} より前のバージョンは保存されていません。"
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "回答済み（途中で打ち切り）",
+        "noAnswer": "回答なし",
+        "roundFailed": "このラウンドは失敗しました",
+        "failed": "ディスカッションは失敗しました"
+      },
+      "continuable": "以前のラウンドでは回答が得られています。ディスカッションを続けられます。",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "どのメンバーも回答しませんでした。",
+        "NO_DECISION": "投票または判定は決定に至らず、その後の統合も行われませんでした。",
+        "SYNTHESIS_FAILED": "統合ターンが失敗したため、最終回答はありません。",
+        "SYNTHESIS_NOT_RUN": "統合フェーズが実行されなかったため、最終回答はありません。",
+        "TURN_LIMIT_REACHED": "ターン数の上限によりディスカッションが早期に終了しました。",
+        "COST_CEILING_REACHED": "コスト上限によりディスカッションが早期に終了しました。",
+        "DISCUSSION_ERROR": "ディスカッションはエラーで停止しました。",
+        "REJECTED_BY_HUMAN": "レビュアーが結果を却下しました。",
+        "APPROVAL_TIMED_OUT": "承認がタイムアウトし、結果は却下されました。",
+        "NO_PROGRESS": "タスクの承認が進まなかったため、ディスカッションは終了しました。"
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "スキップ",
+      "FAILED": "失敗",
+      "TIMED_OUT": "タイムアウト"
     }
   },
   "taskBoard": {

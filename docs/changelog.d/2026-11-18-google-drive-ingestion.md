@@ -269,4 +269,4 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   only the caller's USE access to it is checked on save.
 - `changes.list` cursors, `captureAcl` / `DOCUMENT_ACL`, per-user Drive (Phase A), slide numbers as
   citation metadata, the `sourceType` meter tag.
-- Not run against a real Google tenant.
+- Run once against a real Shared Drive (68 files): 49 failed at the embedding quota, not in the Drive path. The rerun after the quota resets is still open, so a clean end-to-end pass of every file type is not yet recorded.

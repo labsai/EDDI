@@ -291,7 +291,8 @@ class UpgradeExecutorReviewFixesTest {
                 () -> executor.executeUpgrade(source, AGENT_ID, null, null));
 
         verify(ragStore, never()).create(any());
-        // Refused in the new workflow's preflight now, so it is the workflow that fails,
+        // Refused in the new workflow's preflight now, so it is the workflow that
+        // fails,
         // before any of its extensions is written.
         verify(wfStore, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());

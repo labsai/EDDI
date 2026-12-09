@@ -1356,7 +1356,8 @@ at Google's end.
    administrator is involved, and no domain-wide delegation: the account sees this drive and nothing
    else.
 
-   Steps 5 to 7 write to EDDI as an administrator. With OIDC enabled, set `TOKEN` to an access token of
+   Steps 5 to 7 write to EDDI as an administrator. Set `EDDI` to your EDDI base URL first (for
+   example `EDDI=http://localhost:7070`); the commands use it. With OIDC enabled, set `TOKEN` to an access token of
    an `eddi-admin` user; the commands below send it. Without authentication, leave the
    `Authorization` header out.
 5. Store the **whole key file** as one vault entry. Its `allowedHosts` is the token endpoint, the only

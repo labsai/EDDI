@@ -60,6 +60,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -107,6 +109,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class EmailReplySender {
 
     private static final Logger LOGGER = Logger.getLogger(EmailReplySender.class);
+
+    /**
+     * An RFC 3463 enhanced status code ({@code class.subject.detail}), the only
+     * part of a delivery report's {@code Status} field that is kept.
+     */
+    private static final Pattern ENHANCED_STATUS = Pattern.compile("([245]\\.\\d{1,3}\\.\\d{1,3})(?![\\d.])");
 
     /** How long a claim holds a row: covers connect and submission timeouts. */
     static final Duration LEASE = Duration.ofMinutes(5);
@@ -843,12 +851,8 @@ public class EmailReplySender {
      * @return whether the report applied to a reply
      */
     public boolean applyDeliveryReport(String integrationId, DeliveryReport report, Instant now) {
-        if (report == null || report.originalMessageId() == null) {
-            return false;
-        }
-        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
-        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
-        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
             return false;
         }
         LedgerEntry row = sent.get();
@@ -858,7 +862,7 @@ public class EmailReplySender {
             if (address == null || !address.equals(row.recipient())) {
                 continue;
             }
-            String status = block.status() == null ? "?" : block.status().strip();
+            String status = statusCode(block.status());
             if (block.isPermanentFailure()) {
                 if (ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now)) {
                     metrics.reply("bounced");
@@ -876,6 +880,54 @@ public class EmailReplySender {
             }
         }
         return applied;
+    }
+
+    /**
+     * Whether {@link #applyDeliveryReport} would look at this report at all: it
+     * names a reply this integration sent, and that reply's recipient. Reads only.
+     */
+    public boolean namesSentReply(String integrationId, DeliveryReport report) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
+            return false;
+        }
+        for (DeliveryReport.Recipient block : report.recipients()) {
+            String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
+            if (address != null && address.equals(sent.get().recipient())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The reply row {@code report} is about, if it is one this integration sent.
+     */
+    private Optional<LedgerEntry> reportedReply(String integrationId, DeliveryReport report) {
+        if (report == null || report.originalMessageId() == null) {
+            return Optional.empty();
+        }
+        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
+        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
+        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+            return Optional.empty();
+        }
+        return sent;
+    }
+
+    /**
+     * The leading enhanced status code of a report's {@code Status} field, or
+     * {@code ?}. A reply's recipient can mail EDDI a delivery report of its own
+     * making, so the field is untrusted text, and what is kept here is shown to
+     * every editor of the integration and to the Platform Operator (the mail log's
+     * {@code reason}): a code, never the sender's words.
+     */
+    static String statusCode(String status) {
+        if (status == null) {
+            return "?";
+        }
+        Matcher matcher = ENHANCED_STATUS.matcher(status.strip());
+        return matcher.lookingAt() ? matcher.group(1) : "?";
     }
 
     // --- Reading the conversation --------------------------------------------
