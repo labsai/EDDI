@@ -177,13 +177,27 @@ public class ChannelConnectionCredentials {
             }
             return reject(descriptor, "connection_invalid", "platformConfig.connection: " + e.getMessage());
         }
+        // Compared ignoring case: the ids in question are GUIDs, which Entra shows in
+        // lower case and other tools in upper case.
         if (descriptor.applicationIdIsConnectionClientId() && applicationId.isPresent()
-                && !clientId.filter(applicationId.get()::equals).isPresent()) {
-            // Not proof of the secret — connection saves never test it — but the
-            // application id is tied to a connection an administrator configured with
-            // that client id, which this caller may use (and edit, when it claims DMs).
+                && !clientId.filter(applicationId.get()::equalsIgnoreCase).isPresent()) {
+            // Not proof of the secret on its own — connection saves never test it — but
+            // the application id is tied to a connection an administrator configured
+            // with that client id, which this caller may use (and edit, when it claims
+            // DMs). A type with a requiredConnectionIdentity adds the proof below.
             return reject(descriptor, "application_not_owned", "The " + descriptor.id() + " application id must be the OAuth client id "
                     + "of the connection in platformConfig.connection.");
+        }
+        Optional<ConnectionIdentityRequirement> identity = descriptor.requiredConnectionIdentity(platformConfig);
+        if (identity.isPresent()) {
+            ConnectionIdentityRequirement required = identity.get();
+            try {
+                // Proof of possession: one token from the pinned endpoint with the
+                // connection's own secret or certificate.
+                resolver.proveServiceIdentity(reference, required.clientId(), required.tokenUrl(), required.scope());
+            } catch (ConnectionException e) {
+                return reject(descriptor, "identity_not_proven", "platformConfig.connection: " + e.getMessage());
+            }
         }
         return proveApplication(descriptor, platformConfig, resolver, reference);
     }
@@ -217,6 +231,81 @@ public class ChannelConnectionCredentials {
             channelTypes.recordRejected(descriptor.id(), "application_not_proven");
         }
         return errors;
+    }
+
+    /**
+     * Whether {@code integration}'s connection still holds the identity its type
+     * demands ({@link ChannelTypeDescriptor#requiredConnectionIdentity}) and has
+     * proven it for the connection exactly as it is now
+     * ({@link ConnectionResolver#requireProvenServiceIdentity}: remembered from an
+     * earlier proof, else one token exchange). An inbound adapter calls this before
+     * trusting the integration with a verified application's traffic: save
+     * validation is skipped by a ZIP import or a direct store write, and the
+     * connection can be edited after the save.
+     * <p>
+     * {@code true} for a type that ties no identity to its connection;
+     * {@code false} for one that does
+     * ({@link ChannelTypeDescriptor#applicationIdIsConnectionClientId}) when the
+     * configuration is too incomplete to say which identity.
+     */
+    public boolean holdsRequiredIdentity(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
+        return checkRequiredIdentity(descriptor, integration) == IdentityCheck.HELD;
+    }
+
+    /** The outcome of {@link #checkRequiredIdentity}. */
+    public enum IdentityCheck {
+        /** The connection holds the identity and has proven it. */
+        HELD,
+        /**
+         * The connection is not the identity the type demands, or the identity provider
+         * refused its credential.
+         */
+        MISMATCH,
+        /**
+         * The identity could not be proven right now: the token endpoint was
+         * unreachable or failed transiently, or the connection's client credential
+         * changed while it was being used ({@code SECRET_CHANGING}). Nothing says the
+         * connection is wrong; the proof is retried after
+         * {@code ConnectionResolver.FAILED_PROOF_TTL}.
+         */
+        UNVERIFIED
+    }
+
+    /**
+     * {@link #holdsRequiredIdentity}, telling a connection that is not the right
+     * identity ({@link IdentityCheck#MISMATCH}) apart from one whose proof could
+     * not be obtained because the token endpoint was unavailable
+     * ({@link IdentityCheck#UNVERIFIED}). Both refuse the traffic; they are counted
+     * apart ({@code identity_mismatch}, {@code identity_unverified}) so that an
+     * outage at the identity provider does not read as a misconfiguration.
+     */
+    public IdentityCheck checkRequiredIdentity(ChannelTypeDescriptor descriptor, ChannelIntegrationConfiguration integration) {
+        if (descriptor == null || integration == null) {
+            return IdentityCheck.MISMATCH;
+        }
+        Optional<ConnectionIdentityRequirement> identity = descriptor.requiredConnectionIdentity(integration.getPlatformConfig());
+        if (identity.isEmpty()) {
+            return descriptor.applicationIdIsConnectionClientId() ? IdentityCheck.MISMATCH : IdentityCheck.HELD;
+        }
+        String reference = connectionReference(integration.getPlatformConfig());
+        if (reference == null || connectionResolver == null || !connectionResolver.isResolvable()) {
+            return IdentityCheck.MISMATCH;
+        }
+        ConnectionIdentityRequirement required = identity.get();
+        try {
+            connectionResolver.get().requireProvenServiceIdentity(reference, required.clientId(), required.tokenUrl(), required.scope());
+            return IdentityCheck.HELD;
+        } catch (ConnectionException e) {
+            // A credential rotated during the proof is transient too: nothing says the
+            // connection is the wrong identity, and the proof is retried.
+            if (e.getReason() == ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE
+                    || e.getReason() == ConnectionException.Reason.SECRET_CHANGING) {
+                channelTypes.recordCredentialRefused(descriptor.id(), "identity_unverified");
+                return IdentityCheck.UNVERIFIED;
+            }
+            channelTypes.recordCredentialRefused(descriptor.id(), "identity_mismatch");
+            return IdentityCheck.MISMATCH;
+        }
     }
 
     /**

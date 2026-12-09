@@ -365,7 +365,7 @@ class DiscordHitlSupportTest {
             doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
-            verify(records, timeout(2000)).delete("discord|dev", CONV, PAUSE_EPOCH);
+            verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
             verify(api, never()).followup(any(), any(), anyString(), anyBoolean());
         }
 
@@ -401,7 +401,7 @@ class DiscordHitlSupportTest {
                     isNull());
             handle(click(DiscordHitlCards.REJECT, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.DECIDED_ELSEWHERE));
-            verify(records, after(200).never()).delete(anyString(), anyString(), anyString());
+            verify(records, after(200).never()).deleteCard(anyString(), anyString(), anyString(), anyString());
         }
 
         @Test
@@ -410,7 +410,7 @@ class DiscordHitlSupportTest {
             doThrow(new IllegalStateException("agent not deployed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(NOT_APPLIED));
-            verify(records, timeout(2000)).delete("discord|dev", CONV, PAUSE_EPOCH);
+            verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
         }
 
         @Test
@@ -424,7 +424,7 @@ class DiscordHitlSupportTest {
             }).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(DiscordHitlSupport.DECIDED_ELSEWHERE));
-            verify(records, after(200).never()).delete(anyString(), anyString(), anyString());
+            verify(records, after(200).never()).deleteCard(anyString(), anyString(), anyString(), anyString());
         }
 
         @Test
@@ -443,14 +443,15 @@ class DiscordHitlSupportTest {
         @Test
         @DisplayName("a refused card whose pause has another card's record by now leaves that record, so the new card's buttons work")
         void aRefusalKeepsAReplacementCardsRecord() throws Exception {
-            // The click is checked against this card's record; by the time the refusal
-            // cleans up, a replacement card has been recorded for the same pause.
-            when(records.findBySubject("discord|dev", CONV)).thenReturn(List.of(record(CARD, PAUSE_EPOCH)),
-                    List.of(record("replacement-card-0000000000000", PAUSE_EPOCH)));
+            // The refusal's cleanup is one conditional delete bound to the refused card's
+            // id: the store removes nothing when a replacement card has been recorded for
+            // the same pause (it answers false), however late that happened.
+            when(records.deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD)).thenReturn(false);
             doThrow(new IConversationService.PlanMismatchException("changed")).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             handle(click(DiscordHitlCards.APPROVE, APPROVER));
             verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
-            verify(records, after(200).never()).delete(anyString(), anyString(), anyString());
+            verify(records, timeout(2000)).deleteCard("discord|dev", CONV, PAUSE_EPOCH, CARD);
+            verify(records, never()).delete(anyString(), anyString(), anyString());
         }
 
         @Test

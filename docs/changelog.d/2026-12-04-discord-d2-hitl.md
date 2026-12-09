@@ -232,8 +232,8 @@ limit above which CodeRabbit does not review, so two fixes were shaped to fit it
 - **Approval cards** (`DiscordHitlSupport`). A decision's claim carries a token, so a worker that
   released early (a refused resume, before its correction repeat) cannot later end the claim of a
   decision taken from a newer card. A refusal deletes the card record only while it is still this
-  card's: the record is read first, since the store deletes by pause (a card-bound delete in both
-  stores is a follow-up, outside the 100 files). A correction Discord refuses is sent as a private
+  card's, by one atomic card-bound delete in the store (`ISlackApprovalRecordStore.deleteCard`, in
+  both stores; see the 2026-12-09 entry). A correction Discord refuses is sent as a private
   follow-up (`outcome="correction_failed"`). The notices name the slash command, since an ordinary
   message does not reach EDDI.
 - **Resumed turns that pause again** get their card from `HitlPauseCommittedEvent`

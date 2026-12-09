@@ -65,10 +65,12 @@ thread, over the same REST calls as an agent answer — no Gateway:
   thread is claimed before a discussion starts and while a round continues, so two commands — on
   any nodes — never start, continue or replace its discussion at once; the second is told to wait.
   A start that took so long that another command took the thread over cancels the discussion it
-  started. The thread → discussion link is kept for seven days (`discord-group-threads`, its own
+  started, and what that discussion had already said is not posted. A continuation whose claim was
+  taken over before it began does not run. The thread → discussion link is kept for seven days (`discord-group-threads`, its own
   cluster bucket; up to 100,000 links on a single node); after that a command starts a new
   discussion. While the cluster's shared state cannot be reached the command is refused with a
-  notice, rather than decided on one node's copy.
+  notice, rather than decided on one node's copy; this holds under either value of
+  `eddi.cluster.degraded.nonces`.
 - A group discussion needs its own thread. When the bot cannot open one (missing thread
   permissions), the command is answered with a line naming them and no discussion starts.
 - A pause for approval or for a human member's turn posts a notice (the member is not named: an

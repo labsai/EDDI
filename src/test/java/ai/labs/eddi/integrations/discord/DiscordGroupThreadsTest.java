@@ -420,6 +420,56 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    @DisplayName("a discussion whose start lost the thread says nothing in it, even what it posted before the takeover was seen")
+    void aSupersededStartIsSilent() throws Exception {
+        String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
+        doAnswer(inv -> {
+            // The discussion is already running and posting when the takeover is found.
+            inv.getArgument(3, GroupDiscussionEventListener.class)
+                    .onGroupComplete(new GroupCompleteEvent(GroupConversationState.COMPLETED, "from the loser"));
+            mapping.put(THREAD, other);
+            return conversation("gc-slow", "g", USER, GroupConversationState.IN_PROGRESS);
+        }).when(groups).startAndDiscussAsync(anyString(), anyString(), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups).cancelDiscussion("gc-slow", ControlSignal.CANCEL_IMMEDIATE);
+        assertEquals(List.of(), posted, "the losing discussion must not speak in the thread");
+    }
+
+    @Test
+    @DisplayName("a start whose claim was taken over before it launched launches nothing")
+    void aStartHeldUpBeforeLaunchDoesNotLaunch() throws Exception {
+        String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
+        // Read once to find the thread free, then the other node's claim stands there.
+        when(cache.get(any())).thenReturn(null, other);
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
+        assertEquals(1, runs("superseded"));
+    }
+
+    @Test
+    @DisplayName("a continuation whose claim was taken over before the round began does not continue the discussion")
+    void aFencedContinuationDoesNotContinue() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
+        when(cache.replace(any(), any(), any())).thenAnswer(inv -> {
+            boolean swapped = mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+            if (swapped && "gc-1".equals(inv.getArgument(1))) {
+                // The round is delayed; its claim goes stale and a command for another
+                // group takes the thread over before the service is reached.
+                mapping.put(THREAD, other);
+            }
+            return swapped;
+        });
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups, never()).continueDiscussion(anyString(), anyString(), any());
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
+        assertEquals(other, mapping.get(THREAD), "the other command's claim stays");
+        assertEquals(1, runs("superseded"));
+        assertEquals(0, runs("continued"));
+    }
+
+    @Test
     void aClaimNamesItsDiscussionOnlyForAContinuation() {
         assertNull(DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "1:uuid"));
         assertNull(DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "abandoned"));

@@ -234,6 +234,21 @@ public final class TurnNotStored {
     }
 
     /**
+     * Whether {@code error} reports a turn that ran but whose write was never
+     * confirmed ({@link Reason#OUTCOME_UNKNOWN}, {@link Reason#STORE_FAILURE}): the
+     * conversation may have been stored as the turn left it — paused for approval
+     * included, which {@link #withoutAnswer} no longer shows in the snapshot's
+     * state.
+     */
+    public static boolean mayHaveBeenStored(TurnError error) {
+        if (!isNotStored(error)) {
+            return false;
+        }
+        Reason reason = reasonOf(error);
+        return reason == Reason.OUTCOME_UNKNOWN || reason == Reason.STORE_FAILURE;
+    }
+
+    /**
      * The reason of a not-stored error; {@link Reason#STORE_FAILURE} when it names
      * none this version knows.
      */

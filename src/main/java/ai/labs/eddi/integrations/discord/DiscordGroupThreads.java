@@ -23,6 +23,8 @@ import org.jboss.logging.Logger;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -31,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -177,7 +180,11 @@ public class DiscordGroupThreads {
 
     private void runClaimed(String threadKey, String groupId, String eddiUserId, String question, Poster thread)
             throws InterruptedException {
-        DiscordGroupThreadListener listener = new DiscordGroupThreadListener(thread, pauses);
+        // Nothing the discussion says reaches the thread until this command knows the
+        // thread is its own: a start whose claim was taken over, or a continuation
+        // fenced out by a replacement, is silent (see GatedPoster).
+        GatedPoster gate = new GatedPoster(thread);
+        DiscordGroupThreadListener listener = new DiscordGroupThreadListener(gate, pauses);
         String existing = threadDiscussions.get(threadKey);
         String linked = existing;
         if (existing != null && existing.startsWith(CLAIM_PREFIX)) {
@@ -194,7 +201,7 @@ public class DiscordGroupThreads {
         if (linked != null) {
             switch (judge(linked, groupId, eddiUserId)) {
                 case CONTINUE -> {
-                    continueClaimed(threadKey, existing, linked, question, listener, thread);
+                    continueClaimed(threadKey, existing, linked, question, listener, gate, thread);
                     return;
                 }
                 case BUSY -> {
@@ -228,8 +235,22 @@ public class DiscordGroupThreads {
         }
         GroupConversation started;
         try {
+            // The last look before the discussion is launched: a claim that went stale
+            // and was taken over while this command was held up is not ours any more.
+            // The service has no fence of its own, so what is left is the instant
+            // between this read and the launch; the gate keeps even that start silent.
+            if (!claim.equals(threadDiscussions.get(threadKey))) {
+                gate.discard();
+                metrics.groupRun("superseded");
+                thread.post(STILL_RUNNING);
+                return;
+            }
             started = groups.startAndDiscussAsync(groupId, question, eddiUserId, listener);
+        } catch (ClusterUnavailableException e) {
+            gate.discard();
+            throw e;
         } catch (Exception e) {
+            gate.discard();
             release(threadKey, claim);
             LOGGER.warnf("[DISCORD] Could not start group %s: %s", sanitize(groupId), e.getMessage());
             metrics.groupRun("start_failed");
@@ -237,6 +258,7 @@ public class DiscordGroupThreads {
             return;
         }
         if (started == null || started.getId() == null) {
+            gate.discard();
             release(threadKey, claim);
         } else if (!link(threadKey, claim, started.getId())) {
             // This start took longer than CLAIM_STALE_AFTER and another command took the
@@ -244,10 +266,12 @@ public class DiscordGroupThreads {
             // started would run where no command reaches it, next to the other one.
             LOGGER.warnf("[DISCORD] The thread's claim was taken over before discussion %s was linked; cancelling it",
                     sanitize(started.getId()));
+            gate.discard();
             cancelUnlinked(started.getId());
             metrics.groupRun("superseded");
             return;
         }
+        gate.open();
         metrics.groupRun("started");
         await(listener, thread);
     }
@@ -348,7 +372,7 @@ public class DiscordGroupThreads {
      * continue or replace the discussion.
      */
     private void continueClaimed(String threadKey, String current, String groupConversationId, String question,
-                                 DiscordGroupThreadListener listener, Poster thread)
+                                 DiscordGroupThreadListener listener, GatedPoster gate, Poster thread)
             throws InterruptedException {
         String claim = newClaim(groupConversationId);
         if (!threadDiscussions.replace(threadKey, current, claim)) {
@@ -356,8 +380,24 @@ public class DiscordGroupThreads {
             thread.post(STILL_RUNNING);
             return;
         }
+        AtomicBoolean fencedOut = new AtomicBoolean();
         Future<GroupConversation> round = executor.submit(() -> {
             try {
+                // Fence: a claim that went stale while this round waited for its turn may
+                // have been taken over by a command that replaces the discussion. Only a
+                // round whose claim is still the thread's changes the discussion's state.
+                String held;
+                try {
+                    held = threadDiscussions.get(threadKey);
+                } catch (ClusterUnavailableException e) {
+                    held = null;
+                }
+                if (!claim.equals(held)) {
+                    fencedOut.set(true);
+                    gate.discard();
+                    return null;
+                }
+                gate.open();
                 return groups.continueDiscussion(groupConversationId, question, listener);
             } finally {
                 link(threadKey, claim, groupConversationId);
@@ -365,7 +405,14 @@ public class DiscordGroupThreads {
         });
         try {
             round.get(completionTimeoutSeconds, TimeUnit.SECONDS);
-            metrics.groupRun("continued");
+            if (fencedOut.get()) {
+                LOGGER.warnf("[DISCORD] The claim on the thread was taken over before discussion %s was continued; not continuing it",
+                        sanitize(groupConversationId));
+                metrics.groupRun("superseded");
+                thread.post(STILL_RUNNING);
+            } else {
+                metrics.groupRun("continued");
+            }
         } catch (TimeoutException e) {
             metrics.groupRun("timeout");
             thread.post(TOOK_TOO_LONG.formatted(completionTimeoutSeconds));
@@ -386,6 +433,57 @@ public class DiscordGroupThreads {
                         cause == null ? e.getMessage() : cause.getMessage());
                 metrics.groupRun("start_failed");
                 thread.post(START_FAILED);
+            }
+        }
+    }
+
+    /**
+     * What a discussion posts, held back until its command knows the thread is its
+     * own. {@link #open} sends what was held and everything after; {@link #discard}
+     * drops it and everything after, so a discussion that lost the thread cannot
+     * speak in it.
+     */
+    static final class GatedPoster implements Poster {
+        private final Poster delegate;
+        private final List<String> held = new ArrayList<>();
+        private boolean open;
+        private boolean discarded;
+
+        GatedPoster(Poster delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void post(String text) {
+            synchronized (this) {
+                if (discarded) {
+                    return;
+                }
+                if (!open) {
+                    held.add(text);
+                    return;
+                }
+            }
+            delegate.post(text);
+        }
+
+        void open() {
+            List<String> toSend;
+            synchronized (this) {
+                if (discarded || open) {
+                    return;
+                }
+                open = true;
+                toSend = new ArrayList<>(held);
+                held.clear();
+            }
+            toSend.forEach(delegate::post);
+        }
+
+        void discard() {
+            synchronized (this) {
+                discarded = true;
+                held.clear();
             }
         }
     }

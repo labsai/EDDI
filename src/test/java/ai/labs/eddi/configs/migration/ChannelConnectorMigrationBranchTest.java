@@ -276,7 +276,7 @@ class ChannelConnectorMigrationBranchTest {
             migration.runIfNeeded();
 
             verify(channelStore).create(any(ChannelIntegrationConfiguration.class));
-            verify(descriptorStore).createDescriptor(eq("aabbccddeeff112233445566"), eq(1), any(DocumentDescriptor.class));
+            verify(descriptorStore).createDescriptor(eq("aabbccddeeff112233445566"), eq(1), any(DocumentDescriptor.class), any());
             verify(migrationLogStore).createMigrationLog(any(MigrationLog.class));
         }
 

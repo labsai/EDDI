@@ -31,7 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -69,8 +71,28 @@ class ClusterCacheProtectionTest {
         ICache<String, String> dedup = factory.getCache("webhook-event-dedup", Duration.ofMinutes(10));
         assertThrows(ClusterUnavailableException.class, () -> dedup.putIfAbsent("k", ""));
 
+        ICache<String, Boolean> teams = factory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, Duration.ofMinutes(10));
+        assertThrows(ClusterUnavailableException.class, () -> teams.putIfAbsent("k", Boolean.TRUE),
+                "a Teams claim checked on one node only would let a redelivery run a second agent turn");
+
         ICache<String, String> slack = factory.getCache("slack-event-dedup", Duration.ofMinutes(10));
         assertNull(slack.putIfAbsent("k", ""), "Slack's de-duplication keeps its node-local fallback");
+    }
+
+    @Test
+    @DisplayName("Discord group-thread links refuse during an outage under degraded.nonces=local too; a Teams claim does not")
+    void discordGroupThreadLinksFailClosedWhateverTheSetting() {
+        CacheFactory factory = clusteredFactory(new RecordingEventBus(), new DownSharedKv(), null);
+        ClusterConfig local = spy(ClusterConfig.defaults().withMessagingType("nats"));
+        doReturn(ClusterConfig.LOCAL).when(local).degradedNonces();
+        factory.clusterConfig = local;
+
+        ICache<String, String> links = factory.getCache(CacheFactory.DISCORD_GROUP_THREADS, Duration.ofDays(7));
+        assertThrows(ClusterUnavailableException.class, () -> links.putIfAbsent("app|thread", "claim:1:x"),
+                "a claim granted from one node's copy is a second discussion in the thread");
+
+        ICache<String, Boolean> teams = factory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, Duration.ofMinutes(10));
+        assertNull(teams.putIfAbsent("k", Boolean.TRUE), "the opt-out still applies to replay protection");
     }
 
     @Test

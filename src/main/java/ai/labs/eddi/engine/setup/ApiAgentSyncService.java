@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -850,7 +851,7 @@ public class ApiAgentSyncService {
             descriptor.setLastModifiedOn(new Date());
             descriptor.setResource(URI.create(location));
             DescriptorAccess.rebuildIndex(descriptor);
-            descriptors.updateDescriptor(written.getId(), previous, descriptor);
+            descriptors.updateDescriptor(written.getId(), previous, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             throw new IllegalStateException("Wrote " + LogSanitizer.sanitize(location) + ", but its descriptor could not be moved from version "
                     + previous, e);

@@ -1501,6 +1501,14 @@ public class McpAdminTools {
             + "the token belongs to and refuses a mismatch), allowedGuildIds (required, comma-separated server ids; other servers "
             + "are refused), channelId (required, a text channel in an allowed server), commandName ('eddi'), mode ('interactions'). "
             + "Then call register_discord_commands. "
+            + "Or 'teams': a Microsoft Teams bot (Azure Bot, messaging endpoint POST /integrations/teams/messages). platformConfig "
+            + "holds no secret: appId (required, the bot's Microsoft App ID), tenantId (required, the Entra tenant of the "
+            + "single-tenant app), connection (required: a SERVICE OAUTH2_CLIENT_CREDENTIALS connection whose oauth.clientId is the "
+            + "appId, tokenUrl https://login.microsoftonline.com/<tenantId>/oauth2/v2.0/token, scope "
+            + "https://api.botframework.com/.default, and baseUrlAllowlist the Bot Connector serviceUrl origin such as "
+            + "https://smba.trafficmanager.net; saving obtains one token to prove it), allowedTenantIds (further tenants, "
+            + "comma-separated; empty = own tenant only), conversationId (a 19:… channel or group chat; omit for personal chats — "
+            + "such an integration also answers @mentions in group chats and channels that no integration is bound to). "
             + "Returns the new resource ID and URI, for a webhook "
             + "its endpoint path POST /integrations/webhook/{resourceId}, and save-time warnings (e.g. email.open-trigger, "
             + "email.tools-without-approvals, email.ai-disclosure-disabled, email.honor-reply-to, email.smime-no-certificate, "
@@ -1543,11 +1551,15 @@ public class McpAdminTools {
     @Tool(name = "update_channel_integration", description = "Update an existing channel integration configuration. The body has "
             + "the same shape as create_channel_integration's; for email, switching mode between 'trigger' and 'conversation' keeps the "
             + "mailbox and its cursor, and the other mode's keys must be removed. Send emailControl back unchanged unless you mean to "
-            + "change it: the body replaces the whole document. Returns save-time warnings when there are any.")
+            + "change it: the body replaces the whole document. For email, a body that empties a non-empty sender "
+            + "allowlist opens the integration to every sender and is refused unless confirmOpen is true; prefer update_email_senders "
+            + "for sender changes. Returns save-time warnings when there are any.")
     public String updateChannelIntegration(
                                            @ToolArg(description = "Channel integration resource ID (required)") String resourceId,
                                            @ToolArg(description = "Current version number (required)") Integer version,
-                                           @ToolArg(description = "Full JSON configuration body (required)") String config) {
+                                           @ToolArg(description = "Full JSON configuration body (required)") String config,
+                                           @ToolArg(description = "Email only: true confirms emptying a non-empty sender allowlist, which lets "
+                                                   + "every sender make the agent run (default false)", required = false) Boolean confirmOpen) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("update_channel_integration"));
         if (resourceId == null || resourceId.isBlank())
             return errorJson("resourceId is required");
@@ -1562,7 +1574,8 @@ public class McpAdminTools {
             var channelConfig = parseConfig(config, ChannelIntegrationConfiguration.class);
             var channelStore = getRestStore(
                     IRestChannelIntegrationStore.class);
-            Response response = channelStore.updateChannel(resourceId, ver, channelConfig);
+            Response response = channelStore.updateChannel(resourceId, ver, Boolean.TRUE.equals(confirmOpen) ? Boolean.TRUE : null,
+                    channelConfig);
             String location = response.getHeaderString("Location");
             int newVersion = extractVersionFromLocation(location);
 

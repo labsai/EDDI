@@ -328,9 +328,29 @@ public class PostgresScheduleStore implements IScheduleStore {
 
     @Override
     public String createSchedule(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
-        ensureSchema();
         String id = UUID.randomUUID().toString();
         schedule.setId(id);
+        insert(schedule, false);
+        return id;
+    }
+
+    @Override
+    public boolean createScheduleIfAbsent(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        if (schedule.getId() == null || schedule.getId().isBlank()) {
+            throw new IllegalArgumentException("createScheduleIfAbsent needs a schedule id");
+        }
+        return insert(schedule, true);
+    }
+
+    /**
+     * @param ifAbsent
+     *            {@code ON CONFLICT (id) DO NOTHING} — the row is written only when
+     *            no schedule carries the id yet
+     * @return whether the row was written
+     */
+    private boolean insert(ScheduleConfiguration schedule, boolean ifAbsent) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        String id = schedule.getId();
         Instant now = Instant.now();
         schedule.setCreatedAt(now);
         schedule.setUpdatedAt(now);
@@ -343,9 +363,12 @@ public class PostgresScheduleStore implements IScheduleStore {
                     heartbeat_interval_seconds, conversation_strategy, max_cost_per_fire,
                     enabled, next_fire, fire_status, fail_count, metadata, created_at, updated_at,
                     message, one_time_at, time_zone, environment, agent_version,
-                    persistent_conversation_id, created_by, allow_self_scheduling, creator_teams, creator_admin)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    persistent_conversation_id, created_by, allow_self_scheduling, creator_teams, creator_admin, disabled_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
+        if (ifAbsent) {
+            sql = sql.stripTrailing() + " ON CONFLICT (id) DO NOTHING";
+        }
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, schedule.getName());
@@ -378,10 +401,15 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setBoolean(24, schedule.isAllowSelfScheduling());
             ps.setString(25, serializeTeams(schedule.getCreatorTeams()));
             ps.setBoolean(26, schedule.isCreatorAdmin());
-            ps.executeUpdate();
-            LOGGER.infof("Created schedule '%s' (id=%s, type=%s) for Agent %s", schedule.getName(), id, schedule.getTriggerType(),
-                    schedule.getAgentId());
-            return id;
+            // MongoDB stores the whole object, reason included: a row written disabled
+            // (a continuation's crash recovery arms one) must read back the same here.
+            ps.setString(27, schedule.getDisabledReason());
+            if (ps.executeUpdate() == 0) {
+                return false;
+            }
+            LOGGER.infof("Created schedule '%s' (id=%s, type=%s) for Agent %s", sanitize(schedule.getName()), sanitize(id), schedule.getTriggerType(),
+                    sanitize(schedule.getAgentId()));
+            return true;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to create schedule", e);
         }
@@ -437,7 +465,10 @@ public class PostgresScheduleStore implements IScheduleStore {
         String sql = """
                 UPDATE eddi_schedules SET name=?, agent_id=?, tenant_id=?, user_id=?, trigger_type=?, cron_expression=?,
                     heartbeat_interval_seconds=?, conversation_strategy=?, max_cost_per_fire=?,
-                    next_fire=?, metadata=?::jsonb, updated_at=?,
+                    next_fire=?,
+                    metadata=CASE WHEN metadata->>'turnOrigin' ~* '^[\\x01-\\x20]*email[\\x01-\\x20]*$'
+                        THEN COALESCE(?::jsonb, '{}'::jsonb) || '{"turnOrigin":"email"}'::jsonb ELSE ?::jsonb END,
+                    updated_at=?,
                     message=?, one_time_at=?, time_zone=?, environment=?, agent_version=?, allow_self_scheduling=?
                 WHERE id=?
                 """;
@@ -452,15 +483,20 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.setString(8, schedule.getConversationStrategy());
             setNullableDouble(ps, 9, schedule.getMaxCostPerFire());
             setNullableEpoch(ps, 10, schedule.getNextFire());
-            ps.setString(11, serializeMetadata(schedule.getMetadata()));
-            setNullableEpoch(ps, 12, schedule.getUpdatedAt());
-            ps.setString(13, schedule.getMessage());
-            ps.setString(14, schedule.getOneTimeAt());
-            ps.setString(15, schedule.getTimeZone());
-            ps.setString(16, schedule.getEnvironment());
-            ps.setInt(17, schedule.getAgentVersion());
-            ps.setBoolean(18, schedule.isAllowSelfScheduling());
-            ps.setString(19, scheduleId);
+            // Twice: the CASE above keeps a stored origin taint (email plan v3 §5.3)
+            // inside this one UPDATE, so a caller's copy read before a tainted write
+            // landed cannot write the taint away.
+            String metadata = serializeMetadata(schedule.getMetadata());
+            ps.setString(11, metadata);
+            ps.setString(12, metadata);
+            setNullableEpoch(ps, 13, schedule.getUpdatedAt());
+            ps.setString(14, schedule.getMessage());
+            ps.setString(15, schedule.getOneTimeAt());
+            ps.setString(16, schedule.getTimeZone());
+            ps.setString(17, schedule.getEnvironment());
+            ps.setInt(18, schedule.getAgentVersion());
+            ps.setBoolean(19, schedule.isAllowSelfScheduling());
+            ps.setString(20, scheduleId);
             int rows = ps.executeUpdate();
             if (rows == 0) {
                 throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
@@ -484,6 +520,40 @@ public class PostgresScheduleStore implements IScheduleStore {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set persistent conversation id for " + scheduleId, e);
+        }
+    }
+
+    /**
+     * One {@code UPDATE} of the {@code turnOrigin} key of {@code metadata} alone —
+     * see {@link IScheduleStore#setTurnOrigin}.
+     */
+    @Override
+    public void setTurnOrigin(String scheduleId, String origin)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        if (origin == null) {
+            return;
+        }
+        ensureSchema();
+        int rows;
+        // Only an object is merged into: SQL NULL and a JSON null alike start from {},
+        // since `'null'::jsonb || object` would build an array.
+        String sql = """
+                UPDATE eddi_schedules SET
+                    metadata=(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+                        || jsonb_build_object('turnOrigin', ?::text),
+                    updated_at=?
+                WHERE id=?
+                """;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, origin);
+            ps.setLong(2, Instant.now().toEpochMilli());
+            ps.setString(3, scheduleId);
+            rows = ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to set the origin of schedule " + scheduleId, e);
+        }
+        if (rows == 0) {
+            throw new IResourceStore.ResourceNotFoundException("Schedule with id=" + scheduleId + " not found");
         }
     }
 
@@ -599,6 +669,25 @@ public class PostgresScheduleStore implements IScheduleStore {
             throw e;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to set enabled for " + scheduleId, e);
+        }
+    }
+
+    @Override
+    public boolean transitionDisabledSchedule(String scheduleId, String expectedReason, String newReason)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        // The precondition is in the WHERE, so the transition and the check are one
+        // atomic UPDATE.
+        String sql = "UPDATE eddi_schedules SET enabled=?, disabled_reason=?, updated_at=? WHERE id=? AND enabled=false AND disabled_reason=?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setBoolean(1, newReason == null);
+            ps.setString(2, newReason);
+            ps.setLong(3, Instant.now().toEpochMilli());
+            ps.setString(4, scheduleId);
+            ps.setString(5, expectedReason);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to change the disabled reason of schedule " + scheduleId, e);
         }
     }
 

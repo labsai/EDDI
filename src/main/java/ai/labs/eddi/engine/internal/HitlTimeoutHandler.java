@@ -63,10 +63,13 @@ public class HitlTimeoutHandler {
 
     public void handleTimeout(Map<String, Object> metadata) {
         String surface = (String) metadata.get(HitlSchedules.METADATA_SURFACE_KEY);
-        Counter.builder("eddi_hitl_timeout_count")
-                .tag("surface", surface != null ? surface : "unknown")
-                .register(meterRegistry)
-                .increment();
+        // An agent test applying a timeout policy is not a timeout that happened.
+        if (!Boolean.TRUE.equals(metadata.get(HitlSchedules.METADATA_AGENT_TEST_KEY))) {
+            Counter.builder("eddi_hitl_timeout_count")
+                    .tag("surface", surface != null ? surface : "unknown")
+                    .register(meterRegistry)
+                    .increment();
+        }
         String policyStr = (String) metadata.get(HitlSchedules.METADATA_POLICY_KEY);
         if (policyStr == null) {
             LOGGER.error("HITL timeout metadata missing 'policy' key");

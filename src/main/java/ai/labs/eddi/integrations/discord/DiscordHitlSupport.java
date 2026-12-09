@@ -448,22 +448,17 @@ public class DiscordHitlSupport {
 
     /**
      * Deletes this card's record, so the next command can post a new card for the
-     * pause — and nothing when the pause's record is another card's already (one
-     * posted after this card was refused elsewhere, whose buttons must keep
-     * working). The record is read first: the store deletes by pause, so this
-     * leaves only the instant between the read and the delete.
+     * pause. The delete is conditional on the card: when the pause's record is
+     * another card's already (one posted after this card was refused elsewhere,
+     * whose buttons must keep working), nothing is removed. One atomic operation in
+     * the store, so a replacement posted at any moment is safe.
      */
     private void forget(String key, String subject, String pauseEpoch, String cardId) {
         try {
             // The pause id is the pause epoch the card was recorded under.
-            List<ISlackApprovalRecordStore.SlackApprovalRecord> records = approvalRecords.findBySubject(key, subject);
-            boolean ours = records != null && records.stream()
-                    .anyMatch(r -> pauseEpoch != null && pauseEpoch.equals(r.pauseEpoch()) && r.matchesCard(cardId));
-            if (!ours) {
-                LOGGER.debugf("[DISCORD] The approval record of %s belongs to another card now; kept", sanitize(subject));
-                return;
+            if (pauseEpoch == null || !approvalRecords.deleteCard(key, subject, pauseEpoch, cardId)) {
+                LOGGER.debugf("[DISCORD] The approval record of %s belongs to another card now (or is gone); kept", sanitize(subject));
             }
-            approvalRecords.delete(key, subject, pauseEpoch);
         } catch (RuntimeException e) {
             // a stale record only suppresses the next card for this pause
             LOGGER.debugf("[DISCORD] Could not delete the approval record of %s: %s", sanitize(subject), e.getMessage());

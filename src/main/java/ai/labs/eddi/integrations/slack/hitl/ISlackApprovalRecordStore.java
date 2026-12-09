@@ -174,6 +174,16 @@ public interface ISlackApprovalRecordStore {
     void delete(String integrationName, String subject, String pauseEpoch);
 
     /**
+     * As {@link #delete}, but only while the stored record is the card
+     * {@code cardId}'s: one atomic conditional delete, so a record another card
+     * replaced it with (a later card for the same pause) is never removed by the
+     * refusal of the earlier one.
+     *
+     * @return {@code true} if a record was removed
+     */
+    boolean deleteCard(String integrationName, String subject, String pauseEpoch, String cardId);
+
+    /**
      * Remember the Slack {@code ts} of the card posted for this record, so the card
      * can be updated when its pause is resolved somewhere else — in the Manager,
      * over REST or MCP, by a timeout or a cancel. A record that no longer exists is
