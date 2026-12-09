@@ -437,7 +437,7 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
                 .maxOutputTokens(s.maxCompletionTokens() != null ? s.maxCompletionTokens() : s.maxTokens())
                 .responseFormat(s.jsonObject() ? ResponseFormat.JSON : null).reasoningEffort(s.reasoningEffort())
                 .reasoningSummary(s.returnThinking() ? "auto" : null).textVerbosity(s.verbosity()).serviceTier(s.serviceTier())
-                .parallelToolCalls(s.parallelToolCalls()).store(s.store()).strictTools(s.strictTools())
+                .parallelToolCalls(s.parallelToolCalls()).store(Boolean.TRUE.equals(s.store())).strictTools(s.strictTools())
                 .strictJsonSchema(s.strictJsonSchema()).safetyIdentifier(s.safetyIdentifier()).promptCacheKey(s.promptCacheKey())
                 .promptCacheRetention(s.promptCacheRetention()).include(reasoningInclude(s)).build();
     }

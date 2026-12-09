@@ -62,3 +62,4 @@ and gives up tool calls on those models.
   `ProviderParameterCoverageTest` and `LanguageModelBuildersTest`) could not run on the authoring machine; CI is the
   check for them.
 - **Review follow-up:** the test helper `params(...)` now rejects an odd argument count with an `IllegalArgumentException` instead of an out-of-bounds read. The Platform Operator revision moved to 100 on the merge with main.
+- **CodeRabbit follow-up:** the Responses request now sends `store: false` when `store` is unset, instead of leaving the field out (the Responses API stores by default, which the Chat Completions path never did). Covered on the wire, sync and streaming.

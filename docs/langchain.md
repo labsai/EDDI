@@ -335,7 +335,7 @@ chooses the API:
   calling, and nothing on them limits function tools to Responses. The `gpt-6.2-sol` page does point to the
   Responses API for its built-in tools such as web search. Whether their function tools work on Chat Completions
   is not confirmed either way, so if a tool call is rejected there, set `"api": "responses"`.
-- **Reasoning survives tool rounds.** Responses are not stored at OpenAI unless `store` is `true`, so for the
+- **Reasoning survives tool rounds.** Responses are not stored at OpenAI unless `store` is `true` (EDDI sends `store: false` explicitly when it is unset, because the Responses API would otherwise store), so for the
   reasoning families (`o*`, `gpt-5*`, `gpt-6*`) EDDI asks for `include: ["reasoning.encrypted_content"]`, and the
   encrypted reasoning item goes back with the next request of the tool loop.
 - **The streaming and the non-streaming path pick the same API.** Both go through the same bounded, SSRF-checked

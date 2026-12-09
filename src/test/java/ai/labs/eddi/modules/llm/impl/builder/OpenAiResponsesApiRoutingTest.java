@@ -291,6 +291,16 @@ class OpenAiResponsesApiRoutingTest {
         }
 
         @Test
+        @DisplayName("an unset store goes out as false, sync and streaming, so the Responses default never stores")
+        void storeDefaultsToFalseOnTheWire() throws Exception {
+            Map<String, String> p = params("apiKey", "sk-test", "modelName", "gpt-6.1-sol");
+            for (RecordingHttpClient http : List.of(sendSync(p), sendStreaming(p))) {
+                assertTrue(http.body().has("store"), "store missing: " + http.body());
+                assertFalse(http.body().path("store").asBoolean(true), "store: " + http.body());
+            }
+        }
+
+        @Test
         @DisplayName("a non-reasoning model on the Responses API asks for no reasoning")
         void noEncryptedReasoningForOtherModels() {
             RecordingHttpClient http = sendSync(params("apiKey", "sk-test", "modelName", "gpt-4o", "api", "responses"));
