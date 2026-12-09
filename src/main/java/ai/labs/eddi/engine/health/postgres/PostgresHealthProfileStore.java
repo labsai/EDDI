@@ -162,10 +162,29 @@ public class PostgresHealthProfileStore implements IHealthProfileStore {
 
     @Override
     public Optional<HealthProfile> delete(String agentId) {
-        try (Connection c = connection();
-                PreparedStatement s = c.prepareStatement("DELETE FROM health_profiles WHERE agent_id = ? RETURNING agent_id, profile")) {
-            s.setString(1, agentId);
-            return read(s).stream().findFirst();
+        try (Connection c = connection()) {
+            boolean autoCommit = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                // Same per-agent lock as write(): a write that read its predecessor before
+                // this delete cannot upsert after it and hide the delete from the recount.
+                try (PreparedStatement lock = c.prepareStatement(LOCK)) {
+                    lock.setString(1, agentId);
+                    lock.execute();
+                }
+                Optional<HealthProfile> removed;
+                try (PreparedStatement s = c.prepareStatement("DELETE FROM health_profiles WHERE agent_id = ? RETURNING agent_id, profile")) {
+                    s.setString(1, agentId);
+                    removed = read(s).stream().findFirst();
+                }
+                c.commit();
+                return removed;
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(autoCommit);
+            }
         } catch (SQLException e) {
             throw new HealthStoreException("Could not delete a health profile", e);
         }
