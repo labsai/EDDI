@@ -308,11 +308,11 @@ class OpenAiResponsesApiRoutingTest {
         }
 
         @ParameterizedTest(name = "include for {0}, store={1}")
-        @CsvSource(value = {"gpt-6-astra,,true", "o3-pro,false,true", "gpt-5.5,,true", "gpt-6-astra,true,false", "gpt-4o,,false",
+        @CsvSource(value = {"gpt-6-astra,,true", "o3-pro,false,true", "gpt-5.5,,true", "gpt-6-astra,true,true", "gpt-4o,,false",
                 "grok-4.7,,false", ",,false"})
         void includeRule(String model, Boolean store, boolean expected) {
             assertEquals(expected ? List.of("reasoning.encrypted_content") : null,
-                    OpenAILanguageModelBuilder.reasoningInclude(model, store));
+                    OpenAILanguageModelBuilder.reasoningInclude(model));
         }
 
         @Test

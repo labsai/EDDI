@@ -443,22 +443,22 @@ public class OpenAILanguageModelBuilder implements ILanguageModelBuilder {
     }
 
     /**
-     * {@code reasoning.encrypted_content} for a reasoning model whose responses are
-     * not stored ({@code store} is false unless set). Without it the response
-     * carries no reasoning item to send back, so the reasoning behind a tool call
-     * is lost before the next tool round; langchain4j keeps the encrypted item on
-     * the {@code AiMessage} and returns it with the following request.
+     * {@code reasoning.encrypted_content} for a reasoning model, whether or not the
+     * response is stored. The tool loop sends the message history back without a
+     * {@code previous_response_id}, so a stored response is never continued;
+     * without the encrypted item the reasoning behind a tool call is lost before
+     * the next tool round. langchain4j keeps the encrypted item on the
+     * {@code AiMessage} and returns it with the following request.
      */
-    static List<String> reasoningInclude(String modelName, Boolean store) {
-        if (Boolean.TRUE.equals(store) || modelName == null
-                || !REASONING_MODELS.matcher(modelName.trim().toLowerCase(Locale.ROOT)).find()) {
+    static List<String> reasoningInclude(String modelName) {
+        if (modelName == null || !REASONING_MODELS.matcher(modelName.trim().toLowerCase(Locale.ROOT)).find()) {
             return null;
         }
         return List.of(INCLUDE_ENCRYPTED_REASONING);
     }
 
     private static List<String> reasoningInclude(Settings s) {
-        return reasoningInclude(s.modelName(), s.store());
+        return reasoningInclude(s.modelName());
     }
 
     /**

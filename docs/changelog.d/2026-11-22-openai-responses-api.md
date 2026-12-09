@@ -22,8 +22,8 @@ and lands on `main` (raised by CodeRabbit on labsai/EDDI#1500).
   tools too. OpenAI's model pages list both APIs and function calling and say nothing that limits function tools to
   Responses, though the `gpt-6.2-sol` page points to Responses for its built-in tools. It is not confirmed either
   way, and `api: responses` moves them.
-- **Reasoning across tool rounds.** Responses are unstored unless `store: true`, so for `o*`, `gpt-5*` and
-  `gpt-6*` the request carries `include: ["reasoning.encrypted_content"]`. langchain4j keeps the encrypted item on
+- **Reasoning across tool rounds.** The tool loop sends the history back without `previous_response_id`, so for `o*`, `gpt-5*` and
+  `gpt-6*` (stored or not) the request carries `include: ["reasoning.encrypted_content"]`. langchain4j keeps the encrypted item on
   the `AiMessage` and sends it back with the next tool round.
 - **Same seam, both paths.** The Responses clients get the same `BoundedJdkHttpClient` (response cap, SSRF check per
   request) and the same `baseUrl` validation as Chat Completions. The streaming and the synchronous model pick the
@@ -63,3 +63,4 @@ and gives up tool calls on those models.
   check for them.
 - **Review follow-up:** the test helper `params(...)` now rejects an odd argument count with an `IllegalArgumentException` instead of an out-of-bounds read. The Platform Operator revision moved to 100 on the merge with main.
 - **CodeRabbit follow-up:** the Responses request now sends `store: false` when `store` is unset, instead of leaving the field out (the Responses API stores by default, which the Chat Completions path never did). Covered on the wire, sync and streaming.
+- **CodeRabbit follow-up:** `include: ["reasoning.encrypted_content"]` is now sent for the reasoning families with `store: true` too, because the tool loop never continues a stored response; `reasoningInclude` no longer looks at `store`.
