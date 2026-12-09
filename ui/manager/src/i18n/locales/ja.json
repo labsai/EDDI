@@ -4925,7 +4925,8 @@
       "thumbprintFormat": "正しい長さのサムプリントではありません。x5t#S256 には SHA-256、x5t には SHA-1 のサムプリントが必要です（16 進数または base64url）。",
       "thumbprintRequiredEntra": "Microsoft Entra はキーを証明書のサムプリントでのみ識別します。アプリ登録にアップロードした証明書のサムプリントを貼り付けてください。",
       "accountCheckRequired": "専用メールボックス接続では、連携したアカウントがそのメールボックスであることの確認方法を指定する必要があります。",
-      "accountCheckOriginRequired": "許可オリジンに https://gmail.googleapis.com を追加してください。メールボックスのアカウントは Gmail API から読み取られます。"
+      "accountCheckOriginRequired": "許可オリジンに https://gmail.googleapis.com を追加してください。メールボックスのアカウントは Gmail API から読み取られます。",
+      "originNotSmtp": "署名証明書には、署名するメールの SMTP リレーを指定します: smtps://host または smtp://host:587。"
     },
     "backToList": "接続一覧に戻る",
     "headerSecret": "保存済みシークレット",
@@ -4998,7 +4999,11 @@
       "unlinkTitle": "このメールボックスの連携を解除しますか？",
       "unlinkBody": "{{address}} はこの接続で読み取れなくなり、メールボックスを再度連携するまで、そのメール連携は未接続として失敗します。",
       "linked": "メールボックスを「{{name}}」に連携しました。そのメール連携は次回のポーリングからメールを読み取ります。"
-    }
+    },
+    "smimeHint": "先に証明書をボールトに保存してください。base64 の PKCS#12 (.p12/.pfx) キーストア、または秘密鍵の後に証明書チェーンを続けた PEM テキストです。証明書は、それで署名するメールボックスのアドレス宛てに発行されている必要があります。",
+    "smimeCertificate": "証明書と秘密鍵",
+    "smimePassword": "キーストアまたは鍵のパスワード（任意）",
+    "smimeOriginsHint": "この証明書が署名してよいメールの SMTP リレーを指定します。例: smtp://smtp.office365.com:587 または smtps://smtp.gmail.com。"
   },
   "workspaces": {
     "allSpaces": "すべてのワークスペース",
@@ -6018,7 +6023,9 @@
       "consultableNotAgent": "相談する・されるのはエージェントターゲットだけです。グループディスカッションは自分のメンバーに相談します。",
       "consultableTooMany": "1つのターゲットが相談できるのは最大 {{max}} 個の他のターゲットです。",
       "consultableDuplicate": "相談先は1回だけ指定できます。",
-      "consultableObserver": "オブザーバーには相談できません。相談できるのはアドレス指定可能なターゲットだけです。"
+      "consultableObserver": "オブザーバーには相談できません。相談できるのはアドレス指定可能なターゲットだけです。",
+      "smimeConnectionRequired": "署名 'required' には署名接続が必要です。ないと、すべての送信メールが保留されます。",
+      "smimeConnectionInvalid": "接続名に使えるのは英字、数字、'.'、'_'、'-' だけです。"
     },
     "warning": {
       "openTrigger": "保存しましたが、インターネット上の誰でもこのエージェントを実行させられます。送信者の許可リストがなく、認証されていないメールも処理されます。",
@@ -6029,7 +6036,11 @@
       "allowlistBroad": "保存しましたが、許可リストのエントリが公開サフィックス全体（*@*.co.uk など）またはこの統合自身のドメインを許可しています。正確なアドレスを使用してください。",
       "mailboxNotLinked": "保存しましたが、メールボックスはまだ専用メールボックス接続に連携されていないため読み取れません。管理者が「接続 → メールボックスの許可」で連携します。",
       "consultNotEnabled": "保存しましたが、相談先を指定したターゲットのエージェントが委任できません。組み込みツールを有効にし、エージェントの組み込みツールのホワイトリストに converse_with_agent を追加してください。",
-      "consultOwnerCannotUse": "保存しましたが、連携の所有者が相談先ターゲットのエージェントを利用できないため、その相談は拒否されます。メールでは管理者ロールやチーム共有は数えられません。エージェントを所有者に直接共有してください。"
+      "consultOwnerCannotUse": "保存しましたが、連携の所有者が相談先ターゲットのエージェントを利用できないため、その相談は拒否されます。メールでは管理者ロールやチーム共有は数えられません。エージェントを所有者に直接共有してください。",
+      "smimeNoCertificate": "保存しましたが、メールは署名なしで送信されます。S/MIME 署名がオンなのに SMIME_SIGNING 接続が指定されていません。S/MIME 署名で追加するか、署名をオフにしてください。",
+      "smimeCertificateUnusable": "保存しましたが、S/MIME 証明書はこのメールボックスのメールに署名できません（アドレス違い、鍵用途の不足、期限切れ、またはチェーンが不完全）。そのためメールは署名なしで送信されます。",
+      "smimeCertificateExpiring": "保存しました。S/MIME 証明書は 30 日以内に期限切れになります。更新して SMIME_SIGNING 接続を更新してください。",
+      "smimeUntrustedChain": "保存しましたが、S/MIME 証明書は公的に信頼されたルートにつながらないため、受信者のメールクライアントでは署名が信頼できないと表示されます。"
     },
     "defaultTargetHint": "既定のターゲットは、プラスタグ（invoices+urgent@…）や件名が他のどのターゲットのトリガーにも一致しないメールをすべて受け取ります。作成後にターゲットを追加できます。",
     "triggerLabel": "プラスタグまたは件名の単語",
@@ -6083,7 +6094,52 @@
     "mailboxLinked": "このメールボックスは接続に連携済みです。",
     "mailboxNotLinked": "このメールボックスはまだ接続に連携されていないため読み取れません。「接続 → メールボックスの許可」で連携してください。",
     "targetConsultable": "相談できる相手",
-    "targetConsultableHint": "他のエージェントターゲットの名前。このエージェントが答えるメールがそのいずれかも名指ししたとき（@legal）、エージェントはそのターゲットに相談し、スレッドには自分で返信します。相談されたエージェントが見るのは質問だけで、送信者の記憶は見えず、誰にもメールを送りません。エージェントの組み込みツールに converse_with_agent が必要です。"
+    "targetConsultableHint": "他のエージェントターゲットの名前。このエージェントが答えるメールがそのいずれかも名指ししたとき（@legal）、エージェントはそのターゲットに相談し、スレッドには自分で返信します。相談されたエージェントが見るのは質問だけで、送信者の記憶は見えず、誰にもメールを送りません。エージェントの組み込みツールに converse_with_agent が必要です。",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM はあなたのドメインで署名しています",
+        "dkimUnaligned": "DKIM は別のドメインで署名しています",
+        "dkimMissing": "DKIM 署名がありません",
+        "dkimInconclusive": "DKIM: Microsoft 365 内では判定できません",
+        "dkimFailed": "DKIM 署名を検証できません",
+        "dkimDnsTemporary": "DNS の参照に失敗しました",
+        "smimeVerified": "S/MIME 署名を検証しました",
+        "smimeMissing": "S/MIME 署名を期待しましたが、届きませんでした",
+        "smimeOff": "S/MIME 署名なし",
+        "smimeInvalid": "S/MIME 署名を検証できません",
+        "smimeWrongSigner": "S/MIME 証明書は別のアドレス用です",
+        "smimeUntrustedRoot": "S/MIME 署名は検証されましたが、ルート証明書は公に信頼されていません",
+        "smimeChainBroken": "S/MIME 署名は検証されましたが、証明書チェーンが途切れています",
+        "dmarcPresent": "DMARC レコードが公開されています",
+        "dmarcAbsent": "DMARC レコードがありません",
+        "dmarcUnknown": "DMARC を確認できませんでした",
+        "sendFailed": "テストメールを送信できませんでした",
+        "testExpired": "テストメールが戻ってきませんでした"
+      },
+      "rateLimited": "セルフテストは 1 時間に 5 回までです。後でもう一度お試しください。",
+      "hint": "メールボックスから自分宛てに SMTP リレー経由で短いメールを 1 通送り、次のポーリングで読み戻して、プロバイダーがどう署名しているか（DKIM、DMARC）と S/MIME 署名が有効かを示します。エージェントとの会話は開始しません。",
+      "noSmtp": "先に SMTP ホストを設定して保存してください。テストはそこから送信されます。",
+      "unsaved": "テストは保存済みの設定を使います。変更をテストするには先に保存してください。",
+      "run": "セルフテストを実行",
+      "waiting": "テストメールを送信しました。次のメールボックスのポーリングで読み戻すのを待っています…",
+      "done": "テストメールが戻ってきました。",
+      "expired": "テストメールは 15 分以内に戻ってきませんでした。",
+      "sendFailed": "テストメールを送信できませんでした。",
+      "sentSigned": "（S/MIME 署名付きで送信）",
+      "sentUnsigned": "（署名なしで送信）",
+      "title": "送信状態のセルフテスト"
+    },
+    "sendingSection": "送信 (SMTP)",
+    "smtpTriggerHint": "返信しないトリガーモードでは任意です。リレーは送信状態のセルフテストにのみ使われます。",
+    "smimeSection": "S/MIME 署名",
+    "smimeSign": "送信メールに署名",
+    "smimeSignOn": "オン — 証明書が設定されていれば署名（既定）",
+    "smimeSignRequired": "必須 — 署名なしのメールは送信しない",
+    "smimeSignOff": "オフ",
+    "smimeSignRequiredHint": "証明書がない、期限切れ、または一致しない場合は送信メールを保留し、所有者に通知します。署名なしでは何も送信されません。",
+    "smimeSignHint": "受信者のメールクライアントでは、署名付きメールがこのメールボックスからのものと表示されます。システムメーラーのメール（所有者への通知）には署名されません。",
+    "smimeConnection": "署名証明書の接続",
+    "smimeConnectionHint": "メールボックスのアドレス宛てに発行された証明書を持つ SMIME_SIGNING 接続の名前です。その許可リストには SMTP オリジンが含まれている必要があります。"
   },
   "emailSenders": {
     "loading": "送信者リストを読み込んでいます…",

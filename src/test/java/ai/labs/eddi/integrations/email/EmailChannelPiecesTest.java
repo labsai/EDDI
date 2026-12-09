@@ -262,7 +262,7 @@ class EmailChannelPiecesTest {
             assertEquals(null, participant.export("alice@x.com"));
             verify(service, never()).deleteUserData(anyString());
             verify(service, never()).exportUserData(anyString());
-            assertEquals(Set.of("email:current:bob@x.com"), participant.emailUserIdsOf("bob@x.com"));
+            assertEquals(Set.of("email:current:bob@x.com", EmailUserIdentity.consult("current", "bob@x.com")), participant.emailUserIdsOf("bob@x.com"));
         }
     }
 }

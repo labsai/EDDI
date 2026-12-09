@@ -4970,7 +4970,8 @@
       "thumbprintFormat": "Ce n'est pas une empreinte de la bonne longueur : x5t#S256 exige l'empreinte SHA-256, x5t l'empreinte SHA-1 — en hexadécimal ou en base64url.",
       "thumbprintRequiredEntra": "Microsoft Entra n'identifie la clé que par l'empreinte de son certificat. Collez l'empreinte du certificat que vous avez chargé dans l'inscription de l'application.",
       "accountCheckRequired": "Une connexion de boîte dédiée doit indiquer comment le compte associé est vérifié comme étant la boîte.",
-      "accountCheckOriginRequired": "Ajoutez https://gmail.googleapis.com aux origines autorisées : le compte de la boîte est lu via l’API Gmail."
+      "accountCheckOriginRequired": "Ajoutez https://gmail.googleapis.com aux origines autorisées : le compte de la boîte est lu via l’API Gmail.",
+      "originNotSmtp": "Un certificat de signature liste les relais SMTP dont il signe les messages : smtps://hôte ou smtp://hôte:587."
     },
     "backToList": "Retour aux connexions",
     "headerSecret": "Secret enregistré",
@@ -5043,7 +5044,11 @@
       "unlinkTitle": "Dissocier cette boîte ?",
       "unlinkBody": "{{address}} ne sera plus lisible via cette connexion, et son intégration e-mail échouera comme non connectée jusqu’à une nouvelle association.",
       "linked": "Boîte associée à « {{name}} ». Son intégration e-mail lit le courrier dès la prochaine interrogation."
-    }
+    },
+    "smimeHint": "Stockez d'abord le certificat dans le coffre : un magasin de clés PKCS#12 (.p12/.pfx) en base64, ou du texte PEM avec la clé privée suivie de la chaîne de certificats. Le certificat doit être émis pour l'adresse de la boîte qui signe avec lui.",
+    "smimeCertificate": "Certificat et clé privée",
+    "smimePassword": "Mot de passe du magasin de clés ou de la clé (facultatif)",
+    "smimeOriginsHint": "Indiquez les relais SMTP dont ce certificat peut signer les messages, par ex. smtp://smtp.office365.com:587 ou smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "Tous les espaces",
@@ -6073,7 +6078,9 @@
       "consultableNotAgent": "Seules les cibles agent peuvent consulter ou être consultées ; une discussion de groupe consulte ses propres membres.",
       "consultableTooMany": "Une cible peut consulter au plus {{max}} autres cibles.",
       "consultableDuplicate": "Chaque cible qu'une cible peut consulter ne peut figurer qu'une seule fois.",
-      "consultableObserver": "Un observateur ne peut pas être consulté ; seule une cible adressable peut l'être."
+      "consultableObserver": "Un observateur ne peut pas être consulté ; seule une cible adressable peut l'être.",
+      "smimeConnectionRequired": "La signature « required » nécessite une connexion de signature : sans elle, chaque message sortant serait retenu.",
+      "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'."
     },
     "warning": {
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
@@ -6084,7 +6091,11 @@
       "allowlistBroad": "Enregistré, mais une entrée de la liste d'autorisation admet tout un suffixe public (comme *@*.co.uk) ou le propre domaine de cette intégration. Préférez des adresses exactes.",
       "mailboxNotLinked": "Enregistré, mais la boîte n’est pas encore associée à sa connexion de boîte dédiée et ne peut donc pas être lue. Un administrateur l’associe sous Connexions → Autorisations de boîtes aux lettres.",
       "consultNotEnabled": "Enregistré, mais une cible indique des cibles qu'elle peut consulter alors que son agent ne peut pas déléguer : activez les outils intégrés et ajoutez converse_with_agent à la liste blanche des outils intégrés de l'agent.",
-      "consultOwnerCannotUse": "Enregistré, mais le propriétaire de l'intégration ne peut pas utiliser l'agent d'une cible consultable : cette consultation est donc refusée. Un rôle d'administrateur ou un partage d'équipe ne compte pas pour les e-mails ; partagez l'agent directement avec le propriétaire."
+      "consultOwnerCannotUse": "Enregistré, mais le propriétaire de l'intégration ne peut pas utiliser l'agent d'une cible consultable : cette consultation est donc refusée. Un rôle d'administrateur ou un partage d'équipe ne compte pas pour les e-mails ; partagez l'agent directement avec le propriétaire.",
+      "smimeNoCertificate": "Enregistré, mais les messages partent sans signature : la signature S/MIME est activée et aucune connexion SMIME_SIGNING n'est indiquée. Ajoutez-en une sous Signature S/MIME, ou désactivez la signature.",
+      "smimeCertificateUnusable": "Enregistré, mais le certificat S/MIME ne peut pas signer les messages de cette boîte (mauvaise adresse, usage de clé manquant, expiré ou chaîne incomplète) : les messages partent donc sans signature.",
+      "smimeCertificateExpiring": "Enregistré. Le certificat S/MIME expire dans moins de 30 jours : renouvelez-le et mettez à jour la connexion SMIME_SIGNING.",
+      "smimeUntrustedChain": "Enregistré, mais le certificat S/MIME ne mène pas à une racine de confiance publique : les logiciels de messagerie des destinataires afficheront la signature comme non fiable."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
     "triggerLabel": "Plus-tags ou mots de l'objet",
@@ -6138,7 +6149,52 @@
     "mailboxLinked": "Cette boîte est associée à la connexion.",
     "mailboxNotLinked": "Cette boîte n’est pas encore associée à la connexion et ne peut donc pas être lue. Associez-la sous Connexions → Autorisations de boîtes aux lettres.",
     "targetConsultable": "Peut consulter",
-    "targetConsultableHint": "Noms d'autres cibles agent. Quand un e-mail auquel cet agent répond en nomme aussi une (@legal), l'agent peut la consulter et répond lui-même au fil. L'agent consulté ne voit que la question, aucune mémoire de l'expéditeur, et n'envoie jamais d'e-mail. L'agent a besoin de converse_with_agent dans ses outils intégrés."
+    "targetConsultableHint": "Noms d'autres cibles agent. Quand un e-mail auquel cet agent répond en nomme aussi une (@legal), l'agent peut la consulter et répond lui-même au fil. L'agent consulté ne voit que la question, aucune mémoire de l'expéditeur, et n'envoie jamais d'e-mail. L'agent a besoin de converse_with_agent dans ses outils intégrés.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM signe pour votre domaine",
+        "dkimUnaligned": "DKIM signe pour un autre domaine",
+        "dkimMissing": "Aucune signature DKIM",
+        "dkimInconclusive": "DKIM : non concluant au sein de Microsoft 365",
+        "dkimFailed": "La signature DKIM ne se vérifie pas",
+        "dkimDnsTemporary": "Échec d'une requête DNS",
+        "smimeVerified": "Signature S/MIME vérifiée",
+        "smimeMissing": "Signature S/MIME attendue, aucune reçue",
+        "smimeOff": "Pas de signature S/MIME",
+        "smimeInvalid": "La signature S/MIME ne se vérifie pas",
+        "smimeWrongSigner": "Le certificat S/MIME est émis pour une autre adresse",
+        "smimeUntrustedRoot": "Signature S/MIME vérifiée ; la racine n'est pas publiquement approuvée",
+        "smimeChainBroken": "Signature S/MIME vérifiée, mais la chaîne de certificats est rompue",
+        "dmarcPresent": "Enregistrement DMARC publié",
+        "dmarcAbsent": "Aucun enregistrement DMARC",
+        "dmarcUnknown": "DMARC n'a pas pu être vérifié",
+        "sendFailed": "Le message de test n'a pas pu être envoyé",
+        "testExpired": "Le message de test n'est pas revenu"
+      },
+      "rateLimited": "5 autotests par heure au maximum. Réessayez plus tard.",
+      "hint": "Envoie un court message de la boîte à elle-même via son relais SMTP, le relit au prochain relevé et indique comment votre fournisseur le signe (DKIM, DMARC) et si la signature S/MIME se vérifie. Il ne démarre jamais de conversation avec un agent.",
+      "noSmtp": "Définissez d'abord un hôte SMTP et enregistrez : le test est envoyé par lui.",
+      "unsaved": "Le test utilise les paramètres enregistrés ; enregistrez d'abord vos modifications pour les tester.",
+      "run": "Lancer l'autotest",
+      "waiting": "Message de test envoyé. En attente du prochain relevé de la boîte pour le relire…",
+      "done": "Le message de test est revenu.",
+      "expired": "Le message de test n'est pas revenu dans les 15 minutes.",
+      "sendFailed": "Le message de test n'a pas pu être envoyé.",
+      "sentSigned": "(envoyé signé S/MIME)",
+      "sentUnsigned": "(envoyé sans signature)",
+      "title": "Autotest de l'état d'envoi"
+    },
+    "sendingSection": "Envoi (SMTP)",
+    "smtpTriggerHint": "Facultatif en mode déclencheur, qui ne répond jamais : le relais ne sert qu'à l'autotest de l'état d'envoi.",
+    "smimeSection": "Signature S/MIME",
+    "smimeSign": "Signer les messages sortants",
+    "smimeSignOn": "Activée — signer quand un certificat est configuré (par défaut)",
+    "smimeSignRequired": "Obligatoire — ne jamais envoyer de message non signé",
+    "smimeSignOff": "Désactivée",
+    "smimeSignRequiredHint": "Un certificat absent, expiré ou non correspondant retient les messages sortants et prévient les responsables ; rien ne part sans signature.",
+    "smimeSignHint": "Les logiciels de messagerie des destinataires affichent les messages signés comme provenant de cette boîte. Les messages de l'expéditeur système (avis aux responsables) ne sont pas signés.",
+    "smimeConnection": "Connexion du certificat de signature",
+    "smimeConnectionHint": "Le nom d'une connexion SMIME_SIGNING contenant un certificat émis pour l'adresse de la boîte ; sa liste d'autorisation doit contenir l'origine SMTP."
   },
   "emailSenders": {
     "loading": "Chargement des listes d'expéditeurs…",

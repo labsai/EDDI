@@ -4925,7 +4925,8 @@
       "thumbprintFormat": "Not a thumbprint of the right length: x5t#S256 needs the SHA-256 thumbprint, x5t the SHA-1 one — as hex or base64url.",
       "thumbprintRequiredEntra": "Microsoft Entra identifies the key only by its certificate thumbprint. Paste the thumbprint of the certificate you uploaded to the app registration.",
       "accountCheckRequired": "A dedicated-mailbox connection must say how the linked account is verified to be the mailbox.",
-      "accountCheckOriginRequired": "Add https://gmail.googleapis.com to the allowed origins: the mailbox's account is read from the Gmail API."
+      "accountCheckOriginRequired": "Add https://gmail.googleapis.com to the allowed origins: the mailbox's account is read from the Gmail API.",
+      "originNotSmtp": "A signing certificate lists the SMTP relays whose mail it signs: smtps://host or smtp://host:587."
     },
     "backToList": "Back to Connections",
     "headerSecret": "Stored secret",
@@ -4998,7 +4999,11 @@
       "unlinkTitle": "Unlink this mailbox?",
       "unlinkBody": "{{address}} will no longer be readable through this connection, and its email integration fails as not connected until the mailbox is linked again.",
       "linked": "Mailbox linked to \"{{name}}\". Its email integration reads mail from the next poll on."
-    }
+    },
+    "smimeHint": "Store the certificate in the vault first: a base64 PKCS#12 (.p12/.pfx) keystore, or PEM text with the private key followed by the certificate chain. The certificate must be issued to the mailbox address that signs with it.",
+    "smimeCertificate": "Certificate and private key",
+    "smimePassword": "Keystore or key password (optional)",
+    "smimeOriginsHint": "List the SMTP relays whose mail this certificate may sign, e.g. smtp://smtp.office365.com:587 or smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "All workspaces",
@@ -6018,7 +6023,9 @@
       "consultableNotAgent": "Only agent targets can consult or be consulted; a group discussion consults its own members.",
       "consultableTooMany": "A target can consult at most {{max}} other targets.",
       "consultableDuplicate": "Each target a target can consult can be listed once only.",
-      "consultableObserver": "An observer cannot be consulted; only an addressable target can."
+      "consultableObserver": "An observer cannot be consulted; only an addressable target can.",
+      "smimeConnectionRequired": "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
+      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
@@ -6029,7 +6036,11 @@
       "allowlistBroad": "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
       "consultNotEnabled": "Saved, but a target lists targets it can consult while its agent cannot delegate: turn on built-in tools and add converse_with_agent to the agent's built-in tools whitelist.",
-      "consultOwnerCannotUse": "Saved, but the integration's owner may not use the agent of a target it can consult, so that consultation is refused. An admin role or a team share does not count for mail; share the agent with the owner directly."
+      "consultOwnerCannotUse": "Saved, but the integration's owner may not use the agent of a target it can consult, so that consultation is refused. An admin role or a team share does not count for mail; share the agent with the owner directly.",
+      "smimeNoCertificate": "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
+      "smimeCertificateUnusable": "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
+      "smimeCertificateExpiring": "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
+      "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
     "triggerLabel": "Plus-tags or subject words",
@@ -6083,7 +6094,52 @@
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
     "targetConsultable": "Can consult",
-    "targetConsultableHint": "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and never mails anyone. The agent needs converse_with_agent in its built-in tools."
+    "targetConsultableHint": "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and never mails anyone. The agent needs converse_with_agent in its built-in tools.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM signs for your domain",
+        "dkimUnaligned": "DKIM signs for another domain",
+        "dkimMissing": "No DKIM signature",
+        "dkimInconclusive": "DKIM: inconclusive inside Microsoft 365",
+        "dkimFailed": "DKIM signature does not verify",
+        "dkimDnsTemporary": "DNS lookup failed",
+        "smimeVerified": "S/MIME signature verified",
+        "smimeMissing": "Expected an S/MIME signature, none arrived",
+        "smimeOff": "Not S/MIME-signed",
+        "smimeInvalid": "S/MIME signature does not verify",
+        "smimeWrongSigner": "S/MIME certificate is for another address",
+        "smimeUntrustedRoot": "S/MIME signature verified; the root is not publicly trusted",
+        "smimeChainBroken": "S/MIME signature verified, but the certificate chain is broken",
+        "dmarcPresent": "DMARC record published",
+        "dmarcAbsent": "No DMARC record",
+        "dmarcUnknown": "DMARC could not be checked",
+        "sendFailed": "The test mail could not be sent",
+        "testExpired": "The test mail did not come back"
+      },
+      "rateLimited": "At most 5 self-tests per hour. Try again later.",
+      "hint": "Sends one short mail from the mailbox to itself through its SMTP relay, reads it back on the next poll and says how your provider signs it (DKIM, DMARC) and whether the S/MIME signature verifies. It never starts an agent conversation.",
+      "noSmtp": "Set an SMTP host and save first: the test is sent through it.",
+      "unsaved": "The test uses the saved settings; save your changes first to test them.",
+      "run": "Run self-test",
+      "waiting": "Test mail sent. Waiting for the next mailbox poll to read it back…",
+      "done": "The test mail came back.",
+      "expired": "The test mail did not come back within 15 minutes.",
+      "sendFailed": "The test mail could not be sent.",
+      "sentSigned": "(sent S/MIME-signed)",
+      "sentUnsigned": "(sent unsigned)",
+      "title": "Sending-health self-test"
+    },
+    "sendingSection": "Sending (SMTP)",
+    "smtpTriggerHint": "Optional in trigger mode, which never replies: the relay is used only for the sending-health self-test.",
+    "smimeSection": "S/MIME signing",
+    "smimeSign": "Sign outgoing mail",
+    "smimeSignOn": "On — sign when a certificate is configured (default)",
+    "smimeSignRequired": "Required — never send unsigned mail",
+    "smimeSignOff": "Off",
+    "smimeSignRequiredHint": "A missing, expired or mismatched certificate holds outgoing mail and tells the owners; nothing goes out unsigned.",
+    "smimeSignHint": "Recipients' mail clients show signed mail as coming from this mailbox. Mail the system mailer sends (owner notices) is not signed.",
+    "smimeConnection": "Signing certificate connection",
+    "smimeConnectionHint": "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin."
   },
   "emailSenders": {
     "loading": "Loading the sender lists…",

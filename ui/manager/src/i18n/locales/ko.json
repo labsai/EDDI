@@ -4925,7 +4925,8 @@
       "thumbprintFormat": "올바른 길이의 지문이 아닙니다. x5t#S256에는 SHA-256 지문, x5t에는 SHA-1 지문이 필요합니다 — 16진수 또는 base64url로 입력하세요.",
       "thumbprintRequiredEntra": "Microsoft Entra는 인증서 지문으로만 키를 식별합니다. 앱 등록에 업로드한 인증서의 지문을 붙여 넣으세요.",
       "accountCheckRequired": "전용 메일함 연결은 연결된 계정이 해당 메일함인지 확인하는 방법을 지정해야 합니다.",
-      "accountCheckOriginRequired": "허용 출처에 https://gmail.googleapis.com을 추가하세요. 메일함의 계정은 Gmail API에서 읽습니다."
+      "accountCheckOriginRequired": "허용 출처에 https://gmail.googleapis.com을 추가하세요. 메일함의 계정은 Gmail API에서 읽습니다.",
+      "originNotSmtp": "서명 인증서에는 서명할 메일의 SMTP 릴레이를 나열합니다: smtps://host 또는 smtp://host:587."
     },
     "backToList": "연결 목록으로 돌아가기",
     "headerSecret": "저장된 비밀 값",
@@ -4998,7 +4999,11 @@
       "unlinkTitle": "이 메일함의 연결을 해제할까요?",
       "unlinkBody": "{{address}}은(는) 더 이상 이 연결로 읽을 수 없으며, 메일함을 다시 연결할 때까지 해당 이메일 통합은 연결되지 않음으로 실패합니다.",
       "linked": "메일함이 \"{{name}}\"에 연결되었습니다. 해당 이메일 통합은 다음 폴링부터 메일을 읽습니다."
-    }
+    },
+    "smimeHint": "먼저 인증서를 볼트에 저장하세요. base64로 인코딩된 PKCS#12(.p12/.pfx) 키 저장소이거나, 개인 키 뒤에 인증서 체인이 이어지는 PEM 텍스트입니다. 인증서는 이 인증서로 서명하는 메일함 주소로 발급되어야 합니다.",
+    "smimeCertificate": "인증서와 개인 키",
+    "smimePassword": "키 저장소 또는 키 비밀번호(선택)",
+    "smimeOriginsHint": "이 인증서가 서명할 수 있는 메일의 SMTP 릴레이를 나열하세요. 예: smtp://smtp.office365.com:587 또는 smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "모든 작업 공간",
@@ -6018,7 +6023,9 @@
       "consultableNotAgent": "에이전트 대상만 상담하거나 상담받을 수 있습니다. 그룹 토론은 자체 구성원에게 상담합니다.",
       "consultableTooMany": "한 대상은 최대 {{max}}개의 다른 대상에게 상담할 수 있습니다.",
       "consultableDuplicate": "상담 대상은 한 번만 지정할 수 있습니다.",
-      "consultableObserver": "관찰자에게는 상담할 수 없습니다. 지정 가능한 대상만 상담할 수 있습니다."
+      "consultableObserver": "관찰자에게는 상담할 수 없습니다. 지정 가능한 대상만 상담할 수 있습니다.",
+      "smimeConnectionRequired": "서명 'required'에는 서명 연결이 필요합니다. 없으면 보내는 모든 메일이 보류됩니다.",
+      "smimeConnectionInvalid": "연결 이름에는 문자, 숫자, '.', '_', '-'만 쓸 수 있습니다."
     },
     "warning": {
       "openTrigger": "저장했지만 인터넷의 누구나 이 에이전트를 실행시킬 수 있습니다. 발신자 허용 목록이 없고 인증되지 않은 메일도 처리됩니다.",
@@ -6029,7 +6036,11 @@
       "allowlistBroad": "저장했지만 허용 목록 항목 하나가 공개 접미사 전체(*@*.co.uk 등) 또는 이 통합의 자체 도메인을 허용합니다. 정확한 주소를 사용하세요.",
       "mailboxNotLinked": "저장되었지만 메일함이 아직 전용 메일함 연결에 연결되지 않아 읽을 수 없습니다. 관리자가 연결 → 메일함 권한에서 연결합니다.",
       "consultNotEnabled": "저장했지만, 상담 대상을 지정한 대상의 에이전트가 위임할 수 없습니다. 기본 제공 도구를 켜고 에이전트의 기본 제공 도구 허용 목록에 converse_with_agent를 추가하세요.",
-      "consultOwnerCannotUse": "저장했지만 통합 소유자가 상담 대상의 에이전트를 사용할 수 없어 해당 상담은 거부됩니다. 메일에서는 관리자 역할이나 팀 공유가 인정되지 않으므로 에이전트를 소유자에게 직접 공유하세요."
+      "consultOwnerCannotUse": "저장했지만 통합 소유자가 상담 대상의 에이전트를 사용할 수 없어 해당 상담은 거부됩니다. 메일에서는 관리자 역할이나 팀 공유가 인정되지 않으므로 에이전트를 소유자에게 직접 공유하세요.",
+      "smimeNoCertificate": "저장했지만 메일이 서명 없이 나갑니다. S/MIME 서명이 켜져 있으나 SMIME_SIGNING 연결이 지정되지 않았습니다. S/MIME 서명에서 연결을 추가하거나 서명을 끄세요.",
+      "smimeCertificateUnusable": "저장했지만 S/MIME 인증서로 이 메일함의 메일에 서명할 수 없습니다(주소 불일치, 키 용도 누락, 만료 또는 불완전한 체인). 그래서 메일이 서명 없이 나갑니다.",
+      "smimeCertificateExpiring": "저장했습니다. S/MIME 인증서가 30일 이내에 만료됩니다. 갱신하고 SMIME_SIGNING 연결을 업데이트하세요.",
+      "smimeUntrustedChain": "저장했지만 S/MIME 인증서가 공개적으로 신뢰할 수 있는 루트로 이어지지 않아, 수신자의 메일 클라이언트에서 서명이 신뢰할 수 없다고 표시됩니다."
     },
     "defaultTargetHint": "기본 대상은 플러스 태그(invoices+urgent@…)나 제목이 다른 대상의 트리거와 일치하지 않는 모든 메일을 받습니다. 생성 후 대상을 더 추가할 수 있습니다.",
     "triggerLabel": "플러스 태그 또는 제목 단어",
@@ -6083,7 +6094,52 @@
     "mailboxLinked": "이 메일함은 연결에 연결되어 있습니다.",
     "mailboxNotLinked": "이 메일함은 아직 연결에 연결되지 않아 읽을 수 없습니다. 연결 → 메일함 권한에서 연결하세요.",
     "targetConsultable": "상담 가능 대상",
-    "targetConsultableHint": "다른 에이전트 대상의 이름입니다. 이 에이전트가 답하는 메일이 그중 하나도 지목하면(@legal) 에이전트는 그 대상에게 물어보고 스레드에는 직접 답합니다. 상담받는 에이전트는 질문만 보며 발신자의 기억은 보지 못하고, 누구에게도 메일을 보내지 않습니다. 에이전트의 기본 제공 도구에 converse_with_agent가 있어야 합니다."
+    "targetConsultableHint": "다른 에이전트 대상의 이름입니다. 이 에이전트가 답하는 메일이 그중 하나도 지목하면(@legal) 에이전트는 그 대상에게 물어보고 스레드에는 직접 답합니다. 상담받는 에이전트는 질문만 보며 발신자의 기억은 보지 못하고, 누구에게도 메일을 보내지 않습니다. 에이전트의 기본 제공 도구에 converse_with_agent가 있어야 합니다.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM이 사용자의 도메인으로 서명합니다",
+        "dkimUnaligned": "DKIM이 다른 도메인으로 서명합니다",
+        "dkimMissing": "DKIM 서명 없음",
+        "dkimInconclusive": "DKIM: Microsoft 365 내부에서는 판단할 수 없음",
+        "dkimFailed": "DKIM 서명을 검증할 수 없음",
+        "dkimDnsTemporary": "DNS 조회 실패",
+        "smimeVerified": "S/MIME 서명 검증됨",
+        "smimeMissing": "S/MIME 서명이 필요했지만 도착하지 않음",
+        "smimeOff": "S/MIME 서명 없음",
+        "smimeInvalid": "S/MIME 서명을 검증할 수 없음",
+        "smimeWrongSigner": "S/MIME 인증서가 다른 주소용임",
+        "smimeUntrustedRoot": "S/MIME 서명은 확인되었지만 루트가 공개적으로 신뢰되지 않음",
+        "smimeChainBroken": "S/MIME 서명은 확인되었지만 인증서 체인이 끊어져 있음",
+        "dmarcPresent": "DMARC 레코드가 게시됨",
+        "dmarcAbsent": "DMARC 레코드 없음",
+        "dmarcUnknown": "DMARC를 확인할 수 없음",
+        "sendFailed": "테스트 메일을 보낼 수 없음",
+        "testExpired": "테스트 메일이 돌아오지 않음"
+      },
+      "rateLimited": "자체 테스트는 시간당 최대 5회입니다. 나중에 다시 시도하세요.",
+      "hint": "메일함에서 자신에게 SMTP 릴레이를 통해 짧은 메일 한 통을 보내고, 다음 폴링에서 읽어 들여 공급자가 어떻게 서명하는지(DKIM, DMARC)와 S/MIME 서명이 유효한지 알려 줍니다. 에이전트 대화는 시작하지 않습니다.",
+      "noSmtp": "먼저 SMTP 호스트를 설정하고 저장하세요. 테스트는 이를 통해 전송됩니다.",
+      "unsaved": "테스트는 저장된 설정을 사용합니다. 변경 사항을 테스트하려면 먼저 저장하세요.",
+      "run": "자체 테스트 실행",
+      "waiting": "테스트 메일을 보냈습니다. 다음 메일함 폴링에서 읽어 들이기를 기다리는 중…",
+      "done": "테스트 메일이 돌아왔습니다.",
+      "expired": "테스트 메일이 15분 안에 돌아오지 않았습니다.",
+      "sendFailed": "테스트 메일을 보낼 수 없었습니다.",
+      "sentSigned": "(S/MIME 서명하여 보냄)",
+      "sentUnsigned": "(서명 없이 보냄)",
+      "title": "발송 상태 자체 테스트"
+    },
+    "sendingSection": "발송(SMTP)",
+    "smtpTriggerHint": "답장하지 않는 트리거 모드에서는 선택 사항이며, 릴레이는 발송 상태 자체 테스트에만 사용됩니다.",
+    "smimeSection": "S/MIME 서명",
+    "smimeSign": "보내는 메일에 서명",
+    "smimeSignOn": "켜짐 — 인증서가 구성되어 있으면 서명(기본값)",
+    "smimeSignRequired": "필수 — 서명 없는 메일은 절대 보내지 않음",
+    "smimeSignOff": "꺼짐",
+    "smimeSignRequiredHint": "인증서가 없거나 만료되었거나 일치하지 않으면 보내는 메일을 보류하고 소유자에게 알립니다. 서명 없이 나가는 메일은 없습니다.",
+    "smimeSignHint": "수신자의 메일 클라이언트는 서명된 메일을 이 메일함에서 온 것으로 표시합니다. 시스템 메일러가 보내는 메일(소유자 알림)은 서명되지 않습니다.",
+    "smimeConnection": "서명 인증서 연결",
+    "smimeConnectionHint": "메일함 주소로 발급된 인증서를 담은 SMIME_SIGNING 연결의 이름입니다. 해당 허용 목록에 SMTP 출처가 있어야 합니다."
   },
   "emailSenders": {
     "loading": "발신자 목록을 불러오는 중…",
