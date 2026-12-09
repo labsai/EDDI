@@ -156,6 +156,7 @@ export function getChannel(
   );
 }
 
+/** The current (latest) version of a channel integration. */
 /**
  * The response header a channel-integration save carries advice in. The save
  * succeeded (201 / 200); the value is a comma-separated list of stable codes,
