@@ -75,8 +75,12 @@ public class ClusterControlHandlers implements ClusterStartable {
 
     @Override
     public void startCluster() {
-        rpc.handle(IClusterRpc.CONVERSATION_CANCEL,
-                request -> Map.of("signalled", conversationService.signalLocalInFlight(String.valueOf(request.get("conversationId")))));
+        rpc.handle(IClusterRpc.CONVERSATION_CANCEL, request -> {
+            // Waits (bounded, below the RPC timeout) for the turn's continuation write, so
+            // the cancelling node's withdrawal finds a decision the turn stored meanwhile.
+            var signal = conversationService.signalLocalInFlightForCancel(String.valueOf(request.get("conversationId")));
+            return Map.of("signalled", signal.signalled(), "settled", signal.settled());
+        });
         rpc.handle(IClusterRpc.GROUP_CONTROL, this::groupControl);
         rpc.handle(IClusterRpc.GDPR_STOP, this::gdprStop);
         rpc.handle(IClusterRpc.ERASURE_DRAIN, request -> drainReply());

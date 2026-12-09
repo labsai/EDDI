@@ -197,6 +197,32 @@
       "olderVersion": "Esta es una versión anterior (v{{shown}}). La actual es la v{{current}}.",
       "showCurrent": "Mostrar la versión actual",
       "historyTrimmed": "Las versiones anteriores a la v{{oldest}} ya no se conservan."
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "Respondida, pero interrumpida",
+        "noAnswer": "Sin respuesta",
+        "roundFailed": "Esta ronda falló",
+        "failed": "La discusión falló"
+      },
+      "continuable": "Una ronda anterior respondió; puede continuar la discusión.",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "Ningún miembro respondió.",
+        "NO_DECISION": "La votación o el veredicto terminó sin decisión y no hubo síntesis.",
+        "SYNTHESIS_FAILED": "El turno de síntesis falló, así que no hay respuesta final.",
+        "SYNTHESIS_NOT_RUN": "La fase de síntesis nunca se ejecutó, así que no hay respuesta final.",
+        "TURN_LIMIT_REACHED": "El límite de turnos terminó la discusión antes de tiempo.",
+        "COST_CEILING_REACHED": "El límite de coste terminó la discusión antes de tiempo.",
+        "DISCUSSION_ERROR": "La discusión se detuvo con un error.",
+        "REJECTED_BY_HUMAN": "Un revisor rechazó el resultado.",
+        "APPROVAL_TIMED_OUT": "La aprobación caducó y el resultado fue rechazado.",
+        "NO_PROGRESS": "Las aprobaciones de tareas no avanzaron, así que la discusión se terminó."
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "Omitido",
+      "FAILED": "Fallido",
+      "TIMED_OUT": "Tiempo agotado"
     }
   },
   "taskBoard": {
