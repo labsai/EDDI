@@ -15,6 +15,8 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretAccess;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -24,7 +26,11 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -633,6 +639,166 @@ public class ConnectionResolver {
                     "Connection '" + connection.getName() + "' is " + authType + "; this channel type needs one of "
                             + new TreeSet<>(acceptedAuthTypes.stream().map(Enum::name).toList()) + ".");
         }
+    }
+
+    /**
+     * Checks, without a network call, that a {@link Binding#SERVICE} OAuth
+     * service-account connection is the identity a channel type demands: its
+     * {@code oauth.clientId} is {@code clientId} (compared case-insensitively, the
+     * ids being GUIDs), its {@code oauth.tokenUrl} is exactly {@code tokenUrl} (a
+     * discovered or substituted endpoint would let a connection "mint" for any
+     * client id), and its scopes contain {@code scope}.
+     * <p>
+     * Run on every inbound activity as well as at save time, because a ZIP import
+     * or a direct store write skips save validation and a connection can be edited
+     * after the integration was saved.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed
+     */
+    public void requireServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+    }
+
+    /**
+     * {@link #requireServiceIdentity} and then proof of possession: one access
+     * token is obtained <em>right now</em> from the pinned token endpoint with the
+     * connection's own secret or certificate, and dropped
+     * ({@link AccessTokenSupplier#freshServiceToken}). A connection that names
+     * someone else's client id with a made-up secret fails here, because the
+     * identity provider refuses it.
+     * <p>
+     * Never a stored grant: a grant is keyed by the connection's name, not by its
+     * client id or endpoint, so one minted before the connection was edited to name
+     * another application would "prove" that application. A successful proof is
+     * remembered for {@link #PROOF_TTL} under a fingerprint of the connection's
+     * identity fields, for {@link #requireProvenServiceIdentity}.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed, or the reason no token was issued
+     */
+    public void proveServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+        mintProof(connection);
+    }
+
+    /**
+     * {@link #requireServiceIdentity}, and a proof of possession for the connection
+     * exactly as it is now: remembered from an earlier proof of the same identity
+     * fields, or obtained now (one token exchange). For inbound traffic of an
+     * integration that never passed save validation (a ZIP import, a direct store
+     * write) or whose connection was edited since. So a check that finds no
+     * remembered proof (after a restart, on another node, or {@link #PROOF_TTL}
+     * after the last one) costs one token request. A failed proof is remembered for
+     * {@link #FAILED_PROOF_TTL} with its reason, so a stream of activities for a
+     * bad connection does not become a stream of token requests; while it is
+     * remembered the check fails with that same reason, so an unreachable token
+     * endpoint ({@link ConnectionException.Reason#TOKEN_ENDPOINT_UNAVAILABLE})
+     * still reads as an outage and not as a refused identity.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed, or the reason no token was issued
+     */
+    public void requireProvenServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+        String fingerprint = identityFingerprint(connection);
+        if (provenIdentities.getIfPresent(fingerprint) != null) {
+            return;
+        }
+        ConnectionException.Reason failed = failedProofs.getIfPresent(fingerprint);
+        if (failed != null) {
+            throw new ConnectionException(failed,
+                    "Connection '" + connection.getName() + "' recently failed to obtain a token; retrying after a short pause.");
+        }
+        mintProof(connection);
+    }
+
+    /** How long a proof of possession is trusted before it is obtained again. */
+    static final Duration PROOF_TTL = Duration.ofHours(6);
+
+    /** How long a failed proof is remembered before the next attempt. */
+    static final Duration FAILED_PROOF_TTL = Duration.ofMinutes(5);
+
+    private final Cache<String, Boolean> provenIdentities = Caffeine.newBuilder().expireAfterWrite(PROOF_TTL).maximumSize(10_000).build();
+    private final Cache<String, ConnectionException.Reason> failedProofs = Caffeine.newBuilder().expireAfterWrite(FAILED_PROOF_TTL)
+            .maximumSize(10_000)
+            .build();
+
+    private void mintProof(ConnectionConfiguration connection) {
+        String fingerprint = identityFingerprint(connection);
+        try {
+            accessTokenSupplier.freshServiceToken(connection);
+        } catch (RuntimeException e) {
+            failedProofs.put(fingerprint, e instanceof ConnectionException refused && refused.getReason() != null
+                    ? refused.getReason()
+                    : ConnectionException.Reason.GRANT_UNUSABLE);
+            provenIdentities.invalidate(fingerprint);
+            throw e;
+        }
+        failedProofs.invalidate(fingerprint);
+        provenIdentities.put(fingerprint, Boolean.TRUE);
+    }
+
+    /**
+     * A digest of everything that decides which application a connection's token
+     * belongs to: tenant, name, auth type, client id, token endpoint, scopes, the
+     * client authentication method and the secret, key and thumbprint (as stored,
+     * normally vault references). Any edit of one of them yields a new fingerprint
+     * and so needs a new proof.
+     */
+    static String identityFingerprint(ConnectionConfiguration connection) {
+        var oauth = connection.getOauth();
+        String joined = String.join("\u0000", String.valueOf(connection.getTenantId()), String.valueOf(connection.getName()),
+                String.valueOf(connection.getAuthType()), String.valueOf(oauth.getClientId()), String.valueOf(oauth.getTokenUrl()),
+                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientSecret()),
+                String.valueOf(oauth.getPrivateKey()), String.valueOf(oauth.getPrivateKeyId()), String.valueOf(oauth.getCertificateThumbprint()));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    private static void requireServiceIdentity(ConnectionConfiguration connection, String clientId, String tokenUrl, String scope) {
+        String name = connection.getName();
+        if (connection.getBinding() != Binding.SERVICE || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()
+                || connection.getOauth() == null) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + name + "' must be a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS or OAUTH2_JWT_BEARER connection.");
+        }
+        String actualClientId = connection.getOauth().getClientId();
+        if (clientId == null || actualClientId == null || !clientId.trim().equalsIgnoreCase(actualClientId.trim())) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' has oauth.clientId '" + actualClientId + "', but the integration declares application id '"
+                            + clientId + "'. They must be the same app registration.");
+        }
+        if (tokenUrl != null && !sameEndpoint(tokenUrl, connection.getOauth().getTokenUrl())) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' must have oauth.tokenUrl " + tokenUrl + " (found " + connection.getOauth().getTokenUrl() + ").");
+        }
+        List<String> scopes = connection.getOauth().getScopes();
+        if (scope != null && (scopes == null || !scopes.contains(scope))) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' must request the scope " + scope + ".");
+        }
+    }
+
+    private static boolean sameEndpoint(String expected, String actual) {
+        if (actual == null) {
+            return false;
+        }
+        String a = expected.trim();
+        String b = actual.trim();
+        while (a.endsWith("/")) {
+            a = a.substring(0, a.length() - 1);
+        }
+        while (b.endsWith("/")) {
+            b = b.substring(0, b.length() - 1);
+        }
+        return a.equalsIgnoreCase(b);
     }
 
     private static void requireBareTokenAvailable(ConnectionConfiguration connection) {

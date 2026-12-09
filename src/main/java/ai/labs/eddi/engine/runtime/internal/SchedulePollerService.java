@@ -5,12 +5,15 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -459,6 +462,12 @@ public class SchedulePollerService {
      * an earlier attempt had recorded, so the occurrence's key could not find the
      * turn that attempt committed and the input ran twice. The configuration the
      * caller already judged (owner, agent, message) stays as it read it.
+     * <p>
+     * The origin taint (email plan v3 §5.3) is taken from the claimed row as well,
+     * added to whatever the caller's copy carries: a schedule that gained
+     * {@code metadata.turnOrigin} after that copy was read — a tainted retry,
+     * enable or manual fire stamped it — fires tainted. It is only ever added,
+     * never removed.
      */
     static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
         if (claimed == schedule) {
@@ -475,6 +484,7 @@ public class SchedulePollerService {
         schedule.setPersistentConversationId(claimed.getPersistentConversationId());
         schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
         schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
+        schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata())));
     }
 
     /**
@@ -720,23 +730,100 @@ public class SchedulePollerService {
      * tight re-fire loop. Those fall through to {@link #onFireFailed}, which
      * retries them with backoff and eventually dead-letters: for a one-shot that is
      * the honest outcome, because the single delivery it existed for really never
-     * happened.
+     * happened. The exception is a self-continuation: its fire is skipped only when
+     * it was deferred behind a newer decision that is not armed yet
+     * ({@code ContinuationFireHandler}), and it is re-armed
+     * {@link ConversationContinuations#DEFER_INTERVAL} later, like a HITL timeout,
+     * without counting a failure. The handler bounds how long that goes on.
+     * <p>
+     * A next cadence is computed from the timing stored when the write lands, as on
+     * completion ({@link #onFireCompleted}). Whether the skip is early (the due
+     * time has not arrived) is decided once, before the first attempt: a retry that
+     * waited past the due time must not read it as a consumed delivery.
      */
     private void onFireSkipped(ScheduleConfiguration schedule) {
-        try {
-            Instant due = schedule.getNextFire();
-            Instant nextFire = due != null && due.isAfter(Instant.now()) ? due : computeNextFire(schedule);
-            if (nextFire == null) {
-                onFireFailed(schedule);
+        Instant due = schedule.getNextFire();
+        boolean early = due != null && due.isAfter(Instant.now());
+        // A store read or write that fails is retried, as on completion: left to its
+        // lease, the claim's takeover would count a failed attempt for a fire that
+        // was only skipped.
+        for (int attempt = 1; attempt <= COMPLETE_ATTEMPTS; attempt++) {
+            try {
+                skip(schedule, due, early);
+                return;
+            } catch (Exception e) {
+                LOGGER.errorf(e, "[SCHEDULE] Failed to re-arm skipped schedule (attempt %d/%d): %s", attempt, COMPLETE_ATTEMPTS,
+                        schedule.getId());
+                if (attempt < COMPLETE_ATTEMPTS) {
+                    try {
+                        Thread.sleep(COMPLETE_RETRY_PAUSE_MILLIS * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private void skip(ScheduleConfiguration schedule, Instant due, boolean early) throws IResourceStore.ResourceStoreException {
+        if (early) {
+            scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), due);
+            recordSkip(schedule, due);
+            return;
+        }
+        for (int attempt = 1; attempt < TIMING_ATTEMPTS; attempt++) {
+            if (skipFromStoredTiming(schedule, due, true)) {
                 return;
             }
-            scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), nextFire);
-            fireSkippedCounter.increment();
-            LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s) was skipped (conversation busy or awaiting a human); "
-                    + "re-armed for %s without counting a failure", schedule.getName(), schedule.getId(), nextFire);
-        } catch (Exception e) {
-            LOGGER.errorf(e, "[SCHEDULE] Failed to re-arm skipped schedule %s", schedule.getId());
+            LOGGER.debugf("[SCHEDULE] The timing of schedule %s changed while its skip was resolved — re-reading it", schedule.getId());
         }
+        skipFromStoredTiming(schedule, due, false);
+    }
+
+    /**
+     * One skip resolution from the stored row.
+     *
+     * @param conditional
+     *            whether the write is conditional on the timing it was computed
+     *            from; the last attempt is not, so a skipped fire is never left
+     *            claimed by a run of edits
+     * @return whether the fire is resolved: re-armed, handed to
+     *         {@link #onFireFailed}, or no longer this fire's to resolve
+     */
+    private boolean skipFromStoredTiming(ScheduleConfiguration schedule, Instant due, boolean conditional)
+            throws IResourceStore.ResourceStoreException {
+        ScheduleConfiguration stored = storedTimingOf(schedule);
+        if (stored == null) {
+            return true;
+        }
+        Instant nextFire = computeNextFire(stored, due);
+        if (nextFire == null && ConversationContinuations.isContinuationSchedule(schedule.getMetadata())) {
+            nextFire = Instant.now().plus(ConversationContinuations.DEFER_INTERVAL);
+        }
+        if (nextFire == null) {
+            // Propagates a store failure to the caller's retry loop: swallowing it
+            // here ended the loop with the row still CLAIMED. A retry reads the claim
+            // again first (storedTimingOf), so a write that committed despite an error
+            // is not applied twice.
+            failFire(schedule);
+            return true;
+        }
+        if (conditional) {
+            if (!scheduleStore.skipIfTimingUnchanged(schedule.getId(), schedule.getFireId(), nextFire, ScheduleTiming.of(stored))) {
+                return false;
+            }
+        } else {
+            scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), nextFire);
+        }
+        recordSkip(schedule, nextFire);
+        return true;
+    }
+
+    private void recordSkip(ScheduleConfiguration schedule, Instant nextFire) {
+        fireSkippedCounter.increment();
+        LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s) was skipped (conversation busy or awaiting a human); "
+                + "re-armed for %s without counting a failure", schedule.getName(), schedule.getId(), nextFire);
     }
 
     /**
@@ -748,33 +835,24 @@ public class SchedulePollerService {
      * released: the row stayed CLAIMED, its lease ran out, and the schedule was
      * fired again — a real LLM turn each time — until it dead-lettered. Now the
      * fire is recorded as completed and the schedule ends DISABLED with
-     * {@link ScheduleConfiguration#DISABLED_NO_NEXT_FIRE}. A store write that fails
-     * is retried a few times for the same reason; only a store that stays down
-     * leaves the claim to its lease.
+     * {@link ScheduleConfiguration#DISABLED_NO_NEXT_FIRE}. A store read or write
+     * that fails is retried a few times for the same reason; only a store that
+     * stays down leaves the claim to its lease.
+     * <p>
+     * The next fire is computed from the timing <em>stored</em> when the write
+     * lands, not from the configuration this fire was dispatched with. A
+     * {@code PUT} during the run keeps the run's due time and stores the edited
+     * timing, which applies from here: a one-shot edited into a recurring schedule
+     * is re-armed at its first occurrence instead of being disabled as a used-up
+     * one-shot, and an edited cadence is the one the next fire follows. The write
+     * is conditional on the timing it was computed from
+     * ({@link IScheduleStore#completeIfTimingUnchanged}); an edit landing between
+     * the read and the write makes it match nothing, and the row is read again.
      */
     private void onFireCompleted(ScheduleConfiguration schedule) {
-        Instant nextFire = null;
-        boolean exhausted = false;
-        try {
-            nextFire = computeNextFire(schedule);
-        } catch (RuntimeException e) {
-            exhausted = true;
-            meterRegistry.counter("eddi.schedule.nextfire.exhausted").increment();
-            LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) fired, but no next fire time exists (%s) — it is disabled with reason '%s'",
-                    schedule.getName(), schedule.getId(), e.getMessage(), ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
-        }
-        // markCompleted with a null nextFire disables the schedule (fix #5 in the
-        // stores). An exhausted cron records its reason in that same write, fenced on
-        // this fire's claim: a separate disable by id afterwards overwrote an operator
-        // who re-enabled the schedule or changed its cron in between. A retry below is
-        // fenced the same way, so it cannot land after such a change either.
         for (int attempt = 1; attempt <= COMPLETE_ATTEMPTS; attempt++) {
             try {
-                if (exhausted) {
-                    scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), null, ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
-                } else {
-                    scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire);
-                }
+                completeFromStoredTiming(schedule);
                 return;
             } catch (Exception e) {
                 LOGGER.errorf(e, "[SCHEDULE] Failed to mark completed (attempt %d/%d): %s", attempt, COMPLETE_ATTEMPTS, schedule.getId());
@@ -792,12 +870,114 @@ public class SchedulePollerService {
 
     private static final int COMPLETE_ATTEMPTS = 3;
     private static final long COMPLETE_RETRY_PAUSE_MILLIS = 200;
+    /**
+     * How often a resolution reads the row: every attempt but the last writes
+     * conditionally on the timing it read, and reads again when an edit changed it
+     * in between; the last attempt writes unconditionally (still fenced on the
+     * claim), so a resolved fire is never left claimed by a run of edits.
+     */
+    private static final int TIMING_ATTEMPTS = 3;
+
+    /**
+     * Completion from the stored row, read again while edits keep changing its
+     * timing. markCompleted with a null nextFire disables the schedule (fix #5 in
+     * the stores). An exhausted cron records its reason in that same write, fenced
+     * on this fire's claim: a separate disable by id afterwards overwrote an
+     * operator who re-enabled the schedule or changed its cron in between. Every
+     * attempt is fenced the same way.
+     */
+    private void completeFromStoredTiming(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        for (int attempt = 1; attempt < TIMING_ATTEMPTS; attempt++) {
+            if (completeOnce(schedule, true)) {
+                return;
+            }
+            LOGGER.debugf("[SCHEDULE] The timing of schedule %s changed while its fire was resolved — re-reading it", schedule.getId());
+        }
+        completeOnce(schedule, false);
+    }
+
+    /**
+     * One completion write.
+     *
+     * @param conditional
+     *            whether the write is conditional on the timing it was computed
+     *            from
+     * @return whether the fire is resolved: written, or no longer this fire's to
+     *         resolve
+     */
+    private boolean completeOnce(ScheduleConfiguration schedule, boolean conditional) throws IResourceStore.ResourceStoreException {
+        ScheduleConfiguration stored = storedTimingOf(schedule);
+        if (stored == null) {
+            return true;
+        }
+        Instant nextFire = null;
+        RuntimeException exhausted = null;
+        try {
+            nextFire = computeNextFire(stored, schedule.getNextFire());
+        } catch (RuntimeException e) {
+            exhausted = e;
+        }
+        String disabledReason = exhausted != null ? ScheduleConfiguration.DISABLED_NO_NEXT_FIRE : null;
+        if (conditional) {
+            if (!scheduleStore.completeIfTimingUnchanged(schedule.getId(), schedule.getFireId(), nextFire, disabledReason,
+                    ScheduleTiming.of(stored))) {
+                return false;
+            }
+        } else if (disabledReason != null) {
+            scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire, disabledReason);
+        } else {
+            scheduleStore.markCompleted(schedule.getId(), schedule.getFireId(), nextFire);
+        }
+        if (exhausted != null) {
+            meterRegistry.counter("eddi.schedule.nextfire.exhausted").increment();
+            LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) fired, but no next fire time exists (%s) — it is disabled with reason '%s'",
+                    schedule.getName(), schedule.getId(), exhausted.getMessage(), ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
+        }
+        return true;
+    }
+
+    /**
+     * The stored row of a fire's schedule, read from the primary
+     * ({@link IScheduleStore#readSchedule}), to compute its next due time from; or
+     * {@code null} when the fire no longer holds its claim — the row is gone, shows
+     * another fire's claim, or is not CLAIMED any more (an {@code /enable},
+     * {@code /retry} or lease takeover released it). Then there is nothing for this
+     * fire to resolve and nothing is written: the outcome writes are fenced on a
+     * held claim as well ({@link IScheduleStore#markCompleted}).
+     * <p>
+     * A read that fails throws. Resolving from the copy the fire was dispatched
+     * with instead wrote that copy's timing over an edit made during the run (a
+     * one-shot disabled a schedule edited into a cron); the caller retries, and a
+     * store that stays down leaves the claim to its lease.
+     */
+    private ScheduleConfiguration storedTimingOf(ScheduleConfiguration fired) throws IResourceStore.ResourceStoreException {
+        ScheduleConfiguration stored;
+        try {
+            stored = scheduleStore.readSchedule(fired.getId());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            stored = null;
+        }
+        boolean held = stored != null && stored.getFireStatus() == FireStatus.CLAIMED
+                && (fired.getFireId() == null || fired.getFireId().equals(stored.getFireId()));
+        if (!held) {
+            LOGGER.infof("[SCHEDULE] Fire %s of schedule %s no longer holds its claim — its outcome is not written", fired.getFireId(),
+                    fired.getId());
+            return null;
+        }
+        return stored;
+    }
 
     /**
      * Compute next fire time based on trigger type. Fix #13: handle heartbeat and
      * one-shot correctly.
+     *
+     * @param schedule
+     *            the timing to compute from: the stored row when it could be read
+     * @param due
+     *            the due time of the run being resolved, which a heartbeat's next
+     *            fire is anchored on
      */
-    private Instant computeNextFire(ScheduleConfiguration schedule) {
+    private Instant computeNextFire(ScheduleConfiguration schedule, Instant due) {
         TriggerType type = schedule.getTriggerType();
         if (type == null) {
             type = TriggerType.CRON; // backward compat
@@ -825,7 +1005,6 @@ public class SchedulePollerService {
                 Long intervalSec = schedule.getHeartbeatIntervalSeconds();
                 if (intervalSec != null && intervalSec > 0) {
                     Instant now = Instant.now();
-                    Instant due = schedule.getNextFire();
                     Instant anchored = due != null ? due.plusSeconds(intervalSec) : now.plusSeconds(intervalSec);
                     // Clamp: a fire that overran a WHOLE interval would otherwise be
                     // scheduled into the past, which is a tight re-fire loop rather than
@@ -844,28 +1023,36 @@ public class SchedulePollerService {
     }
 
     private void onFireFailed(ScheduleConfiguration schedule) {
+        try {
+            failFire(schedule);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "[SCHEDULE] Error handling failure for schedule %s", schedule.getId());
+        }
+    }
+
+    /**
+     * The failure handling of {@link #onFireFailed}, with a store failure thrown
+     * instead of logged, for a caller that retries it.
+     */
+    private void failFire(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
         if (HitlSchedules.isHitlTimeout(schedule.getMetadata())) {
             rearmHitlTimeout(schedule);
             return;
         }
-        try {
-            int newFailCount = schedule.getFailCount() + 1;
-            if (newFailCount >= maxRetries) {
-                // Dead-letter
-                scheduleStore.markDeadLettered(schedule.getId(), schedule.getFireId());
-                deadLetterCounter.increment();
-                LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) dead-lettered after %d retries", schedule.getName(), schedule.getId(), newFailCount);
-            } else {
-                // Exponential backoff
-                long delaySec = (long) (backoffBaseSeconds * Math.pow(backoffMultiplier, newFailCount - 1));
-                Instant nextRetry = Instant.now().plusSeconds(delaySec);
-                scheduleStore.markFailed(schedule.getId(), schedule.getFireId(), nextRetry);
-                fireFailedCounter.increment();
-                LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) failed (attempt %d/%d), retry at %s", schedule.getName(), schedule.getId(),
-                        newFailCount, maxRetries, nextRetry);
-            }
-        } catch (Exception e) {
-            LOGGER.errorf(e, "[SCHEDULE] Error handling failure for schedule %s", schedule.getId());
+        int newFailCount = schedule.getFailCount() + 1;
+        if (newFailCount >= maxRetries) {
+            // Dead-letter
+            scheduleStore.markDeadLettered(schedule.getId(), schedule.getFireId());
+            deadLetterCounter.increment();
+            LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) dead-lettered after %d retries", schedule.getName(), schedule.getId(), newFailCount);
+        } else {
+            // Exponential backoff
+            long delaySec = (long) (backoffBaseSeconds * Math.pow(backoffMultiplier, newFailCount - 1));
+            Instant nextRetry = Instant.now().plusSeconds(delaySec);
+            scheduleStore.markFailed(schedule.getId(), schedule.getFireId(), nextRetry);
+            fireFailedCounter.increment();
+            LOGGER.warnf("[SCHEDULE] Schedule '%s' (id=%s) failed (attempt %d/%d), retry at %s", schedule.getName(), schedule.getId(),
+                    newFailCount, maxRetries, nextRetry);
         }
     }
 
@@ -885,16 +1072,12 @@ public class SchedulePollerService {
      * conversation is gone or already decided completes normally instead (see
      * {@code HitlTimeoutHandler}).
      */
-    private void rearmHitlTimeout(ScheduleConfiguration schedule) {
-        try {
-            Instant retryAt = Instant.now().plus(hitlTimeoutRetryInterval);
-            scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
-            fireFailedCounter.increment();
-            LOGGER.warnf("[SCHEDULE] HITL approval timeout '%s' (id=%s) could not be applied yet — re-armed for %s",
-                    schedule.getName(), schedule.getId(), retryAt);
-        } catch (Exception e) {
-            LOGGER.errorf(e, "[SCHEDULE] Could not re-arm HITL approval timeout %s", schedule.getId());
-        }
+    private void rearmHitlTimeout(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        Instant retryAt = Instant.now().plus(hitlTimeoutRetryInterval);
+        scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+        fireFailedCounter.increment();
+        LOGGER.warnf("[SCHEDULE] HITL approval timeout '%s' (id=%s) could not be applied yet — re-armed for %s",
+                schedule.getName(), schedule.getId(), retryAt);
     }
 
     private ZoneId resolveTimeZone(String timeZone) {

@@ -269,3 +269,10 @@ cb421b3803fef6a3cd52c9afa843334226d6f558:src/test/java/ai/labs/eddi/connections/
 # file too).
 254fabdce7df1ce4660e27474baf394ce981de57:src/test/java/ai/labs/eddi/engine/agenttests/AgentTestRunnerHitlSafetyTest.java:generic-api-key:402
 43455cbf45479ced1c4a8067ee3fd09c6857b860:src/test/java/ai/labs/eddi/configs/agenttests/AgentTestSuiteValidatorHitlTest.java:generic-api-key:157
+
+# PR #1613 (feat/pqc-tls-floors-checkpoints): DkimVerifier.java:487 is a false positive on a
+# local variable that holds a DKIM key's size in bits, assigned from a constant; no value at
+# all. A later commit of that branch renamed the variable so the tree no longer matches the
+# rule, but gitleaks scans every commit of the range and reads this file from the base branch,
+# so the commit that introduced it is named here.
+9f9c44a15fbcaa48fceb826c78b0eceeb8acff1e:src/main/java/ai/labs/eddi/engine/mail/DkimVerifier.java:generic-api-key:487

@@ -22,7 +22,9 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.migration.IMigrationManager;
 import ai.labs.eddi.configs.migration.TemplateSyntaxMigrator;
+import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
+import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -35,6 +37,7 @@ import jakarta.enterprise.inject.spi.CDI;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.InternalServerErrorException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -271,6 +274,23 @@ class RestImportServiceConnectionsTest {
     }
 
     @Test
+    @DisplayName("a name claim that cannot be taken (an outage, 503) fails the import instead of skipping the connection")
+    void claimOutageFailsTheImport() throws Exception {
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        claims = new InMemoryConnectionNameClaimStore();
+        when(restConnectionStore.createConnection(any()))
+                .thenThrow(new ServiceUnavailableException("Could not claim the connection name 'jira'", (Long) null, new IllegalStateException()));
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        verify(agentStore, never()).create(any());
+    }
+
+    @Test
     @DisplayName("a connection this import created is rolled back when a later resource fails")
     void rollsBackACreatedConnection() throws Exception {
         when(connectionStore.idOfName("default", "jira")).thenReturn(null);
@@ -371,16 +391,68 @@ class RestImportServiceConnectionsTest {
         when(connectionStore.idOfName("default", "jira")).thenReturn(null);
         when(restConnectionStore.createConnection(any()))
                 .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
+        // The target changed before the upgrade's first write: nothing references it.
         when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any()))
-                .thenThrow(new RuntimeException("Upgrade failed: store down"));
+                .thenThrow(new ClientErrorException("the target agent changed", Response.Status.CONFLICT));
+
+        try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
+            WebApplicationException thrown = assertThrows(WebApplicationException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
+            assertEquals(409, thrown.getResponse().getStatus());
+        }
+
+        verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
+        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
+    }
+
+    @Test
+    @DisplayName("strategy=upgrade whose second connection fails (503) before the upgrade started removes the first connection again")
+    void upgradeConnectionPhaseFailureRollsBackTheFirstConnection() throws Exception {
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            assertTrue(dir.mkdirs() || dir.isDirectory());
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(), "{\"workflows\":[]}");
+            File connectionsDir = new File(dir, "connections");
+            assertTrue(connectionsDir.mkdirs());
+            Files.writeString(new File(connectionsDir, ARCHIVED_CONNECTION_ID + ".connection.json").toPath(), JIRA_JSON);
+            Files.writeString(new File(connectionsDir, "zzzzzzzzzzzzzzzzzzzzzzzz.connection.json").toPath(),
+                    JIRA_JSON.replace("\"jira\"", "\"slack\""));
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        when(connectionStore.idOfName(eq("default"), anyString())).thenReturn(null);
+        when(restConnectionStore.createConnection(any())).thenAnswer(inv -> {
+            ConnectionConfiguration c = inv.getArgument(0);
+            if ("slack".equals(c.getName())) {
+                throw new ServiceUnavailableException("Could not claim the connection name 'slack'", (Long) null, new IllegalStateException());
+            }
+            return Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build();
+        });
+
+        try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
+            assertThrows(RuntimeException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
+        }
+
+        verify(upgradeExecutor, never()).executeUpgrade(any(), any(), any(), any(), anyBoolean(), any());
+        verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
+    }
+
+    @Test
+    @DisplayName("a connection strategy=upgrade created is kept when the upgrade fails after it may have written: a workflow it wrote may "
+            + "reference it")
+    void upgradeFailingAfterItsWritesKeepsTheConnection() throws Exception {
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        when(restConnectionStore.createConnection(any()))
+                .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
+        when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any()))
+                .thenThrow(new RuntimeException("Agent config update failed: store down"));
 
         try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
             assertThrows(InternalServerErrorException.class,
                     () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
         }
 
-        verify(connectionStore).deleteAllPermanently(CREATED_CONNECTION_ID);
-        verify(documentDescriptorStore).deleteAllDescriptor(CREATED_CONNECTION_ID, ChangeKind.ROLLBACK);
+        verify(connectionStore, never()).deleteAllPermanently(CREATED_CONNECTION_ID);
     }
 
     @Test
@@ -489,10 +561,16 @@ class RestImportServiceConnectionsTest {
         var descriptor = new DocumentDescriptor();
         descriptor.setResource(URI.create("eddi://ai.labs.snippet/snippetstore/snippets/bbbb11112222333344445555?version=2"));
         when(restSnippetStore.readSnippetDescriptors("", 0, 0)).thenReturn(List.of(descriptor));
+        // A live snippet of the archive's name, so the merge would update it.
+        var existing = new PromptSnippet();
+        existing.setName("cautious_mode");
+        when(restSnippetStore.readSnippet("bbbb11112222333344445555", 2)).thenReturn(existing);
+        var snippetStore = mock(IPromptSnippetStore.class);
+        when(snippetStore.read("bbbb11112222333344445555", 2)).thenReturn(existing);
 
         WebApplicationException thrown;
         try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
-                connectionStore, IRestPromptSnippetStore.class, restSnippetStore)) {
+                connectionStore, IRestPromptSnippetStore.class, restSnippetStore, IPromptSnippetStore.class, snippetStore)) {
             thrown = assertThrows(WebApplicationException.class,
                     () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
         }
@@ -500,6 +578,38 @@ class RestImportServiceConnectionsTest {
         assertEquals(409, thrown.getResponse().getStatus());
         verify(restSnippetStore, never()).updateSnippet(any(), any(), any());
         verify(restSnippetStore, never()).createSnippet(any());
+    }
+
+    @Test
+    @DisplayName("a merge whose agent carries a setting the agent write refuses (appearance.accentColor) is refused before any live "
+            + "snippet or connection is written")
+    void mergeWithARefusedPresentationSettingWritesNothing() throws Exception {
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        doAnswer(inv -> {
+            File dir = inv.getArgument(1);
+            assertTrue(dir.mkdirs() || dir.isDirectory());
+            Files.writeString(new File(dir, AGENT_ORIGIN_ID + ".agent.json").toPath(),
+                    "{\"workflows\":[],\"appearance\":{\"accentColor\":\"red\"}}");
+            File connectionsDir = new File(dir, "connections");
+            assertTrue(connectionsDir.mkdirs());
+            Files.writeString(new File(connectionsDir, ARCHIVED_CONNECTION_ID + ".connection.json").toPath(), JIRA_JSON);
+            File snippetsDir = new File(dir, "snippets");
+            assertTrue(snippetsDir.mkdirs());
+            Files.writeString(new File(snippetsDir, "aaaa11112222333344445555.snippet.json").toPath(),
+                    "{\"name\":\"cautious_mode\",\"content\":\"be careful\"}");
+            return null;
+        }).when(zipArchive).unzip(any(InputStream.class), any(File.class));
+        IRestPromptSnippetStore restSnippetStore = mock(IRestPromptSnippetStore.class);
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore, IRestPromptSnippetStore.class, restSnippetStore)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "merge", null, null, null));
+        }
+
+        verify(restSnippetStore, never()).updateSnippet(any(), any(), any());
+        verify(restSnippetStore, never()).createSnippet(any());
+        verify(restConnectionStore, never()).createConnection(any());
     }
 
     @Test
@@ -956,6 +1066,27 @@ class RestImportServiceConnectionsTest {
     }
 
     @Test
+    @DisplayName("a rollback that cannot delete a config it created keeps the connection it created too: that config may reference it")
+    void aFailedCleanupKeepsTheCreatedConnection() throws Exception {
+        when(connectionStore.idOfName("default", "jira")).thenReturn(null);
+        when(restConnectionStore.createConnection(any()))
+                .thenReturn(Response.status(201).header("X-Resource-URI", CREATED_CONNECTION_URI).build());
+        doThrow(new IllegalStateException("descriptor store down")).when(documentDescriptorStore).createDescriptor(eq(NEW_AGENT_ID), eq(1), any(),
+                any());
+        doThrow(new IllegalStateException("agent store down")).when(agentStore).deleteAllPermanently(NEW_AGENT_ID);
+
+        try (var cdi = stubCdi(IAgentStore.class, agentStore, IRestConnectionStore.class, restConnectionStore, IConnectionStore.class,
+                connectionStore)) {
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "create", null, null, null));
+        }
+
+        verify(agentStore).deleteAllPermanently(NEW_AGENT_ID);
+        verify(connectionStore, never()).deleteAllPermanently(CREATED_CONNECTION_ID);
+        assertFalse(claims.find("default", "jira").orElseThrow().withdrawing(), "not withdrawn either");
+    }
+
+    @Test
     @DisplayName("a reliance that cannot be taken back stays: the rollback keeps the connection and does not fail")
     void aRelianceThatCannotBeTakenBackStays() throws Exception {
         claims = new InMemoryConnectionNameClaimStore() {
@@ -979,17 +1110,23 @@ class RestImportServiceConnectionsTest {
     }
 
     @Test
-    @DisplayName("strategy=upgrade confirms its reliance when it lands, and takes it back when the upgrade fails")
+    @DisplayName("strategy=upgrade confirms its reliance when it lands, takes it back when the upgrade fails before its first write, and "
+            + "keeps it after a later failure")
     void upgradeConfirmsOrTakesBackItsReliance() throws Exception {
         claims.seed("default", "jira", "other-import", EXISTING_CONNECTION_ID);
         when(connectionStore.idOfName("default", "jira")).thenReturn(EXISTING_CONNECTION_ID);
         when(upgradeExecutor.executeUpgrade(any(), eq(TARGET_AGENT_ID), any(), any(), anyBoolean(), any()))
-                .thenThrow(new RuntimeException("Upgrade failed: store down")).thenReturn(upgraded());
+                .thenThrow(new ClientErrorException("the target agent changed", Response.Status.CONFLICT))
+                .thenThrow(new RuntimeException("Agent config update failed: store down")).thenReturn(upgraded());
 
         try (var cdi = stubCdi(IRestConnectionStore.class, restConnectionStore, IConnectionStore.class, connectionStore)) {
-            assertThrows(InternalServerErrorException.class,
+            assertThrows(WebApplicationException.class,
                     () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
             assertFalse(claims.find("default", "jira").orElseThrow().reliedOn(), "the failed upgrade took its reliance back");
+
+            assertThrows(InternalServerErrorException.class,
+                    () -> importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null));
+            assertTrue(claims.find("default", "jira").orElseThrow().reliedOn(), "a workflow it wrote may reference it: kept");
 
             importService.importAgent(new ByteArrayInputStream(new byte[0]), "upgrade", null, TARGET_AGENT_ID, null);
         }

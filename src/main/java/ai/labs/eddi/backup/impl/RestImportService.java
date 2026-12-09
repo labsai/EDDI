@@ -39,6 +39,7 @@ import ai.labs.eddi.configs.parser.IRestParserStore;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.propertysetter.IPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
@@ -147,6 +148,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  */
 @ApplicationScoped
 @BackupConcurrencyLimited
+@OrgBound
 public class RestImportService extends AbstractBackupService implements IRestImportService {
     private final RagSourceIngestionService ragSourceIngestionService;
 
@@ -1087,6 +1089,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             AgentStore.validateContinuation(agentConfig);
             HealthConfigValidator.validate(agentConfig);
             String agentOriginId = extractIdFromAgentFilename(agentFilePath);
+            if (!isMerge || isSelected(selectedSet, agentOriginId)) {
+                // Every setting the agent write refuses (AgentStore.validateSettings —
+                // the presentation blocks too), refused here before a live snippet or
+                // connection is written. The rewritten workflow list is checked at the
+                // write itself.
+                AgentStore.validateSettings(agentConfig);
+            }
             if (isMerge && isSelected(selectedSet, agentOriginId)) {
                 requireNoAgentOriginatedOversightChange(agentConfig, agentOriginId);
             }
@@ -2525,7 +2534,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             IRestConnectionStore restConnectionStore = getRestResourceStore(IRestConnectionStore.class);
             IConnectionStore connectionStore = getRestResourceStore(IConnectionStore.class);
             IConnectionNameClaimStore nameClaims = getRestResourceStore(IConnectionNameClaimStore.class);
-            for (Path file : files) {
+            // Directory order is filesystem-dependent; a fixed order keeps it reproducible
+            // which connections already exist when a later one fails.
+            List<Path> ordered = new ArrayList<>();
+            files.forEach(ordered::add);
+            ordered.sort(Comparator.comparing(p -> p.getFileName().toString()));
+            for (Path file : ordered) {
                 String name = null;
                 try {
                     ConnectionConfiguration connection = jsonSerialization.deserialize(normalizeVaultReferences(readFile(file)),
@@ -2594,6 +2608,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     // whole import fails and the outer rollback removes what it created.
                     throw e;
                 } catch (WebApplicationException e) {
+                    if (e.getResponse() != null && e.getResponse().getStatus() >= 500) {
+                        // An outage (the name claim could not be taken or checked), not a
+                        // refusal of the document: skipping would land configs that reference
+                        // a connection this import never created. The import fails and rolls
+                        // back; a retry creates it.
+                        throw new ConnectionImportFailure("Connection '" + name + "' could not be created (" + e.getResponse().getStatus()
+                                + ": the configuration store did not answer). The import is rolled back; retry once it is reachable.", e);
+                    }
                     // A 400 from validation or the deployment checks, or a 409 from the
                     // name race: the reason is the message, and the agent is still worth
                     // importing without it.
@@ -3671,6 +3693,13 @@ public class RestImportService extends AbstractBackupService implements IRestImp
          */
         private final List<Runnable> compensations = new ArrayList<>();
 
+        /**
+         * Set when a failure may have left a written configuration this transaction
+         * cannot undo (an upgrade's writes): its rollback then keeps the connections it
+         * created and the reliances it recorded.
+         */
+        private boolean referencesMayRemain;
+
         void recordCreated(Class<?> storeClass, IResourceId resourceId) {
             if (storeClass == null || resourceId == null || resourceId.getId() == null) {
                 return;
@@ -3727,7 +3756,7 @@ public class RestImportService extends AbstractBackupService implements IRestImp
      * stay, and the connection is kept, at WARN.
      */
     private void rollbackCreatedResources(ImportTransaction transaction) {
-        boolean clean = true;
+        boolean clean = !transaction.referencesMayRemain;
         for (Runnable compensation : transaction.compensationsNewestFirst()) {
             try {
                 compensation.run();
@@ -3741,15 +3770,29 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (!created.isEmpty()) {
             LOGGER.warnf("Import failed — rolling back %d resource(s) created so far", created.size());
         }
+        // Configurations first, connections after: a connection this import created
+        // is removed only once nothing it wrote can still reference it.
         for (ImportTransaction.CreatedResource resource : created) {
             if (resource.isConnection()) {
-                rollbackCreatedConnection(resource);
                 continue;
             }
             if (!deleteCreatedResource(resource)) {
                 clean = false;
             }
             unregisterCapabilities(resource);
+        }
+        for (ImportTransaction.CreatedResource resource : created) {
+            if (!resource.isConnection()) {
+                continue;
+            }
+            if (clean) {
+                rollbackCreatedConnection(resource);
+            } else {
+                LOGGER.warnf("Rollback kept connection '%s' (id %s), which this import created: a configuration it wrote could not be "
+                        + "restored or deleted and may still reference ${connection:%s}. Once nothing references it, delete it by hand.",
+                        LogSanitizer.sanitize(resource.connectionName()), LogSanitizer.sanitize(resource.id()),
+                        LogSanitizer.sanitize(resource.connectionName()));
+            }
         }
 
         if (clean) {
@@ -4782,10 +4825,25 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 int connectionsNotImported;
                 UpgradeResult result;
                 try {
-                    connectionsNotImported = importConnections(targetDir.toPath(), transaction);
+                    try {
+                        connectionsNotImported = importConnections(targetDir.toPath(), transaction);
+                    } catch (RuntimeException e) {
+                        // The upgrade has not started, so nothing it wrote can reference a
+                        // connection: the rollback may remove them (claim-aware).
+                        rollbackCreatedResources(transaction);
+                        throw e;
+                    }
                     result = upgradeExecutor.executeUpgrade(source, targetAgentId, selectedSet, workflowOrder, compatible,
                             adoptionCheck);
                 } catch (RuntimeException e) {
+                    // Only the 409 of a target changed before the upgrade's first write is
+                    // known to have written nothing. After any other failure a workflow it
+                    // wrote may reference the connections: the rollback keeps them, and the
+                    // reliances it recorded.
+                    if (!(e instanceof WebApplicationException conflict && conflict.getResponse() != null
+                            && conflict.getResponse().getStatus() == Response.Status.CONFLICT.getStatusCode())) {
+                        transaction.referencesMayRemain = true;
+                    }
                     rollbackCreatedResources(transaction);
                     throw e;
                 }

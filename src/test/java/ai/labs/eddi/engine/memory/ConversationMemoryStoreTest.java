@@ -438,6 +438,25 @@ class ConversationMemoryStoreTest {
     }
 
     @Test
+    @DisplayName("existingConversationIds — every requested spelling of an existing id is returned, so none is taken for a missing one")
+    void existingConversationIdsKeepsEverySpelling() {
+        String lower = "aabbccddeeff001122334455";
+        String upper = lower.toUpperCase();
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        when(documentCollection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.withReadConcern(ReadConcern.DEFAULT)).thenReturn(primary);
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(primary.find(any(Bson.class))).thenReturn(iterable);
+        when(iterable.projection(any(Bson.class))).thenReturn(iterable);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(cursor.hasNext()).thenReturn(true, false);
+        when(cursor.next()).thenReturn(new Document("_id", new ObjectId(lower)));
+        when(iterable.iterator()).thenReturn(cursor);
+
+        assertEquals(Set.of(lower, upper), store.existingConversationIds(List.of(lower, upper)));
+    }
+
+    @Test
     @DisplayName("existingConversationIds — no storable id, no query")
     void existingConversationIdsWithoutStorableIds() {
         assertTrue(store.existingConversationIds(List.of("not-an-id")).isEmpty());

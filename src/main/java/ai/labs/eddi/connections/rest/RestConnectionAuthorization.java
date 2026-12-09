@@ -31,6 +31,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.org.OrgBound;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -100,6 +101,7 @@ import java.util.UUID;
  * own.
  */
 @ApplicationScoped
+@OrgBound
 public class RestConnectionAuthorization implements IRestConnectionAuthorization {
 
     private static final Logger LOGGER = Logger.getLogger(RestConnectionAuthorization.class);

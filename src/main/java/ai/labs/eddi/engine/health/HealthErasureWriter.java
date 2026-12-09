@@ -197,7 +197,17 @@ public class HealthErasureWriter implements AsyncErasureWriter {
     }
 
     private long eraseTurns(String conversationId) {
-        HealthDeletedRows deleted = store.deleteConversationReturningDays(conversationId);
+        HealthDeletedRows deleted;
+        try {
+            deleted = store.deleteConversationReturningDays(conversationId);
+        } catch (HealthStoreException e) {
+            // The delete may have removed rows before it failed: their days still need
+            // recomputing, or the daily rows keep counts a retry no longer finds.
+            if (e.mayHaveDeleted() != null) {
+                markDeleted(conversationId, List.of(), e.mayHaveDeleted());
+            }
+            throw e;
+        }
         if (deleted == null) {
             // Nothing to mark; countForConversation still verifies the rows are gone.
             return 0;

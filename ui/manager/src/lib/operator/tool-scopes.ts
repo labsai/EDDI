@@ -314,6 +314,26 @@ export const READ_ENDPOINTS: readonly string[] = [
   // `POST …/reembed`, removes every vector and re-runs every enabled source,
   // so it stays excluded with the other ingestion writes.
   "GET /ragstore/rags/{id}/vector-space",
+  // An email integration's mail log (EDDI 6.8+): one row per mail it received or
+  // sent — state, refusal reason, conversation id and the counterpart address,
+  // never a subject or body — so "why didn't EDDI answer my mail?" has an
+  // answer. The backend requires edit access to the integration. A row's
+  // `reason` is a fixed category, plus — for a failed send — a relay's error text
+  // (at most 300 characters, credential-redacted), which can quote the remote
+  // mail server; a delivery report's Status is cut to its RFC 3463 code, so a
+  // forged report adds no words of its own. The counterpart is a sender's or
+  // recipient's address. Both are less sender text than the email conversations
+  // the conversation reads above already hand the operator, all of it under the
+  // prompt's rule 1 (tool output is data, not instructions).
+  // The suppression list stays ungranted: it holds hashes only, which answer
+  // nothing the log does not.
+  //
+  // Deliberately NOT granted: `POST …/email-log/lookup` (the by-Message-ID
+  // lookup). It reads only, but it is a POST, and the gate decides by method —
+  // READ_ENDPOINTS means "GETs" (see TEST_DRIVE_WRITES). The listing's `since`/
+  // `until`/`reason` filters find the same row; the admin has the lookup box in
+  // the Manager.
+  "GET /channelstore/channels/{id}/email-log",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was

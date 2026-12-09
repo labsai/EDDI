@@ -360,7 +360,7 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
         return new Document("_id", groupId)
                 .append("minOut", new Document("$min", new Document("$cond", Arrays.asList("$" + FIELD_AGENT_OUTPUT, "$" + FIELD_STEP, null))))
                 .append("maxIn", new Document("$max", new Document("$cond", Arrays.asList("$" + FIELD_USER_INPUT, "$" + FIELD_STEP, null))))
-                .append("turns", new Document("$sum", 1)).append("users", new Document("$addToSet", "$" + FIELD_USER));
+                .append("turns", new Document("$sum", 1));
     }
 
     private static Document engagedExpression() {
@@ -421,29 +421,55 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
             default -> null;
         };
         try {
-            Document conversationKey = new Document("c", "$" + FIELD_CONVERSATION).append("d", "$" + FIELD_DAY).append("g", group);
-            List<Document> pipeline = List.of(new Document("$match", usageFilter(query, query.from())),
-                    new Document("$group", conversationSummary(conversationKey)),
-                    new Document("$group",
-                            new Document("_id", new Document("d", "$_id.d").append("g", "$_id.g")).append("sessions", new Document("$sum", 1))
-                                    .append("engaged", new Document("$sum", engagedExpression()))
-                                    .append("turns", new Document("$sum", "$turns")).append("users", new Document("$push", "$users"))),
-                    new Document("$project", new Document("sessions", 1).append("engaged", 1).append("turns", 1).append("users",
-                            new Document("$size", new Document("$setDifference", List.of(new Document("$reduce",
-                                    new Document("input", "$users").append("initialValue", List.of()).append("in",
-                                            new Document("$setUnion", List.of("$$value", "$$this")))),
-                                    Arrays.asList((Object) null)))))));
             List<HealthUsagePoint> points = new ArrayList<>();
-            for (Document d : turns.aggregate(pipeline).allowDiskUse(true)) {
+            for (Document d : turns.aggregate(dailySessionsPipeline(query, group)).allowDiskUse(true)) {
                 Document key = d.get("_id", Document.class);
                 Object g = key.get("g");
                 points.add(new HealthUsagePoint(LocalDate.parse(key.getString("d")), g == null ? null : String.valueOf(g), number(d.get("sessions")),
-                        number(d.get("engaged")), number(d.get("turns")), number(d.get("users"))));
+                        number(d.get("engaged")), number(d.get("turns")), 0));
             }
-            return points;
+            // Distinct users in a pipeline of their own, grouped by (day, group, user) and
+            // counted — never an array of every session's users, which grows with the
+            // day's traffic and is capped at 16 MB.
+            Map<List<Object>, Long> users = new LinkedHashMap<>();
+            for (Document d : turns.aggregate(dailyUsersPipeline(query, group)).allowDiskUse(true)) {
+                Document key = d.get("_id", Document.class);
+                Object g = key.get("g");
+                users.put(Arrays.asList(key.getString("d"), g == null ? null : String.valueOf(g)), number(d.get("users")));
+            }
+            List<HealthUsagePoint> withUsers = new ArrayList<>(points.size());
+            for (HealthUsagePoint p : points) {
+                long distinct = users.getOrDefault(Arrays.asList(p.day().toString(), p.group()), 0L);
+                withUsers.add(new HealthUsagePoint(p.day(), p.group(), p.sessions(), p.engagedSessions(), p.turns(), distinct));
+            }
+            return withUsers;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not count the daily usage of an agent", e);
         }
+    }
+
+    /**
+     * Sessions, engaged sessions and turns per (day, group): one document per
+     * conversation first.
+     */
+    static List<Document> dailySessionsPipeline(HealthUsageQuery query, Object group) {
+        Document conversationKey = new Document("c", "$" + FIELD_CONVERSATION).append("d", "$" + FIELD_DAY).append("g", group);
+        return List.of(new Document("$match", usageFilter(query, query.from())),
+                new Document("$group", conversationSummary(conversationKey)),
+                new Document("$group",
+                        new Document("_id", new Document("d", "$_id.d").append("g", "$_id.g")).append("sessions", new Document("$sum", 1))
+                                .append("engaged", new Document("$sum", engagedExpression())).append("turns", new Document("$sum", "$turns"))));
+    }
+
+    /**
+     * Distinct users per (day, group): one document per (day, group, user), then
+     * counted.
+     */
+    static List<Document> dailyUsersPipeline(HealthUsageQuery query, Object group) {
+        return List.of(new Document("$match", and(usageFilter(query, query.from()), ne(FIELD_USER, null))),
+                new Document("$group", new Document("_id", new Document("d", "$" + FIELD_DAY).append("g", group).append("u", "$" + FIELD_USER))),
+                new Document("$group",
+                        new Document("_id", new Document("d", "$_id.d").append("g", "$_id.g")).append("users", new Document("$sum", 1))));
     }
 
     @Override
@@ -553,17 +579,83 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
 
     @Override
     public HealthDeletedRows deleteConversationReturningDays(String conversationId) {
-        // MongoDB has no delete that returns the deleted documents in bulk: read the
-        // pairs first, then delete — and delete even when the read fails.
-        Map<String, Set<LocalDate>> days = daysOrNull(eq(FIELD_CONVERSATION, conversationId));
-        return new HealthDeletedRows(deleteByConversationId(conversationId), days);
+        return deleteReturningDays(eq(FIELD_CONVERSATION, conversationId), "Could not delete a conversation's health turns");
     }
 
     @Override
     public HealthDeletedRows deleteByUserIdReturningDays(String userId) {
-        // Read first, then delete; the days are null when the read fails.
-        Map<String, Set<LocalDate>> days = daysOrNull(eq(FIELD_USER, userId));
-        return new HealthDeletedRows(deleteByUserId(userId), days);
+        return deleteReturningDays(eq(FIELD_USER, userId), "Could not delete a user's health turns");
+    }
+
+    /** Read-then-delete rounds before rows still arriving are left in place. */
+    static final int DELETE_ROUNDS = 3;
+
+    /**
+     * Deletes the matching rows and answers the (agent, day) pairs of exactly the
+     * rows it deleted. MongoDB has no delete that returns the deleted documents in
+     * bulk, so each round reads the pairs of the matching rows and then deletes
+     * only the rows <em>on those pairs</em> (and the rows without a day or an
+     * agent, which no daily row counts). A row written between the read and the
+     * delete on a pair the read did not see is left for the next round rather than
+     * deleted with a day nobody marks; rounds repeat while matching rows remain, at
+     * most {@value #DELETE_ROUNDS}, and rows still arriving after that are left in
+     * place for the caller's verification or the orphan sweep.
+     * <p>
+     * When the first read fails, the rows are deleted all the same and the days are
+     * {@code null} (unknown), as the interface requires. When a delete fails —
+     * MongoDB may already have removed part of what it matched — the
+     * {@link HealthStoreException} carries the pairs read so far
+     * ({@link HealthStoreException#mayHaveDeleted}), so the caller can still have
+     * those days recomputed.
+     */
+    HealthDeletedRows deleteReturningDays(Bson filter, String failure) {
+        Map<String, Set<LocalDate>> days = new LinkedHashMap<>();
+        long deleted = 0;
+        for (int round = 0; round < DELETE_ROUNDS; round++) {
+            Map<String, Set<LocalDate>> read = daysOrNull(filter);
+            if (read == null) {
+                if (round > 0) {
+                    // What was deleted so far has known days; the rest stays for a retry.
+                    return new HealthDeletedRows(deleted, days);
+                }
+                try {
+                    return new HealthDeletedRows(turns.deleteMany(filter).getDeletedCount(), null);
+                } catch (MongoException e) {
+                    throw new HealthStoreException(failure, e);
+                }
+            }
+            read.forEach((agent, agentDays) -> days.computeIfAbsent(agent, k -> new TreeSet<>()).addAll(agentDays));
+            try {
+                deleted += turns.deleteMany(and(filter, onDays(read))).getDeletedCount();
+            } catch (MongoException e) {
+                throw new HealthStoreException(failure, e, new HealthDeletedRows(deleted, copyOf(days)));
+            }
+            try {
+                if (committed().countDocuments(filter) == 0) {
+                    break;
+                }
+            } catch (MongoException e) {
+                // The deleted rows' days are known; anything left is the caller's to verify.
+                break;
+            }
+        }
+        return new HealthDeletedRows(deleted, days);
+    }
+
+    /** The rows on the given (agent, day) pairs, or without a day or an agent. */
+    static Bson onDays(Map<String, Set<LocalDate>> days) {
+        List<Bson> covered = new ArrayList<>();
+        days.forEach(
+                (agent, agentDays) -> covered.add(and(eq(FIELD_AGENT, agent), in(FIELD_DAY, agentDays.stream().map(LocalDate::toString).toList()))));
+        covered.add(eq(FIELD_DAY, null));
+        covered.add(eq(FIELD_AGENT, null));
+        return or(covered);
+    }
+
+    private static Map<String, Set<LocalDate>> copyOf(Map<String, Set<LocalDate>> days) {
+        Map<String, Set<LocalDate>> copy = new LinkedHashMap<>();
+        days.forEach((agent, agentDays) -> copy.put(agent, new TreeSet<>(agentDays)));
+        return copy;
     }
 
     /**

@@ -1372,13 +1372,21 @@ before. A takeover of a claim, by any release, leaves no mark behind to the next
 holder: each mark names the connection it applies to, and counts only while the claim
 holds that connection. A reliance that a rolling-back import cannot take back (the claim
 store is unreachable) stays, and keeps the connection; so does that of an import that
-crashed. A **withdrawal** whose rollback crashed before it deleted the connection or took
-the withdrawal back stays too: every later import that references the name then fails
-with 409, and retrying does not help, since nothing finishes the withdrawal on its own.
-To recover, check that nothing references `${connection:<name>}` (or that the
-configurations that do are the failed import's leftovers), then delete the connection
-explicitly (`DELETE /connectionstore/connections/{id}` with its current `version`), which releases
-its claim; the next import creates it from its archive. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
+crashed. A **withdrawal** whose rollback crashed before it finished stays too, and what
+it leaves depends on how far it got:
+
+* **The connection is still live** (the rollback stopped before deleting it): every later
+  import that references the name fails with 409, and retrying does not help, since
+  nothing finishes the withdrawal on its own. Check that nothing references
+  `${connection:<name>}` (or that the configurations that do are the failed import's
+  leftovers), then delete the connection explicitly
+  (`DELETE /connectionstore/connections/{id}` with its current `version`), which releases
+  its claim; the next import creates it from its archive.
+* **The connection is already gone** (the rollback deleted it but stopped before
+  releasing the claim): an explicit delete has nothing left to delete and cannot release
+  the claim. Nothing is needed: the claim names a connection that no longer exists, so
+  the next create of the name — an administrator's, or a rerun of the import — takes it
+  over. On PostgreSQL the marks are four columns (`relied_on_connection_id`,
 `withdrawing_connection_id`, `reliants` — the provisional reliances, `TEXT[]` — and
 `abandoned_connection_id`) the store adds to `connection_name_claims` on its first
 start; a database role without DDL rights needs them added by hand.

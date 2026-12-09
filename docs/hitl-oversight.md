@@ -240,7 +240,7 @@ Neither an agent nor a model can influence its own promotion:
   where `${caller:token}` is released. Independently of the target, **every request that carries a released
   `${caller:token}`** is marked — an httpcall header, or the `Authorization` of an MCP server (`mcpServers`,
   `mcpcalls`): the token is only ever released to this deployment, so such a request is one by definition. Every request to an MCP server that is this deployment is marked too, whatever its credential — a static key, a connection, or none. Calls to
-  any other host carry no EDDI header. Any non-read request with the header to `/hitl/samples/**`,
+  any other host do not carry it (only a mail-started turn sends one EDDI header everywhere, [the origin taint](email-integration.md#a-mail-cannot-change-its-own-rules)). Any non-read request with the header to `/hitl/samples/**`,
   `/hitl/autonomy/**` or `/hitl/analytics/rebuild` answers 403 `AGENT_ORIGINATED` — even with a forwarded
   `${caller:token}`. If agents reach this deployment under a name none of those cover, list it in
   `eddi.hitl.oversight.self-hosts`.

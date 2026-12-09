@@ -89,8 +89,14 @@ public class HealthReportService {
 
     /** Change markers returned with one series, at most. */
     static final int MAX_MARKERS = 200;
-    /** Agent test runs looked at for the golden-suite check. */
+    /** Agent test runs read per page for the golden-suite check. */
     static final int TEST_RUNS_SCANNED = 50;
+    /**
+     * Agent test runs looked at for the golden-suite check, at most — runs are
+     * pruned to {@code eddi.agent-tests.max-runs-per-agent} (50 by default), so
+     * this bound is only reached when that setting is raised past it.
+     */
+    static final int TEST_RUNS_MAX = 1_000;
     /** The default window of the older version in a compare. */
     public static final int DEFAULT_COMPARE_DAYS = 14;
 
@@ -376,20 +382,38 @@ public class HealthReportService {
      * the agent. {@code stale} after {@link HealthDefaults#GOLDEN_STALE_AFTER}.
      */
     Check goldenSuite(String agentId) {
-        Integer deployed = deployedVersion(agentId);
+        Integer deployed;
         try {
-            for (AgentTestRun run : testRunStore.listByAgent(agentId, 0, TEST_RUNS_SCANNED)) {
-                if (deployed != null && !deployed.equals(run.agentVersion())) {
-                    continue;
+            deployed = deployedVersion(agentId);
+        } catch (Exception e) {
+            // Not "nothing deployed": a run of another version must not stand in for the
+            // deployed one's.
+            LOGGER.debugf("Could not read the deployments of %s: %s", sanitize(agentId), e.getMessage());
+            return new Check("goldenSuite", "Golden conversations", "UNKNOWN", null, false, null);
+        }
+        try {
+            // Paged until an eligible run: the newest runs may all belong to another
+            // version, or have errored, so filtering one page would miss an older match.
+            for (int index = 0; index < TEST_RUNS_MAX; index += TEST_RUNS_SCANNED) {
+                List<AgentTestRun> page = testRunStore.listByAgent(agentId, index, TEST_RUNS_SCANNED);
+                for (AgentTestRun run : page) {
+                    if (deployed != null && !deployed.equals(run.agentVersion())) {
+                        continue;
+                    }
+                    if (run.status() != AgentTestRun.Status.PASSED && run.status() != AgentTestRun.Status.FAILED) {
+                        continue;
+                    }
+                    Long finished = run.finishedAt() != null ? run.finishedAt() : run.startedAt();
+                    Instant at = finished == null ? null : Instant.ofEpochMilli(finished);
+                    boolean stale = at == null || at.isBefore(clock.instant().minus(HealthDefaults.GOLDEN_STALE_AFTER));
+                    return new Check("goldenSuite", "Golden conversations", run.status() == AgentTestRun.Status.PASSED ? "PASS" : "FAIL",
+                            at == null ? null : at.toString(), stale, run.agentVersion());
                 }
-                if (run.status() != AgentTestRun.Status.PASSED && run.status() != AgentTestRun.Status.FAILED) {
-                    continue;
+                // Empty, not short: the store omits runs it cannot read, so a short page
+                // is not the last one.
+                if (page.isEmpty()) {
+                    break;
                 }
-                Long finished = run.finishedAt() != null ? run.finishedAt() : run.startedAt();
-                Instant at = finished == null ? null : Instant.ofEpochMilli(finished);
-                boolean stale = at == null || at.isBefore(clock.instant().minus(HealthDefaults.GOLDEN_STALE_AFTER));
-                return new Check("goldenSuite", "Golden conversations", run.status() == AgentTestRun.Status.PASSED ? "PASS" : "FAIL",
-                        at == null ? null : at.toString(), stale, run.agentVersion());
             }
         } catch (Exception e) {
             LOGGER.debugf("Could not read the agent test runs of %s: %s", sanitize(agentId), e.getMessage());
@@ -397,20 +421,22 @@ public class HealthReportService {
         return new Check("goldenSuite", "Golden conversations", "UNKNOWN", null, false, deployed);
     }
 
-    /** The highest version deployed to production, or null. */
-    Integer deployedVersion(String agentId) {
-        try {
-            Integer best = null;
-            for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
-                if (agentId.equals(info.getAgentId()) && info.getEnvironment() == Deployment.Environment.production && info.getAgentVersion() != null
-                        && (best == null || info.getAgentVersion() > best)) {
-                    best = info.getAgentVersion();
-                }
+    /**
+     * The highest version deployed to production, or null when none is.
+     *
+     * @throws Exception
+     *             when the deployments cannot be read — which is not "none
+     *             deployed"
+     */
+    Integer deployedVersion(String agentId) throws Exception {
+        Integer best = null;
+        for (DeploymentInfo info : deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
+            if (agentId.equals(info.getAgentId()) && info.getEnvironment() == Deployment.Environment.production && info.getAgentVersion() != null
+                    && (best == null || info.getAgentVersion() > best)) {
+                best = info.getAgentVersion();
             }
-            return best;
-        } catch (Exception e) {
-            return null;
         }
+        return best;
     }
 
     // ------------------------------------------------------------------ series
@@ -594,11 +620,16 @@ public class HealthReportService {
         List<HealthMarker> found = new ArrayList<>();
         Instant from = window.from().atStartOfDay(ZoneOffset.UTC).toInstant();
         Instant to = window.to().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        // Each read on its own: one failing must not drop the other's markers.
         try {
             found.addAll(markerStore.findForAgent(agentId, from, to, MAX_AGENT_MARKERS));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read the agent's Agent Health markers: %s", e.getMessage());
+        }
+        try {
             found.addAll(markerStore.findGlobal(tenants == null ? List.of(HealthMarker.DEFAULT_TENANT) : tenants, from, to, MAX_GLOBAL_MARKERS));
         } catch (RuntimeException e) {
-            LOGGER.debugf("Could not read Agent Health markers: %s", e.getMessage());
+            LOGGER.debugf("Could not read the deployment-wide Agent Health markers: %s", e.getMessage());
         }
         try {
             firstDays(agentId, firstTurnOrigins).forEach((version, day) -> {
@@ -639,9 +670,10 @@ public class HealthReportService {
      * {@code GET /agents/{agentId}/health/compare}: the newer of the two versions
      * since its first turn (at most {@value HealthPeriods#MAX_DAYS} days), the
      * older one over its last {@code days} days before the newer took over. A
-     * version without turns gets empty sections, never an error. Each side is
+     * version without turns in its window — neither rolled up nor counted — gets
+     * all-null sections and no deltas, never zeros or an error. Each side is
      * computed on its own (no baseline); {@code deltas} lists every measure with a
-     * value on both sides.
+     * value on both sides, counts compared at equal exposure.
      */
     public HealthCompare compare(String agentId, int fromVersion, int toVersion, int days, List<String> requestedOrigins,
                                  boolean qualityAllowed) {
@@ -669,12 +701,25 @@ public class HealthReportService {
 
         Window fromWindow = fromVersion == newer ? newerWindow : olderWindow;
         Window toWindow = toVersion == newer ? newerWindow : olderWindow;
-        PeriodData fromData = periodData(agentId, fromWindow, fromVersion, origins, rows, selected(fromVersion, origins), qualityAllowed);
-        PeriodData toData = periodData(agentId, toWindow, toVersion, origins, rows, selected(toVersion, origins), qualityAllowed);
+        PeriodData fromData = withoutTurnsIfEmpty(
+                periodData(agentId, fromWindow, fromVersion, origins, rows, selected(fromVersion, origins), qualityAllowed));
+        PeriodData toData = withoutTurnsIfEmpty(
+                periodData(agentId, toWindow, toVersion, origins, rows, selected(toVersion, origins), qualityAllowed));
         return new HealthCompare(agentId,
                 new CompareSide(fromVersion, range(fromWindow), HealthMeasures.sections(fromData, null, !qualityAllowed)),
                 new CompareSide(toVersion, range(toWindow), HealthMeasures.sections(toData, null, !qualityAllowed)),
                 HealthMeasures.deltas(fromData, toData, !qualityAllowed));
+    }
+
+    /**
+     * A compare side without a turn — no rolled-up turn and no counted one — as
+     * such: its measures are null, not zeros a delta would be taken against. A side
+     * whose turns are counted but not rolled up yet keeps them.
+     */
+    private static PeriodData withoutTurnsIfEmpty(PeriodData data) {
+        boolean noRolledTurns = data.totals().turns() == 0;
+        boolean noCountedTurns = data.usage() == null || data.usage().turns() == 0 && data.usage().sessions() == 0;
+        return noRolledTurns && noCountedTurns ? PeriodData.withoutTurns(data.exposureDays()) : data;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -706,14 +751,22 @@ public class HealthReportService {
             }
         }
         if (!missing.isEmpty()) {
-            // Identical portfolio requests arriving together share this one read.
-            Map<String, List<HealthTurnAggregate>> read = cache.shared(List.of("dailyBatch", List.copyOf(missing), from, to),
-                    () -> byAgent(dailyStore.findForAgents(missing, from, to)));
-            for (String agentId : missing) {
-                List<HealthTurnAggregate> agentRows = read.getOrDefault(agentId, List.of());
-                cache.put(List.of("daily", agentId, from, to), agentRows);
-                cached.put(agentId, agentRows);
-            }
+            // Identical portfolio requests arriving together share this one read. Each
+            // agent's entry is published inside the shared read, before it is released:
+            // a request arriving after the release finds the entries instead of reading
+            // again, and a waiter never re-publishes an answer older than an entry a later
+            // read already put. A failed read publishes nothing.
+            Map<String, List<HealthTurnAggregate>> read = cache.shared(List.of("dailyBatch", List.copyOf(missing), from, to), () -> {
+                Map<String, List<HealthTurnAggregate>> byAgent = byAgent(dailyStore.findForAgents(missing, from, to));
+                Map<String, List<HealthTurnAggregate>> published = new LinkedHashMap<>();
+                for (String agentId : missing) {
+                    List<HealthTurnAggregate> agentRows = byAgent.getOrDefault(agentId, List.of());
+                    cache.put(List.of("daily", agentId, from, to), agentRows);
+                    published.put(agentId, agentRows);
+                }
+                return published;
+            });
+            cached.putAll(read);
         }
         cached.values().forEach(rows::addAll);
         return rows;
@@ -741,7 +794,7 @@ public class HealthReportService {
         Map<String, HealthPortfolioSessions> sessions = new LinkedHashMap<>();
         List<String> missing = new ArrayList<>();
         for (String agentId : agentIds) {
-            HealthPortfolioSessions hit = cache.peek(List.of("portfolioSessions", agentId, window));
+            HealthPortfolioSessions hit = cache.peek(List.of("portfolioSessions", agentId, window, readFrom));
             if (hit == null) {
                 missing.add(agentId);
             } else {
@@ -750,17 +803,23 @@ public class HealthReportService {
         }
         if (!missing.isEmpty()) {
             // Real sessions once outcomes exist; the turn rows' conversations without them.
-            // Either way only the countable days are read (readFrom).
-            Map<String, HealthPortfolioSessions> read = cache.shared(List.of("portfolioSessionsBatch", List.copyOf(missing), window),
-                    () -> outcomeStore != null
-                            ? outcomeStore.portfolioSessions(missing, readFrom, window.from(), window.to(), HealthOrigins.INTERACTIVE, all)
-                            : turnStore.portfolioSessions(missing, readFrom, window.from(), window.to(), HealthOrigins.INTERACTIVE, all));
-            for (String agentId : missing) {
-                HealthPortfolioSessions counted = read.getOrDefault(agentId, HealthPortfolioSessions.NONE);
-                HealthPortfolioSessions agentSessions = baselineCountable ? counted : counted.withoutBaseline();
-                cache.put(List.of("portfolioSessions", agentId, window), agentSessions);
-                sessions.put(agentId, agentSessions);
-            }
+            // Either way only the countable days are read (readFrom). Published inside the
+            // shared read, as in dailyRows.
+            Map<String, HealthPortfolioSessions> read = cache.shared(List.of("portfolioSessionsBatch", List.copyOf(missing), window, readFrom),
+                    () -> {
+                        Map<String, HealthPortfolioSessions> counted = outcomeStore != null
+                                ? outcomeStore.portfolioSessions(missing, readFrom, window.from(), window.to(), HealthOrigins.INTERACTIVE, all)
+                                : turnStore.portfolioSessions(missing, readFrom, window.from(), window.to(), HealthOrigins.INTERACTIVE, all);
+                        Map<String, HealthPortfolioSessions> published = new LinkedHashMap<>();
+                        for (String agentId : missing) {
+                            HealthPortfolioSessions agentCounted = counted.getOrDefault(agentId, HealthPortfolioSessions.NONE);
+                            HealthPortfolioSessions agentSessions = baselineCountable ? agentCounted : agentCounted.withoutBaseline();
+                            cache.put(List.of("portfolioSessions", agentId, window, readFrom), agentSessions);
+                            published.put(agentId, agentSessions);
+                        }
+                        return published;
+                    });
+            sessions.putAll(read);
         }
         return sessions;
     }

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.exception;
 
 import jakarta.annotation.Priority;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
@@ -22,6 +23,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
  */
 @Provider
 @Priority(Priorities.USER - 100)
+@OrgNeutral("maps an exception to an HTTP response; reads no org data")
 public class Jackson3MismatchedInputExceptionMapper implements ExceptionMapper<MismatchedInputException> {
     @Context
     UriInfo uriInfo;

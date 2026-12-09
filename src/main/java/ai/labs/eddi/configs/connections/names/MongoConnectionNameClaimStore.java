@@ -5,6 +5,8 @@
 package ai.labs.eddi.configs.connections.names;
 
 import com.mongodb.ErrorCategory;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -95,7 +97,11 @@ public class MongoConnectionNameClaimStore implements IConnectionNameClaimStore 
 
     @Override
     public Optional<NameClaim> find(String tenantId, String name) {
-        Document document = claims.find(key(tenantId, name)).first();
+        // From the primary at majority, whatever the client's default: an import
+        // decides on this read whether a name is free, and a lagging secondary would
+        // answer "no claim" for a create that already holds the name.
+        Document document = claims.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY).find(key(tenantId, name))
+                .first();
         return Optional.ofNullable(document).map(MongoConnectionNameClaimStore::toClaim);
     }
 

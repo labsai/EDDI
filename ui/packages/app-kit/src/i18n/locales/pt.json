@@ -794,7 +794,10 @@
     "reloadPage": "Recarregar página",
     "deleteMembersKeptOpenConversations": "Estes agentes membros foram mantidos porque têm conversas ativas: {{names}}.",
     "deleteGroupDeletedState": "O grupo foi excluído.",
-    "deleteGroupKeptState": "O grupo foi mantido."
+    "deleteGroupKeptState": "O grupo foi mantido.",
+    "inputDisabledNoAnswer": "A discussão terminou sem resposta",
+    "stateNoAnswer": "Sem resposta",
+    "stateRoundFailed": "Ronda falhou"
   },
   "taskBoard": {
     "failed": "Falhou",
@@ -900,7 +903,9 @@
     "slackNotifyIntegration": "Nome da integração do Slack",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "Desativada, vale a integração padrão da implantação (eddi.slack.hitl.notify.default-integration); sem ela, só uma pausa iniciada por uma mensagem do Slack recebe cartão, pela integração de onde veio.",
-    "slackNotifyHint": "A integração de canal do Slack indicada publica o mesmo cartão de aprovação de uma pausa iniciada no Slack — também para execuções agendadas, cadências de equipe, webhooks, REST e MCP. As configurações dela decidem o canal (hitlApprovalChannel), quem pode pressionar os botões (hitlApproverUserIds) e se o contexto de aprovação é exibido. O cartão é atualizado quando a solicitação é decidida em outro lugar. Desativada, vale a integração padrão da implantação (eddi.slack.hitl.notify.default-integration); sem ela, só uma pausa iniciada por uma mensagem do Slack recebe cartão, pela integração de onde veio."
+    "slackNotifyHint": "A integração de canal do Slack indicada publica o mesmo cartão de aprovação de uma pausa iniciada no Slack — também para execuções agendadas, cadências de equipe, webhooks, REST e MCP. As configurações dela decidem o canal (hitlApprovalChannel), quem pode pressionar os botões (hitlApproverUserIds) e se o contexto de aprovação é exibido. O cartão é atualizado quando a solicitação é decidida em outro lugar. Desativada, vale a integração padrão da implantação (eddi.slack.hitl.notify.default-integration); sem ela, só uma pausa iniciada por uma mensagem do Slack recebe cartão, pela integração de onde veio.",
+    "discussionStopping": "A parar a discussão — termina quando o turno atual acabar",
+    "discussionAlreadyEnded": "A discussão já tinha terminado"
   },
   "chatDrawer": {
     "timeout": "Tempo limite de implantação esgotado"
@@ -998,14 +1003,16 @@
       "basic": "Usuário e senha",
       "clientCredentials": "Conta de serviço OAuth",
       "authorizationCode": "Login de usuário OAuth",
-      "jwtBearer": "Conta de serviço com chave de assinatura"
+      "jwtBearer": "Conta de serviço com chave de assinatura",
+      "smimeSigning": "Certificado de assinatura de e-mail"
     },
     "choice": {
       "staticBody": "Um cabeçalho fixo, igual para todos — X-Api-Key, ou Authorization: Bearer …",
       "basicBody": "HTTP Basic. O {{productName}} faz a codificação, então a senha continua sendo uma entrada separada do cofre, que você pode trocar sozinha.",
       "clientCredentialsBody": "O agente se identifica como ele mesmo. Um token de acesso compartilhado por todos, renovado automaticamente.",
       "authorizationCodeBody": "Cada pessoa associa a própria conta e o agente age em nome dela. Exige login ativado e um cofre.",
-      "jwtBearerBody": "O agente entra como ele mesmo com uma chave privada em vez de um segredo — uma conta de serviço do Google, por exemplo. Um único token de acesso compartilhado por todos."
+      "jwtBearerBody": "O agente entra como ele mesmo com uma chave privada em vez de um segredo — uma conta de serviço do Google, por exemplo. Um único token de acesso compartilhado por todos.",
+      "smimeSigningBody": "Um certificado S/MIME com o qual uma integração de e-mail assina os e-mails enviados. Nunca é enviado a lugar nenhum: só o certificado público viaja na assinatura."
     },
     "binding": {
       "perUser": "Por pessoa",
