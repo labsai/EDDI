@@ -14,7 +14,9 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -511,6 +513,17 @@ public final class EmailApprovalGate {
      */
     public static ToolApprovalGate.GateResult overlay(Policy gate, ToolApprovalGate.GateResult result, Map<String, String> toolSources,
                                                       Map<String, String> toolEndpoints) {
+        return overlay(gate, result, toolSources, toolEndpoints, null);
+    }
+
+    /**
+     * As {@link #overlay(Policy, ToolApprovalGate.GateResult, Map, Map)}, with the
+     * calls in the order the model requested them: the gated calls keep that order,
+     * so approving them runs a delete before the create that follows it, as it did
+     * before the email gate added to them.
+     */
+    public static ToolApprovalGate.GateResult overlay(Policy gate, ToolApprovalGate.GateResult result, Map<String, String> toolSources,
+                                                      Map<String, String> toolEndpoints, List<ToolExecutionRequest> requestedOrder) {
         if (gate == null || result == null || result.allowed().isEmpty()) {
             return result;
         }
@@ -536,6 +549,13 @@ public final class EmailApprovalGate {
         }
         if (allowed.size() == result.allowed().size()) {
             return result;
+        }
+        if (requestedOrder != null && !requestedOrder.isEmpty()) {
+            Map<ToolExecutionRequest, Integer> position = new IdentityHashMap<>();
+            for (int i = 0; i < requestedOrder.size(); i++) {
+                position.putIfAbsent(requestedOrder.get(i), i);
+            }
+            gated.sort(Comparator.comparingInt(request -> position.getOrDefault(request, Integer.MAX_VALUE)));
         }
         return new ToolApprovalGate.GateResult(gated, allowed, reasons, result.mandatoryByCallId());
     }

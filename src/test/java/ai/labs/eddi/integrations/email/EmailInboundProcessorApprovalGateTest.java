@@ -257,6 +257,26 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     @Test
+    @DisplayName("a mail whose approval was recorded but not finished runs once, and the claim finishes the approval")
+    void claimFinishesAnUnfinishedApproval() throws Exception {
+        when(conversations.getConversationState("conv-1")).thenReturn(ConversationState.AWAITING_HUMAN);
+        EmailTestMail mail = EmailTestMail.mail();
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.EVERY_TURN));
+        processor.process(ctx, polledOnce(mail, 1), Instant.now());
+        Instant now = Instant.now();
+        String id = row(mail).id();
+        assertTrue(ledger.transitionApproval(id, EmailApprovalNotes.AWAITING_START, EmailApprovalNotes.START_REOPENING, null, now));
+        assertTrue(ledger.transition(id, State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now));
+        when(conversations.getConversationState("conv-1")).thenReturn(ConversationState.READY);
+
+        processor.process(ctx, polledOnce(mail, 1), Instant.now());
+
+        assertEquals(1, inputs.size());
+        assertEquals(false, gateOf(inputs.get(0).getContext()).get("preRun"), "approved: no second wait");
+        assertEquals(EmailApprovalNotes.START_APPROVED, row(mail).approvalState(), "a row that ran is never reopened by the sweep");
+    }
+
+    @Test
     @DisplayName("an approved start binds the mail that was held: another mail with its Message-ID waits for approval again")
     void approvalIsBoundToTheContent() throws Exception {
         when(conversations.getConversationState("conv-1")).thenReturn(ConversationState.AWAITING_HUMAN);
@@ -365,6 +385,24 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     @Test
+    @DisplayName("a reply that mentions a GROUP target keeps the conversation's own gate; only a new discussion has none")
+    void groupMentionInAGatedThreadKeepsTheGate() throws Exception {
+        ChannelTarget panel = EmailInboundProcessorTest.target("panel", "0d0d0d0d0d0d0d0d0d0d0d0d");
+        panel.setType(ChannelTarget.TargetType.GROUP);
+        panel.setMentions(List.of("panel"));
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(panel, opsTarget());
+        var opsConversation = new SimpleConversationMemorySnapshot();
+        opsConversation.setAgentId(OPS_AGENT);
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(opsConversation);
+
+        processor.process(ctx, untaggedReply().body("@panel thoughts?").polled(2), Instant.now());
+
+        Map<String, Object> gate = gateOf(inputs.get(0).getContext());
+        assertEquals("everyTurn", gate.get("policy"), "the group word is the sender's to choose; the thread's gate stays");
+        assertEquals(true, gate.get("preRun"));
+    }
+
+    @Test
     @DisplayName("a continued conversation whose agent cannot be read, or that no target names, fails closed: the strictest target's hold applies")
     void unknownConversationTargetFailsClosed() throws Exception {
         IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), opsTarget());
@@ -427,6 +465,25 @@ class EmailInboundProcessorApprovalGateTest {
         processor.process(ctx, EmailTestMail.mail().polled(2), Instant.now());
 
         assertEquals(true, gateOf(inputs.get(1).getContext()).get("preRun"));
+    }
+
+    @Test
+    @DisplayName("firstContact: a mail the stranded sweep closed as failed or awaiting a human is no earlier contact")
+    void recoveredFailedIsNoContact() throws Exception {
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));
+        Instant earlier = Instant.now().minus(Duration.ofHours(1));
+        for (String outcome : List.of("recovered:failed", "recovered:awaiting_human")) {
+            ledger.put(new LedgerEntry("old-" + outcome, INTEGRATION, Kind.TRIGGER, Direction.IN, "<old-" + outcome + "@supplier.com>", "conv-old",
+                    "imap:INBOX:0:0", "in:old-" + outcome, "alice@supplier.com", State.DONE, 1, null, null, null, outcome, earlier, earlier,
+                    earlier.plus(Duration.ofDays(30))));
+        }
+        var sameAgent = new SimpleConversationMemorySnapshot();
+        sameAgent.setAgentId(AGENT);
+        when(conversations.readConversation(eq("conv-old"), any(), any(), any())).thenReturn(sameAgent);
+
+        processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now());
+
+        assertEquals(true, gateOf(startContext()).get("preRun"), "neither counts as an answered contact");
     }
 
     @Test

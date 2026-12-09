@@ -439,24 +439,23 @@ public class EmailReplySender {
         } else {
             outcome = EmailApprovalNotes.START_CANCELLED;
         }
-        if (!ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START, outcome, null, now)) {
+        boolean approved = EmailApprovalNotes.START_APPROVED.equals(outcome);
+        // An approval is recorded as "being reopened" first: it stays recoverable until
+        // the row is back on the poll, whatever stops this node in between, or finds
+        // the
+        // row not closed yet (the hold and the close of a row are two writes).
+        if (!ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START,
+                approved ? EmailApprovalNotes.START_REOPENING : outcome, null, now)) {
             return HeldStartOutcome.unchanged();
         }
-        if (EmailApprovalNotes.START_APPROVED.equals(outcome)) {
+        if (approved) {
             // CONVERSATION_START has run; the mail itself goes back to the poll — its
             // turn answers it, so nothing is sent here.
             try {
-                if (ledger.transition(row.id(), State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now)) {
-                    LOGGER.infof("Mail %s was approved; its turn runs at the next poll of integration %s", row.id(),
-                            sanitize(row.integrationId()));
-                } else {
-                    LOGGER.warnf("Mail %s was approved but its row was not in DONE: it is not reopened for the next poll", row.id());
-                }
+                completeApprovedStart(row.id(), now);
             } catch (RuntimeException e) {
-                // Give the hold back, so the sweep settles it again instead of leaving an
-                // approved mail closed and unanswered.
-                reopenHeldStart(row, outcome, now);
-                throw e;
+                // The approval stays recorded; the sweep finishes the reopening.
+                LOGGER.warnf("Mail %s was approved but could not be handed back to the poll yet: %s", row.id(), e.getMessage());
             }
             return new HeldStartOutcome(outcome, Optional.empty());
         }
@@ -488,6 +487,47 @@ public class EmailReplySender {
         } catch (RuntimeException again) {
             LOGGER.warnf("Held mail %s was settled as %s but could not be put back for a retry: %s", row.id(), settledAs, again.getMessage());
         }
+    }
+
+    /**
+     * Hands an approved held start ({@link EmailApprovalNotes#START_REOPENING})
+     * back to the poll: its row goes {@code DONE} to {@code RECEIVED}, then the
+     * approval is recorded as {@link EmailApprovalNotes#START_APPROVED}. Safe to
+     * repeat — the stranded sweep calls it for every approval the node that made it
+     * did not finish. A row not closed yet (the hold and the close of a row are two
+     * writes) is left for a later call; a row that already ran, or was already
+     * reopened, is not reopened again.
+     *
+     * @return whether the approval is complete
+     */
+    public boolean completeApprovedStart(String rowId, Instant now) {
+        LedgerEntry current = ledger.findById(rowId).orElse(null);
+        if (current == null || !EmailApprovalNotes.START_REOPENING.equals(current.approvalState())) {
+            return false;
+        }
+        switch (current.state()) {
+            case DONE -> {
+                // Closed by the hold (or by the stranded sweep) and not reopened yet. A mail
+                // that ran was promoted to START_APPROVED when the poll claimed it, so a
+                // DONE row still being reopened has not run.
+                if (!ledger.transition(rowId, State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now)) {
+                    return false;
+                }
+                LOGGER.infof("Mail %s was approved; its turn runs at the next poll of integration %s", rowId, sanitize(current.integrationId()));
+            }
+            case RECEIVED, CLAIMED -> {
+                // Reopened already (or being processed as an approved mail).
+            }
+            case TURN_SUBMITTED -> {
+                return false; // not closed yet
+            }
+            default -> {
+                // The row ended some other way (refused, failed): there is nothing to reopen.
+                ledger.transitionApproval(rowId, EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.CONVERSATION_GONE, null, now);
+                return false;
+            }
+        }
+        return ledger.transitionApproval(rowId, EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.START_APPROVED, null, now);
     }
 
     /**

@@ -554,7 +554,7 @@ public class EmailInboundProcessor {
         // (the conversation's agent cannot be read, or no single target names it):
         // fail closed. Every tool call waits, and the mail is held before the agent
         // runs whenever any agent target would hold one.
-        ChannelTarget gateTarget = existingConversation == null || target.getType() == ChannelTarget.TargetType.GROUP
+        ChannelTarget gateTarget = existingConversation == null
                 ? target
                 : gateTargetOf(ctx.integration(), target, existingConversation);
         if (gateTarget == null) {
@@ -564,14 +564,15 @@ public class EmailInboundProcessor {
             LOGGER.infof("Email integration %s: mail %s was routed to target '%s' but continues a conversation of target '%s', whose "
                     + "approval gate applies", sanitize(id), row.id(), sanitize(target.getName()), sanitize(gateTarget.getName()));
         }
-        ChannelTarget.ApprovalPolicy approvalPolicy = target.getType() == ChannelTarget.TargetType.GROUP
+        ChannelTarget.ApprovalPolicy approvalPolicy = existingConversation == null && target.getType() == ChannelTarget.TargetType.GROUP
                 ? ChannelTarget.ApprovalPolicy.NONE
                 : gateTarget == null ? strictestPolicy(ctx.integration()) : gateTarget.effectiveApprovalPolicy();
         // The approval binds the mail that was held, not its Message-ID (which any mail
         // can carry): only a mail hashing as the held one did runs without a second
         // hold. Kept in its own field, so a deferral or a retry in between keeps it.
         String rawHash = sha256Hex(raw);
-        boolean startApproved = EmailApprovalNotes.START_APPROVED.equals(row.approvalState());
+        boolean startApproved = EmailApprovalNotes.START_APPROVED.equals(row.approvalState())
+                || EmailApprovalNotes.START_REOPENING.equals(row.approvalState());
         boolean approvedMail = startApproved && rawHash.equalsIgnoreCase(String.valueOf(row.contentHash()));
         if (startApproved && !approvedMail) {
             LOGGER.warnf("Email integration %s: mail %s carries the Message-ID of a mail an approver let through, but not its content; it "
@@ -590,6 +591,12 @@ public class EmailInboundProcessor {
         if (!ledger.transition(row.id(), State.RECEIVED, State.CLAIMED, null, deadline, null, true, now)) {
             count(ctx, EmailMetrics.DEFERRED);
             return Disposition.DEFERRED;
+        }
+        // An approval whose reopening was not finished is finished by the claim: from
+        // here the mail runs, so a row still marked "being reopened" must not be
+        // reopened (and run) a second time by the sweep.
+        if (EmailApprovalNotes.START_REOPENING.equals(row.approvalState())) {
+            ledger.transitionApproval(row.id(), EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.START_APPROVED, null, now);
         }
         int attempt = row.attempts() + 1;
         String input = renderInput(settings.inputTemplate(), mailData(parsed, List.of(), true, addressed));
@@ -841,6 +848,21 @@ public class EmailInboundProcessor {
         }
         ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, conversationId, now.plus(strandedAfter), EmailApprovalNotes.AWAITING_START,
                 false, now);
+        // An approver may have decided in the moment between the hold and this close:
+        // the
+        // approval was recorded, but the row could not be reopened while still
+        // submitted.
+        // It is closed now, so the approved mail goes back to the poll (the sweep does
+        // the
+        // same if this node stops before it gets here).
+        if (ledger.findById(row.id()).map(LedgerEntry::approvalState).filter(EmailApprovalNotes.START_REOPENING::equals).isPresent()) {
+            try {
+                replies.completeApprovedStart(row.id(), now);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: approved mail %s could not be handed back yet: %s", sanitize(ctx.integrationId()), row.id(),
+                        e.getMessage());
+            }
+        }
         count(ctx, EmailMetrics.PROCESSED);
         LOGGER.infof("Email integration %s: mail %s waits for approval before conversation %s starts", sanitize(ctx.integrationId()), row.id(),
                 sanitize(conversationId));
@@ -882,7 +904,8 @@ public class EmailInboundProcessor {
             if (!integrationId.equals(earlier.integrationId()) || earlier.kind() != Kind.TRIGGER || earlier.direction() != Direction.IN
                     || earlier.state() != State.DONE || earlier.id().equals(current.id()) || earlier.conversationId() == null
                     || earlier.lastError() != null && EmailApprovalNotes.NOT_A_CONTACT.contains(earlier.lastError())
-                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())) {
+                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())
+                    || EmailApprovalNotes.START_REOPENING.equals(earlier.approvalState())) {
                 continue;
             }
             if (++lookups > MAX_FIRST_CONTACT_LOOKUPS) {

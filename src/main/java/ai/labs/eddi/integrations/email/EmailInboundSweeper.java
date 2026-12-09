@@ -282,6 +282,16 @@ public class EmailInboundSweeper {
         }
         int settled = 0;
         for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.AWAITING_START, now, BATCH)) {
+            if (row.state() == State.REFUSED) {
+                // Ended without its hold being settled (the stranded sweep refused it
+                // because its conversation was gone). Settle it, or it fills the
+                // bounded batch and every sweep skips it again.
+                if (ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START, EmailApprovalNotes.CONVERSATION_GONE, null, now)) {
+                    settled++;
+                    metrics.stranded("held_gone");
+                }
+                continue;
+            }
             if (row.state() != State.DONE) {
                 // Still submitted: the stranded-turn resolution closes it first.
                 continue;
@@ -324,6 +334,17 @@ public class EmailInboundSweeper {
             } catch (RuntimeException e) {
                 // The store could not answer: try again next sweep.
                 LOGGER.debugf("Held mail %s could not be settled yet: %s", row.id(), e.getMessage());
+            }
+        }
+        // Approvals a node recorded and did not hand back to the poll.
+        for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.START_REOPENING, now, BATCH)) {
+            try {
+                if (replies.completeApprovedStart(row.id(), now)) {
+                    settled++;
+                    metrics.stranded("held_reopened");
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Approved mail %s could not be reopened yet: %s", row.id(), e.getMessage());
             }
         }
         return settled;

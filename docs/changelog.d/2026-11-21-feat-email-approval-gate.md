@@ -241,3 +241,35 @@ turn carried.
 ### What's next
 - A schedule a tainted turn creates through the schedule REST API or MCP (not `schedule_followup`) is stamped with the
   origin but carries no gate; it still starts ungated.
+
+## Email approval gate: review follow-ups (2026-12-09)
+
+Repo: EDDI, branch `feat/email-approval-gate`.
+
+- **Expiry survives the no-progress guard.** When the guard demotes a repeated email-gated pause to
+  `WAIT_INDEFINITELY`, the email gate's `AUTO_REJECT` and expiry are applied again afterwards
+  (`ConversationHitlService.persistResumeOutcome`); a pause the email gate did not cause stays demoted.
+- **A rejected mail's step cannot be re-run.** `Conversation.rerun` refuses a step carrying the email gate's
+  withheld-input flag: a rerun would rebuild the model request from that step without a new approval.
+- **A reply that names a GROUP target keeps the thread's gate.** The GROUP exemption (no gate) applies only to a mail
+  that starts a discussion (`existingConversation == null`); in an existing conversation the conversation's own agent
+  target decides.
+- **An approved held start can no longer be stranded.** Settlement records the approval as
+  `email_gate:start_reopening` first, then moves the row `DONE` to `RECEIVED`, then records `start_approved`
+  (`EmailReplySender.completeApprovedStart`). The stranded sweep completes any approval left at `start_reopening`, and
+  the processor does so right after closing a held row an approver decided in the window between hold and close. A row
+  that already ran is not reopened twice; `start_reopening` counts as approved to the processor.
+- **Held-start sweep batch.** A held row the stranded sweep refused (`REFUSED`) is settled as `conversation_gone` so it
+  cannot occupy the bounded batch for ever.
+- **firstContact:** rows closed as `recovered:failed` or `recovered:awaiting_human` are no earlier contact.
+- **PostgreSQL:** the held-mail approval index is built `CONCURRENTLY` in the background with the other late indexes.
+- **Order of gated tool calls:** `EmailApprovalGate.overlay` gets the order the model requested, so gated calls
+  (delete, then create) are approved and run in that order.
+- **UI:** the read-only tools hint uses `{{productName}}` (brand-literal test); `ImportStyleTest` FQN fixed; the
+  conversation-mode IT fixture's step now carries an input like a real mail step.
+- **Claim finishes the approval.** The poll's claim of a row still at `start_reopening` records `start_approved` before
+  anything runs, so a mail that ran is never reopened by the sweep.
+- **Upgrade note (templated absolute URLs).** An httpcall whose configured URL is templated and absolute now keys its
+  approval address by its path (`http.post:/orders`), as the rule-driven path does, instead of by the raw configured
+  string. An agent `requireApproval` pattern written against that raw string no longer matches such a call: rewrite it
+  as a path pattern. Email-gated turns are unaffected (the email gate holds every call that is not read-only).

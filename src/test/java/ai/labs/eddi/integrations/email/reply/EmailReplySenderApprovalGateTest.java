@@ -160,6 +160,48 @@ class EmailReplySenderApprovalGateTest {
         assertEquals(EmailApprovalNotes.START_APPROVED, stored().approvalState());
     }
 
+    private void storeApproved(State state, String note) {
+        LedgerEntry base = EmailReplyTestSupport.inbound(State.DONE);
+        ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
+                base.sourceRef(), base.idempotencyKey(), base.recipient(), state, base.attempts(), null, null, null, note, base.createdAt(),
+                base.updatedAt(), base.expiresAt(), EmailApprovalNotes.START_REOPENING, "ab".repeat(32)));
+    }
+
+    @Test
+    @DisplayName("an approval the settling node did not finish is completed later: the closed row goes back to the poll")
+    void unfinishedApprovalIsCompleted() {
+        storeApproved(State.DONE, EmailApprovalNotes.AWAITING_START);
+
+        assertTrue(sender.completeApprovedStart("in-1", NOW));
+
+        assertEquals(State.RECEIVED, stored().state());
+        assertEquals(EmailApprovalNotes.START_APPROVED, stored().approvalState());
+    }
+
+    @Test
+    @DisplayName("an approval that lands before its row is closed is kept, and completed once the row is closed")
+    void approvalBeforeTheCloseIsKept() {
+        storeApproved(State.TURN_SUBMITTED, null);
+
+        assertFalse(sender.completeApprovedStart("in-1", NOW), "still submitted: nothing to reopen yet");
+        assertEquals(EmailApprovalNotes.START_REOPENING, stored().approvalState(), "the approval is not lost");
+
+        ledger.transition("in-1", State.TURN_SUBMITTED, State.DONE, null, null, EmailApprovalNotes.AWAITING_START, false, NOW);
+        assertTrue(sender.completeApprovedStart("in-1", NOW));
+        assertEquals(State.RECEIVED, stored().state());
+    }
+
+    @Test
+    @DisplayName("an approval already handed back is only recorded, not reopened again")
+    void reopenedRowIsNotReopenedAgain() {
+        storeApproved(State.RECEIVED, EmailApprovalNotes.START_APPROVED);
+
+        assertTrue(sender.completeApprovedStart("in-1", NOW));
+
+        assertEquals(State.RECEIVED, stored().state());
+        assertEquals(EmailApprovalNotes.START_APPROVED, stored().approvalState());
+    }
+
     @Test
     @DisplayName("settled once: a second settle of the same hold (observer and sweep) changes nothing")
     void settledOnce() throws Exception {

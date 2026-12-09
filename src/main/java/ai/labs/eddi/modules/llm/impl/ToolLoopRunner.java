@@ -700,7 +700,7 @@ class ToolLoopRunner {
                                             // side — whatever the agent's or task's exempt say.
                                             : EmailApprovalGate.overlay(emailGate,
                                                     classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
-                                                    toolSources, setup.toolEndpoints()),
+                                                    toolSources, setup.toolEndpoints(), admitted),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
                     // A mandatory call this conversation cannot pause for is refused here,

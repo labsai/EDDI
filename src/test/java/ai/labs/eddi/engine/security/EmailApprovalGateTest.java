@@ -145,6 +145,22 @@ class EmailApprovalGateTest {
         }
 
         @Test
+        @DisplayName("the gated calls keep the order the model requested them in, so approving them replays it")
+        void gatedCallsKeepTheRequestedOrder() {
+            var delete = call("c1", "deleteRecord");
+            var create = call("c2", "createRecord");
+            // The agent gates only createRecord; the email gate adds deleteRecord.
+            var agentSplit = new ToolApprovalGate.GateResult(List.of(create), List.of(delete), Map.of());
+            var gate = EmailApprovalGate.of(memory(TurnOrigin.EMAIL, actions("http.get:*")));
+
+            var appended = EmailApprovalGate.overlay(gate, agentSplit, SOURCES, ENDPOINTS);
+            var ordered = EmailApprovalGate.overlay(gate, agentSplit, SOURCES, ENDPOINTS, List.of(delete, create));
+
+            assertEquals(List.of("c2", "c1"), appended.gated().stream().map(ToolExecutionRequest::id).toList(), "without the order: appended");
+            assertEquals(List.of("c1", "c2"), ordered.gated().stream().map(ToolExecutionRequest::id).toList());
+        }
+
+        @Test
         @DisplayName("readOnlyTools never un-gates a call the agent gates")
         void readOnlyDoesNotUngate() {
             var agent = new ToolApprovalsConfig();

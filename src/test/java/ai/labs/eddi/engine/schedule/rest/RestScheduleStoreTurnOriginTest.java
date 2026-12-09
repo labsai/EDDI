@@ -28,6 +28,7 @@ import org.mockito.InOrder;
 import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -147,7 +148,7 @@ class RestScheduleStoreTurnOriginTest {
     @Test
     @DisplayName("an edit keeps the email gate a check-back carries, and its body cannot set one")
     void updateKeepsStoredEmailGate() throws Exception {
-        Map<String, Object> gate = Map.of("policy", "everyTurn", "readOnlyTools", java.util.List.of("lookup"));
+        Map<String, Object> gate = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));
         ScheduleConfiguration stored = schedule("s1");
         stored.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, gate)));
         when(scheduleStore.readSchedule("s1")).thenReturn(stored);

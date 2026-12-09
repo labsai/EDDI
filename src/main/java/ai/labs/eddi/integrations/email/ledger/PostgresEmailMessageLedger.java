@@ -95,9 +95,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_expires ON email_message_ledger (expires_at)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_message_id ON email_message_ledger (message_id)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_inbound_sender ON email_message_ledger (integration_id, recipient, kind, created_at)",
-            "CREATE INDEX IF NOT EXISTS idx_email_ledger_conversation ON email_message_ledger (conversation_id, kind, created_at)",
-            "CREATE INDEX IF NOT EXISTS idx_email_ledger_approval ON email_message_ledger (approval_state, next_attempt_at) "
-                    + "WHERE approval_state IS NOT NULL"};
+            "CREATE INDEX IF NOT EXISTS idx_email_ledger_conversation ON email_message_ledger (conversation_id, kind, created_at)"};
 
     /**
      * Indexes that arrived after the table already held production rows, as name
@@ -109,7 +107,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
      * it.
      */
     static final List<String[]> LATE_INDEXES = List.<String[]>of(
-            new String[]{"idx_email_ledger_thread", "email_message_ledger (integration_id, thread_key, kind, created_at)"});
+            new String[]{"idx_email_ledger_thread", "email_message_ledger (integration_id, thread_key, kind, created_at)"},
+            new String[]{"idx_email_ledger_approval", "email_message_ledger (approval_state, next_attempt_at) WHERE approval_state IS NOT NULL"});
 
     /**
      * First half of the advisory-lock key of a late index build (ASCII "emle"). The

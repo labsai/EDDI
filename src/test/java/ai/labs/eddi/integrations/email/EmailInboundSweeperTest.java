@@ -388,6 +388,38 @@ class EmailInboundSweeperTest {
     }
 
     @Test
+    @DisplayName("held starts: a refused row is settled, so it cannot fill the bounded batch and starve the live holds")
+    void refusedHeldRowsDoNotStarveTheBatch() {
+        for (int i = 0; i < 60; i++) {
+            ledger.put(new LedgerEntry("refused-" + i, "int-1", Kind.TRIGGER, Direction.IN, "<r" + i + "@x.com>", "c-r" + i, "imap:INBOX:1:" + i,
+                    "in:r" + i, "a@x.com", State.REFUSED, 1, null, null, null, "stranded", now, now, now.plus(Duration.ofDays(30)),
+                    EmailApprovalNotes.AWAITING_START, "ab".repeat(32)));
+        }
+        sweeper.replies = mock(EmailReplySender.class);
+
+        sweeper.settleHeldStarts(now);
+        sweeper.settleHeldStarts(now);
+
+        assertTrue(ledger.findByApprovalState(EmailApprovalNotes.AWAITING_START, now, 100).isEmpty(), "none of them is left holding a place");
+        assertEquals(EmailApprovalNotes.CONVERSATION_GONE, ledger.findById("refused-0").orElseThrow().approvalState());
+    }
+
+    @Test
+    @DisplayName("an approval recorded but not handed back to the poll is finished by the sweep")
+    void unfinishedApprovalIsCompleted() {
+        ledger.put(new LedgerEntry("approved", "int-1", Kind.TRIGGER, Direction.IN, "<approved@x.com>", "c-a", "imap:INBOX:1:1", "in:approved",
+                "a@x.com", State.DONE, 1, now.minusSeconds(1), null, null, EmailApprovalNotes.AWAITING_START, now, now,
+                now.plus(Duration.ofDays(30)), EmailApprovalNotes.START_REOPENING, "ab".repeat(32)));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.completeApprovedStart("approved", now)).thenReturn(true);
+        sweeper.replies = replies;
+
+        assertEquals(1, sweeper.settleHeldStarts(now));
+
+        verify(replies).completeApprovedStart("approved", now);
+    }
+
+    @Test
     @DisplayName("held starts: a row the stranded sweep closed without a due time is found too")
     void heldWithoutDueTime() throws Exception {
         held("closed", "c-closed", null);
