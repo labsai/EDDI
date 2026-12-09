@@ -580,6 +580,14 @@ public class Conversation implements IConversation {
 
         checkIfConversationInProgress();
 
+        // A step the email gate rejected keeps its input away from every model: a rerun
+        // would rebuild the request from that very step, with no new approval asked.
+        // The sender's next mail is a new step and is gated on its own.
+        if (!startNewStep && conversationMemory.getCurrentStep() != null && conversationMemory.getCurrentStep()
+                .getData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY) != null) {
+            throw new ConversationNotReadyException("The last step was rejected by the email approval gate and cannot be re-run.");
+        }
+
         try {
             setConversationState(ConversationState.IN_PROGRESS);
             newTurn = startNewStep;
