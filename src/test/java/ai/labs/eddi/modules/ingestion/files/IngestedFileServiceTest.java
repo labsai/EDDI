@@ -354,7 +354,7 @@ class IngestedFileServiceTest {
             var racingStore = new InMemoryIngestedFileStore() {
                 @Override
                 public synchronized IIngestedFileStore.StoredFile store(String key, String fileName, String mimeType,
-                                                           byte[] content) {
+                                                                        byte[] content) {
                     IIngestedFileStore.StoredFile mine = super.store(key, fileName, mimeType, content);
                     theirs.set(super.store(key, fileName, mimeType, content));
                     super.store(key, "other-node.txt", "text/plain", "x".getBytes(StandardCharsets.UTF_8));
