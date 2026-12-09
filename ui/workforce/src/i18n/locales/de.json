@@ -17,7 +17,8 @@
       "unparsedJudgment": "Nicht ausgewertetes Urteil",
       "minorityReport": "Minderheitsvotum",
       "finalAnswer": "Endgültige Antwort",
-      "phase": "Phase"
+      "phase": "Phase",
+      "roundResult": "Rundenergebnis"
     }
   },
   "Workforce": {

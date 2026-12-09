@@ -10,6 +10,7 @@ import java.util.TreeSet;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Optional;
+import java.util.OptionalInt;
 import ai.labs.eddi.engine.health.model.HealthDirtyDay;
 import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
@@ -22,16 +23,19 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.time.Clock;
-import java.time.ZoneId;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -75,12 +80,14 @@ class HealthRollupServiceTest {
             consumer.accept(HealthAttributionTest.turn("TURN_ERROR", List.of(), 100L, false));
             return null;
         }).when(turns).forEachByAgentAndDay(eq("agent"), any(), any());
+        when(daily.claimDay(any(), any())).thenReturn(1L);
+        when(daily.replaceDay(any(), any(), anyLong(), any())).thenReturn(true);
     }
 
     @SuppressWarnings("unchecked")
     private List<HealthTurnAggregate> replaced(int times) {
         ArgumentCaptor<List<HealthTurnAggregate>> rows = ArgumentCaptor.forClass(List.class);
-        verify(daily, times(times)).replaceDay(eq("agent"), eq(TODAY), rows.capture());
+        verify(daily, times(times)).replaceDay(eq("agent"), eq(TODAY), anyLong(), rows.capture());
         return rows.getValue();
     }
 
@@ -105,11 +112,11 @@ class HealthRollupServiceTest {
     @Test
     @DisplayName("idempotent: rolling the same day twice writes the same rows")
     void idempotent() {
-        assertEquals(1, service.rollUp("agent", TODAY));
-        assertEquals(1, service.rollUp("agent", TODAY));
+        assertEquals(OptionalInt.of(1), service.rollUp("agent", TODAY));
+        assertEquals(OptionalInt.of(1), service.rollUp("agent", TODAY));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<HealthTurnAggregate>> rows = ArgumentCaptor.forClass(List.class);
-        verify(daily, times(2)).replaceDay(eq("agent"), eq(TODAY), rows.capture());
+        verify(daily, times(2)).replaceDay(eq("agent"), eq(TODAY), anyLong(), rows.capture());
         assertEquals(rows.getAllValues().get(0), rows.getAllValues().get(1));
     }
 
@@ -123,7 +130,7 @@ class HealthRollupServiceTest {
 
         assertEquals(1, result.skipped());
         verify(dirty).clear(old);
-        verify(daily, never()).replaceDay(any(), any(), any());
+        verify(daily, never()).replaceDay(any(), any(), anyLong(), any());
     }
 
     @Test
@@ -132,7 +139,7 @@ class HealthRollupServiceTest {
         HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(600));
         when(dirty.oldest(anyInt())).thenReturn(List.of(entry));
         when(dirty.count()).thenReturn(1L);
-        doThrow(new HealthStoreException("down", null)).when(daily).replaceDay(any(), any(), any());
+        doThrow(new HealthStoreException("down", null)).when(daily).replaceDay(any(), any(), anyLong(), any());
 
         HealthRollupService.Result result = service.run();
 
@@ -149,7 +156,7 @@ class HealthRollupServiceTest {
     void poisonKept() {
         HealthDirtyDay poison = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
         when(dirty.oldest(anyInt())).thenReturn(List.of(poison));
-        doThrow(new HealthStoreException("bad day", null)).when(daily).replaceDay(any(), any(), any());
+        doThrow(new HealthStoreException("bad day", null)).when(daily).replaceDay(any(), any(), anyLong(), any());
         when(dirty.defer(eq(poison), any())).thenReturn(2, HealthRollupService.MAX_ATTEMPTS, HealthRollupService.MAX_ATTEMPTS + 1);
 
         service.run();
@@ -637,9 +644,139 @@ class HealthRollupServiceTest {
     }
 
     @Test
+    @DisplayName("a rollup superseded by a newer claim of its day neither clears nor defers the entry")
+    void supersededKeepsEntry() {
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+        when(daily.replaceDay(any(), any(), anyLong(), any())).thenReturn(false);
+
+        HealthRollupService.Result result = service.run();
+
+        assertEquals(1, result.superseded());
+        assertEquals(0, result.days());
+        assertEquals(0, result.failed());
+        verify(dirty, never()).clear(any());
+        verify(dirty, never()).defer(any(), any());
+    }
+
+    @Test
+    @DisplayName("a rollup that stalls while another node rolls the same day up cannot overwrite the newer rows")
+    void stalledRollupFenced() {
+        FencedDailyStore fenced = new FencedDailyStore();
+        HealthRollupService fencedService = new HealthRollupService(turns, fenced, dirty, HealthSettings.defaults(), new HealthMetrics(registry),
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        int[] reads = {0};
+        doAnswer(inv -> {
+            Consumer<HealthTurn> consumer = inv.getArgument(2);
+            if (reads[0]++ == 0) {
+                // Rollup A has read one turn row and stalls; meanwhile a second turn is
+                // written and rollup B (another node, after A's lease ran out) recomputes
+                // the day from both and clears the entry.
+                consumer.accept(HealthAttributionTest.turn(null, List.of(), 100L, false));
+                assertEquals(OptionalInt.of(1), fencedService.rollUp("agent", TODAY));
+                return null;
+            }
+            consumer.accept(HealthAttributionTest.turn(null, List.of(), 100L, false));
+            consumer.accept(HealthAttributionTest.turn(null, List.of(), 100L, false));
+            return null;
+        }).when(turns).forEachByAgentAndDay(eq("agent"), any(), any());
+        HealthDirtyDay entry = new HealthDirtyDay("agent", TODAY, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+
+        HealthRollupService.Result result = fencedService.run();
+
+        assertEquals(1, result.superseded());
+        assertEquals(2, fenced.rows.get(TODAY).get(0).turns(), "B's newer count stands");
+        verify(dirty, never()).clear(any());
+    }
+
+    @Test
+    @DisplayName("a day whose turn rows expire while they are read keeps its daily rows; the entry is cleared as too old")
+    void expiresDuringRead() {
+        Instant[] now = {NOW};
+        Clock moving = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now[0];
+            }
+        };
+        HealthRollupService movingService = new HealthRollupService(turns, daily, dirty, HealthSettings.defaults(), new HealthMetrics(registry),
+                moving);
+        // The oldest day the turn retention keeps when the pass starts.
+        LocalDate oldest = TODAY.minusDays(HealthSettings.defaults().factsRetentionDays());
+        doAnswer(inv -> {
+            // UTC midnight passes and the retention sweep deletes the day's rows while
+            // they are read: this read sees none.
+            now[0] = NOW.plus(Duration.ofDays(1));
+            return null;
+        }).when(turns).forEachByAgentAndDay(eq("agent"), eq(oldest), any());
+        HealthDirtyDay entry = new HealthDirtyDay("agent", oldest, "t1", NOW.minusSeconds(60));
+        when(dirty.oldest(anyInt())).thenReturn(List.of(entry), List.of());
+
+        HealthRollupService.Result result = movingService.run();
+
+        verify(daily, never()).replaceDay(any(), any(), anyLong(), any());
+        assertEquals(1, result.skipped());
+        assertEquals(0, result.superseded());
+        verify(dirty).clear(entry);
+    }
+
+    /**
+     * The fence of the real stores, in memory: the latest claim alone may write.
+     */
+    static final class FencedDailyStore implements IHealthDailyStore {
+        final Map<LocalDate, Long> claims = new HashMap<>();
+        final Map<LocalDate, List<HealthTurnAggregate>> rows = new HashMap<>();
+
+        @Override
+        public long claimDay(String agentId, LocalDate day) {
+            return claims.merge(day, 1L, Long::sum);
+        }
+
+        @Override
+        public boolean replaceDay(String agentId, LocalDate day, long generation, List<HealthTurnAggregate> result) {
+            if (claims.getOrDefault(day, 0L) != generation) {
+                return false;
+            }
+            rows.put(day, List.copyOf(result));
+            return true;
+        }
+
+        @Override
+        public List<HealthTurnAggregate> find(String agentId, LocalDate from, LocalDate to) {
+            return List.of();
+        }
+
+        @Override
+        public List<HealthTurnAggregate> findForAgents(Collection<String> agentIds, LocalDate from, LocalDate to) {
+            return List.of();
+        }
+
+        @Override
+        public Map<Integer, LocalDate> firstDayByVersion(String agentId, Collection<String> origins) {
+            return Map.of();
+        }
+
+        @Override
+        public long deleteOlderThan(LocalDate day) {
+            return 0;
+        }
+    }
+
+    @Test
     @DisplayName("an empty queue is an empty result")
     void empty() {
         when(dirty.oldest(anyInt())).thenReturn(List.of());
-        assertEquals(new HealthRollupService.Result(0, 0, 0, 0, 0), service.run());
+        assertEquals(new HealthRollupService.Result(0, 0, 0, 0, 0, 0), service.run());
     }
 }

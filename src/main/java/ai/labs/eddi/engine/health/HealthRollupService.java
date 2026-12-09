@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
@@ -71,14 +72,22 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * that too: the watermark may already be past the row's capture time, never
  * past its write.</li>
  * <li><b>Drain</b>: reads the oldest dirty entries (with their tokens); for
- * each streams the agent-day's turn rows through a
- * {@link HealthTurnAggregator}, {@link IHealthDailyStore#replaceDay replaces}
- * the day's daily rows with the result, then clears the entry <em>only if its
- * token is unchanged</em> — a write that marked it meanwhile keeps it
- * dirty.</li>
+ * each {@link IHealthDailyStore#claimDay claims} the agent-day, streams its
+ * turn rows through a {@link HealthTurnAggregator},
+ * {@link IHealthDailyStore#replaceDay replaces} the day's daily rows with the
+ * result, then clears the entry <em>only if its token is unchanged</em> — a
+ * write that marked it meanwhile keeps it dirty.</li>
+ * <li><b>Fenced</b>: the replace applies only while this rollup's claim is the
+ * day's latest. A rollup that stalls past the schedule's lease (the poller's
+ * fire timeout, a wedged store call) while another pass claims and recomputes
+ * the same day therefore stores nothing when it finishes — it claimed the day
+ * before the newer rollup did — and leaves the dirty entry alone: the newer
+ * rollup clears it, or, if that one fails, the entry stays queued for the next
+ * pass.</li>
  * <li>A day older than the turn-row retention is cleared without recomputing:
  * its turns are gone, and recomputing would wipe a daily row nothing can
- * rebuild.</li>
+ * rebuild. The age is checked again after the read, for a day that expired
+ * while it was read ({@link #rollUp}).</li>
  * <li>A day whose rollup fails is moved to the back of the queue
  * ({@link IHealthDirtyDayStore#defer}) so it cannot block the entries behind
  * it. It is never dropped — the day may have no later write to mark it again —
@@ -86,18 +95,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * failing.</li>
  * </ol>
  * <b>Idempotent</b>: a day recomputed twice from the same rows produces the
- * same rows, so a retried pass or a duplicated schedule does no harm. One limit
- * remains: {@link IHealthDailyStore#replaceDay} is not fenced, so a rollup of a
- * day that stalls past the schedule's lease (the poller's fire timeout, a
- * wedged store call) and then finishes after a newer rollup of the same day
- * overwrites that day's rows with what it read earlier; the newer rollup
- * already cleared the dirty entry, so the day keeps the older counts until it
- * is next marked. A pass aims to stop {@link #TIME_BUDGET} after it started and
- * leaves the rest for the next — but the drain gets {@link #DRAIN_MIN_BUDGET}
- * from its own start, so an outcome evaluation that used its wait slack
- * (bounded by the wait above) moves the pass's end later (up to 95 seconds with
- * the defaults) instead of starving the drain. The self-heal runs after the
- * drain and takes nothing from its reserve. The drain's deadline never passes
+ * same rows, so a retried pass or a duplicated schedule does no harm, and the
+ * fence keeps two overlapping rollups of a day from storing the older result. A
+ * pass aims to stop {@link #TIME_BUDGET} after it started and leaves the rest
+ * for the next — but the drain gets {@link #DRAIN_MIN_BUDGET} from its own
+ * start, so an outcome evaluation that used its wait slack (bounded by the wait
+ * above) moves the pass's end later (up to 95 seconds with the defaults)
+ * instead of starving the drain. The self-heal runs after the drain and takes
+ * nothing from its reserve. The drain's deadline never passes
  * {@code eddi.schedule.fire-timeout} (the poller interrupts a fire after it
  * plus a grace) less {@link #FIRE_TIMEOUT_MARGIN}. The wait for the outcome
  * evaluation always ends {@link #DRAIN_MIN_BUDGET} before that bound — or half
@@ -180,17 +185,20 @@ public class HealthRollupService {
     /**
      * What one pass did; {@link #isEmpty()} when nothing at all.
      *
+     * @param superseded
+     *            days whose result was not stored because a newer rollup of the
+     *            same day claimed it meanwhile
      * @param sessions
      *            session outcome rows the outcome evaluation wrote
      */
-    public record Result(int days, int rows, int skipped, int failed, long pending, int sessions) {
+    public record Result(int days, int rows, int skipped, int failed, int superseded, long pending, int sessions) {
 
-        public Result(int days, int rows, int skipped, int failed, long pending) {
-            this(days, rows, skipped, failed, pending, 0);
+        public Result(int days, int rows, int skipped, int failed, int superseded, long pending) {
+            this(days, rows, skipped, failed, superseded, pending, 0);
         }
 
         public boolean isEmpty() {
-            return days == 0 && skipped == 0 && failed == 0 && sessions == 0;
+            return days == 0 && skipped == 0 && failed == 0 && superseded == 0 && sessions == 0;
         }
     }
 
@@ -313,7 +321,8 @@ public class HealthRollupService {
         }
         Result healed = drain(started, deadline, deferred);
         return recorded(started, new Result(drained.days() + healed.days(), drained.rows() + healed.rows(),
-                drained.skipped() + healed.skipped(), drained.failed() + healed.failed(), healed.pending(), sessions));
+                drained.skipped() + healed.skipped(), drained.failed() + healed.failed(), drained.superseded() + healed.superseded(),
+                healed.pending(), sessions));
     }
 
     /** One duration sample per pass, covering both drains and the self-heal. */
@@ -336,7 +345,7 @@ public class HealthRollupService {
     }
 
     private static Result withSessions(Result drained, int sessions) {
-        return new Result(drained.days(), drained.rows(), drained.skipped(), drained.failed(), drained.pending(), sessions);
+        return new Result(drained.days(), drained.rows(), drained.skipped(), drained.failed(), drained.superseded(), drained.pending(), sessions);
     }
 
     /**
@@ -351,6 +360,7 @@ public class HealthRollupService {
         int rows = 0;
         int skipped = 0;
         int failed = 0;
+        int superseded = 0;
         boolean more = true;
         while (more && clock.instant().isBefore(deadline)) {
             List<HealthDirtyDay> batch = dirtyStore.oldest(BATCH);
@@ -372,9 +382,22 @@ public class HealthRollupService {
                         dirtyStore.clear(entry);
                         skipped++;
                     } else {
-                        rows += rollUp(entry.agentId(), entry.day());
-                        dirtyStore.clear(entry);
-                        days++;
+                        OptionalInt stored = rollUp(entry.agentId(), entry.day());
+                        if (stored.isPresent()) {
+                            rows += stored.getAsInt();
+                            dirtyStore.clear(entry);
+                            days++;
+                        } else if (expired(entry.day())) {
+                            // Its turn rows expired while it was read: nothing was stored.
+                            dirtyStore.clear(entry);
+                            skipped++;
+                        } else {
+                            // A newer rollup of the day claimed it meanwhile: its result stands, and
+                            // the entry is its to clear — or, if it fails, the next pass's.
+                            LOGGER.debugf("Agent Health rollup of agent %s, day %s was superseded by a newer one", sanitize(entry.agentId()),
+                                    entry.day());
+                            superseded++;
+                        }
                     }
                     progress++;
                 } catch (RuntimeException e) {
@@ -394,7 +417,7 @@ public class HealthRollupService {
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not count dirty Agent Health days: %s", e.getMessage());
         }
-        return new Result(days, rows, skipped, failed, pending);
+        return new Result(days, rows, skipped, failed, superseded, pending);
     }
 
     /**
@@ -610,15 +633,43 @@ public class HealthRollupService {
     }
 
     /**
-     * Recomputes one agent-day from its turn rows and replaces its daily rows.
+     * Recomputes one agent-day from its turn rows and replaces its daily rows. The
+     * day is claimed before its turn rows are read, and the rows are stored only if
+     * no rollup of the same day claimed it later. A turn the later rollup did not
+     * see was written after its dirty entry was read, so that turn's mark — or the
+     * self-heal, if the mark is lost — makes the day dirty again.
      *
-     * @return how many daily rows the day has now
+     * <p>
+     * The turn-row retention runs on its own schedule, so the oldest retained day
+     * can expire while it is read: the read then sees part of its rows or none, and
+     * replacing the daily rows with that would wipe counts nothing can rebuild. So
+     * the day's age is checked again <em>after</em> the read, and an expired day is
+     * not stored. A retention sweep that deleted any of the rows read computed its
+     * cutoff before the delete, so before this check; the check therefore sees the
+     * day expired too (up to the clock skew between nodes). If the check finds the
+     * day still retained, the read finished before any sweep could delete it.
+     *
+     * @return how many daily rows the day has now, or empty when nothing was
+     *         stored: a newer rollup of the day superseded this one, or the day's
+     *         turn rows expired while they were read
      */
-    public int rollUp(String agentId, LocalDate day) {
+    public OptionalInt rollUp(String agentId, LocalDate day) {
+        long generation = dailyStore.claimDay(agentId, day);
         HealthTurnAggregator aggregator = new HealthTurnAggregator(settings.apdexTMs());
         turnStore.forEachByAgentAndDay(agentId, day, aggregator);
+        if (expired(day)) {
+            LOGGER.debugf("Agent Health rollup of agent %s, day %s: its turn rows expired while they were read; the daily rows stay",
+                    sanitize(agentId), day);
+            return OptionalInt.empty();
+        }
         List<HealthTurnAggregate> result = aggregator.result();
-        dailyStore.replaceDay(agentId, day, result);
-        return result.size();
+        return dailyStore.replaceDay(agentId, day, generation, result) ? OptionalInt.of(result.size()) : OptionalInt.empty();
+    }
+
+    /**
+     * Whether the day's turn rows are past {@code eddi.health.facts-retention} now.
+     */
+    private boolean expired(LocalDate day) {
+        return day.isBefore(LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).minusDays(settings.factsRetentionDays()));
     }
 }

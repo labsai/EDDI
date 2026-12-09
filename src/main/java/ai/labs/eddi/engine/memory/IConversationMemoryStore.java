@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
+import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
@@ -667,6 +669,142 @@ public interface IConversationMemoryStore {
      *             on persistence failures
      */
     void clearHitlBookmark(String conversationId) throws IResourceStore.ResourceStoreException;
+
+    // === Self-continuation outbox (#1180) ===
+
+    /**
+     * Conversations that carry an unhandled {@link PendingContinuation} whose
+     * {@link PendingContinuation#getSweepAt() sweepAt} lies before
+     * {@code dueBefore} (epoch milliseconds), lowest {@code sweepAt} first, at most
+     * {@code limit}. Backs the continuation recovery sweep, so it must be served by
+     * an index on the record's {@code sweepAt} — the sweep runs every minute and
+     * may never scan the collection — and must return projections, never full
+     * documents.
+     * <p>
+     * A record in the index that cannot be read is returned all the same, with a
+     * {@link PendingContinuation} that carries only its {@code sweepAt} and
+     * {@code sweepAttempts} and no number: left out, it would keep its place at the
+     * head of the index and take a slot of every read, so the sweep moves it back
+     * ({@link #deferPendingContinuation}).
+     *
+     * @return the candidates (never null)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    List<PendingContinuationCandidate> findPendingContinuations(long dueBefore, int limit) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Moves an unhandled {@link PendingContinuation} back in the recovery sweep's
+     * queue: sets its {@code sweepAt} and {@code sweepAttempts}, while it still
+     * stands at {@code expectedSweepAt} — a record a mark took out of the index, or
+     * a newer turn replaced, is left alone. A narrow field update: neither the
+     * revision nor the fence moves.
+     *
+     * @param number
+     *            the continuation the record must name, with {@code decisionId}
+     *            ({@code null} matches a record without one); {@code null} for a
+     *            record that could not be read, which is then matched by its
+     *            {@code sweepAt} alone
+     * @return whether the record was moved
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    /**
+     * Keeps the recovery sweep's place of a decision that is written again.
+     * {@link #deferPendingContinuation} moves a record back without moving the
+     * revision, so a later write of the same conversation from a copy loaded before
+     * that move — a turn's re-store that clears its owed long-term markers, say —
+     * would put the record's old {@code sweepAt} and {@code sweepAttempts} back,
+     * and with them the record at the head of the queue before its wait is over.
+     * Called by the stores right before such a write: when {@code snapshot} carries
+     * an unhandled decision and the stored record names the same decision (number
+     * and decision id) with a later place, the stored place and attempts are copied
+     * into {@code snapshot}. A new decision keeps its own place (its decision
+     * time); a handled record is not looked at.
+     * <p>
+     * Not atomic with the write: a move that lands between this read and the write
+     * is still lost, which costs that record one early attempt — the next pass
+     * moves it back again. Never throws: a read that fails leaves {@code snapshot}
+     * as it is.
+     */
+    static void carryQueuePlace(IConversationMemoryStore store, ConversationMemorySnapshot snapshot) {
+        PendingContinuation writing = snapshot != null ? snapshot.getPendingContinuation() : null;
+        if (writing == null || snapshot.getConversationId() == null || writing.getDecidedAt() == null || writing.getNumber() == null) {
+            return;
+        }
+        PendingContinuation stored;
+        try {
+            PendingContinuationCandidate candidate = store.readPendingContinuation(snapshot.getConversationId());
+            stored = candidate != null ? candidate.pending() : null;
+        } catch (Exception e) {
+            return;
+        }
+        if (stored == null || stored.getDecidedAt() == null || stored.getSweepAt() == null
+                || !Objects.equals(stored.getNumber(), writing.getNumber()) || !Objects.equals(stored.getDecisionId(), writing.getDecisionId())) {
+            return;
+        }
+        if (writing.getSweepAt() == null || stored.getSweepAt() > writing.getSweepAt()) {
+            writing.setSweepAt(stored.getSweepAt());
+            writing.setSweepAttempts(stored.getSweepAttempts());
+        }
+    }
+
+    boolean deferPendingContinuation(String conversationId, Integer number, String decisionId, long expectedSweepAt, long sweepAt,
+                                     int attempts)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * The conversation's {@link PendingContinuation}, handled or not, with the
+     * conversation's owner, agent and state — a projection by id, never the full
+     * document. A read only: what a cancel withdraws and what a recovery checks
+     * before it lets its schedule fire.
+     *
+     * @return the record, or {@code null} when the conversation carries none (or
+     *         does not exist)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    PendingContinuationCandidate readPendingContinuation(String conversationId) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Marks the conversation's {@link PendingContinuation} as handled — its
+     * schedule is known to exist — by removing the record's {@code decidedAt} and
+     * {@code sweepAt}, which takes it out of the sweep's index. The record itself
+     * stays until a cancel, an end or the next committed turn removes it, so its
+     * presence still tells a sweep that nobody withdrew the continuation. A narrow
+     * field update: neither the revision nor the fence moves, so a turn in flight
+     * is never refused for it.
+     *
+     * @param decisionId
+     *            the decision the record must name, besides {@code number}
+     *            ({@code null} matches a record without one)
+     * @return whether the conversation still carries a record naming this decision
+     *         (handled before or not) — {@code false} when a cancel, an end or a
+     *         newer turn removed or replaced it
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean markPendingContinuationHandled(String conversationId, int number, String decisionId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Removes the conversation's {@link PendingContinuation} with a narrow field
+     * update that moves neither the revision nor the fence.
+     *
+     * @param expectedNumber
+     *            remove it only while it names this continuation; {@code null}
+     *            removes whatever is there (end, cancel)
+     * @param expectedDecisionId
+     *            with {@code expectedNumber}: remove it only while it names this
+     *            decision ({@code null} matches a record without one); ignored when
+     *            {@code expectedNumber} is {@code null}
+     * @return whether the record removed was still unhandled — a continuation that
+     *         was decided and whose schedule nobody had confirmed yet
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean clearPendingContinuation(String conversationId, Integer expectedNumber, String expectedDecisionId)
+            throws IResourceStore.ResourceStoreException;
 
     // === GDPR ===
 

@@ -252,10 +252,18 @@ They are recomputed, never incremented:
    a node that then stops before its flush, can still be missed, for late and
    on-time rows alike. The **drain** of the
    queue, which runs before the self-heal: for
-   each entry it streams that agent-day's turn rows, **replaces** the day's
-   daily rows with the result, and clears the entry **only if it was not marked
-   again meanwhile** (a token per mark). A turn written while its day was being
-   recomputed therefore keeps the day dirty for the next pass. A pass aims to
+   each entry it **claims** the agent-day (a generation per day, advanced
+   atomically), streams that day's turn rows, **replaces** the day's daily rows
+   with the result, and clears the entry **only if it was not marked again
+   meanwhile** (a token per mark). A turn written while its day was being
+   recomputed therefore keeps the day dirty for the next pass. The replace is
+   **fenced** by the claim: it applies only while the rollup's claim is still
+   the day's latest. A rollup that stalls past the schedule's lease (a wedged
+   store call, a paused node) while another pass claims and recomputes the same
+   day stores nothing when it finishes — it claimed the day first — and
+   leaves the dirty entry to the newer rollup; if that one fails, the entry
+   stays queued. A superseded day counts as `superseded` in the pass's result,
+   not as a failure. A pass aims to
    stop 90 seconds after it started and leaves the rest for the next — but the
    drain gets 45 seconds from its own start, as far as the pass's deadline
    below leaves room, so the 90 seconds can stretch: with the defaults, an
@@ -285,7 +293,10 @@ They are recomputed, never incremented:
    retried every pass, with a WARN once it has failed five times.
 3. A dirty day older than the turn-row retention (`eddi.health.facts-retention`)
    is dropped from the queue without recomputing: its turns are gone, and the
-   daily rows it already has are kept. This also applies to a day a deletion
+   daily rows it already has are kept. The age is checked again after the
+   rollup has read the turn rows, so a day that crossed the cutoff (and lost
+   its rows to the retention sweep) while it was read keeps its daily rows
+   too. This also applies to a day a deletion
    (purge or erasure) marked while it was still inside the retention: if the
    day crosses the retention cutoff before a pass drains its entry (a backlog
    that outlasts the day, or the schedule not running), the mark is cleared
@@ -344,8 +355,43 @@ on, so a new mapping applies to sessions that end on the new version.
 
 | Datastore | Daily rows | Dirty days | Change markers |
 | --- | --- | --- | --- |
-| MongoDB | `healthdaily` (`_id` `agent\|version\|origin\|day`, counters in a sub-document) | `healthdirty` | `healthmarkers` |
-| PostgreSQL | `health_daily` (primary key `(agent_id, agent_version, origin, day)`, counters as `JSONB`) | `health_dirty` | `health_markers` |
+| MongoDB | `healthdaily` (one document per agent-day, `_id` `agent\|day`: the day's claim `generation` and its `rows`, each version and origin with counters in a sub-document) | `healthdirty` | `healthmarkers` |
+| PostgreSQL | `health_daily` (primary key `(agent_id, agent_version, origin, day)`, counters as `JSONB`), and the day's claim in `health_daily_fence` (primary key `(agent_id, day)`) | `health_dirty` | `health_markers` |
+
+MongoDB keeps an agent-day in one document because it updates one document
+atomically and needs a transaction for more: the fenced replace is a single
+update filtered on the claimed generation, so a superseded rollup can neither
+overwrite the day nor leave a row of its own behind. PostgreSQL locks the
+day's claim row in the transaction that replaces the rows; a newer claim waits
+for that commit. The claim outlives a day with no rows, and the daily
+retention deletes it with the day — on PostgreSQL in one transaction, claims
+first, so a replace in flight either finishes before its rows are deleted or
+finds no claim and stores nothing. A day without a claim starts at a random
+generation, not at 1, so a claim made after retention never equals one a
+stalled rollup still holds.
+
+**Upgrading a MongoDB deployment that ran an earlier `main` build.** No release
+carries it, but `main` builds between the first Agent Health rollup (#1388)
+and the agent-day layout stored `healthdaily` as one document per row (`_id`
+`agent|version|origin|day`, no `rows`). The new build reads such a document as
+a day without rows — the day looks empty until it is rolled up again — and
+retention removes it with its day. To rebuild those days:
+
+1. Stop every node of the old build before the first new one starts. Do not
+   run the two side by side: an old node's rollup deletes an agent-day
+   document, claim included, when it replaces its own rows. A rollback to the
+   old build cannot read the new documents either.
+2. Drop the old rows: `db.healthdaily.drop()`.
+3. Move the self-heal watermark back to before the first old build started,
+   so the next passes re-mark every day with turn rows written since:
+   `db.healthrollupstate.updateOne({_id: "self-heal"}, {$set: {at: ISODate("<time>")}}, {upsert: true})`.
+   The upsert creates the watermark when a failed write left none behind;
+   without it the next pass falls back to a one-day window.
+   An earlier time only makes the first scan longer.
+
+Days whose turn rows are already past `eddi.health.facts-retention` cannot be
+rebuilt. PostgreSQL needs no step: `health_daily` keeps its layout and
+`health_daily_fence` is created when the store starts.
 
 ## Conversation outcomes
 
