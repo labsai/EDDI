@@ -6141,7 +6141,7 @@
         "everyTurn": "Chaque e-mail attend un approbateur avant que l'agent n'agisse ; un e-mail refusé reçoit la réponse ci-dessous."
       },
       "readOnlyLabel": "Outils en lecture seule",
-      "readOnlyHint": "Motifs d'approbation d'outils qu'un e-mail peut utiliser sans l'approbation de la porte e-mail, comme http.get:* ou lookup_order. EDDI ne sait pas ce qui modifie quelque chose : ne listez que des outils qui ne modifient rien. Les approbations d'outils propres à l'agent s'appliquent toujours.",
+      "readOnlyHint": "Motifs d'approbation d'outils qu'un e-mail peut utiliser sans l'approbation de la porte e-mail, comme http.get:* ou lookup_order. {{productName}} ne sait pas ce qui modifie quelque chose : ne listez que des outils qui ne modifient rien. Les approbations d'outils propres à l'agent s'appliquent toujours.",
       "rejectedReplyLabel": "Réponse en cas de refus",
       "rejectedReplyPlaceholder": "Votre demande n'a pas été approuvée.",
       "rejectedReplyHint": "Envoyée en mode conversation uniquement ; le mode déclencheur ne répond jamais."

@@ -6086,7 +6086,7 @@
         "everyTurn": "모든 메일은 에이전트 실행 전에 승인을 기다립니다. 거부된 메일에는 아래 답장이 전송됩니다."
       },
       "readOnlyLabel": "읽기 전용 도구",
-      "readOnlyHint": "메일이 이메일 게이트의 승인 없이 사용할 수 있는 도구 승인 패턴(예: http.get:* 또는 lookup_order). EDDI는 무엇이 변경을 일으키는지 알 수 없으므로 아무것도 변경하지 않는 도구만 등록하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
+      "readOnlyHint": "메일이 이메일 게이트의 승인 없이 사용할 수 있는 도구 승인 패턴(예: http.get:* 또는 lookup_order). {{productName}}는 무엇이 변경을 일으키는지 알 수 없으므로 아무것도 변경하지 않는 도구만 등록하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
       "rejectedReplyLabel": "거부 시 답장",
       "rejectedReplyPlaceholder": "요청이 승인되지 않았습니다.",
       "rejectedReplyHint": "대화 모드에서만 전송됩니다. 트리거 모드는 답장하지 않습니다."

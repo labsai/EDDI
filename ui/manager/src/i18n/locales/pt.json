@@ -6141,7 +6141,7 @@
         "everyTurn": "Cada e-mail aguarda um aprovador antes de o agente agir; o e-mail rejeitado recebe a resposta abaixo."
       },
       "readOnlyLabel": "Ferramentas somente leitura",
-      "readOnlyHint": "Padrões de aprovação de ferramentas que um e-mail pode usar sem a aprovação do portão de e-mail, como http.get:* ou lookup_order. O EDDI não sabe o que altera algo: liste apenas ferramentas que não alteram nada. As aprovações de ferramentas do próprio agente continuam a valer.",
+      "readOnlyHint": "Padrões de aprovação de ferramentas que um e-mail pode usar sem a aprovação do portão de e-mail, como http.get:* ou lookup_order. O {{productName}} não sabe o que altera algo: liste apenas ferramentas que não alteram nada. As aprovações de ferramentas do próprio agente continuam a valer.",
       "rejectedReplyLabel": "Resposta quando rejeitado",
       "rejectedReplyPlaceholder": "O seu pedido não foi aprovado.",
       "rejectedReplyHint": "Enviada apenas no modo conversa; o modo gatilho nunca responde."

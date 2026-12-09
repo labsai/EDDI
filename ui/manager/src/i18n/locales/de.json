@@ -6086,7 +6086,7 @@
         "everyTurn": "Jede Mail wartet auf eine Freigabe, bevor der Agent läuft; abgelehnte Mails erhalten die Antwort unten."
       },
       "readOnlyLabel": "Nur lesende Tools",
-      "readOnlyHint": "Tool-Freigabe-Muster, die eine Mail ohne Freigabe des E-Mail-Gates nutzen darf, etwa http.get:* oder lookup_order. EDDI erkennt nicht, was etwas verändert: Listen Sie nur Tools, die nichts ändern. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
+      "readOnlyHint": "Tool-Freigabe-Muster, die eine Mail ohne Freigabe des E-Mail-Gates nutzen darf, etwa http.get:* oder lookup_order. {{productName}} erkennt nicht, was etwas verändert: Listen Sie nur Tools, die nichts ändern. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
       "rejectedReplyLabel": "Antwort bei Ablehnung",
       "rejectedReplyPlaceholder": "Ihre Anfrage wurde nicht freigegeben.",
       "rejectedReplyHint": "Wird nur im Konversationsmodus gesendet; der Trigger-Modus antwortet nie."

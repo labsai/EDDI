@@ -6141,7 +6141,7 @@
         "everyTurn": "Cada correo espera a un aprobador antes de que actúe el agente; el correo rechazado recibe la respuesta de abajo."
       },
       "readOnlyLabel": "Herramientas de solo lectura",
-      "readOnlyHint": "Patrones de aprobación de herramientas que un correo puede usar sin la aprobación de la compuerta de correo, como http.get:* o lookup_order. EDDI no sabe qué cambia algo: indique solo herramientas que no cambian nada. Las aprobaciones de herramientas del propio agente siguen vigentes.",
+      "readOnlyHint": "Patrones de aprobación de herramientas que un correo puede usar sin la aprobación de la compuerta de correo, como http.get:* o lookup_order. {{productName}} no sabe qué cambia algo: indique solo herramientas que no cambian nada. Las aprobaciones de herramientas del propio agente siguen vigentes.",
       "rejectedReplyLabel": "Respuesta si se rechaza",
       "rejectedReplyPlaceholder": "Su solicitud no fue aprobada.",
       "rejectedReplyHint": "Solo se envía en modo conversación; el modo disparador nunca responde."

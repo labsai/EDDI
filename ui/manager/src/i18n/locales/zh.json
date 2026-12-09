@@ -6086,7 +6086,7 @@
         "everyTurn": "每封邮件都在智能体运行前等待审批人；被拒绝的邮件会收到下方的回复。"
       },
       "readOnlyLabel": "只读工具",
-      "readOnlyHint": "邮件无需邮件关卡审批即可使用的工具审批模式，例如 http.get:* 或 lookup_order。EDDI 无法判断什么会改变数据：只列出不改变任何内容的工具。智能体自身的工具审批仍然有效。",
+      "readOnlyHint": "邮件无需邮件关卡审批即可使用的工具审批模式，例如 http.get:* 或 lookup_order。{{productName}} 无法判断什么会改变数据：只列出不改变任何内容的工具。智能体自身的工具审批仍然有效。",
       "rejectedReplyLabel": "被拒绝时的回复",
       "rejectedReplyPlaceholder": "您的请求未获批准。",
       "rejectedReplyHint": "仅在会话模式下发送；触发模式从不回复。"

@@ -288,7 +288,7 @@ function EmailApprovalFields({
         <>
           <div className="space-y-1">
             <label htmlFor={`${uid}-readonly`} className="text-xs font-medium">{t("emailChannel.approval.readOnlyLabel", "Read-only tools")}</label>
-            <p className="text-xs text-muted-foreground">{t("emailChannel.approval.readOnlyHint", "Tool-approval patterns a mail may use without approval, such as http.get:* or lookup_order. EDDI cannot tell what changes something: list only tools that do not.")}</p>
+            <p className="text-xs text-muted-foreground">{t("emailChannel.approval.readOnlyHint", "Tool-approval patterns a mail may use without approval, such as http.get:* or lookup_order. {{productName}} cannot tell what changes something: list only tools that do not.")}</p>
             <div className="flex gap-1.5 flex-wrap">
               {readOnly.map((pattern) => (
                 <Badge key={pattern} variant="secondary" className="text-xs gap-1 font-mono">
