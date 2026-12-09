@@ -301,7 +301,32 @@ public class HealthReportLinks {
         // The admin flag stands for its creator: with the creator erased it stands for
         // nobody, so it never authorises a creatorless link.
         boolean creatorAdmin = link.creatorAdmin() && !creatorless;
-        return accessGuard.checkPrincipalLevel(link.agentId(), link.createdBy(), link.creatorTeams(), creatorAdmin, AccessLevel.EDIT);
+        // The creator is always judged as an ordinary principal first, from the agent's
+        // current ownership, grants, shares and space. An administrator's flag is only
+        // the fallback: the guard admits an admin before it reads the agent at all, so
+        // trusting it outright would keep a link alive for an agent that was deleted.
+        UseCheck asPrincipal = accessGuard.checkPrincipalLevel(link.agentId(), link.createdBy(), link.creatorTeams(), false, AccessLevel.EDIT);
+        if (!creatorAdmin || asPrincipal == UseCheck.ALLOWED) {
+            return asPrincipal;
+        }
+        return agentExists(link.agentId());
+    }
+
+    /**
+     * Live check for an administrator-created link whose creator holds no EDIT in
+     * their own right: the agent must still exist (an admin is admitted on every
+     * agent that does). {@link UseCheck#UNKNOWN} when the store cannot answer.
+     */
+    private UseCheck agentExists(String agentId) {
+        try {
+            DocumentDescriptor descriptor = descriptorStore.readCurrentDescriptor(agentId);
+            return descriptor == null || descriptor.isDeleted() ? UseCheck.DENIED : UseCheck.ALLOWED;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return UseCheck.DENIED;
+        } catch (IResourceStore.ResourceStoreException e) {
+            LOGGER.warnf("Could not check that agent %s still exists for a report link: %s", sanitize(agentId), e.getMessage());
+            return UseCheck.UNKNOWN;
+        }
     }
 
     /**

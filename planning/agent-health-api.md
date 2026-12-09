@@ -402,7 +402,9 @@ shape above; the UI should know about them.
   the preset or the deployment default rather than the stored profile, among `preset`, `critical`, `thresholds`,
   `budgets`, `slo.agentTurnSuccess`, `slo.apdexTMs`, `slo.minTurnsForBurnAlert`, `overrides` — all of them when
   `stored: false`. Writing a response back would pin those defaults, so a client sends only what is stored plus its
-  change; returning to the preset is `DELETE`.
+  change; returning to the preset is `DELETE`. When only some thresholds are stored, `defaulted` lists each inherited one
+  as `thresholds.<measureId>` instead of `thresholds`; a write-back leaves those out too, or they stop following the
+  preset.
 - **Presets (§5).** `GET /health/presets` returns `[{id, label, description, critical, thresholds}]` with `thresholds` as
   `{measureId: {green, red, higherIsBetter}}` — the §1 `Thresholds` shape. **Deviation:** `description` is an addition.
 - **Report links (§9).** `POST` body `{expiresInDays (1–90, default 30), sections (default all but quality), period
@@ -424,7 +426,11 @@ shape above; the UI should know about them.
   (like a revoked link; the link shows again if the access returns), `UNKNOWN` (descriptor store unavailable) `503`.
   A creator blanked by GDPR erasure is `DENIED` wherever access is enforced. Not re-checkable without the creator's
   token, and therefore a snapshot: their roles (administrator; the rating roles that allowed `quality`) and leaving a
-  team. `docs/security.md` says plainly that removing a person's role does not end their links, and to revoke them.
+  team. A link an administrator created is judged as an ordinary principal first; only when that denies does the admin
+  flag stand, and then only while the agent still exists and is not deleted (the guard itself admits an administrator
+  before it reads the agent, so the flag alone is never trusted). Such a link therefore survives changes to the agent's
+  ownership, grants, shares or space, as an administrator holds EDIT on every agent: revoke it after those changes
+  or when the administrator loses the role. `docs/security.md` says plainly that removing a person's role does not end their links, and to revoke them.
 - **Public report.** `GET /health/reports/{token}` answers `{agentName, period, baseline, status, reasons, preset,
   generatedAt, dataThrough, sections, checks, expiresAt, brand}` — **deviation from "§1 shape"**: no `agentId`,
   `version` or `origins`; `sections` holds only the link's sections (others are absent, not `restricted`); `reasons` only

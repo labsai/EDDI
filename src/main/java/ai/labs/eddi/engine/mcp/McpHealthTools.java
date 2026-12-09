@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.api.IRestHealthPortfolio;
 import ai.labs.eddi.engine.health.HealthDrillDownAccess;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.health.model.HealthProfile;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -252,11 +253,39 @@ public class McpHealthTools {
                 return refused(response);
             }
             return jsonSerialization.serialize(response.getEntity());
+        } catch (JsonMappingException e) {
+            // Valid JSON with a field of the wrong type: name the field (its path, never
+            // its value or the parser's text), so the caller can fix it.
+            String path = fieldPath(e);
+            return errorJson(path.isEmpty()
+                    ? "profile does not match the health profile shape"
+                    : "profile field '" + path + "' has the wrong type or is not a known field", "BAD_REQUEST", null);
         } catch (IOException e) {
             return errorJson("profile is not valid JSON", "BAD_REQUEST", null);
         } catch (Exception e) {
             return codedFailure(LOGGER, "update_agent_health_profile", e);
         }
+    }
+
+    /**
+     * The dotted path of the field Jackson rejected
+     * ({@code budgets.costPerSessionUsd}, {@code overrides[0].until}) - field names
+     * and indexes only, capped and stripped of anything but path characters.
+     */
+    static String fieldPath(JsonMappingException e) {
+        StringBuilder path = new StringBuilder();
+        for (JsonMappingException.Reference reference : e.getPath()) {
+            if (reference.getFieldName() != null) {
+                if (path.length() > 0) {
+                    path.append('.');
+                }
+                path.append(reference.getFieldName());
+            } else if (reference.getIndex() >= 0) {
+                path.append('[').append(reference.getIndex()).append(']');
+            }
+        }
+        String safe = path.toString().replaceAll("[^A-Za-z0-9_.\\[\\]-]", "?");
+        return safe.length() > 120 ? safe.substring(0, 120) : safe;
     }
 
     /**

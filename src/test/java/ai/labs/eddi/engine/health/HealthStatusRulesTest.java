@@ -70,6 +70,18 @@ class HealthStatusRulesTest {
         return HealthStatusRules.evaluate(sections, profile, List.of());
     }
 
+    @Test
+    @DisplayName("a decline of exactly the effect floor counts despite floating-point rounding of computed rates")
+    void effectFloorToleratesRounding() {
+        double before = 9400.0 / 10000;
+        double now = 9200.0 / 10000;
+        // 0.94 - 0.92 is 0.019999999999999907 in doubles, not 0.02.
+        Measure resolution = measure("resolutionRate", true, "ratio", now, 10000, before, now - before, true, "GREEN", RESOLUTION);
+        assertTrue(HealthStatusRules.worsened(resolution));
+        Verdict v = evaluate(sections(List.of(apdex(0.9, "GREEN")), List.of(resolution), List.of()), support());
+        assertEquals(HealthDefaults.STATUS_WATCH, v.status());
+    }
+
     @Nested
     @DisplayName("status")
     class Status {

@@ -51,6 +51,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -280,6 +282,39 @@ class HealthReportLinksTest {
         when(store.deleteByAgent("a")).thenReturn(3L);
         assertEquals(3, links.revokeAll("a", "alice"));
         verify(audit).linkRevoked("alice", "a", null, 3);
+    }
+
+    @Test
+    @DisplayName("an administrator-created link is checked live: the agent must still exist, unless the creator holds EDIT anyway")
+    void adminCreatedLinkChecksAgentLive() throws Exception {
+        ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
+        links.with(guard, mock(HealthAdminAudit.class));
+        HealthReportLink adminLink = new HealthReportLink("r-1", "a", "h", List.of("reliability"), "30d", NOW, "root", NOW.plusSeconds(60),
+                List.of(), true);
+        // The guard admits admins unread; judged as an ordinary principal the creator
+        // has no access.
+        when(guard.checkPrincipalLevel("a", "root", List.of(), false, AccessLevel.EDIT)).thenReturn(UseCheck.DENIED);
+
+        DocumentDescriptor live = new DocumentDescriptor();
+        when(descriptors.readCurrentDescriptor("a")).thenReturn(live);
+        assertEquals(UseCheck.ALLOWED, links.authorized(adminLink), "admin, agent exists");
+
+        DocumentDescriptor deleted = new DocumentDescriptor();
+        deleted.setDeleted(true);
+        when(descriptors.readCurrentDescriptor("a")).thenReturn(deleted);
+        assertEquals(UseCheck.DENIED, links.authorized(adminLink), "agent deleted");
+
+        when(descriptors.readCurrentDescriptor("a")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(UseCheck.DENIED, links.authorized(adminLink), "agent gone");
+
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(descriptors).readCurrentDescriptor("a");
+        assertEquals(UseCheck.UNKNOWN, links.authorized(adminLink), "store down");
+
+        // Not an administrator's link: no fallback, the principal check decides.
+        HealthReportLink plain = new HealthReportLink("r-2", "a", "h2", List.of("reliability"), "30d", NOW, "root", NOW.plusSeconds(60),
+                List.of(), false);
+        doReturn(live).when(descriptors).readCurrentDescriptor("a");
+        assertEquals(UseCheck.DENIED, links.authorized(plain));
     }
 
     @Test

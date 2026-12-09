@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health.postgres;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.engine.health.HealthJson;
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthProfileStore;
@@ -18,7 +19,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -61,13 +61,16 @@ public class PostgresHealthProfileStore implements IHealthProfileStore {
         this.dataSourceInstance = dataSourceInstance;
     }
 
-    private synchronized void ensureSchema() {
+    private void ensureSchema() {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(CREATE_INDEX);
+        try {
+            // Serialised across replicas by the shared helper, not just within this bean.
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresHealthProfileStore", statement -> {
+                statement.execute(CREATE_TABLE);
+                statement.execute(CREATE_INDEX);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);

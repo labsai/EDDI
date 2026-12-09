@@ -71,6 +71,17 @@ public class MongoHealthProfileStore implements IHealthProfileStore {
     }
 
     @Override
+    public Optional<HealthProfile> readFromPrimary(String agentId) {
+        try {
+            Document d = profiles.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY).find(eq("_id", agentId))
+                    .first();
+            return Optional.ofNullable(d).map(MongoHealthProfileStore::profile);
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read a health profile", e);
+        }
+    }
+
+    @Override
     public Map<String, HealthProfile> readAll(Collection<String> agentIds) {
         Map<String, HealthProfile> found = new LinkedHashMap<>();
         if (agentIds == null || agentIds.isEmpty()) {

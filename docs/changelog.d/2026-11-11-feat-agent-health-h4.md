@@ -62,14 +62,22 @@ business owner without Manager access can read a **branded, read-only report** t
 - **Public report endpoint**: a malformed token is a 404 before any limit; unknown tokens are charged before their
   database lookup to a per-client (Quarkus-resolved remote address, trusted proxies only) and a shared lookup bucket,
   refunded when the link is live; per-link and all-reports buckets are charged only after a link is found — so junk
-  requests can no longer starve real links. `Referrer-Policy: no-referrer` replaces the global header instead of
+  requests cannot starve links that were read recently. A link's first read shares the lookup bucket with unknown
+  tokens, so a flood of junk can still answer that first read with 429 until the bucket refills. `Referrer-Policy: no-referrer` replaces the global header instead of
   adding a second; tokens are scrubbed from trace spans (`HealthReportSpanScrubber`).
 - **Status per link**: the shared report judges status and reasons over the link's sections only, and carries no hints
   (override reasons) and no marker ids.
 - **Strict creator rights**: every read re-checks that the link's creator still holds `EDIT` on the agent
-  (`ResourceAccessGuard.checkPrincipalLevel`, team snapshot from creation); otherwise 404. `DELETE
+  (`ResourceAccessGuard.checkPrincipalLevel`, team snapshot from creation); otherwise 404. The creator's roles and
+  team membership are creation-time snapshots, administrators' included: when an administrator loses the role,
+  revoke the links they created. A link an administrator created is also judged as an ordinary principal first; the
+  admin flag only stands while the agent still exists, so a deleted agent's link is 404. `DELETE
   /agents/{agentId}/health/reports` revokes all of an agent's links; deleting an agent revokes them.
-- **Rollup** reads the Apdex T past the profile cache. **Alerts** only remember conditions whose fire was recorded, and
+- **Rollup** reads the Apdex T past the profile cache, from the MongoDB primary. Report-link token lookups also read
+  the primary, so a revocation is seen at once. Profile table DDL on PostgreSQL goes through `PostgresSchema.runOnce`.
+  The effect floor tolerates floating-point rounding. MCP `update_agent_health_profile` names a wrong-typed field by
+  its path, never its value.
+- **Alerts** only remember conditions whose fire was recorded, and
   skip agents whose window still has days waiting for the rollup.
 - **Profile** responses list `defaulted` fields; the MCP tool and operator guidance say not to send those back.
 - Audit-ledger records for profile saves/deletes and link creation/revocation; GDPR export of profiles saved and links
@@ -153,7 +161,7 @@ business owner without Manager access can read a **branded, read-only report** t
   through a status; profiles cannot make a quality measure critical.
 - Burn-rate windows are whole UTC days because the rollup keeps daily rows; documented as a limitation.
 - Alert conditions are edge-triggered (stored state per rule and agent); a new rule reports a current status once.
-- Report links are keyed and rate-limited by token hash; only requests for unknown tokens are also charged to the client address, so junk traffic cannot starve real links.
+- Report links are keyed and rate-limited by token hash; only requests for unknown tokens are also charged to the client address, so junk traffic cannot starve links that were read recently (a not-yet-known link's first read shares the lookup bucket with junk and can get a 429 under a flood).
 
 ### Next
 

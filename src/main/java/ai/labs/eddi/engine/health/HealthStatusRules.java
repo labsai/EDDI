@@ -117,8 +117,13 @@ public final class HealthStatusRules {
      * Whether the measure got significantly worse by at least the effect floor.
      */
     public static boolean worsened(Measure m) {
-        return HealthMeasures.worsening(m) >= minEffect(m);
+        // A tolerance: 0.94 - 0.92 is 0.01999999999999991, an effect of exactly the
+        // floor that plain double subtraction would put just under it.
+        return HealthMeasures.worsening(m) >= minEffect(m) - EFFECT_TOLERANCE;
     }
+
+    /** Absorbs the rounding error of a difference of two rates. */
+    static final double EFFECT_TOLERANCE = 1e-9;
 
     static double minEffect(Measure m) {
         return "ratio".equals(m.unit()) || "score".equals(m.unit()) ? MIN_RATE_EFFECT : MIN_RELATIVE_EFFECT;

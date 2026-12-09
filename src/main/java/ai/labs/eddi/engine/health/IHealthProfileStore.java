@@ -22,6 +22,16 @@ public interface IHealthProfileStore {
     /** The agent's stored profile, or empty. */
     Optional<HealthProfile> read(String agentId);
 
+    /**
+     * {@link #read} from the authoritative copy: a store that reads from replicas
+     * answers from the primary, so a change another node just stored is never
+     * missed. For a recount that must run under the current profile. Defaults to
+     * {@link #read} for a store that has no replicas to lag.
+     */
+    default Optional<HealthProfile> readFromPrimary(String agentId) {
+        return read(agentId);
+    }
+
     /** The stored profiles of the given agents; agents without one are absent. */
     Map<String, HealthProfile> readAll(Collection<String> agentIds);
 

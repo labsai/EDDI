@@ -215,7 +215,7 @@ public class HealthProfiles {
      *             rather than counting it under a guessed T
      */
     public long apdexTMsUncached(String agentId) {
-        Optional<HealthProfile> profile = store.read(agentId);
+        Optional<HealthProfile> profile = store.readFromPrimary(agentId);
         cache.put(agentId, profile);
         Long t = apdexT(profile.orElse(null));
         return t != null ? t : settings.apdexTMs();

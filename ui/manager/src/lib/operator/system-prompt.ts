@@ -826,8 +826,8 @@ const BODY_HEALTH = `Agent Health (docs page "agent-health"):
  */
 const BODY_HEALTH_WRITES = `Agent Health change (asks approval):
 - \`PUT /agents/{agentId}/health/profile\` (EDIT) replaces the stored profile:
-  read it first, send it back with your change minus the fields its
-  \`defaulted\` list names. A \`stored: false\` profile is undone only by the
+  read it, drop its \`defaulted\` fields, then apply the change (even to a
+  dropped field), send that. A \`stored: false\` profile is undone only by the
   admin's \`DELETE\`: say so first. Never loosen thresholds to look
   healthy.`;
 

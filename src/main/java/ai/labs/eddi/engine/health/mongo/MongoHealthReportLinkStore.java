@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthReportLinkStore;
 import ai.labs.eddi.engine.health.model.HealthReportLink;
 import com.mongodb.MongoException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.IndexOptions;
@@ -72,7 +73,10 @@ public class MongoHealthReportLinkStore implements IHealthReportLinkStore {
     @Override
     public Optional<HealthReportLink> findByTokenHash(String tokenHash) {
         try {
-            return Optional.ofNullable(links.find(eq("tokenHash", tokenHash)).first()).map(MongoHealthReportLinkStore::link);
+            // Primary, not the client's "nearest": a secondary that has not replicated a
+            // revocation would still resolve the revoked token.
+            return Optional.ofNullable(links.withReadPreference(ReadPreference.primary()).find(eq("tokenHash", tokenHash)).first())
+                    .map(MongoHealthReportLinkStore::link);
         } catch (MongoException e) {
             throw new HealthStoreException("Could not read a health report link", e);
         }

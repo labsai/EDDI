@@ -130,4 +130,18 @@ class McpHealthToolsTest {
         when(health.updateProfile(eq("agent"), any())).thenReturn(Response.ok(Map.of("preset", "support")).build());
         assertTrue(real.updateAgentHealthProfile("agent", "{}").startsWith("{\"preset\""), "a save answers the profile as before");
     }
+
+    @Test
+    @DisplayName("update_agent_health_profile: a field of the wrong type is named by its path, without its value; broken JSON stays distinct")
+    void wrongTypeNamesTheField() {
+        identity = mock(SecurityIdentity.class);
+        when(identity.isAnonymous()).thenReturn(false);
+        when(identity.hasRole(anyString())).thenReturn(true);
+        McpHealthTools real = new McpHealthTools(health, portfolio, new JsonSerialization(new ObjectMapper()), identity, true);
+        String wrongType = real.updateAgentHealthProfile("agent", "{\"budgets\":{\"costPerSessionUsd\":\"s3cret-abc\"}}");
+        assertTrue(wrongType.contains("budgets.costPerSessionUsd"), wrongType);
+        assertTrue(wrongType.contains("\"errorCode\":\"BAD_REQUEST\""), wrongType);
+        assertFalse(wrongType.contains("s3cret-abc"), "the value is never echoed: " + wrongType);
+        assertTrue(real.updateAgentHealthProfile("agent", "{\"budgets\":").contains("profile is not valid JSON"));
+    }
 }
