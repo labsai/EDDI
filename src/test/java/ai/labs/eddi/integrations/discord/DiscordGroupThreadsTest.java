@@ -287,7 +287,14 @@ class DiscordGroupThreadsTest {
     @Test
     @DisplayName("two commands that both read an empty link: only the one whose claim lands starts a discussion")
     void theClaimItselfDecidesARace() throws Exception {
-        doReturn(null).when(cache).get(any()); // both read the link before either claimed it
+        // Both read the link before either claimed it: the first reads of the outer and
+        // of the nested command see it empty; the outer one's look before launching
+        // (the second read) sees its own claim.
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(inv -> {
+            int n = reads.incrementAndGet();
+            return n == 1 || n == 3 ? null : mapping.get(inv.<String>getArgument(0));
+        }).when(cache).get(any());
         var nested = new AtomicBoolean();
         doAnswer(inv -> {
             if (nested.compareAndSet(false, true)) {
@@ -440,7 +447,7 @@ class DiscordGroupThreadsTest {
     void aStartHeldUpBeforeLaunchDoesNotLaunch() throws Exception {
         String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
         // Read once to find the thread free, then the other node's claim stands there.
-        when(cache.get(any())).thenReturn(null, other);
+        doReturn(null, other).when(cache).get(any());
         threads.run(THREAD, "g", USER, "q", posted::add);
         verifyNoStart();
         assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
@@ -452,7 +459,7 @@ class DiscordGroupThreadsTest {
     void aFencedContinuationDoesNotContinue() throws Exception {
         linked("g", USER, GroupConversationState.COMPLETED);
         String other = DiscordGroupThreads.CLAIM_PREFIX + "9999999999999:other-node";
-        when(cache.replace(any(), any(), any())).thenAnswer(inv -> {
+        doAnswer(inv -> {
             boolean swapped = mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
             if (swapped && "gc-1".equals(inv.getArgument(1))) {
                 // The round is delayed; its claim goes stale and a command for another
@@ -460,7 +467,7 @@ class DiscordGroupThreadsTest {
                 mapping.put(THREAD, other);
             }
             return swapped;
-        });
+        }).when(cache).replace(any(), any(), any());
         threads.run(THREAD, "g", USER, "q", posted::add);
         verify(groups, never()).continueDiscussion(anyString(), anyString(), any());
         assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
