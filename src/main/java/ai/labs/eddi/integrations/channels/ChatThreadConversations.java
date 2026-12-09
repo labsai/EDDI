@@ -169,7 +169,10 @@ public class ChatThreadConversations {
      */
     private Boolean storedMappingNames(String intent, String eddiUserId, String conversationId) {
         try {
-            UserConversation stored = userConversationStore.readUserConversation(intent, eddiUserId);
+            // The primary, never a lagging secondary: the write may have committed and
+            // only its acknowledgement been lost, and a read that has not caught up would
+            // retire the conversation the stored mapping points at.
+            UserConversation stored = userConversationStore.readUserConversationFromPrimary(intent, eddiUserId);
             return stored != null && conversationId.equals(stored.getConversationId());
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             LOGGER.warnf("Could not read the mapping of %s after a failed claim; conversation %s is kept: %s", sanitize(intent),

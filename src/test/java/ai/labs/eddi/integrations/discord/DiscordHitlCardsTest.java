@@ -189,6 +189,13 @@ class DiscordHitlCardsTest {
         var unknown = new CardPlan(CardOutcome.POST, false, NoActionsReason.UNKNOWN_PAUSE, false, CARD, ChatHitlNotices.UNKNOWN_PAUSE,
                 ChatHitlNotices.UNKNOWN_PAUSE_NOTE, null, null);
         String content = mapper.valueToTree(DiscordHitlCards.approvalCard(unknown, CONV, null, null, null)).path("content").asText();
-        assertTrue(content.contains(ChatHitlNotices.UNKNOWN_PAUSE_NOTE));
+        // Slack's wording ("send another message") cannot work here: an
+        // interactions-mode thread ignores ordinary messages, so the card names the
+        // integration's own slash command instead.
+        assertFalse(content.contains(ChatHitlNotices.UNKNOWN_PAUSE_NOTE));
+        assertTrue(content.contains("run `/eddi` in its thread"), content);
+        assertTrue(content.contains("Manager or via the API"), content);
+        String renamed = mapper.valueToTree(DiscordHitlCards.approvalCard(unknown, CONV, null, null, null, "ask")).path("content").asText();
+        assertTrue(renamed.contains("run `/ask` in its thread"), renamed);
     }
 }

@@ -25,6 +25,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -233,6 +234,16 @@ public class DiscordGroupThreads {
             thread.post(STILL_RUNNING);
             return;
         }
+        if (linked != null && !stillReplaceable(linked, groupId, eddiUserId)) {
+            // The verdict above was read before this command held the link, and a
+            // continuation of the old discussion may have run (and paused for a person)
+            // in between, restoring the same discussion id. Judged again while holding
+            // the claim: a discussion that is going again keeps the thread.
+            restore(threadKey, claim, existing);
+            metrics.groupRun("busy");
+            thread.post(STILL_RUNNING);
+            return;
+        }
         GroupConversation started;
         try {
             // The last look before the discussion is launched: a claim that went stale
@@ -260,7 +271,7 @@ public class DiscordGroupThreads {
         if (started == null || started.getId() == null) {
             gate.discard();
             release(threadKey, claim);
-        } else if (!link(threadKey, claim, started.getId())) {
+        } else if (!linkStrict(threadKey, claim, started.getId(), gate)) {
             // This start took longer than CLAIM_STALE_AFTER and another command took the
             // thread over meanwhile (or the link could not be written): the discussion it
             // started would run where no command reaches it, next to the other one.
@@ -276,6 +287,50 @@ public class DiscordGroupThreads {
         await(listener, thread);
     }
 
+    /**
+     * Whether the thread's linked discussion may still be replaced, read again
+     * while this command holds the thread's claim. A discussion that cannot be read
+     * is not replaced.
+     */
+    private boolean stillReplaceable(String groupConversationId, String groupId, String eddiUserId) {
+        return judge(groupConversationId, groupId, eddiUserId) == Verdict.REPLACE;
+    }
+
+    /**
+     * Puts back the link a claim replaced, and only while the claim is still this
+     * command's.
+     */
+    private void restore(String threadKey, String claim, String previous) {
+        try {
+            threadDiscussions.replace(threadKey, claim, previous);
+        } catch (ClusterUnavailableException e) {
+            // The claim goes stale; the next command judges the old discussion again.
+            LOGGER.warnf("[DISCORD] Could not restore a group thread link: %s", e.getMessage());
+        }
+    }
+
+    /**
+     * The group of the discussion the thread is linked to, if there is one. A start
+     * under way has no discussion yet, and a link that cannot be read or resolved
+     * names nothing: the caller then routes as it would without a link.
+     */
+    Optional<String> linkedGroupId(String threadKey) {
+        try {
+            String value = threadDiscussions.get(threadKey);
+            String discussion = value == null ? null : value.startsWith(CLAIM_PREFIX) ? claimedDiscussion(value) : value;
+            if (discussion == null) {
+                return Optional.empty();
+            }
+            GroupConversation gc = groups.readGroupConversation(discussion);
+            return gc == null || gc.getGroupId() == null ? Optional.empty() : Optional.of(gc.getGroupId());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return Optional.empty();
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.debugf("[DISCORD] Could not read the thread's group link: %s", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
     private String newClaim(String groupConversationId) {
         return CLAIM_PREFIX + clock.millis() + ":" + UUID.randomUUID() + (groupConversationId == null ? "" : ":" + groupConversationId);
     }
@@ -287,6 +342,23 @@ public class DiscordGroupThreads {
     static String claimedDiscussion(String claim) {
         String[] parts = claim.substring(CLAIM_PREFIX.length()).split(":", 3);
         return parts.length == 3 && !parts[2].isBlank() ? parts[2] : null;
+    }
+
+    /**
+     * As {@link #link}, for a start: a cache outage is not a lost claim. The
+     * start's output is dropped and the discussion cancelled either way, but an
+     * outage is thrown, so the caller says so (the thread's user otherwise gets no
+     * word).
+     */
+    private boolean linkStrict(String threadKey, String claim, String groupConversationId, GatedPoster gate) {
+        try {
+            return threadDiscussions.replace(threadKey, claim, groupConversationId);
+        } catch (ClusterUnavailableException e) {
+            LOGGER.warnf("[DISCORD] Could not link discussion %s to its thread: %s", sanitize(groupConversationId), e.getMessage());
+            gate.discard();
+            cancelUnlinked(groupConversationId);
+            throw e;
+        }
     }
 
     /** Swaps the claim for the discussion's id; false if the claim was gone. */
@@ -447,6 +519,7 @@ public class DiscordGroupThreads {
         private final Poster delegate;
         private final List<String> held = new ArrayList<>();
         private boolean open;
+        private boolean draining;
         private boolean discarded;
 
         GatedPoster(Poster delegate) {
@@ -467,17 +540,39 @@ public class DiscordGroupThreads {
             delegate.post(text);
         }
 
+        /**
+         * Sends what was held, in order, and then opens. The gate stays closed while
+         * the backlog goes out, so a message that arrives meanwhile (a speaker's reply
+         * behind a phase header) joins the end of the same queue instead of overtaking
+         * it; the monitor is not held during the sends.
+         */
         void open() {
-            List<String> toSend;
             synchronized (this) {
-                if (discarded || open) {
+                if (discarded || open || draining) {
                     return;
                 }
-                open = true;
-                toSend = new ArrayList<>(held);
-                held.clear();
+                draining = true;
             }
-            toSend.forEach(delegate::post);
+            try {
+                while (true) {
+                    String next;
+                    synchronized (this) {
+                        if (discarded) {
+                            return;
+                        }
+                        if (held.isEmpty()) {
+                            open = true;
+                            return;
+                        }
+                        next = held.remove(0);
+                    }
+                    delegate.post(next);
+                }
+            } finally {
+                synchronized (this) {
+                    draining = false;
+                }
+            }
         }
 
         void discard() {

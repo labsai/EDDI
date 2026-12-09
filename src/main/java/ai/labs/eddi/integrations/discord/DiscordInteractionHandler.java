@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.discord;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
@@ -110,6 +111,12 @@ public class DiscordInteractionHandler {
             + "Send Messages in Threads permissions in this channel.";
     static final String GROUP_NEEDS_THREAD = "A group discussion runs in a thread of its own, and I could not open one here: the bot "
             + "needs the Create Public Threads and Send Messages in Threads permissions in this channel.";
+    /**
+     * Said when the thread's target cannot be read or claimed: agent threads too,
+     * so it does not talk about a discussion.
+     */
+    static final String THREAD_STATE_UNAVAILABLE = "⚠️ EDDI cannot reach its shared state right now, so it cannot tell which agent or group "
+            + "this thread belongs to. Please try again in a minute.";
     static final String GROUP_NOT_SUPPORTED = "Group discussions are not available in Discord yet.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
@@ -388,7 +395,14 @@ public class DiscordInteractionHandler {
         } else {
             reply = openThread(accepted, ref);
         }
-        converse(reply, integration, interaction);
+        try {
+            converse(reply, integration, interaction);
+        } catch (ClusterUnavailableException e) {
+            // The thread's target lives in a shared cache that fails closed: one node's
+            // copy cannot say which target another node gave this thread.
+            LOGGER.warnf("[DISCORD] Thread targets unavailable: %s", e.getMessage());
+            trySend(reply, THREAD_STATE_UNAVAILABLE);
+        }
     }
 
     /**
@@ -418,6 +432,13 @@ public class DiscordInteractionHandler {
                     metrics.threadCreated("deferred_response");
                 }
             }
+        } catch (DiscordDeliveryException e) {
+            // A 5xx or a network failure on the deferred-message path says nothing about
+            // the bot-message path (the 4xx answers fall through the same way): try it.
+            LOGGER.warnf("[DISCORD] Could not start a thread from the deferred response for integration '%s': %s",
+                    sanitize(integration.getName()), e.getMessage());
+        }
+        try {
             if (threadId == null) {
                 DiscordResponse own = api.createMessage(integration, interaction.channelId(), "🧵 " + name);
                 String ownId = own.ok() ? own.body().path("id").asText(null) : null;
@@ -517,6 +538,9 @@ public class DiscordInteractionHandler {
         }
         if (resolved == null) {
             resolved = router.resolveTarget(DiscordChannelType.ID, routingChannel, interaction.text());
+            if (inThread) {
+                resolved = keepLinkedGroup(resolved, threadKey);
+            }
         }
         if (resolved == null || !sameIntegration(resolved.integration(), integration)) {
             trySend(reply, HELP_TEXT.formatted(DiscordChannelType.commandName(integration.getPlatformConfig())));
@@ -532,6 +556,34 @@ public class DiscordInteractionHandler {
             case GROUP -> discussInThread(reply, interaction, conversationKey, target.getTargetId(), message);
             default -> LOGGER.warnf("[DISCORD] Unsupported target type %s", target.getType());
         }
+    }
+
+    /**
+     * A thread's target lock lives for a day, its group discussion's link for a
+     * week. Once the lock has expired, a plain follow-up would otherwise route to
+     * the default target and replace a completed discussion's link instead of
+     * continuing it: the link keeps the group, for as long as the integration still
+     * binds it (a group an admin removed is not revived).
+     */
+    private ResolvedTarget keepLinkedGroup(ResolvedTarget resolved, String threadKey) {
+        if (resolved == null || groups == null || resolved.integration() == null || resolved.integration().getTargets() == null) {
+            return resolved;
+        }
+        Optional<String> linked = groups.linkedGroupId(threadKey);
+        if (linked == null || linked.isEmpty()) {
+            return resolved;
+        }
+        ChannelTarget current = resolved.target();
+        if (current != null && current.getType() == ChannelTarget.TargetType.GROUP && linked.get().equals(current.getTargetId())) {
+            return resolved;
+        }
+        for (ChannelTarget bound : resolved.integration().getTargets()) {
+            if (bound != null && bound.getType() == ChannelTarget.TargetType.GROUP && linked.get().equals(bound.getTargetId())) {
+                // The whole text: a trigger named in it is not this target's.
+                return new ResolvedTarget(bound, null, resolved.integration(), resolved.legacyBotToken(), resolved.legacySigningSecret());
+            }
+        }
+        return resolved;
     }
 
     /**
@@ -805,9 +857,15 @@ public class DiscordInteractionHandler {
             return;
         }
         if (response.errorCode() == 50083 && !threadOrChannel.equals(parentChannel)) {
-            DiscordResponse unarchived = api.unarchiveThread(integration, threadOrChannel);
-            if (unarchived.ok() && api.createMessage(integration, threadOrChannel, chunk).ok()) {
-                return;
+            try {
+                DiscordResponse unarchived = api.unarchiveThread(integration, threadOrChannel);
+                if (unarchived.ok() && api.createMessage(integration, threadOrChannel, chunk).ok()) {
+                    return;
+                }
+            } catch (DiscordDeliveryException e) {
+                // A 5xx or a network failure reopening the thread is a failed recovery, not
+                // the end: the parent channel below still gets the answer.
+                LOGGER.debugf("[DISCORD] Could not reopen thread %s to post into it: %s", sanitize(threadOrChannel), e.getMessage());
             }
         }
         if (!threadOrChannel.equals(parentChannel)) {

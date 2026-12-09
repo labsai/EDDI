@@ -261,6 +261,7 @@ The command is a guild command with one required string option, `message` (up to
 | Risk | Control |
 | --- | --- |
 | Forged request | `X-Signature-Ed25519` over `X-Signature-Timestamp` + the raw body, checked with the application's public key **before the body is parsed**. Anything that does not verify — a missing header, a non-hex value, an unknown application — is a 401 |
+| Thread targets | The target a thread's first command chose (`discord-thread-targets`, kept seven days like the discussion link) is shared the same way, and it fails closed whatever `eddi.cluster.degraded.nonces` says: while NATS is unreachable a command in a thread is answered with a notice and runs no turn, because one node's copy could give another node's command a different target in the same thread |
 | Replay | The timestamp must be within five minutes of the clock; each interaction id is processed once (a shared de-duplication cache, `discord-interaction-dedup`). Clustered, it fails closed: while NATS is unreachable (and `eddi.cluster.degraded.nonces` is `reject`, the default) interactions and events are refused with 503 rather than checked against one node's copy |
 | Cross-integration spoofing | The application comes from the endpoint path and is verified with its own key; the body's `application_id` must match; the integration is the one bound to the channel (or the thread's parent) **and** holding the key that verified the request |
 | Another server using your bot | `allowedGuildIds` is required and fails closed; an `APPLICATION_AUTHORIZED` event for a server outside it is logged and counted |
@@ -292,6 +293,18 @@ Discord itself confirms, asked with an integration's bot token, that the key whi
 is the application's. It is
 **off** by default: `discord:<userId>` is shared by every Discord application on the deployment,
 so one application's deauthorization would erase what the user keeps with another.
+
+### Identity-provider usernames starting with `discord:`
+
+`discord:` is a reserved principal namespace, like `slack:` and `teams:`: a login whose principal
+starts with it is refused with 401, because it could otherwise sign in as a Discord user and read
+that user's conversations. Before enabling the first Discord integration on an upgraded deployment,
+check your identity provider for usernames that start with `discord:` (case-insensitive). EDDI
+does not rename them or move their data: a conversation or memory entry belongs to the exact
+principal string, so renaming the account makes it a new owner and what the old name owned stays
+under the old name (the GDPR export of the old id lists it). Such an account is rare, since `:` is
+unusual in a username; if you have one, rename it in the provider before the upgrade and decide
+per account whether its history is worth moving.
 
 ## Configuration
 

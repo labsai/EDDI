@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -470,27 +471,43 @@ class DiscordHitlSupportTest {
         @Test
         @DisplayName("a worker that released its claim early does not remove the claim of a decision taken from a newer card")
         void anEarlyReleaseOnlyEndsItsOwnClaim() throws Exception {
-            hitl.correctionRepeat = Duration.ofMillis(300);
+            // No timing window: the first worker's repeated correction is held (its
+            // second edit blocks) until the second decision holds its claim, so the
+            // order the test checks is the order that happens, however the threads run.
+            hitl.correctionRepeat = Duration.ofMillis(1);
             var second = new CountDownLatch(1);
+            var secondHoldsItsClaim = new CountDownLatch(1);
+            var edits = new AtomicInteger();
+            when(api.editOriginal(any(), any(), anyString())).thenAnswer(inv -> {
+                if (edits.incrementAndGet() == 2) {
+                    secondHoldsItsClaim.await(5, TimeUnit.SECONDS);
+                }
+                return new DiscordResponse(200, mapper.createObjectNode(), 0);
+            });
             doThrow(new IConversationService.PlanMismatchException("changed")).doAnswer(inv -> {
                 second.await(5, TimeUnit.SECONDS);
                 return null;
             }).when(conversations).resumeConversation(eq(CONV), any(), isNull());
             try {
                 handle(click(DiscordHitlCards.APPROVE, APPROVER));
-                verify(api, timeout(2000)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
+                // The first worker has released its claim (the repeat's start) and is held
+                // in the repeated correction.
+                verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
                 for (int i = 0; i < 200 && !hitl.deciding.isEmpty(); i++) {
                     Thread.sleep(10);
                 }
-                // Within the first worker's repeat window, a decision for the same pause.
+                assertTrue(hitl.deciding.isEmpty(), "the first worker released its claim before repeating");
+                // A decision for the same pause, while the first worker is still repeating.
                 assertEquals(7, handle(click(DiscordHitlCards.REJECT, APPROVER)).path("type").asInt());
-                // The first worker finishes its repeat and ends.
-                verify(api, timeout(2000).times(2)).editOriginal(eq(integration), any(), eq(PLAN_CHANGED));
+                assertFalse(hitl.deciding.isEmpty(), "the second decision holds its claim");
+                // Only now may the first worker finish its repeat and end.
+                secondHoldsItsClaim.countDown();
                 Thread.sleep(100);
-                assertFalse(hitl.deciding.isEmpty(), "the second decision still holds its claim");
+                assertFalse(hitl.deciding.isEmpty(), "the first worker's end did not remove the second decision's claim");
                 assertEquals(DiscordHitlSupport.BEING_DECIDED,
                         handle(click(DiscordHitlCards.APPROVE, APPROVER)).path("data").path("content").asText());
             } finally {
+                secondHoldsItsClaim.countDown();
                 second.countDown();
             }
         }
@@ -554,7 +571,12 @@ class DiscordHitlSupportTest {
             when(records.tryRecord(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
             when(api.createMessage(eq(integration), eq(THREAD), any(Map.class))).thenThrow(new DiscordDeliveryException("down"));
             assertFalse(hitl.notifyApprovers(integration, THREAD, CONV, "agent-1", paused()));
-            verify(records).delete("discord|dev", CONV, PAUSE_EPOCH);
+            // Bound to the card that failed: a replacement posted meanwhile keeps its
+            // record.
+            var cardId = ArgumentCaptor.forClass(String.class);
+            verify(records).tryRecord(anyString(), anyString(), anyString(), cardId.capture(), anyString());
+            verify(records).deleteCard("discord|dev", CONV, PAUSE_EPOCH, cardId.getValue());
+            verify(records, never()).delete(anyString(), anyString(), anyString());
         }
 
         @Test
@@ -565,7 +587,10 @@ class DiscordHitlSupportTest {
             when(api.createMessage(eq(integration), eq(THREAD), any(Map.class)))
                     .thenReturn(new DiscordResponse(403, new ObjectMapper().createObjectNode(), 0));
             assertFalse(hitl.notifyApprovers(integration, THREAD, CONV, "agent-1", paused()));
-            verify(records).delete("discord|dev", CONV, PAUSE_EPOCH);
+            var cardId = ArgumentCaptor.forClass(String.class);
+            verify(records).tryRecord(anyString(), anyString(), anyString(), cardId.capture(), anyString());
+            verify(records).deleteCard("discord|dev", CONV, PAUSE_EPOCH, cardId.getValue());
+            verify(records, never()).delete(anyString(), anyString(), anyString());
             assertEquals(0, count("card_posted"));
         }
 

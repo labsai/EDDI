@@ -23,11 +23,13 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -290,7 +292,7 @@ class DiscordGroupThreadsTest {
         // Both read the link before either claimed it: the first reads of the outer and
         // of the nested command see it empty; the outer one's look before launching
         // (the second read) sees its own claim.
-        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var reads = new AtomicInteger();
         doAnswer(inv -> {
             int n = reads.incrementAndGet();
             return n == 1 || n == 3 ? null : mapping.get(inv.<String>getArgument(0));
@@ -424,6 +426,11 @@ class DiscordGroupThreadsTest {
     void theLinkCacheIsFailClosedAndSized() {
         assertTrue(CacheFactory.failsClosed(CacheFactory.DISCORD_GROUP_THREADS));
         assertEquals(100_000L, CacheFactory.maximumSizeFor(CacheFactory.DISCORD_GROUP_THREADS, DiscordGroupThreads.MAPPING_TTL));
+        // The thread's target lock is the same kind of state: a node-local copy could
+        // give
+        // another node's command a different target for the same thread.
+        assertTrue(CacheFactory.failsClosed(CacheFactory.DISCORD_THREAD_TARGETS));
+        assertEquals(100_000L, CacheFactory.maximumSizeFor(CacheFactory.DISCORD_THREAD_TARGETS, DiscordGroupThreads.MAPPING_TTL));
     }
 
     @Test
@@ -481,5 +488,122 @@ class DiscordGroupThreadsTest {
         assertNull(DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "1:uuid"));
         assertNull(DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "abandoned"));
         assertEquals("gc-1", DiscordGroupThreads.claimedDiscussion(DiscordGroupThreads.CLAIM_PREFIX + "1:uuid:gc-1"));
+    }
+
+    @Test
+    @DisplayName("a discussion that went back to waiting while a replacement held the link keeps the thread")
+    void aReplacementRechecksTheDiscussionAfterTakingTheLink() throws Exception {
+        // Read as COMPLETED (another group's, so the verdict is REPLACE) before the
+        // claim; by the time the claim is held, a continuation has paused it for a
+        // reviewer and restored the same discussion id, so the compare-and-set still
+        // landed. The second read decides.
+        mapping.put(THREAD, "gc-1");
+        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.COMPLETED))
+                .doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.AWAITING_APPROVAL)).when(groups)
+                .readGroupConversation("gc-1");
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        assertEquals("gc-1", mapping.get(THREAD), "the link of the waiting discussion is put back");
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
+        assertEquals(1, runs("busy"));
+        assertEquals(0, runs("started"));
+    }
+
+    @Test
+    @DisplayName("a replacement whose discussion is still finished after the claim replaces it, as before")
+    void aReplacementStillHappensWhenNothingChanged() throws Exception {
+        linked("other-group", USER, GroupConversationState.COMPLETED);
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups).startAndDiscussAsync(eq("g"), eq("q"), eq(USER), any());
+        assertEquals("gc-new", mapping.get(THREAD));
+    }
+
+    @Test
+    @DisplayName("a cache outage while linking a started discussion says so, and cancels what it started")
+    void anOutageWhileLinkingIsReported() throws Exception {
+        doAnswer(inv -> {
+            if ("gc-new".equals(inv.getArgument(2))) {
+                throw new ClusterUnavailableException("NATS is down (test)");
+            }
+            return mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+        }).when(cache).replace(any(), any(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verify(groups).cancelDiscussion("gc-new", ControlSignal.CANCEL_IMMEDIATE);
+        assertEquals(List.of(DiscordGroupThreads.CLUSTER_UNAVAILABLE), posted, "the discussion's own output is dropped, the outage is not");
+        assertEquals(1, runs("cluster_unavailable"));
+        assertEquals(0, runs("started"));
+    }
+
+    @Test
+    @DisplayName("while the backlog is sent, a reply that arrives joins the queue behind it")
+    void theGateDrainsInOrder() throws Exception {
+        List<String> order = new CopyOnWriteArrayList<>();
+        CountDownLatch inHeader = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        var gate = new DiscordGroupThreads.GatedPoster(text -> {
+            if (text.equals("header")) {
+                inHeader.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            order.add(text);
+        });
+        gate.post("header");
+        Thread opener = new Thread(gate::open);
+        opener.start();
+        assertTrue(inHeader.await(5, TimeUnit.SECONDS));
+        // A speaker's callback, on another thread, while the header is being sent.
+        gate.post("reply");
+        assertEquals(List.of(), order, "nothing overtakes the header");
+        release.countDown();
+        opener.join(5000);
+        assertEquals(List.of("header", "reply"), order);
+        gate.post("later");
+        assertEquals(List.of("header", "reply", "later"), order, "once drained the gate is open");
+    }
+
+    @Test
+    @DisplayName("a discard while the backlog is being sent drops the rest of it")
+    void discardStopsTheDrain() throws Exception {
+        List<String> order = new CopyOnWriteArrayList<>();
+        CountDownLatch inFirst = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        var gate = new DiscordGroupThreads.GatedPoster(text -> {
+            if (text.equals("one")) {
+                inFirst.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            order.add(text);
+        });
+        gate.post("one");
+        gate.post("two");
+        Thread opener = new Thread(gate::open);
+        opener.start();
+        assertTrue(inFirst.await(5, TimeUnit.SECONDS));
+        gate.discard();
+        release.countDown();
+        opener.join(5000);
+        assertEquals(List.of("one"), order);
+    }
+
+    @Test
+    @DisplayName("the group a thread's link names, for routing a follow-up after the target lock expired")
+    void linkedGroupId() throws Exception {
+        assertEquals(Optional.empty(), threads.linkedGroupId(THREAD));
+        linked("g-linked", USER, GroupConversationState.COMPLETED);
+        assertEquals(Optional.of("g-linked"), threads.linkedGroupId(THREAD));
+        mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "1:uuid");
+        assertEquals(Optional.empty(), threads.linkedGroupId(THREAD), "a start under way has no discussion yet");
+        mapping.put(THREAD, DiscordGroupThreads.CLAIM_PREFIX + "1:uuid:gc-1");
+        assertEquals(Optional.of("g-linked"), threads.linkedGroupId(THREAD), "a continuation's claim names its discussion");
+        doThrow(new ClusterUnavailableException("NATS is down (test)")).when(cache).get(any());
+        assertEquals(Optional.empty(), threads.linkedGroupId(THREAD));
     }
 }

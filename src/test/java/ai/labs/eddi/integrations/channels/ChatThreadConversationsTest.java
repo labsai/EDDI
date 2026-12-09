@@ -77,9 +77,21 @@ class ChatThreadConversationsTest {
     @DisplayName("a failed claim whose write landed anyway keeps the conversation")
     void ambiguousWriteThatLanded() throws Exception {
         when(store.createOrAdopt(any())).thenThrow(new IResourceStore.ResourceStoreException("timeout"));
-        when(store.readUserConversation(INTENT, USER)).thenReturn(null, mapping("mine"));
+        when(store.readUserConversationFromPrimary(INTENT, USER)).thenReturn(mapping("mine"));
         ThreadConversation thread = threads.open(AGENT, USER, INTENT);
         assertEquals("mine", thread.conversationId());
+        verify(conversations, never()).endConversation(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("a secondary that has not caught up cannot retire a conversation the primary's mapping names")
+    void laggingSecondaryDoesNotRetireTheCandidate() throws Exception {
+        when(store.createOrAdopt(any())).thenThrow(new IResourceStore.ResourceStoreException("timeout"));
+        // The ordinary read says there is no mapping; only the primary knows the write
+        // landed.
+        when(store.readUserConversation(INTENT, USER)).thenReturn(null);
+        when(store.readUserConversationFromPrimary(INTENT, USER)).thenReturn(mapping("mine"));
+        assertEquals("mine", threads.open(AGENT, USER, INTENT).conversationId());
         verify(conversations, never()).endConversation(anyString(), anyString());
     }
 
@@ -95,7 +107,7 @@ class ChatThreadConversationsTest {
     @DisplayName("a failed claim whose mapping cannot be read either keeps the conversation (it may be the thread's) and fails")
     void unreadableMappingAfterAFailedClaimKeepsTheCandidate() throws Exception {
         when(store.createOrAdopt(any())).thenThrow(new IResourceStore.ResourceStoreException("timeout"));
-        when(store.readUserConversation(INTENT, USER)).thenReturn(null).thenThrow(new IResourceStore.ResourceStoreException("unreadable"));
+        when(store.readUserConversationFromPrimary(INTENT, USER)).thenThrow(new IResourceStore.ResourceStoreException("unreadable"));
         var thrown = assertThrows(IResourceStore.ResourceStoreException.class, () -> threads.open(AGENT, USER, INTENT));
         assertEquals("timeout", thrown.getMessage(), "the claim's own failure propagates");
         verify(conversations, never()).endConversation(anyString(), anyString());

@@ -91,6 +91,10 @@ class ClusterCacheProtectionTest {
         assertThrows(ClusterUnavailableException.class, () -> links.putIfAbsent("app|thread", "claim:1:x"),
                 "a claim granted from one node's copy is a second discussion in the thread");
 
+        ICache<String, String> targets = factory.getCache(CacheFactory.DISCORD_THREAD_TARGETS, Duration.ofDays(7));
+        assertThrows(ClusterUnavailableException.class, () -> targets.putIfAbsent("discord:c:app|thread", "target"),
+                "a target granted from one node's copy is a second conversation in the thread");
+
         ICache<String, Boolean> teams = factory.getCache(CacheFactory.TEAMS_ACTIVITY_DEDUP, Duration.ofMinutes(10));
         assertNull(teams.putIfAbsent("k", Boolean.TRUE), "the opt-out still applies to replay protection");
     }

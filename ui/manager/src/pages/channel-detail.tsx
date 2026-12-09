@@ -404,9 +404,12 @@ export function ChannelDetailPage() {
     }
   }, [config, id, version, resolvedVersion, pendingSenderVersion]);
 
-  const isWebhook = draft?.channelType === "webhook";
-  const isEmail = draft?.channelType === "email";
-  const isDiscord = draft?.channelType === "discord";
+  // The server matches channel types case-insensitively and stores what it was
+  // given, so a REST-created "DISCORD" must still pick the Discord settings.
+  const draftType = draft?.channelType?.toLowerCase();
+  const isWebhook = draftType === "webhook";
+  const isEmail = draftType === "email";
+  const isDiscord = draftType === "discord";
   // The mail log belongs to the saved version: an unsaved switch to email has
   // no log yet (and a switch away still has one).
   // Case-insensitive, as the server's own check is.
@@ -427,7 +430,7 @@ export function ChannelDetailPage() {
         ? config?.channelType
         : latestConfig.data?.channelType;
   const savedIsEmail = currentType?.toLowerCase() === "email";
-  const isTeams = draft?.channelType === "teams";
+  const isTeams = draftType === "teams";
   const webhookUrl = isWebhook && id
     ? webhookEndpointUrl(window.location.origin, id)
     : isTeams

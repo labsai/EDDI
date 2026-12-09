@@ -51,6 +51,15 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
     public static final String DISCORD_GROUP_THREADS = "discord-group-threads";
 
     /**
+     * Discord thread → the target its first command chose. Its own cache, unlike
+     * the other channels' {@code channel-thread-locks}: it fails closed (two nodes
+     * handing the same thread different targets, from node-local copies during an
+     * outage, would run two conversations in it) and lives as long as the thread's
+     * group discussion link does.
+     */
+    public static final String DISCORD_THREAD_TARGETS = "discord-thread-targets";
+
+    /**
      * Bot Connector activity de-duplication (Teams retries a delivery it saw no 2xx
      * for).
      */
@@ -84,6 +93,7 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // Its own bucket: a bucket's age is the first registrant's, and these links
             // live a week while channel-thread-locks live a day.
             Map.entry(DISCORD_GROUP_THREADS, "DISCORD_GROUPS"),
+            Map.entry(DISCORD_THREAD_TARGETS, "DISCORD_TARGETS"),
             Map.entry(TEAMS_ACTIVITY_DEDUP, "DEDUP"),
             Map.entry("channel-thread-locks", "CHANNEL"),
             Map.entry("rag-ingestion-status", "RAG_INGESTION"));
@@ -152,7 +162,8 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
      */
     public static boolean failsClosed(String cacheName) {
         return "nonce-replay-protection".equals(cacheName) || WEBHOOK_DEDUP.equals(cacheName) || DISCORD_INTERACTION_DEDUP.equals(cacheName)
-                || DISCORD_GROUP_THREADS.equals(cacheName) || TEAMS_ACTIVITY_DEDUP.equals(cacheName);
+                || DISCORD_GROUP_THREADS.equals(cacheName) || DISCORD_THREAD_TARGETS.equals(cacheName)
+                || TEAMS_ACTIVITY_DEDUP.equals(cacheName);
     }
 
     @SuppressWarnings("unchecked")
@@ -181,7 +192,7 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // thread, and there is nothing to replay after recovery (an existing shared
             // value wins), so the "local" choice (which exists for replay protection that
             // can tolerate it) does not apply to them.
-            boolean failClosed = DISCORD_GROUP_THREADS.equals(name)
+            boolean failClosed = DISCORD_GROUP_THREADS.equals(name) || DISCORD_THREAD_TARGETS.equals(name)
                     || failsClosed(name) && ClusterConfig.REJECT.equals(clusterConfig.degradedNonces());
             return (ICache<K, V>) sharedWrappers.computeIfAbsent(localKey,
                     k -> new SharedKvCache<>(local, natsSharedState.get().bucket(new SharedBucket(bucket, bucketTtl, -1)), failClosed));
@@ -358,6 +369,11 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
             // than near it; in a cluster the link is in its NATS bucket, which has no
             // entry cap.
             Map.entry(DISCORD_GROUP_THREADS, 100_000L),
+
+            // One key per Discord thread that answered a command, kept for a week like the
+            // group link. An evicted target is a missing target: the thread's next command
+            // routes by its own trigger again.
+            Map.entry(DISCORD_THREAD_TARGETS, 100_000L),
 
             // Floor only, like the webhook cache - the real capacity is derived from
             // the TTL, see RATE_SIZED_CACHES. Every event of every Slack app takes a

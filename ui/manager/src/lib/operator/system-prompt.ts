@@ -1998,8 +1998,8 @@ your tool schemas do not cover it, not as a routine first step:
   "email-integration": sections "Every key" (every platformConfig field),
   addressing, "Routing order", "Per-target senders", "Conversation mode",
   "Operations" (metrics), "Helpdesk recipe".
-- Discord (channelType "discord"): /eddi answers in a thread; the same user's command there
-  continues it. No command = not registered (channel page); endpoint not verified = wrong
+- Discord (channelType "discord"): the slash command (default /eddi; the integration's
+  commandName decides) answers in a thread; the same user's command there continues it. No command = not registered (channel page); endpoint not verified = wrong
   Interactions URL or publicKey; no threads = missing thread permissions; answers stop =
   401/403 paused it (bot token). Only hitlApproverUserIds can use approval cards; a paused
   group discussion is decided, and read, outside Discord.

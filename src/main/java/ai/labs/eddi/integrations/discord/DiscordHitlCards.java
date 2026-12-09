@@ -108,6 +108,29 @@ public final class DiscordHitlCards {
      */
     public static Map<String, Object> approvalCard(ChatHitlNotices.CardPlan plan, String conversationId, String agentId, String planHash,
                                                    PendingToolCallBatch pendingToolCalls) {
+        return approvalCard(plan, conversationId, agentId, planHash, pendingToolCalls, DiscordChannelType.DEFAULT_COMMAND_NAME);
+    }
+
+    /**
+     * What a card without buttons because its pause could not be read says to do.
+     * Slack's wording ("send another message") does not apply: an interactions-mode
+     * thread ignores ordinary messages, and only the slash command posts a card.
+     */
+    static String unknownPauseNote(String commandName) {
+        return "The pause could not be read yet, so this card has no buttons. The conversation's user can run `/"
+                + DiscordMarkdown.code(commandName) + "` in its thread again to get a card with buttons, or approve or reject in the "
+                + "Manager or via the API (REST or MCP).";
+    }
+
+    /**
+     * As above, naming the integration's own slash command where a card has to tell
+     * the reader which command to run.
+     *
+     * @param commandName
+     *            the integration's configured slash command, without the slash
+     */
+    public static Map<String, Object> approvalCard(ChatHitlNotices.CardPlan plan, String conversationId, String agentId, String planHash,
+                                                   PendingToolCallBatch pendingToolCalls, String commandName) {
         StringBuilder content = new StringBuilder("⏸️ **A conversation is waiting for approval.**");
         if (plan.pauseReason() != null && !plan.pauseReason().isBlank()) {
             content.append("\n> ").append(DiscordMarkdown.oneLine(plan.pauseReason(), MAX_REASON));
@@ -124,7 +147,9 @@ public final class DiscordHitlCards {
             content.append(" · agent ").append(DiscordMarkdown.escape(agentId));
         }
         if (plan.note() != null) {
-            content.append("\n").append(plan.note());
+            content.append("\n").append(plan.noActionsReason() == ChatHitlNotices.NoActionsReason.UNKNOWN_PAUSE
+                    ? unknownPauseNote(commandName)
+                    : plan.note());
         } else if (!plan.withActions()) {
             content.append("\n").append(switch (plan.noActionsReason()) {
                 case NO_APPROVERS -> "No approvers are configured (hitlApproverUserIds), so this card has no buttons. Decide in the "

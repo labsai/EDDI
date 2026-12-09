@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.discord;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -452,6 +453,18 @@ class DiscordInteractionHandlerTest {
         }
 
         @Test
+        @DisplayName("a 5xx on the deferred-message path still tries the bot's own message")
+        void deferredPathFailureFallsBack() throws Exception {
+            when(api.originalMessageId(any(), any())).thenThrow(new DiscordDeliveryException("HTTP 500"));
+            handler.handle(accepted(command("hello")));
+            verify(api).createMessage(integration, CHANNEL, "\uD83E\uDDF5 hello");
+            verify(api).startThreadFromMessage(integration, CHANNEL, OWN, "hello");
+            verify(api).createMessage(integration, OWN, "agent says hi");
+            assertEquals(1, threadsCreated("own_message"));
+            assertEquals(0, threadsCreated("failed"));
+        }
+
+        @Test
         @DisplayName("the deferred message is read again when Discord has not stored it yet")
         void retriesTheOriginalMessage() throws Exception {
             when(api.originalMessageId(any(), any())).thenReturn(Optional.empty(), Optional.of(ORIGINAL));
@@ -502,6 +515,16 @@ class DiscordInteractionHandlerTest {
             order.verify(api).unarchiveThread(integration, ORIGINAL);
             order.verify(api).createMessage(integration, ORIGINAL, "agent says hi");
             verify(api, never()).createMessage(eq(integration), eq(CHANNEL), anyString());
+        }
+
+        @Test
+        @DisplayName("a 5xx while reopening an archived thread still reaches the parent channel")
+        void unarchiveFailureFallsBackToTheParent() throws Exception {
+            DiscordResponse archived = new DiscordResponse(400, mapper.createObjectNode(), 50083);
+            when(api.createMessage(integration, ORIGINAL, "agent says hi")).thenReturn(archived);
+            when(api.unarchiveThread(integration, ORIGINAL)).thenThrow(new DiscordDeliveryException("HTTP 500"));
+            handler.handle(accepted(command("hello")));
+            verify(api).createMessage(integration, CHANNEL, "<#" + ORIGINAL + ">\nagent says hi");
         }
 
         @Test
@@ -703,6 +726,43 @@ class DiscordInteractionHandlerTest {
         verify(threads, never()).open(eq("agent-removed"), anyString(), anyString());
         verify(threads).open(eq("agent-1"), anyString(), anyString());
         verify(router, never()).lockThreadTarget(anyString(), anyString(), anyString(), eq(removed));
+    }
+
+    @Test
+    @DisplayName("a follow-up after the target lock expired continues the thread's linked group, not the default target")
+    void anExpiredLockKeepsTheLinkedGroup() throws Exception {
+        ChannelTarget group = new ChannelTarget();
+        group.setName("team");
+        group.setType(ChannelTarget.TargetType.GROUP);
+        group.setTargetId("g");
+        integration.setTargets(List.of(agentTarget, group));
+        when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD)).thenReturn(null);
+        when(groups.linkedGroupId(APP + "|" + THREAD)).thenReturn(Optional.of("g"));
+        handler.handle(triage(inThread("and now?")).accepted());
+        verify(groups).run(eq(APP + "|" + THREAD), eq("g"), eq("discord:" + USER), eq("and now?"), any());
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+        verify(router).claimThreadTarget(eq("discord"), eq(CHANNEL), eq(APP + "|" + THREAD), any());
+    }
+
+    @Test
+    @DisplayName("a linked group the binding no longer has is not revived by the link")
+    void aRemovedLinkedGroupIsNotUsed() throws Exception {
+        when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD)).thenReturn(null);
+        when(groups.linkedGroupId(APP + "|" + THREAD)).thenReturn(Optional.of("g-removed"));
+        handler.handle(triage(inThread("more")).accepted());
+        verify(groups, never()).run(anyString(), anyString(), anyString(), anyString(), any());
+        verify(threads).open(eq("agent-1"), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("while the shared thread targets cannot be reached the user is told, and no turn runs")
+    void anOutageOfTheTargetCacheIsReported() throws Exception {
+        when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD))
+                .thenThrow(new ClusterUnavailableException("NATS is down (test)"));
+        handler.handle(triage(inThread("more")).accepted());
+        verify(api).createMessage(eq(integration), anyString(), eq(DiscordInteractionHandler.THREAD_STATE_UNAVAILABLE));
+        verify(threads, never()).open(anyString(), anyString(), anyString());
+        verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     @Test

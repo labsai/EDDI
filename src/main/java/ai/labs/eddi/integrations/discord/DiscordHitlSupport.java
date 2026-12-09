@@ -211,7 +211,7 @@ public class DiscordHitlSupport {
         }
         Map<String, Object> card = DiscordHitlCards.approvalCard(plan, conversationId, agentId,
                 bookmark != null ? HitlPlanHash.presentable(bookmark.getHitlPlanHash()) : null,
-                bookmark != null ? bookmark.getHitlPendingToolCalls() : null);
+                bookmark != null ? bookmark.getHitlPendingToolCalls() : null, DiscordChannelType.commandName(integration.getPlatformConfig()));
         try {
             DiscordResponse response = api.createMessage(integration, target, card);
             if (!response.ok()) {
@@ -233,7 +233,9 @@ public class DiscordHitlSupport {
             return;
         }
         try {
-            approvalRecords.delete(key, conversationId, plan.pauseEpoch());
+            // Bound to this card: a replacement posted for the same pause while this
+            // request was outstanding owns the record by now, and must keep it.
+            approvalRecords.deleteCard(key, conversationId, plan.pauseEpoch(), plan.cardId());
         } catch (RuntimeException e) {
             LOGGER.warnf("[DISCORD] Could not delete the record of an undelivered approval card for %s: %s", sanitize(conversationId),
                     e.getMessage());
