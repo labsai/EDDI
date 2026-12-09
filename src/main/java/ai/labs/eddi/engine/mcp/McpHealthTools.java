@@ -52,6 +52,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
 @ApplicationScoped
 @OrgBound
 @McpErrorResults
+@McpAuditBinding
 public class McpHealthTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpHealthTools.class);
@@ -224,6 +225,7 @@ public class McpHealthTools {
         }
     }
 
+    @McpAudited(target = 0)
     @Tool(name = "update_agent_health_profile", description = "Store an agent's health profile (replaces the stored one; every field is "
             + "optional and falls back to the preset). Changes the bands and the status at once and leaves a PROFILE_CHANGE marker on the "
             + "charts. Needs EDIT on the agent. Invalid fields come back as violations with a dotted path (thresholds.resolutionRate.red, "
@@ -251,7 +253,7 @@ public class McpHealthTools {
             }
             return jsonSerialization.serialize(response.getEntity());
         } catch (IOException e) {
-            return errorJson("profile is not valid JSON: " + e.getMessage(), "BAD_REQUEST", null);
+            return errorJson("profile is not valid JSON", "BAD_REQUEST", null);
         } catch (Exception e) {
             return codedFailure(LOGGER, "update_agent_health_profile", e);
         }

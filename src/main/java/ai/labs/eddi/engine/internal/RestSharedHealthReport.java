@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.health.HealthReportRateLimiter.Charge;
 import ai.labs.eddi.engine.health.model.HealthReportLink;
 import ai.labs.eddi.engine.health.report.HealthReports.ReportBrand;
 import ai.labs.eddi.engine.health.report.HealthReports.SharedHealthReport;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard.UseCheck;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
@@ -31,6 +32,7 @@ import java.util.Optional;
  * @see IRestSharedHealthReport
  */
 @ApplicationScoped
+@OrgBound
 public class RestSharedHealthReport implements IRestSharedHealthReport {
 
     private static final Logger LOGGER = Logger.getLogger(RestSharedHealthReport.class);

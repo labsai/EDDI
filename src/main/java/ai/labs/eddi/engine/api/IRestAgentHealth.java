@@ -172,9 +172,10 @@ public interface IRestAgentHealth {
     @GET
     @Path("/profile")
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(summary = "Read an agent's health profile", description = "The effective profile — preset, critical measures, thresholds, "
-            + "budgets, SLO and overrides — with stored=false when nothing is stored and these are the preset's defaults. Unversioned and "
-            + "not part of agent export or sync. Requires VIEW.")
+    @Operation(operationId = "readAgentHealthProfile", summary = "Read an agent's health profile",
+               description = "The effective profile — preset, critical measures, thresholds, "
+                       + "budgets, SLO and overrides — with stored=false when nothing is stored and these are the preset's defaults. Unversioned and "
+                       + "not part of agent export or sync. Requires VIEW.")
     @APIResponse(responseCode = "200", description = "The effective profile.")
     @APIResponse(responseCode = "403", description = "The caller may not view this agent.")
     @APIResponse(responseCode = "404", description = "No such agent.")
