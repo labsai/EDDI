@@ -674,9 +674,11 @@ public class Conversation implements IConversation {
         }
         // The keys this turn rewrites are no longer contested (the write records them
         // as ACCEPTED); decided now so the stored document agrees. A make-up write is
-        // not: the store may still refuse it (the slot changed or was removed), and then
+        // not: the store may still refuse it (the slot changed or was removed), and
+        // then
         // nothing was accepted, so the marker is lifted only when the write confirms it
-        // (see storePropertiesPermanently). The owed markers stay in the stored document
+        // (see storePropertiesPermanently). The owed markers stay in the stored
+        // document
         // until the write has succeeded (S5).
         Set<String> rewritten = longTermKeysToWrite(owed);
         rewritten.removeIf(key -> isMakeUp(owed, key, conversationMemory.getConversationProperties().get(key)));

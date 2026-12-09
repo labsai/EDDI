@@ -283,7 +283,8 @@ class ConversationLongTermPersistenceTest {
         when(userMemoryStore.upsertIfUnchanged(any(UserMemoryEntry.class), any())).thenReturn(false);
 
         nextTurn().say("thanks", new LinkedHashMap<>());
-        // Scheduled, not yet confirmed: the marker stays until the write has an outcome.
+        // Scheduled, not yet confirmed: the marker stays until the write has an
+        // outcome.
         assertTrue(memory.getConversationProperties().containsKey(Conversation.KEY_CONTESTED_MEMORIES));
         commit();
 
