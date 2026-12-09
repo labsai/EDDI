@@ -189,6 +189,32 @@
       "olderVersion": "这是较早的版本（v{{shown}}）。当前版本是 v{{current}}。",
       "showCurrent": "显示当前版本",
       "historyTrimmed": "v{{oldest}} 之前的版本已不再保留。"
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "已回答，但被提前终止",
+        "noAnswer": "无答案",
+        "roundFailed": "本轮失败",
+        "failed": "讨论失败"
+      },
+      "continuable": "之前的一轮已有答案；你可以继续讨论。",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "没有成员作答。",
+        "NO_DECISION": "投票或裁决未能得出决定，之后也没有综合总结。",
+        "SYNTHESIS_FAILED": "综合总结的发言失败，因此没有最终答案。",
+        "SYNTHESIS_NOT_RUN": "综合总结阶段从未运行，因此没有最终答案。",
+        "TURN_LIMIT_REACHED": "发言轮次上限使讨论提前结束。",
+        "COST_CEILING_REACHED": "费用上限使讨论提前结束。",
+        "DISCUSSION_ERROR": "讨论因错误而停止。",
+        "REJECTED_BY_HUMAN": "审核人拒绝了该结果。",
+        "APPROVAL_TIMED_OUT": "审批超时，结果被拒绝。",
+        "NO_PROGRESS": "任务审批没有进展，因此讨论已被终止。"
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "已跳过",
+      "FAILED": "失败",
+      "TIMED_OUT": "已超时"
     }
   },
   "taskBoard": {

@@ -1,6 +1,6 @@
 ## ✨ feat(org): bind the org in filters, mappers and routes outside resource methods (organizations Phase 1, package 4) (2026-11-23)
 
-**Repo:** EDDI (`feat/org-4-outside-resources`, stacked on `feat/org-3-request-binding`)
+**Repo:** EDDI (`feat/org-4-outside-resources`, targets `main`)
 
 ### What changed and why
 
@@ -31,12 +31,14 @@ org data. In single mode that is always `default`, so behaviour is unchanged.
   read branding. They already pick the brand by request host, and the host binding of plan §7.1
   will plug in through the same `OrgRequest`.
 
-**31 classes are `@OrgNeutral`**, each with a reason:
+**37 classes are `@OrgNeutral`**, each with a reason:
 
-- the 18 exception mappers, `OpenAiExceptionMapper` included, which map an exception to a
+- the 20 exception mappers, `OpenAiExceptionMapper` included, which map an exception to a
   response and read no data;
 - `OpenAiAuthFilter`, `SpaceHeaderFilter`, `NamelessPrincipalAugmentor`,
-  `LegacyPathRewriteFilter`, `RequestArrivalStamp` and `AgentOriginatedRequestFilter`;
+  `LegacyPathRewriteFilter`, `RequestArrivalStamp`, `AgentOriginatedRequestFilter`,
+  `ConfigChangeRequestFilter`, `TaintedRequestFilter`, `SseResponseHeadersFilter` and
+  `TeamsWebhookAuthMechanism` (the last four arrived on `main` after this branch was cut);
 - seven that read only deployment config:
   - `HstsHeaderFilter`, `HttpMethodGuard`, `RequestBodyLimitGuard` and
     `UnauthenticatedRequestGuard` (Vert.x filters);

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStepStack;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
@@ -135,6 +136,31 @@ class ToolLoopRunnerCostCeilingTest {
         assertEquals(3, modelCalls);
         assertEquals(ToolLoopRunner.costCeilingReachedMessage(), result.response());
         assertTrue(result.trace().stream().anyMatch(t -> "cost_ceiling".equals(t.get("type"))), String.valueOf(result.trace()));
+    }
+
+    @Test
+    @DisplayName("the loop's unrecorded spend is visible to a delegation its tools admit, and withdrawn when the run is over")
+    void unrecordedSpendIsTrackedForTheRun() throws Exception {
+        IConversationMemory memory = memory(null);
+        SpendReservations reservations = new SpendReservations();
+        when(memory.getSpendReservations()).thenReturn(reservations);
+        List<Double> seenByTools = new ArrayList<>();
+        ToolExecutor lookup = (request, memoryId) -> {
+            seenByTools.add(reservations.unrecordedUsd());
+            return "ok";
+        };
+        var spec = ToolSpecification.builder().name("lookup").description("d").build();
+        setup = new AgentOrchestrator.ToolSetup(List.of(spec), Map.of("lookup", lookup), Map.of("lookup", "builtin"), List.of(spec),
+                Map.of(), Map.of(), Map.of());
+        task.setMaxToolIterations(2);
+
+        run(memory);
+
+        // Each round costs $0.01: the tools of round one see $0.01, of round two $0.02.
+        assertEquals(2, seenByTools.size(), String.valueOf(seenByTools));
+        assertEquals(0.01, seenByTools.get(0), 1e-9);
+        assertEquals(0.02, seenByTools.get(1), 1e-9);
+        assertEquals(0.0, reservations.unrecordedUsd(), 1e-9, "recorded by the task from here on, so no longer counted as unrecorded");
     }
 
     @Test

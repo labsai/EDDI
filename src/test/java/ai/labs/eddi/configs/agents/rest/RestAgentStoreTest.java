@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -34,6 +35,7 @@ import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
+import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -122,6 +124,8 @@ class RestAgentStoreTest {
     private AgentSigningService agentSigningService;
     @Mock
     private IAgentFactory agentFactory;
+    @Mock
+    private VaultGrantService vaultGrantService;
 
     private RestAgentStore restAgentStore;
 
@@ -130,7 +134,7 @@ class RestAgentStoreTest {
         openMocks(this);
         restAgentStore = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                 capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), agentSigningService, agentFactory, "default",
-                mock(AgentCascadeService.class));
+                mock(AgentCascadeService.class), vaultGrantService);
         // The Agent is live at v1: a cascade is only allowed against the CURRENT
         // version, since it tears down workflows and schedules before the delete —
         // the only place the version used to be checked — has run.
@@ -209,14 +213,37 @@ class RestAgentStoreTest {
             IAgent unrelated = mock(IAgent.class);
             when(unrelated.getAgentId()).thenReturn(OTHER_AGENT_ID);
             when(unrelated.getAgentVersion()).thenReturn(3);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of(runningWithoutRecord, unrelated));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
 
             verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
             verify(agentFactory).undeployAgent(Deployment.Environment.test, AGENT_ID, 1);
             verify(agentFactory, never()).undeployAgent(any(), eq(OTHER_AGENT_ID), anyInt());
+        }
+
+        @Test
+        @DisplayName("undeploys an older registered version that has no record next to a newer recorded one")
+        void undeploysOlderUnrecordedVersion() throws Exception {
+            // v1 deployed with autoDeploy=false writes no record; v2 has one. The latest
+            // version per agent id is v2 alone, so only the full registry names v1.
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenReturn(List.of(deployed(Deployment.Environment.production, AGENT_ID, 2)));
+            IAgent older = mock(IAgent.class);
+            when(older.getAgentId()).thenReturn(AGENT_ID);
+            when(older.getAgentVersion()).thenReturn(1);
+            IAgent newer = mock(IAgent.class);
+            when(newer.getAgentId()).thenReturn(AGENT_ID);
+            when(newer.getAgentVersion()).thenReturn(2);
+            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(older, newer));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
+
+            restAgentStore.deleteAgent(AGENT_ID, 2, false, false);
+
+            verify(agentFactory).undeployAgent(Deployment.Environment.production, AGENT_ID, 1);
+            verify(agentFactory, times(1)).undeployAgent(Deployment.Environment.production, AGENT_ID, 2);
         }
 
         @Test
@@ -227,8 +254,8 @@ class RestAgentStoreTest {
             IAgent running = mock(IAgent.class);
             when(running.getAgentId()).thenReturn(AGENT_ID);
             when(running.getAgentVersion()).thenReturn(1);
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.production)).thenReturn(List.of(running));
-            when(agentFactory.getAllLatestAgents(Deployment.Environment.test)).thenReturn(List.of());
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of());
 
             restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
 
@@ -250,6 +277,40 @@ class RestAgentStoreTest {
             restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
 
             verify(agentFactory, never()).invalidateAgentCaches(anyString());
+        }
+
+        @Test
+        @DisplayName("a permanent delete removes the agent from every vault grant")
+        void permanentDeleteRevokesVaultGrants() throws Exception {
+            restAgentStore.deleteAgent(AGENT_ID, 1, true, false);
+
+            verify(vaultGrantService).revokeDeletedAgent(eq(AGENT_ID), any());
+        }
+
+        @Test
+        @DisplayName("a soft delete keeps the vault grants, so a restored agent is still granted")
+        void softDeleteKeepsVaultGrants() throws Exception {
+            restAgentStore.deleteAgent(AGENT_ID, 1, false, false);
+
+            verify(vaultGrantService, never()).revokeDeletedAgent(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a permanent delete that fails keeps the vault grants of the agent it did not delete")
+        void refusedPermanentDeleteKeepsVaultGrants() throws Exception {
+            doThrow(new IllegalStateException("store unavailable")).when(AgentStore).deleteAllPermanently(AGENT_ID);
+
+            assertThrows(RuntimeException.class, () -> restAgentStore.deleteAgent(AGENT_ID, 1, true, false));
+
+            verify(vaultGrantService, never()).revokeDeletedAgent(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a failed grant sweep does not fail the delete that already happened")
+        void failedGrantSweepDoesNotFailDelete() throws Exception {
+            when(vaultGrantService.revokeDeletedAgent(anyString(), any())).thenThrow(new IllegalStateException("vault down"));
+
+            assertDoesNotThrow(() -> restAgentStore.deleteAgent(AGENT_ID, 1, true, false));
         }
 
         @Test
@@ -298,11 +359,62 @@ class RestAgentStoreTest {
             doThrow(new ForbiddenException("no")).when(denyingGuard).requireAccess(eq("agent-x"), eq(AccessLevel.EDIT), any());
             var guardedStore = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, denyingGuard, agentSigningService, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
 
             assertThrows(ForbiddenException.class, () -> guardedStore.updateAgent("agent-x", 1, referencing(PKG1_ID), false));
 
             verify(restWorkflowStore, never()).readWorkflow(anyString(), anyInt());
+        }
+
+        @Test
+        @DisplayName("an agent-originated update that the oversight guard refuses writes nothing")
+        void agentOriginatedOversightChangeIsRefusedBeforeAnyWrite() throws Exception {
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            doThrow(new ForbiddenException("oversight")).when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            assertThrows(ForbiddenException.class, () -> restAgentStore.updateAgent(AGENT_ID, 1, referencing(PKG1_ID), false));
+
+            verify(AgentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
+            verifyNoInteractions(capabilityRegistryService);
+        }
+
+        @Test
+        @DisplayName("version 0 is resolved to the current version before the oversight guard reads the stored agent")
+        void oversightGuardReadsTheResolvedVersion() throws Exception {
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            AtomicBoolean storedAgentRead = new AtomicBoolean();
+            doAnswer(invocation -> {
+                ((AgentCallOversightGuard.StoredAgent) invocation.getArgument(2)).read();
+                storedAgentRead.set(true);
+                return null;
+            }).when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            restAgentStore.updateAgent(AGENT_ID, 0, referencing(PKG1_ID), false);
+
+            assertTrue(storedAgentRead.get(), "the guard's stored-agent callback ran");
+            // read(AGENT_ID, 1) also serves the dynamicOrigin lookup; the point is that
+            // nothing asks the store for the literal version 0.
+            verify(AgentStore, atLeastOnce()).read(AGENT_ID, 1);
+            verify(AgentStore, never()).read(AGENT_ID, 0);
+        }
+
+        @Test
+        @DisplayName("version 0 is resolved once: the oversight check and the write target the same version even if a new one lands between")
+        void oversightCheckAndWriteUseOneResolvedVersion() throws Exception {
+            // The current version moves from 1 to 2 after the first lookup — a human saving
+            // in between. Both the check and the write must stay on the first answer.
+            when(AgentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(AGENT_ID, 1), resourceId(AGENT_ID, 2));
+            AgentCallOversightGuard oversightGuard = mock(AgentCallOversightGuard.class);
+            doAnswer(invocation -> ((AgentCallOversightGuard.StoredAgent) invocation.getArgument(2)).read())
+                    .when(oversightGuard).requireNoOversightChange(eq(AGENT_ID), any(), any());
+            restAgentStore.oversightGuard = oversightGuard;
+
+            restAgentStore.updateAgent(AGENT_ID, 0, referencing(PKG1_ID), false);
+
+            verify(AgentStore).update(eq(AGENT_ID), eq(1), any(), anyBoolean());
+            verify(AgentStore, never()).update(eq(AGENT_ID), eq(2), any(), anyBoolean());
         }
 
         @Test
@@ -909,7 +1021,7 @@ class RestAgentStoreTest {
             signing = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
             when(AgentStore.update(eq(AGENT_ID), eq(1), any(), anyBoolean())).thenReturn(2);
         }
 
@@ -1241,7 +1353,7 @@ class RestAgentStoreTest {
             signing = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
             stored = new AgentConfiguration();
             stored.setWorkflows(new ArrayList<>());
             // A fresh copy per read, as the real store deserializes one: the endpoint
@@ -1291,10 +1403,10 @@ class RestAgentStoreTest {
             Response response = store.createSigningKey(AGENT_ID, 1);
 
             assertEquals(200, response.getStatus(), "201 makes DocumentDescriptorFilter create a second descriptor");
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             assertNotNull(descriptor.getLastModifiedOn());
-            verify(documentDescriptorStore, never()).createDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
         }
 
         /**
@@ -1316,9 +1428,9 @@ class RestAgentStoreTest {
 
             assertEquals(200, response.getStatus());
             var order = inOrder(documentDescriptorStore, AgentStore);
-            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             order.verify(AgentStore).update(eq(AGENT_ID), eq(2), any(), eq(true));
-            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(2), same(atTwo));
+            order.verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(2), same(atTwo), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=3"), atTwo.getResource());
         }
@@ -1344,7 +1456,7 @@ class RestAgentStoreTest {
             assertEquals(200, response.getStatus());
             assertTrue(response.getLocation().toString().endsWith(AGENT_ID + "?version=2"), response.getLocation().toString());
             assertNotNull(vaultKey(1), "the declared key's private half is kept");
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
         }
 
         @Test
@@ -1527,7 +1639,7 @@ class RestAgentStoreTest {
             signing = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
-                    mock(AgentCascadeService.class));
+                    mock(AgentCascadeService.class), mock(VaultGrantService.class));
             v1 = signing.generateKey("default", AGENT_ID, 1);
             v2 = signing.generateKey("default", AGENT_ID, 2);
             var identity = new AgentConfiguration.AgentIdentity();
@@ -1567,7 +1679,7 @@ class RestAgentStoreTest {
             assertEquals(v1.publicKeyB64(), keys.get(0).publicKeyB64(), "the entry stays, so entries it signed are recognised and refused");
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey("agent-signing-key:" + AGENT_ID + ":v1"));
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v2"));
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
         }
 
@@ -1719,7 +1831,7 @@ class RestAgentStoreTest {
             Response response = store.revokeSigningKey(AGENT_ID, 1, 2);
 
             assertEquals(200, response.getStatus());
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             verify(AgentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
         }
@@ -1732,8 +1844,8 @@ class RestAgentStoreTest {
             store.revokeSigningKey(AGENT_ID, 1, 1);
 
             // Only the revoke's own move, from 1 to 2: no catch-up from 0.
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
-            verify(documentDescriptorStore, never()).updateDescriptor(eq(AGENT_ID), eq(0), any());
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(eq(AGENT_ID), eq(0), any(), any());
         }
 
         @Test
@@ -1770,7 +1882,7 @@ class RestAgentStoreTest {
 
             assertEquals(200, response.getStatus());
             assertTrue(response.getLocation().toString().endsWith(AGENT_ID + "?version=2"), response.getLocation().toString());
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertEquals(URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"), descriptor.getResource());
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey("agent-signing-key:" + AGENT_ID + ":v1"));
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v2"), "the other key is untouched");
@@ -1792,7 +1904,7 @@ class RestAgentStoreTest {
             Response response = store.revokeSigningKey(AGENT_ID, 0, 1);
 
             assertEquals(200, response.getStatus());
-            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1), same(descriptor), any());
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vaultKey("agent-signing-key:" + AGENT_ID));
         }
 
@@ -1819,7 +1931,7 @@ class RestAgentStoreTest {
 
             assertEquals("socket closed", e.getMessage());
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v1"), "still declared unrevoked, so still needed");
-            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any(), any());
         }
 
         /**
@@ -1847,7 +1959,7 @@ class RestAgentStoreTest {
             assertThrows(IllegalStateException.class, () -> store.revokeSigningKey(AGENT_ID, 0, 1));
 
             assertEquals("legacy-private-key", vaultKey("agent-signing-key:" + AGENT_ID), "still declared, so still needed");
-            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any(), any());
         }
 
         @Test
@@ -1860,7 +1972,7 @@ class RestAgentStoreTest {
 
             assertEquals("socket closed", e.getMessage());
             assertNotNull(vaultKey("agent-signing-key:" + AGENT_ID + ":v1"));
-            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(anyString(), anyInt(), any(), any());
         }
 
         @Test
@@ -2125,6 +2237,27 @@ class RestAgentStoreTest {
             var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(AgentStore).create(captor.capture());
             assertNull(captor.getValue().getDynamicOrigin());
+        }
+
+        /**
+         * A POST naming another user and conversation used to be stored as sent: the
+         * agent then counted against that user's standalone sub-agent cap and was
+         * deleted by that conversation's cleanup and teardown_agent.
+         */
+        @Test
+        @DisplayName("a create cannot plant a marker naming another user's conversation")
+        void createDropsTheBodysOrigin() throws Exception {
+            when(AgentStore.create(any())).thenReturn(resourceId(AGENT_ID, 1));
+            AgentConfiguration body = new AgentConfiguration();
+            body.setWorkflows(new ArrayList<>());
+            body.setDynamicOrigin(new AgentConfiguration.DynamicOrigin("victim-parent", "victim-conv", "victim-gc", "victim-user"));
+
+            restAgentStore.createAgent(body);
+
+            var captor = ArgumentCaptor.forClass(AgentConfiguration.class);
+            verify(AgentStore).create(captor.capture());
+            assertNull(captor.getValue().getDynamicOrigin());
+            verify(AgentStore, never()).stampDynamicOrigin(anyString(), anyInt(), any());
         }
     }
 

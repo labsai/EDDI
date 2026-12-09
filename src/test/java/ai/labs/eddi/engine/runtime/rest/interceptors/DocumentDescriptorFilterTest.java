@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.rest.interceptors;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
@@ -77,7 +78,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -89,7 +90,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -101,7 +102,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -113,7 +114,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -126,7 +127,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -139,7 +140,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -152,7 +153,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
     }
 
@@ -425,7 +426,7 @@ class DocumentDescriptorFilterTest {
             doAnswer(invocation -> {
                 boundOrg.set(OrgContext.current());
                 return null;
-            }).when(documentDescriptorStore).createDescriptor(any(), anyInt(), any());
+            }).when(documentDescriptorStore).createDescriptor(any(), anyInt(), any(), any());
 
             filter.filter(request, response);
 
@@ -466,7 +467,7 @@ class DocumentDescriptorFilterTest {
             assertDoesNotThrow(() -> noOrgFilter.filter(request, response));
 
             assertEquals(1, refusing.resolutions());
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -484,7 +485,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore).createDescriptor(eq("abcdef1234567890ab"), eq(1), any());
+            verify(documentDescriptorStore).createDescriptor(eq("abcdef1234567890ab"), eq(1), any(), any());
         }
 
         @Test
@@ -499,7 +500,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -519,7 +520,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -534,7 +535,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -548,7 +549,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -563,7 +564,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).createDescriptor(any(), anyInt(), any(), any());
         }
     }
 
@@ -590,7 +591,29 @@ class DocumentDescriptorFilterTest {
             filter.filter(request, response);
 
             verify(descriptor).setDeleted(true);
-            verify(documentDescriptorStore).setDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor));
+            verify(documentDescriptorStore).setDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor), eq(ChangeKind.DELETE));
+        }
+
+        @Test
+        @DisplayName("a descriptor RestVersionInfo already flagged is written again but recorded once, not twice")
+        void alreadyFlaggedRecordsNothing() throws Exception {
+            var request = mock(ContainerRequestContext.class);
+            var response = mock(ContainerResponseContext.class);
+            when(response.getStatus()).thenReturn(200);
+            when(request.getMethod()).thenReturn("DELETE");
+            when(response.getHeaderString("Location")).thenReturn(null);
+            when(uriInfo.getRequestUri())
+                    .thenReturn(URI.create("http://localhost:7070/agentstore/agents/aabbccdd11223344eeff5566?version=1"));
+            when(uriInfo.getPath()).thenReturn("/agentstore/agents/aabbccdd11223344eeff5566");
+
+            var descriptor = mock(DocumentDescriptor.class);
+            when(descriptor.isDeleted()).thenReturn(true);
+            doReturn(descriptor).when(documentDescriptorStore)
+                    .readDescriptor("aabbccdd11223344eeff5566", 1);
+
+            filter.filter(request, response);
+
+            verify(documentDescriptorStore).setDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor), eq(ChangeKind.NONE));
         }
 
         @Test
@@ -611,7 +634,7 @@ class DocumentDescriptorFilterTest {
             filter.filter(request, response);
 
             verify(documentDescriptorStore, never()).readDescriptor(eq("ffffffffffffffffffffffff"), anyInt());
-            verify(documentDescriptorStore).setDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor));
+            verify(documentDescriptorStore).setDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor), any());
         }
 
         @Test
@@ -632,7 +655,7 @@ class DocumentDescriptorFilterTest {
             filter.filter(request, response);
 
             verify(descriptor, never()).setDeleted(true);
-            verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
         }
 
         @Test
@@ -656,7 +679,7 @@ class DocumentDescriptorFilterTest {
             assertDoesNotThrow(() -> filter.filter(request, response));
 
             verify(documentDescriptorStore, never()).readDescriptor(anyString(), anyInt());
-            verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any());
+            verify(documentDescriptorStore, never()).setDescriptor(anyString(), anyInt(), any(), any());
         }
 
         @Test
@@ -698,7 +721,31 @@ class DocumentDescriptorFilterTest {
 
             verify(descriptor).setLastModifiedOn(any());
             verify(descriptor).setResource(any());
-            verify(documentDescriptorStore).updateDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor));
+            verify(documentDescriptorStore).updateDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), eq(descriptor), eq(ChangeKind.UPDATE));
+        }
+
+        /**
+         * A store that moves its own descriptor (a group, for its in-process MCP
+         * callers) already named the new version: moving it again would fail on the
+         * stale version and record the update twice.
+         */
+        @Test
+        @DisplayName("leaves a descriptor the store already moved to the new version")
+        void skipsADescriptorTheStoreAlreadyMoved() throws Exception {
+            var request = mock(ContainerRequestContext.class);
+            var response = mock(ContainerResponseContext.class);
+            when(response.getStatus()).thenReturn(200);
+            when(request.getMethod()).thenReturn("PUT");
+            when(response.getHeaderString("Location"))
+                    .thenReturn("eddi://ai.labs.group/groupstore/groups/aabbccdd11223344eeff5566?version=2");
+            when(uriInfo.getPath()).thenReturn("/groupstore/groups/aabbccdd11223344eeff5566");
+            var current = new DocumentDescriptor();
+            current.setResource(URI.create("eddi://ai.labs.group/groupstore/groups/aabbccdd11223344eeff5566?version=2"));
+            doReturn(current).when(documentDescriptorStore).readCurrentDescriptor("aabbccdd11223344eeff5566");
+
+            filter.filter(request, response);
+
+            verify(documentDescriptorStore, never()).updateDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
@@ -714,7 +761,7 @@ class DocumentDescriptorFilterTest {
 
             filter.filter(request, response);
 
-            verify(documentDescriptorStore, never()).updateDescriptor(any(), anyInt(), any());
+            verify(documentDescriptorStore, never()).updateDescriptor(any(), anyInt(), any(), any());
         }
     }
 
@@ -758,7 +805,7 @@ class DocumentDescriptorFilterTest {
                     .readDescriptor("aabbccdd11223344eeff5566", 1);
 
             doThrow(new IResourceStore.ResourceModifiedException("Modified"))
-                    .when(documentDescriptorStore).updateDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), any());
+                    .when(documentDescriptorStore).updateDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), any(), any());
 
             assertThrows(BadRequestException.class, () -> filter.filter(request, response));
         }

@@ -4,11 +4,15 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailLogView;
+import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
+import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.channels.model.ObserveConfig;
 import ai.labs.eddi.configs.channels.model.WebhookChannelSettings;
@@ -20,11 +24,20 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.mail.MentionExtractor;
+import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
+import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
+import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,10 +47,15 @@ import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.ServiceUnavailableException;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +63,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -58,20 +77,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 @OrgBound
 public class RestChannelIntegrationStore implements IRestChannelIntegrationStore {
     private static final Logger LOG = Logger.getLogger(RestChannelIntegrationStore.class);
-
-    /**
-     * Currently registered channel type adapters. Future: make this discoverable
-     * via CDI so forks can register custom adapters.
-     * <p>
-     * {@code webhook} is the signed inbound webhook channel ({@code POST
-     * /integrations/webhook/{id}}); its {@code platformConfig} is validated by
-     * {@link WebhookChannelSettings#validate}. {@code email} is the mailbox channel
-     * (a polled mailbox starts turns; in conversation mode the agent also replies
-     * over SMTP), validated by {@link EmailChannelSettings#validate} and, against
-     * the deployment, by {@link EmailChannelSupport}.
-     */
-    private static final Set<String> REGISTERED_CHANNEL_TYPES = Set.of("slack", WebhookChannelSettings.CHANNEL_TYPE,
-            EmailChannelSettings.CHANNEL_TYPE);
 
     /**
      * Response header carrying save-time warnings: comma-separated stable codes
@@ -91,7 +96,25 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private final RestVersionInfo<ChannelIntegrationConfiguration> restVersionInfo;
     private final Instance<EmailChannelSupport> emailSupport;
     private final SecretResolver secretResolver;
+
+    /** The save-time length check of a webhook signing secret. */
+    private static final SecretAccess CHANNEL_SECRET_ACCESS = SecretAccess.outsideAgentGrants("channel integration (signing secret check)");
     private final ChannelTargetRouter channelTargetRouter;
+
+    /**
+     * The registered channel types ({@link ChannelTypeDescriptor} beans), which
+     * replace the hard-coded set of type names this class used to validate against.
+     * {@code webhook} is validated by {@link WebhookChannelSettings#validate};
+     * {@code email} by {@link EmailChannelSettings#validate} and, against the
+     * deployment, by {@link EmailChannelSupport}.
+     */
+    private final ChannelTypeRegistry channelTypes;
+
+    /**
+     * Checks the connection a connection-backed type names; {@code null} (the
+     * shorter constructors, used by tests) skips only that deployment check.
+     */
+    private final ChannelConnectionCredentials channelCredentials;
 
     public RestChannelIntegrationStore(IChannelIntegrationStore channelStore,
             IDocumentDescriptorStore documentDescriptorStore,
@@ -134,13 +157,27 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      *            consulted for legacy connectors serving a channel; {@code null}
      *            (the shorter constructors, used by tests) skips only that check
      */
-    @Inject
     public RestChannelIntegrationStore(IChannelIntegrationStore channelStore,
             IDocumentDescriptorStore documentDescriptorStore,
             ResourceAccessGuard resourceAccessGuard,
             Instance<EmailChannelSupport> emailSupport,
             SecretResolver secretResolver,
             ChannelTargetRouter channelTargetRouter) {
+        this(channelStore, documentDescriptorStore, resourceAccessGuard, emailSupport, secretResolver, channelTargetRouter,
+                ChannelTypeRegistry.builtIns(), null);
+    }
+
+    @Inject
+    public RestChannelIntegrationStore(IChannelIntegrationStore channelStore,
+            IDocumentDescriptorStore documentDescriptorStore,
+            ResourceAccessGuard resourceAccessGuard,
+            Instance<EmailChannelSupport> emailSupport,
+            SecretResolver secretResolver,
+            ChannelTargetRouter channelTargetRouter,
+            ChannelTypeRegistry channelTypes,
+            ChannelConnectionCredentials channelCredentials) {
+        this.channelTypes = channelTypes != null ? channelTypes : ChannelTypeRegistry.builtIns();
+        this.channelCredentials = channelCredentials;
         this.secretResolver = secretResolver;
         this.channelTargetRouter = channelTargetRouter;
         restVersionInfo = new RestVersionInfo<>(resourceURI, channelStore, documentDescriptorStore, resourceAccessGuard);
@@ -210,7 +247,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         String resolved;
         try {
-            resolved = secretResolver.resolveValue(reference.trim());
+            // A channel integration is not an agent and the agent grant has never
+            // governed its credentials (see SecretAccess); the value is only measured.
+            resolved = secretResolver.resolveValue(reference.trim(), CHANNEL_SECRET_ACCESS);
         } catch (RuntimeException e) {
             return;
         }
@@ -278,21 +317,121 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private final Object uniquenessLock = new Object();
 
     @Override
-    public Response updateChannel(String id, Integer version,
+    public Response updateChannel(String id, Integer version, Boolean confirmOpen,
                                   ChannelIntegrationConfiguration channelConfiguration) {
+        return saveChannel(id, version, channelConfiguration, confirmOpen, null, null);
+    }
+
+    /**
+     * Every save of an existing integration — a full {@code PUT}, the MCP
+     * {@code update_channel_integration}, the Manager's page Save and the targeted
+     * sender-list edit alike (email plan v3 §5.1). For an email integration the
+     * sender lists of the stored version are compared with the saved ones: emptying
+     * a non-empty allowlist (which opens the integration to every sender) is
+     * refused unless {@code confirmOpen}, and is then warned about; every change is
+     * one {@code EMAIL_SENDERS_CHANGED} ledger entry.
+     *
+     * @param reason
+     *            why the lists changed, recorded with the audit entry; {@code null}
+     *            for a whole-document save
+     * @param before
+     *            the lists the save starts from, when the caller already read them;
+     *            {@code null} reads them from the stored version
+     */
+    private Response saveChannel(String id, Integer version, ChannelIntegrationConfiguration channelConfiguration, Boolean confirmOpen,
+                                 String reason, EmailSenderLists.View before) {
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
         synchronized (uniquenessLock) {
-            validateUniqueChannelId(channelConfiguration, id);
-            refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(id, version));
+            // The one version this save is judged against, compared at, audited at and
+            // written to: ?version=0 names the current one, and resolving it again for
+            // the write could land on a version a concurrent save (another node, which
+            // this lock does not serialise) created after the comparison. Writing the
+            // resolved version instead makes such a stale save the update's 409.
+            Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
+            validateUniqueRoutingKeys(channelConfiguration, id);
+            ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
+            refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
+            EmailSenderLists.Change senders = null;
             if (isEmail(channelConfiguration)) {
-                emailSupport().validateAgainstDeployment(channelConfiguration, id);
+                // Targets the stored version already had are not inspected for guarded
+                // tools again: an edit that changes no target stays possible. Only when
+                // that version was an email integration too: a Slack or webhook one
+                // turned into email routes mail to its targets for the first time.
+                emailSupport().validateAgainstDeployment(channelConfiguration, id, isEmail(stored) ? stored : null);
+                if (before != null) {
+                    senders = EmailSenderLists.diff(before, EmailSenderLists.read(null, channelConfiguration.getPlatformConfig()));
+                } else {
+                    senders = senderListChange(id, baseVersion, channelConfiguration);
+                }
+                if (senders != null && senders.allowlistEmptied() && !Boolean.TRUE.equals(confirmOpen)) {
+                    throw new BadRequestException(EmailSenderLists.CONFIRM_OPEN_REQUIRED);
+                }
             }
-            Response response = restVersionInfo.update(id, version, channelConfiguration);
+            Response response = restVersionInfo.update(id, baseVersion, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
-            return withEmailFollowUp(id, channelConfiguration, response);
+            Response answered = withEmailFollowUp(id, channelConfiguration, response);
+            if (senders == null || !senders.changed() || answered.getStatus() >= 300) {
+                return answered;
+            }
+            var location = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
+            emailSupport().auditSenderListChange(id, baseVersion, location == null ? null : location.getVersion(), senders.added(),
+                    senders.removed(), reason, senders.allowlistEmptied());
+            if (!senders.allowlistEmptied()) {
+                return answered;
+            }
+            LOG.warnf("Email integration '%s' no longer has a sender allowlist: every sender can now make its agent run",
+                    sanitize(id));
+            return withWarning(answered, EmailSenderLists.WARNING_ALLOWLIST_EMPTIED);
         }
+    }
+
+    /**
+     * How the sender lists of the stored version {@code version} (already resolved:
+     * never {@code 0}) differ from the ones in {@code saved}, or {@code null} when
+     * that version does not exist — the update then fails on its own, with the 404
+     * or 409 it owes.
+     * <p>
+     * Any other failure to read it refuses the save: without the stored lists there
+     * is no telling whether the save empties the allowlist, and a save that skipped
+     * the check would open the integration to every sender unconfirmed and
+     * unaudited.
+     */
+    private EmailSenderLists.Change senderListChange(String id, Integer version, ChannelIntegrationConfiguration saved) {
+        if (id == null || version == null) {
+            return null;
+        }
+        ChannelIntegrationConfiguration stored;
+        try {
+            stored = channelStore.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        } catch (Exception e) {
+            LOG.errorf("Could not read version %d of email integration '%s' to compare its sender lists; refusing the save", version,
+                    sanitize(id));
+            throw new InternalServerErrorException("The stored sender lists could not be read; the email integration was not saved.");
+        }
+        if (stored == null) {
+            throw new InternalServerErrorException("The stored sender lists could not be read; the email integration was not saved.");
+        }
+        return EmailSenderLists.diff(EmailSenderLists.read(version, isEmail(stored) ? stored.getPlatformConfig() : null),
+                EmailSenderLists.read(null, saved.getPlatformConfig()));
+    }
+
+    /** {@code response} with {@code code} added to its {@link #WARNINGS_HEADER}. */
+    private static Response withWarning(Response response, String code) {
+        String header = response.getHeaderString(WARNINGS_HEADER);
+        List<String> codes = new ArrayList<>();
+        codes.add(code);
+        if (header != null) {
+            for (String existing : header.split(",")) {
+                if (!existing.isBlank() && !codes.contains(existing.trim())) {
+                    codes.add(existing.trim());
+                }
+            }
+        }
+        return Response.fromResponse(response).header(WARNINGS_HEADER, null).header(WARNINGS_HEADER, String.join(",", codes)).build();
     }
 
     @Override
@@ -300,7 +439,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
         synchronized (uniquenessLock) {
-            validateUniqueChannelId(channelConfiguration, null);
+            validateUniqueRoutingKeys(channelConfiguration, null);
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
             if (isEmail(channelConfiguration)) {
@@ -328,12 +467,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (config.getName() != null && !config.getName().isBlank()) {
             config.setName(deriveUniqueDuplicateName(config.getName(), config.getChannelType()));
         }
+        refuseApplicationTakeoverByDuplicate(id, config);
         validateConfiguration(config);
         // A copy is a new standing route, so its targets need the same USE check a
         // create runs: duplicating an old version used to restore a route to an
         // agent the caller may not use.
         requireUseOnTargets(config);
         synchronized (uniquenessLock) {
+            // channelId was cleared above, but a type routed by another key (an
+            // application id) would otherwise duplicate straight into a collision.
+            validateUniqueRoutingKeys(config, null);
             validateUniqueName(config, null);
             if (isEmail(config)) {
                 // Refused for an email integration: the copy would poll the same mailbox.
@@ -342,6 +485,33 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             Response response = restVersionInfo.create(config);
             publishNewIntegration(response, config);
             return withEmailFollowUp(createdId(response), config, response);
+        }
+    }
+
+    /**
+     * A copy of a connection-backed integration acts with the source's connection,
+     * so it needs edit access to the source, not the view access a duplicate of a
+     * legacy integration has always needed. And a copy that has lost its
+     * {@code channelId} but keeps its application id would be indexed under the
+     * application's key and silently start answering that application's direct
+     * messages; that is refused: a channel-less integration is created on purpose,
+     * not by copying a channel-bound one.
+     */
+    private void refuseApplicationTakeoverByDuplicate(String sourceId, ChannelIntegrationConfiguration copy) {
+        var descriptor = channelTypes.find(copy.getChannelType()).filter(ChannelTypeDescriptor::connectionBacked);
+        if (descriptor.isEmpty()) {
+            return;
+        }
+        restVersionInfo.requireEditAccess(sourceId);
+        boolean claimsApplication = descriptor.get().routingKeys(null, copy.getPlatformConfig()).stream()
+                .anyMatch(key -> key != null && key.startsWith(ChannelTypeDescriptor.APPLICATION_KEY_PREFIX));
+        if (claimsApplication) {
+            channelTypes.recordRejected(descriptor.get().id(), "duplicate_claims_application");
+            // A copy never keeps its source's channel (two integrations cannot share one),
+            // so a copy of an integration with an application id is always channel-less.
+            throw new BadRequestException("A " + descriptor.get().id() + " integration with an application id cannot be duplicated: "
+                    + "the copy would have no channel and would answer the application's direct messages. Create the new "
+                    + "integration directly instead.");
         }
     }
 
@@ -423,11 +593,274 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 : Response.status(Response.Status.NOT_FOUND).build();
     }
 
+    @Override
+    public EmailLogView.Page readEmailLog(String id, String direction, String kind, String state, String reason, String since, String until,
+                                          String limit, String after) {
+        requireEmailIntegrationForEdit(id);
+        var query = new IEmailMessageLedger.LedgerQuery(enumParam("direction", direction, IEmailMessageLedger.Direction.class),
+                enumParam("kind", kind, IEmailMessageLedger.Kind.class), enumParam("state", state, IEmailMessageLedger.State.class),
+                reasonParam(reason), instantParam("since", since), instantParam("until", until), limitParam(limit),
+                cursorParam(after), false);
+        var page = emailSupport().mailLog(id, query);
+        return new EmailLogView.Page(page.rows().stream().map(RestChannelIntegrationStore::logView).toList(), page.nextCursor());
+    }
+
+    @Override
+    public List<EmailLogView> lookupEmailLog(String id, EmailLogView.LookupRequest request) {
+        requireEmailIntegrationForEdit(id);
+        List<EmailLogView> rows = emailSupport().lookup(id, request == null ? null : request.messageId()).stream()
+                .map(RestChannelIntegrationStore::logView).toList();
+        if (rows.isEmpty()) {
+            throw new NotFoundException("The mail log has no message with that Message-ID (rows are kept for the ledger's retention).");
+        }
+        return rows;
+    }
+
     /**
-     * The suppression list belongs to the integration: whoever may edit it may read
-     * and clear it. A channel that is not an email integration has none (404).
+     * One ledger row as the mail log shows it. The reason goes through
+     * {@link SecretRedactionFilter}: a send failure stores the provider's exception
+     * text, which can quote a credential (a token or key in a relay's answer), and
+     * this view widens its audience from the logs to every editor of the channel.
+     * The category is read from the stored text, whose prefix the redaction never
+     * touches.
      */
-    private void requireEmailIntegrationForEdit(String id) {
+    static EmailLogView logView(IEmailMessageLedger.LedgerEntry row) {
+        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(),
+                SecretRedactionFilter.redact(row.lastError()), IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(),
+                row.recipient(), row.attempts(),
+                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString());
+    }
+
+    /**
+     * A reason category such as {@code blocked}, the part of a reason before its
+     * first {@code :}: letters, digits and {@code _}, at most 64. Anything else is
+     * a 400 (a NUL included, which PostgreSQL would refuse as a 500). The filter
+     * selects on the stored text while the rows show it redacted
+     * ({@link #logView}), so it must not accept a prefix of that text: a caller
+     * could otherwise find out, a character at a time, what the redaction hides (a
+     * credential quoted in a relay's error). A whole category reveals nothing,
+     * since every row shows its {@code reasonCategory} unredacted.
+     */
+    static String reasonParam(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return null;
+        }
+        String category = reason.trim();
+        if (!REASON_CATEGORY.matcher(category).matches()) {
+            throw new BadRequestException("'reason' must be a reason category such as 'blocked' or 'loop' (letters, digits and '_', "
+                    + "no ':'); a row's category is its reasonCategory.");
+        }
+        return category;
+    }
+
+    private static final Pattern REASON_CATEGORY = Pattern.compile("[A-Za-z0-9_]{1,64}");
+
+    /** Blank and absent are the same (Quarkus hands {@code ?x=} over as null). */
+    private static <E extends Enum<E>> E enumParam(String name, String value, Class<E> type) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Enum.valueOf(type, value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("Unknown " + name + " '" + sanitize(value) + "'.");
+        }
+    }
+
+    /**
+     * A String, not an Integer: JAX-RS turns a failed {@code @QueryParam}
+     * conversion into a 404, which reads as "no such integration".
+     */
+    private static int limitParam(String value) {
+        if (value == null || value.isBlank()) {
+            return 50;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new BadRequestException("'limit' must be a whole number (1-200).");
+        }
+    }
+
+    private static Instant instantParam(String name, String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        Instant instant;
+        try {
+            instant = Instant.parse(value.trim());
+        } catch (DateTimeParseException e) {
+            throw new BadRequestException("'" + name + "' must be an ISO-8601 instant such as 2026-11-18T00:00:00Z.");
+        }
+        // ISO-8601 reaches far past what a BSON date or a SQL timestamp holds; such a
+        // bound would fail in the store (a 500), not filter.
+        if (instant.isBefore(Instant.EPOCH) || instant.isAfter(LATEST_BOUND)) {
+            throw new BadRequestException("'" + name + "' must lie between 1970-01-01T00:00:00Z and 9999-12-31T23:59:59Z.");
+        }
+        return instant;
+    }
+
+    private static final Instant LATEST_BOUND = Instant.parse("9999-12-31T23:59:59Z");
+
+    private static IEmailMessageLedger.Cursor cursorParam(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        IEmailMessageLedger.Cursor cursor;
+        try {
+            cursor = IEmailMessageLedger.Cursor.decode(value.trim());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("'after' is not a cursor this mail log issued.");
+        }
+        // Same range as since/until: a forged cursor far outside it would fail in
+        // the store (a 500), not page.
+        if (cursor.createdAt().isBefore(Instant.EPOCH) || cursor.createdAt().isAfter(LATEST_BOUND)
+                || cursor.id().chars().anyMatch(c -> c < 0x20 || c == 0x7f)) {
+            throw new BadRequestException("'after' is not a cursor this mail log issued.");
+        }
+        return cursor;
+    }
+
+    @Override
+    public EmailSenderLists.View readEmailSenders(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+        return EmailSenderLists.read(version, current.getPlatformConfig());
+    }
+
+    /**
+     * A targeted edit of the sender lists (email plan v3 §5.1). The read, the
+     * version check and the write are one step under {@link #uniquenessLock}, and
+     * the write is {@link #updateChannel} itself: the same validation, deployment
+     * checks, warnings and poll re-registration as a save of the whole document.
+     * The document is read from the store, not through {@link #readChannel}, whose
+     * redacted copy the redaction-marker guard would refuse to store.
+     */
+    @Override
+    public Response updateEmailSenders(String id, EmailSenderLists.UpdateRequest request) {
+        if (request == null || request.expectedVersion() == null) {
+            throw new BadRequestException("The body must name the version it was read from: {\"expectedVersion\": <n>, ...}.");
+        }
+        restVersionInfo.requireEditAccess(id);
+        synchronized (uniquenessLock) {
+            int version = currentVersion(id);
+            ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+            EmailSenderLists.View before = EmailSenderLists.read(version, current.getPlatformConfig());
+            if (request.expectedVersion() != version) {
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(before).build();
+            }
+            EmailSenderLists.Change change;
+            try {
+                change = EmailSenderLists.apply(before.allow(), before.block(), request);
+            } catch (EmailSenderLists.InvalidChange e) {
+                throw new BadRequestException(e.getMessage());
+            }
+            if (!change.changed()) {
+                return Response.ok(new EmailSenderLists.UpdateResult(version, version, false, before.allow(), before.block(), List.of(),
+                        List.of(), change.unchanged(), List.of())).build();
+            }
+            current.setPlatformConfig(EmailSenderLists.withLists(current.getPlatformConfig(), change.allow(), change.block()));
+            Response saved;
+            try {
+                // The whole-document save makes the confirmOpen check, the warning and the
+                // audit entry, as it does for every save — this edit adds its reason.
+                saved = saveChannel(id, version, current, request.confirmOpen(), EmailSenderLists.cleanReason(request.reason()), before);
+            } catch (Exception e) {
+                // The store refuses a version another writer replaced after the check above
+                // (it arrives sneaky-thrown): answer like that check, with the current lists.
+                if (!(e instanceof IResourceStore.ResourceModifiedException)) {
+                    throw e;
+                }
+                int latest = currentVersion(id);
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(EmailSenderLists.read(latest, readEmailIntegration(id, latest).getPlatformConfig())).build();
+            }
+            var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
+            Integer newVersion = location == null ? null : location.getVersion();
+            // This is a POST answering 200, which DocumentDescriptorFilter does not treat
+            // as an update: the descriptor is moved, and the update recorded, here.
+            advanceDescriptor(id, saved.getLocation());
+            List<String> warnings = new ArrayList<>();
+            String header = saved.getHeaderString(WARNINGS_HEADER);
+            if (header != null && !header.isBlank()) {
+                for (String code : header.split(",")) {
+                    if (!code.isBlank() && !warnings.contains(code.trim())) {
+                        warnings.add(code.trim());
+                    }
+                }
+            }
+            var result = new EmailSenderLists.UpdateResult(version, newVersion, true, change.allow(), change.block(), change.added(),
+                    change.removed(), change.unchanged(), warnings);
+            Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
+            if (saved.getLocation() != null) {
+                answer.location(saved.getLocation());
+            }
+            if (!warnings.isEmpty()) {
+                answer.header(WARNINGS_HEADER, String.join(",", warnings));
+            }
+            return answer.build();
+        }
+    }
+
+    private int currentVersion(String id) {
+        try {
+            IResourceStore.IResourceId currentId = channelStore.getCurrentResourceId(id);
+            if (currentId == null || currentId.getVersion() == null) {
+                throw new NotFoundException("No channel integration " + id + ".");
+            }
+            return currentId.getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NotFoundException("No channel integration " + id + ".");
+        }
+    }
+
+    private ChannelIntegrationConfiguration readEmailIntegration(String id, int version) {
+        ChannelIntegrationConfiguration current;
+        try {
+            current = channelStore.read(id, version);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NotFoundException("No channel integration " + id + ".");
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new InternalServerErrorException("The channel store could not be read.");
+        }
+        if (!isEmail(current)) {
+            throw new NotFoundException("Channel integration " + id + " is not an email integration.");
+        }
+        return current;
+    }
+
+    @Override
+    public EmailSelfTestResult startEmailSelfTest(String id) {
+        ChannelIntegrationConfiguration current = requireEmailIntegrationForEdit(id);
+        try {
+            return emailSupport().startSelfTest(id, current);
+        } catch (EmailSelfTest.Refused e) {
+            if (e.rateLimited()) {
+                throw new WebApplicationException(e.getMessage(),
+                        Response.status(TOO_MANY_REQUESTS).header("Retry-After", "3600").entity(e.getMessage()).build());
+            }
+            throw new BadRequestException(e.getMessage());
+        }
+    }
+
+    @Override
+    public EmailSelfTestResult readEmailSelfTest(String id, String token) {
+        requireEmailIntegrationForEdit(id);
+        return emailSupport().readSelfTest(id, token).orElseThrow(() -> new NotFoundException("No self-test with this token for " + id + "."));
+    }
+
+    /** 429. */
+    private static final int TOO_MANY_REQUESTS = 429;
+
+    /**
+     * The suppression list and the self-test belong to the integration: whoever may
+     * edit it may use them. A channel that is not an email integration has neither
+     * (404).
+     *
+     * @return the integration's current version
+     */
+    private ChannelIntegrationConfiguration requireEmailIntegrationForEdit(String id) {
         restVersionInfo.requireEditAccess(id);
         ChannelIntegrationConfiguration current;
         try {
@@ -440,6 +873,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (!isEmail(current)) {
             throw new NotFoundException("Channel integration " + id + " is not an email integration.");
         }
+        return current;
     }
 
     @Override
@@ -528,11 +962,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (channelType == null || channelType.isBlank()) {
             throw new BadRequestException("Channel type is required.");
         }
-        if (!REGISTERED_CHANNEL_TYPES.contains(channelType.toLowerCase(Locale.ROOT))) {
-            throw new BadRequestException(
-                    "Unknown channel type: '" + channelType + "'. Registered types: "
-                            + REGISTERED_CHANNEL_TYPES);
-        }
+        ChannelTypeDescriptor descriptor = channelTypes.find(channelType)
+                .orElseThrow(() -> new BadRequestException(
+                        "Unknown channel type: '" + channelType + "'. Registered types: "
+                                + channelTypes.ids()));
 
         // At least one target
         List<ChannelTarget> targets = config.getTargets();
@@ -540,19 +973,35 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             throw new BadRequestException("At least one target is required.");
         }
 
-        boolean webhook = WebhookChannelSettings.CHANNEL_TYPE.equalsIgnoreCase(channelType);
-        if (webhook) {
-            List<String> webhookErrors = WebhookChannelSettings.validate(config.getPlatformConfig());
-            if (!webhookErrors.isEmpty()) {
-                throw new BadRequestException(String.join(" ", webhookErrors));
-            }
+        // The type's own rules (webhook, email) and, for a connection-backed type,
+        // the allow-list of non-secret keys and the named connection.
+        List<String> platformErrors = ChannelTypeRegistry.validatePlatformConfig(descriptor, config.getPlatformConfig());
+        if (!platformErrors.isEmpty()) {
+            channelTypes.recordRejected(descriptor.id(), "platform_config");
+            throw new BadRequestException(String.join(" ", platformErrors));
+        }
+        if (WebhookChannelSettings.CHANNEL_TYPE.equals(descriptor.id())) {
             requireUsableWebhookSecret(config.getPlatformConfig());
         }
-        boolean email = EmailChannelSettings.CHANNEL_TYPE.equalsIgnoreCase(channelType);
+        boolean email = EmailChannelSettings.CHANNEL_TYPE.equals(descriptor.id());
+        if (!email && config.getEmailControl() != null) {
+            // emailControl holds email-only settings (S/MIME, sender and approval
+            // policies); on another channel type it would read as if it did something.
+            throw new BadRequestException("emailControl applies to email integrations only (channelType 'email'); remove it from this '"
+                    + channelType + "' integration.");
+        }
         if (email) {
-            List<String> emailErrors = EmailChannelSettings.validate(config.getPlatformConfig());
+            // The descriptor checked platformConfig alone; this adds the rules that read
+            // emailControl too.
+            List<String> emailErrors = EmailChannelSettings.validate(config);
             if (!emailErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", emailErrors));
+            }
+        }
+        if (channelCredentials != null) {
+            List<String> connectionErrors = channelCredentials.validateForSave(descriptor, config.getPlatformConfig());
+            if (!connectionErrors.isEmpty()) {
+                throw new BadRequestException(String.join(" ", connectionErrors));
             }
         }
 
@@ -573,6 +1022,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // No duplicate target names or trigger keywords across targets
         Set<String> usedNames = new HashSet<>();
         Set<String> allTriggers = new HashSet<>();
+        Set<String> usedMentions = new HashSet<>();
+        Set<String> usedAddresses = new HashSet<>();
+        EmailChannelSettings emailSettings = email ? EmailChannelSettings.from(config.getPlatformConfig()) : null;
         for (ChannelTarget target : targets) {
             if (target.getName() == null || target.getName().isBlank()) {
                 throw new BadRequestException("Every target must have a name.");
@@ -586,17 +1038,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 throw new BadRequestException(
                         "Target '" + target.getName() + "' must have a targetId.");
             }
-            if (email && target.isObserveMode()) {
-                // Every mail is addressed to the mailbox; there is no traffic to observe.
+            if (!descriptor.supportsObserveMode() && target.isObserveMode()) {
+                // An observer watches chat traffic it was not addressed in. A mailbox or
+                // a webhook has no such traffic — every mail and event is addressed to
+                // the integration — so the flag could only ever be a mistake.
                 throw new BadRequestException(
-                        "Target '" + target.getName() + "': observeMode is not supported for email integrations.");
-            }
-            if (webhook && target.isObserveMode()) {
-                // An observer watches chat traffic it was not addressed in. A webhook
-                // has no such traffic — every event is addressed to the integration —
-                // so the flag could only ever be a mistake.
-                throw new BadRequestException(
-                        "Target '" + target.getName() + "': observeMode is not supported for webhook integrations.");
+                        "Target '" + target.getName() + "': observeMode is not supported for " + descriptor.id()
+                                + " integrations.");
             }
             if (target.isObserveMode()) {
                 // An observer answers channel traffic it was never addressed in, and
@@ -681,44 +1129,140 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     }
                 }
             }
+            if (email) {
+                validateEmailTargetRules(target, emailSettings, usedMentions, usedAddresses);
+            } else if (hasAny(target.getMentions()) || hasAny(target.getAddresses()) || hasAny(target.getAllowedSenders())) {
+                // Mode-specific keys are refused the same way: a rule that never applies
+                // would read as if it did something.
+                throw new BadRequestException(
+                        "Target '" + target.getName() + "': mentions, addresses and allowedSenders are only supported for email "
+                                + "integrations.");
+            }
         }
     }
 
-    // ─── Channel ID uniqueness ─────────────────────────────────────────────────
+    private static boolean hasAny(List<String> values) {
+        return values != null && !values.isEmpty();
+    }
+
+    /** Most mentions one email target may have. */
+    static final int MAX_MENTIONS_PER_TARGET = 10;
+    /** Most addresses or allowed-sender patterns one email target may have. */
+    static final int MAX_TARGET_LIST_ENTRIES = EmailChannelSettings.MAX_LIST_ENTRIES;
 
     /**
-     * Reject create/update if another non-deleted config already claims the same
-     * {@code channelType:channelId}. Prevents silent overwrites in the router's
-     * integrationMap. Fails closed like {@link #validateUniqueName}: a scan that
-     * cannot read the integration holding the channelId refuses the save (503)
-     * rather than store a second route for the same channel.
+     * An email target's {@code mentions}, {@code addresses} and
+     * {@code allowedSenders} (email v2 plan §7.1). Normalised in place (handles
+     * lower-cased, addresses normalised) so what is stored is what is matched.
+     */
+    private static void validateEmailTargetRules(ChannelTarget target, EmailChannelSettings settings, Set<String> usedMentions,
+                                                 Set<String> usedAddresses) {
+        String name = target.getName();
+        if (target.getMentions() != null) {
+            List<String> mentions = target.getMentions();
+            if (mentions.size() > MAX_MENTIONS_PER_TARGET) {
+                throw new BadRequestException("Target '" + name + "': at most " + MAX_MENTIONS_PER_TARGET + " mentions.");
+            }
+            List<String> normalized = new ArrayList<>();
+            for (String mention : mentions) {
+                String handle = mention == null ? null : MentionExtractor.normalizeHandle(mention);
+                if (handle == null) {
+                    throw new BadRequestException("Target '" + name + "': mention '" + mention + "' must be 1-40 letters, digits, '_' or '-', "
+                            + "starting with a letter or digit, written without the '@'.");
+                }
+                if (!usedMentions.add(handle)) {
+                    throw new BadRequestException(
+                            "Duplicate mention: '" + handle + "'. Each mention must be unique across all targets.");
+                }
+                normalized.add(handle);
+            }
+            target.setMentions(normalized);
+        }
+        if (target.getAddresses() != null) {
+            List<String> addresses = target.getAddresses();
+            if (addresses.size() > MAX_TARGET_LIST_ENTRIES) {
+                throw new BadRequestException("Target '" + name + "': at most " + MAX_TARGET_LIST_ENTRIES + " addresses.");
+            }
+            List<String> normalized = new ArrayList<>();
+            for (String address : addresses) {
+                String value = address == null ? null : AddressNormalizer.tryNormalize(address).orElse(null);
+                if (value == null) {
+                    throw new BadRequestException("Target '" + name + "': address '" + address + "' is not a plain email address.");
+                }
+                // The mailbox has to receive it, or the rule could never match — and an
+                // address it does not receive is a typo or a misunderstanding either way.
+                if (!settings.aliases().contains(value) && !EmailChannelSettings.isPlusAddressOf(value, settings.address())) {
+                    throw new BadRequestException("Target '" + name + "': address '" + value + "' must be listed in platformConfig.aliases "
+                            + "or be a plus-address of platformConfig.address, so the mailbox receives it.");
+                }
+                if (!usedAddresses.add(value)) {
+                    throw new BadRequestException(
+                            "Duplicate target address: '" + value + "'. Each address may address one target only.");
+                }
+                normalized.add(value);
+            }
+            target.setAddresses(normalized);
+        }
+        if (target.getAllowedSenders() != null) {
+            List<String> senders = target.getAllowedSenders();
+            if (senders.size() > MAX_TARGET_LIST_ENTRIES) {
+                throw new BadRequestException("Target '" + name + "': at most " + MAX_TARGET_LIST_ENTRIES + " allowedSenders.");
+            }
+            List<String> trimmed = new ArrayList<>();
+            for (String sender : senders) {
+                if (!EmailChannelSettings.SenderPatternSyntax.isValid(sender)) {
+                    throw new BadRequestException("Target '" + name + "': allowedSenders entry '" + sender
+                            + "' must be 'user@domain', '*@domain' or '*@*.domain'.");
+                }
+                trimmed.add(sender.trim());
+            }
+            target.setAllowedSenders(trimmed);
+        }
+    }
+
+    // ─── Routing key uniqueness ────────────────────────────────────────────────
+
+    /**
+     * Reject create/update if another non-deleted integration of the same type
+     * already claims one of this integration's routing keys — the keys its
+     * {@link ChannelTypeDescriptor} indexes it under in the router: the
+     * {@code channelId} for Slack, an application id for a channel-less type.
+     * Prevents silent overwrites in the router's index. Fails closed like
+     * {@link #validateUniqueName}: a scan that cannot read the integration holding
+     * the key refuses the save (503) rather than store a second route for it.
      *
      * @param excludeId
      *            the resource ID of the config being updated (null on create)
      */
-    private void validateUniqueChannelId(ChannelIntegrationConfiguration config, String excludeId) {
-        if (config.getPlatformConfig() == null)
-            return;
-        String channelId = config.getPlatformConfig().get("channelId");
-        if (channelId == null || channelId.isBlank())
-            return;
+    private void validateUniqueRoutingKeys(ChannelIntegrationConfiguration config, String excludeId) {
         String channelType = config.getChannelType();
         if (channelType == null)
             return;
+        // Without the resource id, on both sides: a type routed by its own resource id
+        // (webhook) cannot collide, and must not pay for a scan of every integration —
+        // or fail its update with a 503 when that scan hiccups.
+        List<String> keys = channelTypes.routingKeys(channelType, null, config.getPlatformConfig());
+        if (keys.isEmpty())
+            return;
 
-        forEachOtherIntegration(excludeId, "channelId", existing -> {
-            if (existing.getPlatformConfig() != null
-                    && channelType.equalsIgnoreCase(existing.getChannelType())
-                    && channelId.equals(existing.getPlatformConfig().get("channelId"))) {
-                // The sweep is deliberately unscoped: a channelId collides with every
-                // integration in the deployment, not only the caller's own, so scoping it
-                // would let two workspaces both bind the same Slack channel and route each
-                // other's messages. What the message must NOT do is name the conflicting
-                // integration — that would turn a uniqueness check into an enumeration
-                // oracle for other people's channel integrations.
-                throw new BadRequestException(
-                        "Another channel integration already uses channelId '" + channelId
-                                + "' for type '" + channelType + "'.");
+        forEachOtherIntegration(excludeId, "routing key", existing -> {
+            if (existing.getPlatformConfig() == null || !channelType.equalsIgnoreCase(existing.getChannelType())) {
+                return;
+            }
+            List<String> theirs = channelTypes.routingKeys(existing.getChannelType(), null, existing.getPlatformConfig());
+            for (String key : keys) {
+                if (theirs.contains(key)) {
+                    // The sweep is deliberately unscoped: a channelId collides with every
+                    // integration in the deployment, not only the caller's own, so scoping it
+                    // would let two workspaces both bind the same Slack channel and route each
+                    // other's messages. What the message must NOT do is name the conflicting
+                    // integration — that would turn a uniqueness check into an enumeration
+                    // oracle for other people's channel integrations.
+                    channelTypes.recordRejected(channelType, "routing_key_taken");
+                    throw new BadRequestException(
+                            "Another channel integration already uses " + ChannelTypeDescriptor.describeRoutingKey(key)
+                                    + " for type '" + channelType + "'.");
+                }
             }
         });
     }
@@ -739,7 +1283,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (channelId == null || channelId.isBlank() || channelId.equals(previousChannelId)) {
             return;
         }
-        // Legacy connectors only: validateUniqueChannelId has already judged the
+        // Legacy connectors only: validateUniqueRoutingKeys has already judged the
         // standalone integrations against the store. The router answers from the live
         // deployments, not its cache, and throws when it cannot read them.
         boolean servedByLegacyConnector;
@@ -756,13 +1300,19 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
-    private String storedChannelId(String id, Integer version) {
+    /** The stored version an update replaces, or null when it cannot be read. */
+    private ChannelIntegrationConfiguration storedConfiguration(String id, Integer version) {
         try {
-            ChannelIntegrationConfiguration stored = channelStore.read(id, restVersionInfo.validateParameters(id, version));
-            return stored == null || stored.getPlatformConfig() == null ? null : stored.getPlatformConfig().get("channelId");
+            return channelStore.read(id, restVersionInfo.validateParameters(id, version));
         } catch (Exception e) {
-            return null; // unreadable: judge the channelId as new, the stricter answer
+            // unreadable: the channelId is judged new and every target is inspected, the
+            // stricter answers
+            return null;
         }
+    }
+
+    private static String storedChannelId(ChannelIntegrationConfiguration stored) {
+        return stored == null || stored.getPlatformConfig() == null ? null : stored.getPlatformConfig().get("channelId");
     }
 
     // ─── Name uniqueness ───────────────────────────────────────────────────────
@@ -823,7 +1373,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      *            the resource id being updated (null on create)
      * @param subject
      *            what is checked, for the log and the 503 ({@code "name"},
-     *            {@code "channelId"})
+     *            {@code "routing key"})
      */
     private void forEachOtherIntegration(String excludeId, String subject,
                                          Consumer<ChannelIntegrationConfiguration> check) {
@@ -971,10 +1521,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // Stamped like any newly created resource, or the channel is left unowned.
             resourceAccessGuard.stampNewDescriptor(descriptor);
             try {
-                documentDescriptorStore.createDescriptor(resourceId, version, descriptor);
+                documentDescriptorStore.createDescriptor(resourceId, version, descriptor, ChangeKind.CREATE);
             } catch (IResourceStore.ResourceStoreException raced) {
                 // The descriptor filter created it between our lookup and this write.
-                documentDescriptorStore.setDescriptor(resourceId, version, descriptor);
+                // NONE: whoever created it first recorded the CREATE.
+                documentDescriptorStore.setDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
             }
             return;
         }
@@ -992,7 +1543,25 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
         if (changed) {
             descriptor.setLastModifiedOn(new Date(System.currentTimeMillis()));
-            documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor);
+            // NONE: mirrors the integration's own name onto its descriptor; the save itself
+            // is recorded by DocumentDescriptorFilter as the version's UPDATE.
+            documentDescriptorStore.setDescriptor(resourceId, descriptorVersion, descriptor, ChangeKind.NONE);
+        }
+    }
+
+    /**
+     * Moves the descriptor to the version a sender-list edit wrote and records it
+     * as an {@code UPDATE}. A failure is logged, not thrown: the version is written
+     * and the edit succeeded.
+     */
+    private void advanceDescriptor(String id, URI written) {
+        if (written == null) {
+            return;
+        }
+        try {
+            documentDescriptorStore.advanceDescriptor(id, written, ChangeKind.UPDATE);
+        } catch (Exception e) {
+            LOG.warnf(e, "Saved the sender lists of channel %s but could not move its descriptor to the new version", sanitize(id));
         }
     }
 

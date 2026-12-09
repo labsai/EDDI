@@ -6,11 +6,14 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.*;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.internal.groups.MemberTurnExecutor;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
@@ -172,6 +175,50 @@ class GroupConversationServiceExtendedTest {
             c.setProtocol(new ProtocolConfig(60, ProtocolConfig.MemberFailurePolicy.SKIP, 2,
                     ProtocolConfig.MemberUnavailablePolicy.SKIP));
             return c;
+        }
+
+        /**
+         * Email plan v3 §5.3: a discussion started under the email taint (the poller
+         * binds it; a nested discussion gets its parent's) stores it and hands it to
+         * every member conversation it starts.
+         */
+        /**
+         * Email plan v3 §5.3, the gap C1 left: an httpcall to {@code POST
+         * /groups/{id}/conversations} or MCP {@code discuss_with_group} /
+         * {@code start_group_discussion} from a tainted turn arrives with
+         * {@code X-Eddi-Turn-Origin: email}; the discussion it starts is tainted.
+         */
+        @Test
+        void discussionStartedForATaintedRequest_storesItAndTaintsEveryMember() throws Exception {
+            setupStore(voteConfig(AgentGroupConfiguration.TiePolicy.NO_DECISION));
+            stubAgent("a1", "{\"vote\": \"Ship it\"}");
+            stubAgent("a2", "{\"vote\": \"Ship it\"}");
+            stubAgent("a3", "{\"vote\": \"Hold it\"}");
+
+            GroupConversation gc;
+            try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+                gc = service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class));
+            }
+
+            assertEquals(TurnOrigin.EMAIL, gc.getOrigin());
+            verify(conversationService, times(3)).startConversation(any(), any(), any(),
+                    argThat(context -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(context))));
+        }
+
+        @Test
+        void discussionStartedUnderTheEmailTaint_storesItAndTaintsEveryMember() throws Exception {
+            setupStore(voteConfig(AgentGroupConfiguration.TiePolicy.NO_DECISION));
+            stubAgent("a1", "{\"vote\": \"Ship it\"}");
+            stubAgent("a2", "{\"vote\": \"Ship it\"}");
+            stubAgent("a3", "{\"vote\": \"Hold it\"}");
+
+            GroupConversation gc = TurnOrigin.callWith(TurnOrigin.EMAIL,
+                    () -> service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class)));
+
+            assertEquals(TurnOrigin.EMAIL, gc.getOrigin());
+            verify(conversationService, times(3)).startConversation(any(), any(), any(),
+                    argThat(context -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(context))));
+            assertNull(TurnOrigin.current(), "the binding ends with the call");
         }
 
         @Test
@@ -895,8 +942,12 @@ class GroupConversationServiceExtendedTest {
 
             var result = service.discuss(GROUP_ID, QUESTION, USER_ID, 0);
 
-            // Should complete with a skipped/timeout entry
-            assertEquals(GroupConversationState.COMPLETED, result.getState());
+            // The only member timed out: a TIMED_OUT turn, and with nobody answering the
+            // round fails (K1) — the moderator's synthesis of nothing is not an answer
+            assertEquals(GroupConversationState.FAILED, result.getState());
+            assertTrue(result.getTranscript().stream()
+                    .anyMatch(e -> "a1".equals(e.speakerAgentId()) && e.outcome() == GroupConversation.TurnOutcome.TIMED_OUT));
+            assertNull(result.getSynthesizedAnswer());
         }
     }
 
@@ -1176,10 +1227,11 @@ class GroupConversationServiceExtendedTest {
 
             var result = service.discuss(GROUP_ID, QUESTION, USER_ID, 0);
 
-            assertEquals(GroupConversationState.COMPLETED, result.getState());
+            // K1: the only member failed after its retry — no member answered
+            assertEquals(GroupConversationState.FAILED, result.getState());
             assertTrue(result.getTranscript().stream()
                     .anyMatch(e -> e.type() == TranscriptEntryType.SKIPPED &&
-                            "a1".equals(e.speakerAgentId())));
+                            "a1".equals(e.speakerAgentId()) && e.outcome() == GroupConversation.TurnOutcome.FAILED));
         }
 
         @Test
@@ -1668,12 +1720,13 @@ class GroupConversationServiceExtendedTest {
 
             var result = service.discuss(GROUP_ID, QUESTION, USER_ID, 0);
 
-            assertEquals(GroupConversationState.COMPLETED, result.getState());
-            // Should contain the error message from ERROR state fallback
+            // K1: an ERROR-state reply is a FAILED turn without content — never a
+            // placeholder OPINION — and a round in which nobody answered fails
+            assertEquals(GroupConversationState.FAILED, result.getState());
             assertTrue(result.getTranscript().stream()
-                    .anyMatch(e -> e.type() == TranscriptEntryType.OPINION
-                            && e.content() != null
-                            && e.content().contains("Agent failed")));
+                    .anyMatch(e -> e.outcome() == GroupConversation.TurnOutcome.FAILED && e.content() == null
+                            && MemberTurnExecutor.REASON_ERROR_STATE.equals(e.errorReason())));
+            assertTrue(result.getTranscript().stream().noneMatch(e -> e.type() == TranscriptEntryType.OPINION));
         }
 
         @Test
@@ -1850,7 +1903,9 @@ class GroupConversationServiceExtendedTest {
 
             var result = service.discuss(parentGroupId, QUESTION, USER_ID, 0);
 
-            assertEquals(GroupConversationState.COMPLETED, result.getState());
+            // K1: the only member failed, so no member answered — FAILED, not COMPLETED
+            assertEquals(GroupConversationState.FAILED, result.getState());
+            assertEquals(GroupConversation.DiscussionOutcome.FAILED, result.getOutcome());
             // Sub-group failure should produce a SKIPPED entry (default policy is SKIP)
             assertTrue(result.getTranscript().stream()
                     .anyMatch(e -> e.type() == TranscriptEntryType.SKIPPED
