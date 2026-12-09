@@ -25,12 +25,8 @@ are safe today, so they can land as one grouped PR instead of nine separate ones
   children (`npm run lockfile:check` passes) and hoists vitest to the root. #1538's own lock
   had nested `@vitest/coverage-v8` under `manager/`, and that is why its `vitest --coverage`
   could not find the package.
-- **npm, `docs-site/`** (#1537): astro 7.4.12 → 7.4.13 and Starlight 0.42.11 → 0.43.1.
-  Starlight 0.43 respects Astro's `scopedStyleStrategy`, whose default is now `attribute`, so
-  the site needs a visual check. The `ThemeSelect` override does not use the removed
-  global API.
-- **Docker** (#1534): the `ubi10/openjdk-25-runtime:1.24` digest moves to `727dae6…`, in both
-  `FROM` lines.
+- **npm, docs-site/** (#1537): already in main (astro 7.4.13, Starlight 0.43.2); nothing left to bump.
+- **Docker** (#1534): dropped on the merge with main. main's digest (6110c80..., #1505) is confirmed to carry the Java4Shell-fixed JDK; 727dae6... is not, so the pin stays.
 
 Held back, not in this commit:
 

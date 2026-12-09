@@ -36,17 +36,16 @@ updates:
           - minor
           - patch
     ignore:
-      # reactor-netty-http 1.3.x is built against Netty 4.2, while Quarkus still manages Netty 4.1:
-      # the Azure OpenAI client's first request then fails with NoClassDefFoundError
-      # (ReactorNettyNettyCompatibilityTest). Stay on 1.2 patch releases until Quarkus moves to Netty 4.2;
-      # see the comment on the pin in pom.xml. Without this, every minor-and-patch group bundles the
-      # breaking bump and the safe updates in it cannot merge either.
+      # reactor-netty-http must stay on the line built for the Netty that Quarkus manages
+      # (1.3.x for Netty 4.2 under Quarkus 4). A minor bump can move it to the next Netty line, and
+      # the Azure OpenAI client's first request then fails (ReactorNettyNettyCompatibilityTest).
+      # Bump the minor together with Quarkus' Netty; patch releases stay enabled.
       - dependency-name: "io.projectreactor.netty:reactor-netty-http"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      # The 3.x lines of these two libraries moved to Jackson 3 (tools.jackson), which the
-      # `ban-jackson3` enforcer rule in pom.xml forbids while Quarkus manages Jackson 2.
-      # A bump fails the build outright. Minor and patch releases stay enabled. Revisit when
-      # Quarkus moves to Jackson 3.
+      # The 3.x lines of these two libraries moved to Jackson 3 (tools.jackson). EDDI's own code
+      # (the MongoDB persistence mapper, the schema validator) is still on Jackson 2, so a major
+      # bump is the Jackson 3 migration of that code, not a dependency update. Minor and patch
+      # releases stay enabled. Lift these together with that migration (planning/quarkus-4-upgrade-plan.md §4).
       - dependency-name: "de.undercouch:bson4jackson"
         update-types: ["version-update:semver-major"]
       - dependency-name: "com.networknt:json-schema-validator"

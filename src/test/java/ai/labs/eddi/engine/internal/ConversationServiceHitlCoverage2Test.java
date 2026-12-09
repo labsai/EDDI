@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
+import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -55,6 +56,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -65,6 +67,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -353,6 +356,122 @@ class ConversationServiceHitlCoverage2Test {
             // CAS-restore missed → the re-arm branch is skipped even though rearm=true.
             verify(scheduleStore, never()).createSchedule(any());
         }
+
+        /**
+         * A resume whose post-CAS snapshot load fails, and whose compensating restore
+         * write fails too: the conversation is left IN_PROGRESS with no runner. Returns
+         * the restore the single node deferred.
+         */
+        private Runnable failedRestoreDeferred(ScheduledExecutorService scheduler) throws Exception {
+            doReturn(scheduler).when(runtime).getScheduledExecutorService();
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            doThrow(new RuntimeException("mongo hiccup"))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doThrow(new ResourceStoreException("store down")).doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+
+            ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler).schedule(retry.capture(), eq(ConversationHitlService.PAUSE_RESTORE_RETRY_DELAYS_MILLIS[0]),
+                    eq(TimeUnit.MILLISECONDS));
+            return retry.getValue();
+        }
+
+        @Test
+        @DisplayName("the restore write fails → it is retried later and the pause comes back, instead of staying IN_PROGRESS with no runner")
+        void restoreWriteFails_retriedLater() throws Exception {
+            Runnable retry = failedRestoreDeferred(mock(ScheduledExecutorService.class));
+            clearInvocations(conversationStateCache);
+
+            retry.run();
+
+            verify(conversationMemoryStore, times(2)).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+            verify(conversationStateCache).put(CONVERSATION_ID, ConversationState.AWAITING_HUMAN);
+        }
+
+        @Test
+        @DisplayName("a deferred restore never pulls the state from under a turn that started on this node meanwhile")
+        @SuppressWarnings("unchecked")
+        void deferredRestoreYieldsToARunningTurn() throws Exception {
+            Runnable retry = failedRestoreDeferred(mock(ScheduledExecutorService.class));
+            Field field = ConversationService.class.getDeclaredField("inFlightConversations");
+            field.setAccessible(true);
+            ((Map<String, IConversationMemory>) field.get(conversationService)).put(CONVERSATION_ID, mock(IConversationMemory.class));
+
+            retry.run();
+
+            verify(conversationMemoryStore, times(1)).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        }
+
+        @Test
+        @DisplayName("a deferred restore that fires between a later resume's claim and its registration leaves that resume's state alone")
+        void deferredRestoreNeverReopensALaterClaim() throws Exception {
+            Runnable retry = failedRestoreDeferred(mock(ScheduledExecutorService.class));
+            // A later decision claims the pause (the failed restore may have committed
+            // before it threw) and has not registered in flight yet when the retry fires.
+            doAnswer(invocation -> {
+                retry.run();
+                verify(conversationMemoryStore, times(1)).compareAndSetState(
+                        CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+                throw new RuntimeException("second hiccup");
+            }).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+
+            // the first resume's failed restore, then the second resume's own restore - the
+            // retry owed to the first one did not touch the state the second one claimed
+            verify(conversationMemoryStore, times(2)).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+        }
+
+        @Test
+        @DisplayName("a deferred restore that fails again is tried once more, up to the last delay")
+        void deferredRestoreFailsAgain_rescheduled() throws Exception {
+            var scheduler = mock(ScheduledExecutorService.class);
+            Runnable retry = failedRestoreDeferred(scheduler);
+            doThrow(new ResourceStoreException("still down")).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+
+            retry.run();
+
+            verify(scheduler).schedule(any(Runnable.class), eq(ConversationHitlService.PAUSE_RESTORE_RETRY_DELAYS_MILLIS[1]),
+                    eq(TimeUnit.MILLISECONDS));
+        }
+
+        @Test
+        @DisplayName("in a cluster nothing is deferred: another node may own the conversation; the leader's recovery sweep restores it")
+        void clustered_noDeferredRestore() throws Exception {
+            var scheduler = mock(ScheduledExecutorService.class);
+            doReturn(scheduler).when(runtime).getScheduledExecutorService();
+            IConversationLeaseManager leases = mock(IConversationLeaseManager.class);
+            doReturn(true).when(leases).isClustered();
+            conversationService.leaseManager = leases;
+            doReturn(ConversationState.AWAITING_HUMAN).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            doThrow(new RuntimeException("mongo hiccup"))
+                    .when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doThrow(new ResourceStoreException("store down")).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
+
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            assertThrows(ResourceStoreException.class,
+                    () -> conversationService.resumeConversation(CONVERSATION_ID, decision, null));
+
+            verifyNoInteractions(scheduler);
+        }
     }
 
     // =========================================================================
@@ -435,6 +554,61 @@ class ConversationServiceHitlCoverage2Test {
             order.verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
                     ConversationState.AWAITING_HUMAN, 9L);
             verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+        }
+
+        @Test
+        @DisplayName("A5: a lease-lost resume is not settled as a cancel, so the fenced restore still finds IN_PROGRESS")
+        void lostLeaseIsNotSettledAsACancel() throws Exception {
+            ILeaseAwareTask task = acceptedResume();
+            doAnswer(inv -> {
+                leaseLost.set(true);
+                lostCallbacks.forEach(Runnable::run);
+                IRuntime.IFinishedExecution<Void> done = inv.getArgument(1);
+                done.onComplete(null);
+                return CompletableFuture.completedFuture(null);
+            }).when(runtime).submitCallable(any(), any(), any());
+            // A real store would accept both moves out of IN_PROGRESS: whichever runs
+            // first decides whether the pause survives.
+            lenient().doReturn(true).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            lenient().doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
+
+            assertThrows(ConversationStepRunner.TurnLeaseLostException.class, task::call);
+
+            verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
+            assertFalse(liveMemory.isCancelRequested(), "a lost lease abandons the resume; nobody asked it to stop");
+        }
+
+        @Test
+        @DisplayName("a caller's cancel of a leased resume settles IN_PROGRESS under the resume's fence")
+        void callerCancelOfALeasedResumeIsFenced() throws Exception {
+            ILeaseAwareTask task = acceptedResume();
+            doAnswer(inv -> {
+                // a stream's disconnect cancel raises the flag while the resume runs
+                liveMemory.setCancelled(true);
+                IRuntime.IFinishedExecution<Void> done = inv.getArgument(1);
+                done.onComplete(null);
+                return CompletableFuture.completedFuture(null);
+            }).when(runtime).submitCallable(any(), any(), any());
+            doReturn(true).when(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+
+            task.call();
+
+            verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED, 9L);
+            verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            verify(conversationMemoryStore, never()).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 9L);
         }
 
         @Test

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.health.HealthChangeMarkers;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -102,6 +103,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      */
     @Inject
     ConversationUpgradeService conversationUpgradeService;
+
+    /**
+     * Agent Health change markers. Field-injected for the same reason; null in the
+     * unit tests that build this class by hand.
+     */
+    @Inject
+    Instance<HealthChangeMarkers> healthMarkers;
 
     @Inject
     public RestAgentAdministration(IRuntime runtime, IAgentFactory agentFactory, IAgentStore agentStore, IDeploymentStore deploymentStore,
@@ -428,7 +436,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         Callable<Void> deployAgentCallable = () -> {
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
-                if (EnumSet.of(NOT_FOUND, ERROR).contains(outcome)) {
+                boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
+                if (deployedNow) {
                     var reported = new AtomicReference<Status>();
                     agentFactory.deployAgent(environment, agentId, version, status -> {
                         reported.set(status);
@@ -453,6 +462,11 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
 
                 if (outcome == READY) {
                     deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, READY));
+                    if (deployedNow && healthMarkers != null && healthMarkers.isResolvable()) {
+                        // A change marker for Agent Health charts; a redeploy of an agent that
+                        // was already READY changed nothing and records nothing.
+                        healthMarkers.get().deployed(agentId, version, environment.toString());
+                    }
                     // Lifecycle hook: re-enable the schedules the undeploy switched off.
                     enableSchedulesForAgent(agentId);
                 } else if (outcome != IN_PROGRESS) {
@@ -1005,9 +1019,21 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // The failure names secrets (never values) and the agent's grant situation, so
         // it goes only to someone who may edit, and so deploy, the agent. The endpoint
         // itself needs only USE on the agent (checked above).
-        if ("detailed".equalsIgnoreCase(format) && deployed != null && deployed.getDeploymentStatus() == ERROR
-                && deployed.getDeploymentFailure() != null && resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)) {
-            body.put("failure", deployed.getDeploymentFailure());
+        if (deployed != null && deployed.getDeploymentStatus() == ERROR && deployed.getDeploymentFailure() != null) {
+            DeploymentFailure failure = deployed.getDeploymentFailure();
+            if ("detailed".equalsIgnoreCase(format) && resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)) {
+                body.put("failure", failure);
+            } else {
+                // Everyone who may use the agent learns why it is not ready: the reason
+                // code and its fixed message. Secret names and the grant fix stay behind
+                // format=detailed for those who may edit it.
+                // A grant failure's own message names the secrets, so it is replaced.
+                String message = failure.isGrantMissing()
+                        ? "This agent names a vault secret it has not been granted. Someone who may edit the agent can see which "
+                                + "(deployment status with format=detailed)."
+                        : failure.message();
+                body.put("failure", new DeploymentFailure(failure.code(), message, null, null));
+            }
         }
         return Response.ok(body, MediaType.APPLICATION_JSON).build();
     }

@@ -298,6 +298,13 @@ class PostgresResourceStorageTest {
     }
 
     @Test
+    void containmentJsonPathAny_orsEveryValueInOneEscapedFilter() {
+        // One @? expression per query, so the same jsonb_path_ops GIN index serves it.
+        assertEquals("$.\"workflows\"[*] ? (@ == \"eddi://wf?version=1\" || @ == \"a\\\"b\")",
+                PostgresResourceStorage.toContainmentJsonPathAny("workflows", List.of("eddi://wf?version=1", "a\"b")));
+    }
+
+    @Test
     void findResourceIdsContaining_bindsTheJsonPathAsAParameter() throws Exception {
         when(resultSet.next()).thenReturn(false);
 
@@ -1266,6 +1273,23 @@ class PostgresResourceStorageTest {
         verify(preparedStatement).executeUpdate();
         // No existence probe when the UPDATE succeeded.
         verify(preparedStatement, never()).executeQuery();
+    }
+
+    @Test
+    void storeIfFieldEquals_nullExpectedValue_matchesAnAbsentField() throws Exception {
+        TestConfig config = new TestConfig("value1");
+        when(jsonSerialization.serialize(config)).thenReturn("{}");
+        IResourceStorage.IResource<TestConfig> resource = storage.newResource(VALID_UUID, 2, config);
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertDoesNotThrow(() -> storage.storeIfFieldEquals(resource, "state", null));
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(connection).prepareStatement(sql.capture());
+        // MongoDB's {state: null} matches a document without the field; "= ?" bound to
+        // NULL never does
+        assertTrue(sql.getValue().contains("data ->> 'state' IS NULL"), sql.getValue());
+        verify(preparedStatement, never()).setString(eq(5), any());
     }
 
     @Test

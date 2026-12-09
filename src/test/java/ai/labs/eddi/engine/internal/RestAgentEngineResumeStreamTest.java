@@ -7,7 +7,6 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
-import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -63,7 +62,7 @@ class RestAgentEngineResumeStreamTest {
 
     @BeforeEach
     @SuppressWarnings("unchecked")
-    void setUp() {
+    void setUp() throws Exception {
         conversationService = mock(IConversationService.class);
         restAgentEngine = mock(RestAgentEngine.class);
         scheduler = mock(ScheduledExecutorService.class);
@@ -87,10 +86,10 @@ class RestAgentEngineResumeStreamTest {
     private RestAgentEngineStreaming streaming(boolean resumeCancelOnDisconnect) {
         var streaming = new RestAgentEngineStreaming(conversationService, mock(ConversationAccessGuard.class), true, 15);
         streaming.resumeCancelOnClientDisconnect = resumeCancelOnDisconnect;
-        streaming.shutdownKeepAlive();
-        streaming.keepAliveScheduler = scheduler;
+        streaming.sseStreams = SseStreams.unmetered();
+        streaming.sseStreams.scheduler = scheduler;
         streaming.restAgentEngine = restAgentEngine;
-        streaming.clientGoneExecutor = Runnable::run;
+        streaming.sseStreams.clientGoneExecutor = Runnable::run;
         return streaming;
     }
 
@@ -104,10 +103,15 @@ class RestAgentEngineResumeStreamTest {
      * Opens a resume stream whose admission accepts, and returns the handler the
      * service would drive.
      */
+    /** The handle the service reports for the turn a stream follows. */
+    private static final Object TURN = new Object();
+
     private StreamingResponseHandler accepted(RestAgentEngineStreaming streaming) {
         var handler = ArgumentCaptor.forClass(StreamingResponseHandler.class);
         when(restAgentEngine.resumeStreaming(eq(CONVERSATION_ID), any(), handler.capture(), any(), any(), any())).thenReturn(null);
         streaming.resumeStreaming(CONVERSATION_ID, approved(), false, true, List.of(), eventSink, sse);
+        // As ConversationHitlService does once the resume is registered.
+        handler.getValue().onTurnBound(TURN);
         return handler.getValue();
     }
 
@@ -163,7 +167,7 @@ class RestAgentEngineResumeStreamTest {
 
     @Test
     @DisplayName("an exception from admission (access denied, shutting down) reaches the mappers untouched, before the sink is used")
-    void admissionExceptionPropagates() {
+    void admissionExceptionPropagates() throws Exception {
         when(restAgentEngine.resumeStreaming(any(), any(), any(), any(), any(), any())).thenThrow(new ForbiddenException("no"));
         var streaming = streaming(true);
 
@@ -179,7 +183,7 @@ class RestAgentEngineResumeStreamTest {
 
     @Test
     @DisplayName("once admitted, the keep-alive starts and nothing is written until the service reports")
-    void keepAliveStartsAfterAcceptance() {
+    void keepAliveStartsAfterAcceptance() throws Exception {
         accepted(streaming(true));
 
         verify(scheduler).scheduleAtFixedRate(any(Runnable.class), anyLong(), anyLong(), any());
@@ -352,7 +356,7 @@ class RestAgentEngineResumeStreamTest {
 
         handler.onToken("lost");
 
-        verify(conversationService).cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn(CONVERSATION_ID, TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
     }
 
@@ -364,7 +368,7 @@ class RestAgentEngineResumeStreamTest {
 
         handler.onToken("lost");
 
-        verify(conversationService, never()).cancelConversation(any(), any(), any());
+        verify(conversationService, never()).cancelLocalTurn(any(), any(), any());
     }
 
     @Test
@@ -372,17 +376,17 @@ class RestAgentEngineResumeStreamTest {
     void resumeStreamDoesNotCancelByDefault() throws Exception {
         // the field is left at its default; the say switch (constructor) is true
         var streaming = new RestAgentEngineStreaming(conversationService, mock(ConversationAccessGuard.class), true, 15);
-        streaming.shutdownKeepAlive();
-        streaming.keepAliveScheduler = scheduler;
+        streaming.sseStreams = SseStreams.unmetered();
+        streaming.sseStreams.scheduler = scheduler;
         streaming.restAgentEngine = restAgentEngine;
-        streaming.clientGoneExecutor = Runnable::run;
+        streaming.sseStreams.clientGoneExecutor = Runnable::run;
         assertFalse(streaming.resumeCancelOnClientDisconnect);
         var handler = accepted(streaming);
         when(eventSink.isClosed()).thenReturn(true);
 
         handler.onToken("lost");
 
-        verify(conversationService, never()).cancelConversation(any(), any(), any());
+        verify(conversationService, never()).cancelLocalTurn(any(), any(), any());
     }
 
     @Test
@@ -394,9 +398,10 @@ class RestAgentEngineResumeStreamTest {
         verify(conversationService).sayStreaming(eq(CONVERSATION_ID), any(), any(), any(), any(), handler.capture());
         when(eventSink.isClosed()).thenReturn(true);
 
+        handler.getValue().onTurnBound(TURN);
         handler.getValue().onToken("lost");
 
-        verify(conversationService).cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL,
+        verify(conversationService).cancelLocalTurn(CONVERSATION_ID, TURN,
                 RestAgentEngineStreaming.CANCELLED_BY_CLIENT_DISCONNECT);
     }
 

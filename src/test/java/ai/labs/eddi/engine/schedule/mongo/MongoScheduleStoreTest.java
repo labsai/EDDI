@@ -173,6 +173,59 @@ class MongoScheduleStoreTest {
         assertSame(expected, result);
     }
 
+    /**
+     * The occurrence record is kept out of JSON (a client can neither see nor set
+     * it), so the Jackson build cannot read it: the store reads it from the
+     * document itself. A row written before the fields existed reads as none.
+     */
+    @Test
+    @DisplayName("readSchedule — reads the occurrence record from the document; an old row has none")
+    void readScheduleReadsTheOccurrenceRecord() throws Exception {
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(scheduleCollection.find(any(Bson.class))).thenReturn(iterable);
+        ArgumentCaptor<Document> built = ArgumentCaptor.forClass(Document.class);
+        when(documentBuilder.build(built.capture(), eq(ScheduleConfiguration.class))).thenReturn(new ScheduleConfiguration(),
+                new ScheduleConfiguration());
+
+        when(iterable.first()).thenReturn(new Document("_id", "sched-1").append("occurrenceRunId", "sched-1@5000")
+                .append("occurrenceConversationId", "conv-7"));
+        ScheduleConfiguration recorded = store.readSchedule("sched-1");
+        assertEquals("sched-1@5000", recorded.getOccurrenceRunId());
+        assertEquals("conv-7", recorded.getOccurrenceConversationId());
+        assertFalse(built.getValue().containsKey("occurrenceConversationId"), "read by the store, not handed to the JSON build");
+
+        when(iterable.first()).thenReturn(new Document("_id", "sched-1"));
+        ScheduleConfiguration legacy = store.readSchedule("sched-1");
+        assertNull(legacy.getOccurrenceRunId());
+        assertNull(legacy.getOccurrenceConversationId());
+    }
+
+    @Test
+    @DisplayName("recordOccurrenceConversation — two-field $set, first record of a run wins")
+    void recordOccurrenceConversationIsConditional() throws Exception {
+        UpdateResult matched = mock(UpdateResult.class);
+        when(matched.getMatchedCount()).thenReturn(1L);
+        UpdateResult missed = mock(UpdateResult.class);
+        when(missed.getMatchedCount()).thenReturn(0L);
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(matched, missed);
+
+        assertTrue(store.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-a", null, null));
+        assertFalse(store.recordOccurrenceConversation("sched-1", "sched-1@5000", "conv-b", null, "sched-1_fire-b"));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection, times(2)).updateOne(filter.capture(), update.capture());
+        String where = filter.getAllValues().get(0).toString();
+        assertTrue(where.contains("occurrenceRunId") && where.contains("$ne") && where.contains("sched-1@5000"), where);
+        assertTrue(where.contains("occurrenceConversationId"), "a replaced conversation may be overwritten: " + where);
+        assertFalse(where.contains("fireId"), "no claim, no fence: " + where);
+        String fenced = filter.getAllValues().get(1).toString();
+        assertTrue(fenced.contains("fireId") && fenced.contains("sched-1_fire-b"), "fenced to the attempt's claim: " + fenced);
+        String set = update.getAllValues().get(0).toString();
+        assertTrue(set.contains("conv-a") && set.contains("occurrenceRunId"), set);
+        assertFalse(set.contains("fireStatus") || set.contains("nextFire") || set.contains("enabled"), "nothing but the record: " + set);
+    }
+
     @Test
     @DisplayName("readSchedule — throws ResourceNotFoundException when not found")
     void readScheduleNotFound() {
@@ -611,6 +664,54 @@ class MongoScheduleStoreTest {
     }
 
     @Test
+    @DisplayName("countPendingSchedulesByName — reads the PRIMARY: a lagging replica's 0 never hides a row that can still fire")
+    void countPendingSchedulesByName_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+        // A secondary has not applied the enable another node wrote a moment ago.
+        when(nearestView.countDocuments(any(Bson.class))).thenReturn(0L);
+        when(primaryView.countDocuments(any(Bson.class))).thenReturn(1L);
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertEquals(1, replicaSetStore.countPendingSchedulesByName("continuation-conv-1"));
+        verify(nearestView, never()).countDocuments(any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("readScheduleFromPrimary — a row a lagging replica has not seen yet is not reported missing")
+    void readScheduleFromPrimary_readsThePrimary() throws Exception {
+        MongoDatabase database = mock(MongoDatabase.class);
+        MongoCollection<Document> nearestView = mock(MongoCollection.class);
+        MongoCollection<Document> primaryView = mock(MongoCollection.class);
+        when(database.getCollection("eddi_schedules")).thenReturn(nearestView);
+        when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(mock(MongoCollection.class));
+        when(nearestView.withReadPreference(ReadPreference.primary())).thenReturn(primaryView);
+
+        // The secondary has not seen the row another node just enabled; the primary
+        // has.
+        FindIterable<Document> stale = mock(FindIterable.class);
+        FindIterable<Document> current = mock(FindIterable.class);
+        when(stale.first()).thenReturn(null);
+        when(current.first()).thenReturn(new Document("_id", "continuation-row"));
+        when(nearestView.find(any(Bson.class))).thenReturn(stale);
+        when(primaryView.find(any(Bson.class))).thenReturn(current);
+        var decoded = new ScheduleConfiguration();
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(decoded);
+
+        var replicaSetStore = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
+
+        assertSame(decoded, replicaSetStore.readScheduleFromPrimary("continuation-row"));
+        verify(nearestView, never()).find(any(Bson.class));
+        // readSchedule itself keeps the nearest member.
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> replicaSetStore.readSchedule("continuation-row"));
+    }
+
+    @Test
     @DisplayName("readSchedulesByName — a row that cannot be decoded is skipped, its readable siblings are returned")
     void readSchedulesByName_skipsAnUndecodableRow() throws Exception {
         Document broken = new Document("_id", "broken-row");
@@ -876,6 +977,25 @@ class MongoScheduleStoreTest {
         assertTrue(options.getAllValues().stream().anyMatch(o -> "idx_fire_logs_startedAt".equals(o.getName())),
                 "the prune has no index it can use: "
                         + options.getAllValues().stream().map(IndexOptions::getName).toList());
+    }
+
+    /**
+     * Dead-lettered rows keep their old {@code nextFire} and so sort first in
+     * {@code (enabled, nextFire, fireStatus)}; with the status ahead of the time
+     * the due query's three statuses are three ranges that never include them.
+     */
+    @Test
+    @DisplayName("indexes — the due query has an index with fireStatus ahead of nextFire")
+    void scheduleIndexesIncludeTheDueIndexByStatus() {
+        var keys = ArgumentCaptor.forClass(Bson.class);
+        var options = ArgumentCaptor.forClass(IndexOptions.class);
+        verify(scheduleCollection, atLeastOnce()).createIndex(keys.capture(), options.capture());
+        int at = options.getAllValues().stream().map(IndexOptions::getName).toList().indexOf("idx_schedules_due_by_status");
+        assertTrue(at >= 0, "missing index: " + options.getAllValues().stream().map(IndexOptions::getName).toList());
+        var rendered = keys.getAllValues().get(at)
+                .toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertTrue(rendered.contains("fireStatus") && rendered.contains("nextFire"), rendered);
+        assertTrue(rendered.indexOf("fireStatus") < rendered.indexOf("nextFire"), rendered);
     }
 
     // ==================== readAllSchedules ====================
@@ -1165,10 +1285,14 @@ class MongoScheduleStoreTest {
     @Test
     @DisplayName("tryClaim — returns true when claimed")
     void tryClaimSuccess() throws Exception {
-        Document result = new Document("_id", "sched-1");
+        Document result = new Document("_id", "sched-1").append("occurrenceRunId", "sched-1@1#manual");
         when(scheduleCollection.findOneAndUpdate(any(Bson.class), anyList())).thenReturn(result);
+        when(documentBuilder.build(any(Document.class), eq(ScheduleConfiguration.class))).thenReturn(new ScheduleConfiguration());
 
-        assertTrue(store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5)));
+        var claimed = store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5));
+
+        assertTrue(claimed.isPresent());
+        assertEquals("sched-1@1#manual", claimed.get().getOccurrenceRunId(), "the claimed row, decoded from the pre-image");
     }
 
     @Test
@@ -1176,7 +1300,7 @@ class MongoScheduleStoreTest {
     void tryClaimFail() throws Exception {
         when(scheduleCollection.findOneAndUpdate(any(Bson.class), anyList())).thenReturn(null);
 
-        assertFalse(store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5)));
+        assertFalse(store.tryClaim("sched-1", "instance-1", Instant.now(), Duration.ofMinutes(5)).isPresent());
     }
 
     // ==================== markCompleted ====================
@@ -1226,6 +1350,35 @@ class MongoScheduleStoreTest {
             assertTrue(rendered.contains("fireId") && rendered.contains("sched-1_fire-a"),
                     "a late fire must not be able to overwrite a newer claim by schedule id alone: " + rendered);
         }
+    }
+
+    /**
+     * A cron with no further match is completed and disabled with its reason in ONE
+     * update, filtered on the fire's claim. The reason used to be a second,
+     * unfenced write by id, which overwrote an operator who re-enabled the schedule
+     * or changed its cron in between.
+     */
+    @Test
+    @DisplayName("markCompleted — the no-next-fire reason is part of the fenced completion")
+    void markCompletedRecordsTheDisableReasonInTheFencedWrite() throws Exception {
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(mock(UpdateResult.class));
+
+        store.markCompleted("sched-1", "sched-1_fire-a", null, ScheduleConfiguration.DISABLED_NO_NEXT_FIRE);
+        store.markCompleted("sched-1", "sched-1_fire-b", null);
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection, times(2)).updateOne(filter.capture(), update.capture());
+        assertTrue(filter.getAllValues().get(0).toString().contains("sched-1_fire-a"), filter.getAllValues().get(0).toString());
+        String exhausted = update.getAllValues().get(0).toString();
+        assertTrue(exhausted.contains("disabledReason") && exhausted.contains(ScheduleConfiguration.DISABLED_NO_NEXT_FIRE), exhausted);
+        BsonDocument exhaustedSet = encodedSet(update.getAllValues().get(0));
+        assertTrue(exhaustedSet.isBoolean("enabled") && !exhaustedSet.getBoolean("enabled").getValue(),
+                "an exhausted schedule must be disabled in the same update: " + exhaustedSet.toJson());
+        assertTrue(exhaustedSet.containsKey("nextFire") && exhaustedSet.get("nextFire").isNull(),
+                "an exhausted schedule must be left with no next fire: " + exhaustedSet.toJson());
+        assertFalse(update.getAllValues().get(1).toString().contains("disabledReason"),
+                "a used-up one-shot keeps no reason: " + update.getAllValues().get(1));
     }
 
     /**

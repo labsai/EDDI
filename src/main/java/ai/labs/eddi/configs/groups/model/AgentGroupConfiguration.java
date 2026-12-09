@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.hitl.HitlRejectionPolicy;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ApprovalContextBlock;
 import ai.labs.eddi.configs.hitl.model.GroupHitlReviewConfig;
+import ai.labs.eddi.configs.hitl.model.HitlNotifyConfig;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Size;
 
@@ -720,9 +721,18 @@ public class AgentGroupConfiguration {
      *            discussion cap because the failure modes differ — a runaway turn
      *            files twenty tasks in one breath, where a discussion-long drift
      *            files one per turn for forty turns
+     * @param onUnparseableVerdict
+     *            what a TASK_FORCE VERIFY pass does with the tasks its verdict did
+     *            not settle: {@code PASS} (default, the behaviour before this
+     *            option) auto-verifies them when the verifier's reply is not a
+     *            readable verdict; {@code FAIL} fails them instead, and also reads
+     *            a verdict entry without a {@code passed} field as not passed. FAIL
+     *            is the recommended setting wherever the verifier is the check that
+     *            matters: under PASS, a verifier talked out of the JSON format (by
+     *            a member result it is reviewing, for instance) approves everything
      */
     public record GroupTaskConfig(boolean allowAgentTaskCreation, int maxAgentAddedTasksPerDiscussion, int maxPerTurn,
-            AssignmentMode assignmentMode) {
+            AssignmentMode assignmentMode, UnparseableVerdictPolicy onUnparseableVerdict) {
 
         public static final int DEFAULT_MAX_PER_DISCUSSION = 20;
         public static final int DEFAULT_MAX_PER_TURN = 3;
@@ -743,6 +753,15 @@ public class AgentGroupConfiguration {
             if (assignmentMode == null) {
                 assignmentMode = AssignmentMode.ROLE;
             }
+            if (onUnparseableVerdict == null) {
+                onUnparseableVerdict = UnparseableVerdictPolicy.PASS;
+            }
+        }
+
+        /** Backward-compatible constructor without {@code onUnparseableVerdict}. */
+        public GroupTaskConfig(boolean allowAgentTaskCreation, int maxAgentAddedTasksPerDiscussion, int maxPerTurn,
+                AssignmentMode assignmentMode) {
+            this(allowAgentTaskCreation, maxAgentAddedTasksPerDiscussion, maxPerTurn, assignmentMode, UnparseableVerdictPolicy.PASS);
         }
 
         /** Backward-compatible constructor without {@code assignmentMode} (I18). */
@@ -754,6 +773,17 @@ public class AgentGroupConfiguration {
         public GroupTaskConfig() {
             this(false, DEFAULT_MAX_PER_DISCUSSION, DEFAULT_MAX_PER_TURN);
         }
+    }
+
+    /**
+     * What a VERIFY pass does with tasks an unreadable verdict left unsettled — see
+     * {@link GroupTaskConfig#onUnparseableVerdict()}.
+     */
+    public enum UnparseableVerdictPolicy {
+        /** Auto-verify them (the behaviour before this option). */
+        PASS,
+        /** Fail them; a verdict entry without {@code passed} is not a pass. */
+        FAIL
     }
 
     /**
@@ -2106,6 +2136,25 @@ public class AgentGroupConfiguration {
 
         public void setApprovalContext(List<ApprovalContextBlock> approvalContext) {
             this.approvalContext = approvalContext;
+        }
+
+        /**
+         * Who is told when this group pauses for approval — {@code notify.slack} (a
+         * Slack approval card posted by the named channel integration, wherever the
+         * discussion was started). {@code notify.email} is refused for groups. Absent =
+         * the deployment default ({@code eddi.slack.hitl.notify.default-integration}),
+         * and without one nobody is notified.
+         *
+         * @since 6.8.0
+         */
+        private HitlNotifyConfig notify;
+
+        public HitlNotifyConfig getNotify() {
+            return notify;
+        }
+
+        public void setNotify(HitlNotifyConfig notify) {
+            this.notify = notify;
         }
 
         /**

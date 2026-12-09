@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -55,7 +57,7 @@ class RestGroupConversationExtendedTest {
     private Sse sse;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         groupService = mock(IGroupConversationService.class);
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         jsonSerialization = mock(IJsonSerialization.class);
@@ -87,7 +89,7 @@ class RestGroupConversationExtendedTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         // Each test builds a fresh RestGroupConversation whose virtual-thread executor
         // is otherwise only closed by the CDI @PreDestroy — never invoked in a plain
         // unit test. Shut it down here so a full suite run does not accumulate
@@ -214,49 +216,49 @@ class RestGroupConversationExtendedTest {
 
         @Test
         @DisplayName("onGroupStart sends group_start event")
-        void onGroupStart() {
+        void onGroupStart() throws Exception {
             capturedListener.onGroupStart(groupStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onPhaseStart sends phase_start event")
-        void onPhaseStart() {
+        void onPhaseStart() throws Exception {
             capturedListener.onPhaseStart(phaseStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onSpeakerStart sends speaker_start event")
-        void onSpeakerStart() {
+        void onSpeakerStart() throws Exception {
             capturedListener.onSpeakerStart(speakerStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onSpeakerComplete sends speaker_complete event")
-        void onSpeakerComplete() {
+        void onSpeakerComplete() throws Exception {
             capturedListener.onSpeakerComplete(speakerCompleteEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onPhaseComplete sends phase_complete event")
-        void onPhaseComplete() {
+        void onPhaseComplete() throws Exception {
             capturedListener.onPhaseComplete(phaseCompleteEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onSynthesisStart sends synthesis_start event")
-        void onSynthesisStart() {
+        void onSynthesisStart() throws Exception {
             capturedListener.onSynthesisStart(synthesisStartEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
         }
 
         @Test
         @DisplayName("onGroupComplete sends group_complete event and closes sink")
-        void onGroupComplete() {
+        void onGroupComplete() throws Exception {
             capturedListener.onGroupComplete(groupCompleteEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
             verify(eventSink).close();
@@ -264,7 +266,7 @@ class RestGroupConversationExtendedTest {
 
         @Test
         @DisplayName("onGroupError sends group_error event and closes sink")
-        void onGroupError() {
+        void onGroupError() throws Exception {
             capturedListener.onGroupError(groupErrorEvent());
             verify(eventSink, atLeastOnce()).send(any(OutboundSseEvent.class));
             verify(eventSink).close();
@@ -457,6 +459,29 @@ class RestGroupConversationExtendedTest {
             assertNotNull(bound, "the continuation must not run without the caller who started it");
             assertEquals("user-1", bound.userId());
             assertNull(callerIdentityContext.current(), "the request thread keeps no binding of its own");
+        }
+
+        /**
+         * Email plan v3 §5.3: the streamed continuation runs on the executor, where the
+         * request — and the taint its X-Eddi-Turn-Origin header carried — is gone. It
+         * is read on the request thread and bound around the continuation, which taints
+         * the discussion with it.
+         */
+        @Test
+        @DisplayName("the streamed continuation of a tainted request runs tainted")
+        void continuation_ofTaintedRequest_runsTainted() throws Exception {
+            when(groupService.readGroupConversation("gc-1")).thenReturn(gcInGroup("group-1"));
+            var boundOnWorker = new CompletableFuture<String>();
+            when(groupService.continueDiscussion(eq("gc-1"), eq("q"), any())).thenAnswer(inv -> {
+                boundOnWorker.complete(String.valueOf(TurnOrigin.current()));
+                return gcInGroup("group-1");
+            });
+
+            try (var request = TurnOriginTestSupport.inboundRequest(TurnOrigin.EMAIL)) {
+                restGroupConversation.continueDiscussionStreaming("group-1", "gc-1", new DiscussRequest("q", "user-1"), eventSink, sse);
+            }
+
+            assertEquals(TurnOrigin.EMAIL, boundOnWorker.get(5, TimeUnit.SECONDS));
         }
 
         @Test

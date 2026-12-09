@@ -5,9 +5,15 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.engine.attachments.AttachmentQuotas;
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.Derivation.Kind;
+import ai.labs.eddi.engine.attachments.DerivedBlobs;
+import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.MimeValidator;
+import ai.labs.eddi.engine.attachments.OwnerScope;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoTimeoutException;
 import com.mongodb.MongoWriteException;
@@ -27,8 +33,10 @@ import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -47,6 +55,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -72,12 +81,21 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * attachments also deletes the grants that conversation <em>held</em> on other
  * blobs, in both shapes.
  * <p>
+ * <b>Lineage.</b> A derived blob is a file of the same bucket whose
+ * {@code metadata.rootRef} names its root; its {@code conversationId},
+ * {@code userId}, {@code tenantId}, {@code ownerScope} and {@code ownerKey} are
+ * copied from the root when it is written, so the conversation cascade reaches
+ * it and a grantee's erasure does not. A derived file is authorized on its
+ * root's file. {@code ownerKey} absent (every file stored before it existed)
+ * reads as {@code conversationId}.
+ * <p>
  * <b>Quotas.</b> A GridFS upload is not one atomic write, so the quota check
  * and the upload run under a lease lock per quota scope — a document in
  * {@code attachments.quota_locks} keyed by conversation or user, inserted to
  * take the lock (a duplicate key means it is held) and deleted to release it. A
  * lock whose holder died is taken over once its lease has expired. The usage
- * itself is always counted from the blobs, so nothing can drift.
+ * itself is always counted from the blobs, so nothing can drift. A derived
+ * write takes the root's source lock, from the same collection, after them.
  *
  * @since 6.0.0
  */
@@ -92,6 +110,17 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     private static final String META_MIME_TYPE = "mimeType";
     private static final String META_GRANTS = "grants";
     private static final String META_USER_ID = "userId";
+    private static final String META_TENANT_ID = "tenantId";
+    static final String META_OWNER_SCOPE = "ownerScope";
+    static final String META_OWNER_KEY = "ownerKey";
+    static final String META_ROOT_REF = "rootRef";
+    static final String META_PARENT_REF = "parentRef";
+    static final String META_KIND = "kind";
+    static final String META_UNIT_ID = "unitId";
+    static final String META_PAGE = "page";
+    static final String META_SHA256 = "sha256";
+    static final String META_PAGE_COUNT = "pageCount";
+    static final String META_LAST_ACCESSED_AT = "lastAccessedAt";
     static final String LOCKS_COLLECTION = BUCKET_NAME + ".quota_locks";
     static final String GRANTS_COLLECTION = "attachment_grants";
     static final String GRANT_STORAGE_REF = "storageRef";
@@ -107,6 +136,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     static final long LOCK_WAIT_MILLIS = 15_000;
     private static final long LOCK_POLL_MILLIS = 25;
     static final long INDEX_TIMEOUT_SECONDS = 10;
+    /** Matches roots only: a file with no {@code metadata.rootRef}. */
+    private static final Bson ROOTS_ONLY = Filters.eq("metadata." + META_ROOT_REF, null);
 
     private final GridFSBucket gridFSBucket;
     /**
@@ -118,6 +149,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      */
     private final GridFSBucket primaryReadBucket;
     private final MongoCollection<Document> filesCollection;
+    /**
+     * The bucket's chunks. A file is deleted chunks first, then its document (the
+     * driver's own delete goes the other way): a failure part way then leaves the
+     * document, so a retry still finds the file and finishes it.
+     */
+    private final MongoCollection<Document> chunksCollection;
+    /**
+     * Read from the PRIMARY: {@link #holdsAll} must see a lease another writer took
+     * over, and a lagging secondary would still show this writer's token.
+     */
     private final MongoCollection<Document> locksCollection;
     /**
      * Read from the PRIMARY, like the quota usage: a member's first read follows
@@ -143,12 +184,39 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @ConfigProperty(name = "eddi.attachments.max-total-bytes-per-user", defaultValue = "1073741824")
     long maxTotalBytesPerUser;
 
+    @ConfigProperty(name = "eddi.attachments.derived.max-per-source", defaultValue = "" + DerivedCaps.DEFAULT_MAX_PER_SOURCE)
+    long derivedMaxPerSource = DerivedCaps.DEFAULT_MAX_PER_SOURCE;
+
+    @ConfigProperty(name = "eddi.attachments.derived.max-total-bytes-per-source",
+                    defaultValue = "" + DerivedCaps.DEFAULT_MAX_TOTAL_BYTES_PER_SOURCE)
+    long derivedMaxTotalBytesPerSource = DerivedCaps.DEFAULT_MAX_TOTAL_BYTES_PER_SOURCE;
+
+    @ConfigProperty(name = "eddi.attachments.derived.max-slices-per-source", defaultValue = "" + DerivedCaps.DEFAULT_MAX_SLICES_PER_SOURCE)
+    long derivedMaxSlicesPerSource = DerivedCaps.DEFAULT_MAX_SLICES_PER_SOURCE;
+
+    @ConfigProperty(name = "eddi.attachments.derived.max-slice-bytes-per-source",
+                    defaultValue = "" + DerivedCaps.DEFAULT_MAX_SLICE_BYTES_PER_SOURCE)
+    long derivedMaxSliceBytesPerSource = DerivedCaps.DEFAULT_MAX_SLICE_BYTES_PER_SOURCE;
+
+    @ConfigProperty(name = "eddi.attachments.derived.max-text-bytes-per-source",
+                    defaultValue = "" + DerivedCaps.DEFAULT_MAX_TEXT_BYTES_PER_SOURCE)
+    long derivedMaxTextBytesPerSource = DerivedCaps.DEFAULT_MAX_TEXT_BYTES_PER_SOURCE;
+
+    /** Announces deleted roots; {@code null} outside CDI (tests). */
+    @Inject
+    Event<AttachmentRootDeleted> rootDeletedEvent;
+
+    /** {@code null} outside CDI (tests). */
+    @Inject
+    MeterRegistry meterRegistry;
+
     @Inject
     public GridFsAttachmentStore(MongoDatabase database) {
         this.gridFSBucket = GridFSBuckets.create(database, BUCKET_NAME);
         this.primaryReadBucket = gridFSBucket.withReadPreference(ReadPreference.primary());
         this.filesCollection = database.getCollection(BUCKET_NAME + ".files");
-        this.locksCollection = database.getCollection(LOCKS_COLLECTION);
+        this.chunksCollection = database.getCollection(BUCKET_NAME + ".chunks");
+        this.locksCollection = database.getCollection(LOCKS_COLLECTION).withReadPreference(ReadPreference.primary());
         this.grantsCollection = database.getCollection(GRANTS_COLLECTION).withReadPreference(ReadPreference.primary());
         this.backfillCollection = database.getCollection(BACKFILL_COLLECTION).withReadPreference(ReadPreference.primary());
     }
@@ -165,6 +233,44 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(INDEX_TIMEOUT_SECONDS);
         ensureIndexes(filesCollection, deadline, System::nanoTime);
         ensureGrantIndexes(grantsCollection, deadline, System::nanoTime);
+    }
+
+    /**
+     * The lineage indexes, within a budget of their own; called at startup by
+     * {@link GridFsIndexInitializer} after {@link #ensureIndexes()}.
+     */
+    public void ensureLineageIndexes() {
+        ensureLineageIndexes(filesCollection, System.nanoTime() + TimeUnit.SECONDS.toNanos(INDEX_TIMEOUT_SECONDS), System::nanoTime);
+    }
+
+    /**
+     * The lineage lookups ({@code findDerived}, {@code listDerived}, the cascade)
+     * on {@code (rootRef, kind, unitId)}, and the dedup backstop: unique on
+     * {@code (ownerKey, rootRef, sha256)} for derived files only. Dedup itself runs
+     * under the source lock and does not rely on the unique index. A failure is
+     * logged, as for the metadata indexes.
+     */
+    static void ensureLineageIndexes(MongoCollection<Document> filesCollection, long deadlineNanos, LongSupplier nanoClock) {
+        String root = "metadata." + META_ROOT_REF;
+        List<Map.Entry<Bson, IndexOptions>> indexes = List.of(
+                Map.entry(Indexes.ascending(root, "metadata." + META_KIND, "metadata." + META_UNIT_ID), new IndexOptions()),
+                Map.entry(Indexes.ascending("metadata." + META_OWNER_KEY, root, "metadata." + META_SHA256),
+                        new IndexOptions().unique(true).partialFilterExpression(Filters.exists(root))));
+        for (Map.Entry<Bson, IndexOptions> index : indexes) {
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nanoClock.getAsLong());
+            if (remainingMillis <= 0) {
+                LOGGER.warn("Ran out of time creating the attachment lineage indexes; lineage lookups fall back to a scan");
+                return;
+            }
+            try {
+                filesCollection.withTimeout(remainingMillis, TimeUnit.MILLISECONDS).createIndex(index.getKey(), index.getValue());
+            } catch (MongoTimeoutException e) {
+                LOGGER.warnf("Timed out creating an attachment lineage index; lineage lookups fall back to a scan: %s", sanitize(e.getMessage()));
+                return;
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not create an attachment lineage index; lineage lookups fall back to a scan: %s", sanitize(e.getMessage()));
+            }
+        }
     }
 
     /**
@@ -262,11 +368,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
 
         Document metadata = new Document()
                 .append(META_CONVERSATION_ID, conversationId)
-                .append("tenantId", tenantId)
+                .append(META_TENANT_ID, tenantId)
                 .append(META_MIME_TYPE, resolvedMime)
                 .append("sizeBytes", (long) bytes.length)
                 .append(META_STORAGE_REF, storageRef)
-                .append(META_GRANTS, new ArrayList<String>());
+                .append(META_GRANTS, new ArrayList<String>())
+                .append(META_OWNER_SCOPE, OwnerScope.CONVERSATION.name())
+                .append(META_OWNER_KEY, conversationId);
         if (userId != null) {
             metadata.append(META_USER_ID, userId);
         }
@@ -303,9 +411,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     new ByteArrayInputStream(bytes),
                     options);
         } finally {
-            for (int i = held.size() - 1; i >= 0; i--) {
-                releaseLock(held.get(i)[0], held.get(i)[1]);
-            }
+            releaseAll(held);
         }
 
         LOGGER.debugf("Stored attachment '%s' (%s, %d bytes) for conversation '%s' → GridFS %s",
@@ -314,16 +420,32 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         return new Attachment(storageRef, filename, resolvedMime, bytes.length, conversationId);
     }
 
+    private void releaseAll(List<String[]> held) {
+        for (int i = held.size() - 1; i >= 0; i--) {
+            releaseLock(held.get(i)[0], held.get(i)[1]);
+        }
+    }
+
     @Override
     public byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         GridFSFile file = findFileByRef(storageRef);
         if (file == null) {
             throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
         }
-        authorize(file, requestingConversationId);
+        authorize(file, storageRef, requestingConversationId);
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         gridFSBucket.downloadToStream(file.getObjectId(), out);
+        if (Kind.PDF_SLICE.name().equals(meta(file, META_KIND))) {
+            // Slices are a least-recently-used cache; nothing else is touched, so an
+            // ordinary load stays a read. Best effort: the bytes are already read, and a
+            // failed touch only makes this slice look older to the next eviction.
+            try {
+                filesCollection.updateOne(Filters.eq("_id", file.getObjectId()), Updates.set("metadata." + META_LAST_ACCESSED_AT, new Date()));
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not record the access to attachment slice %s: %s", sanitize(storageRef), sanitize(e.getMessage()));
+            }
+        }
         return out.toByteArray();
     }
 
@@ -333,14 +455,17 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         if (file == null) {
             throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
         }
-        authorize(file, requestingConversationId);
+        authorize(file, storageRef, requestingConversationId);
+        return toAttachment(file, storageRef);
+    }
 
+    private static Attachment toAttachment(GridFSFile file, String fallbackRef) {
         Document metadata = file.getMetadata();
         String mime = metadata != null ? metadata.getString(META_MIME_TYPE) : null;
         String owner = metadata != null ? metadata.getString(META_CONVERSATION_ID) : null;
         String ref = metadata != null && metadata.getString(META_STORAGE_REF) != null
                 ? metadata.getString(META_STORAGE_REF)
-                : storageRef;
+                : fallbackRef;
         return new Attachment(ref, file.getFilename(),
                 mime != null ? mime : "application/octet-stream", file.getLength(), owner);
     }
@@ -352,6 +477,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         GridFSFile file = primaryReadBucket.find(refFilter(storageRef)).first();
         if (file == null) {
             throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        // Always on the root: a derived ref grants its root.
+        String rootRef = meta(file, META_ROOT_REF);
+        if (rootRef != null) {
+            file = primaryReadBucket.find(Filters.and(refFilter(rootRef), ROOTS_ONLY)).first();
+            if (file == null) {
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
         }
         String canonicalRef = canonicalRef(file);
         upsertGrant(canonicalRef, conversationId);
@@ -504,23 +637,117 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // unlike readable: deleting discloses nothing, and refusing it would leave
         // personal data that no erasure path could remove.
         if (owner != null && !owner.equals(requestingConversationId)) {
-            throw new AttachmentAccessDeniedException(
-                    "Delete denied: attachment belongs to '%s', requested from '%s'"
-                            .formatted(owner, requestingConversationId));
+            throw new AttachmentAccessDeniedException("Delete denied: requested from '%s'".formatted(requestingConversationId));
         }
-        gridFSBucket.delete(file.getObjectId());
-        grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef(file)));
-        return true;
+        String canonicalRef = canonicalRef(file);
+        if (meta(file, META_ROOT_REF) != null) {
+            boolean removed = deleteIfPresent(file.getObjectId());
+            grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef));
+            return removed;
+        }
+        // A root: its lineage goes BEFORE it. A failure part way leaves the root in
+        // place, so a retry with the same ref finds it and finishes the cascade; the
+        // other order left views no retry could reach and no event announced.
+        deleteLineage(List.of(canonicalRef));
+        // Only the call that removes the root's document announces it and reports
+        // it deleted: two deletes that read the root together must not both fire.
+        boolean removed = deleteIfPresent(file.getObjectId());
+        try {
+            // The lineage once more: a view uploaded while the sweep above ran. A writer
+            // re-checks its root after the upload and takes its view back, so what this
+            // misses is not left behind. The losing call sweeps too, harmlessly.
+            deleteLineage(List.of(canonicalRef));
+            grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef));
+        } finally {
+            // The root is gone: announce it even if the clean-up after it failed, since
+            // a retry no longer finds it. A grant row left behind is pruned by
+            // pruneGrantsWithoutBlob.
+            if (removed) {
+                DerivedBlobs.fireRootDeleted(rootDeletedEvent, List.of(rootDeleted(file, canonicalRef)));
+            }
+        }
+        return removed;
     }
 
+    /** Deletes every view stored under these roots, whatever stored it. */
+    private void deleteLineage(List<String> rootRefs) {
+        for (GridFSFile derived : primaryReadBucket.find(Filters.in("metadata." + META_ROOT_REF, rootRefs))) {
+            deleteIfPresent(derived.getObjectId());
+        }
+    }
+
+    /**
+     * Deletes one GridFS file: its chunks first, then its document. One already
+     * gone is not an error — its writer can take a view back (an evicted slice, a
+     * view of a root deleted meanwhile) between a sweep reading it and deleting it,
+     * and that must not stop the sweep before it removes the grants and announces
+     * the roots it already deleted. Every other failure propagates.
+     * <p>
+     * The order is the reverse of the driver's {@code GridFSBucket.delete}, which
+     * removes the document first: a chunk delete failing after it left bytes that
+     * no retry could find, since every sweep finds files by their document. Here a
+     * failure part way leaves the document, so a retry finds the file and finishes
+     * it; a reader in between gets a read error instead of the bytes.
+     *
+     * @return whether this call removed the file's document — {@code false} if it
+     *         was already gone, so of two concurrent deletes exactly one wins
+     */
+    boolean deleteIfPresent(ObjectId id) {
+        chunksCollection.deleteMany(Filters.eq("files_id", id));
+        boolean removed = filesCollection.deleteOne(Filters.eq("_id", id)).getDeletedCount() > 0;
+        if (!removed) {
+            LOGGER.debugf("GridFS file %s was already deleted", id);
+        }
+        return removed;
+    }
+
+    private static AttachmentRootDeleted rootDeleted(GridFSFile root, String canonicalRef) {
+        String conversationId = meta(root, META_CONVERSATION_ID);
+        String ownerKey = meta(root, META_OWNER_KEY);
+        return new AttachmentRootDeleted(canonicalRef, OwnerScope.fromStored(meta(root, META_OWNER_SCOPE)),
+                ownerKey != null ? ownerKey : conversationId, meta(root, META_USER_ID));
+    }
+
+    /**
+     * Deletes the conversation's files — its roots and the lineage stored under
+     * them (a derived file carries its root owner's {@code conversationId}) — and
+     * the grants on them and held by it, then announces each root.
+     *
+     * @return the number of roots deleted
+     */
     @Override
     public long deleteByConversation(String conversationId) {
-        long count = 0;
         List<String> deletedRefs = new ArrayList<>();
+        List<AttachmentRootDeleted> roots = new ArrayList<>();
+        try {
+            return deleteByConversation(conversationId, deletedRefs, roots);
+        } finally {
+            // Every root already removed is announced, even when the sweep stopped part
+            // way: a retry no longer finds it.
+            DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
+        }
+    }
+
+    private long deleteByConversation(String conversationId, List<String> deletedRefs, List<AttachmentRootDeleted> roots) {
+        List<String> rootRefs = new ArrayList<>();
         for (GridFSFile file : primaryReadBucket.find(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId))) {
-            gridFSBucket.delete(file.getObjectId());
-            deletedRefs.add(canonicalRef(file));
-            count++;
+            boolean removed = deleteIfPresent(file.getObjectId());
+            String ref = canonicalRef(file);
+            deletedRefs.add(ref);
+            if (meta(file, META_ROOT_REF) == null) {
+                rootRefs.add(ref);
+                // Announced and counted only by the call that removed it: a concurrent
+                // delete of the same root announces it itself.
+                if (removed) {
+                    roots.add(rootDeleted(file, ref));
+                }
+            }
+        }
+        // The lineage once more: a view uploaded while the cursor above ran may not be
+        // in it. storeDerived re-checks its root after the upload, so a view is either
+        // seen here or deleted by its own writer.
+        if (!rootRefs.isEmpty()) {
+            deleteLineage(rootRefs);
         }
         // The grants on the blobs just deleted, and the grants this conversation held
         // on other blobs — in both shapes, or they would grow without bound.
@@ -529,15 +756,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         long held = grantsCollection.deleteMany(Filters.eq(GRANT_CONVERSATION_ID, conversationId)).getDeletedCount();
         filesCollection.updateMany(Filters.eq("metadata." + META_GRANTS, conversationId), Updates.pull("metadata." + META_GRANTS, conversationId));
-        if (count > 0 || held > 0) {
-            LOGGER.debugf("Deleted %d attachments and %d held grants for conversation '%s'", count, held, sanitize(conversationId));
+        if (!deletedRefs.isEmpty() || held > 0) {
+            LOGGER.debugf("Deleted %d attachments (%d roots) and %d held grants for conversation '%s'", deletedRefs.size(), roots.size(), held,
+                    sanitize(conversationId));
         }
-        return count;
+        return roots.size();
     }
 
     @Override
     public List<Attachment> listByConversation(String conversationId) {
-        return listMatching(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId));
+        return listMatching(Filters.and(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId), ROOTS_ONLY));
     }
 
     @Override
@@ -546,7 +774,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // query for owned OR legacy-granted OR granted — so a blob granted in both
         // shapes is listed once, and a grant row whose blob is gone lists nothing.
         // Filters.eq on the array field matches documents whose grants array
-        // contains the value (Mongo semantics).
+        // contains the value (Mongo semantics). Roots only.
         Set<String> grantedRefs = new LinkedHashSet<>();
         for (Document grant : grantsCollection.find(Filters.eq(GRANT_CONVERSATION_ID, conversationId))
                 .projection(Projections.include(GRANT_STORAGE_REF))) {
@@ -566,7 +794,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 clauses.add(Filters.in("_id", legacyIds));
             }
         }
-        return listMatching(Filters.or(clauses));
+        return listMatching(Filters.and(Filters.or(clauses), ROOTS_ONLY));
     }
 
     private List<Attachment> listMatching(Bson filter) {
@@ -588,15 +816,371 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         return results;
     }
 
-    /** {count, totalBytes} of the blobs matching {@code filter}. */
+    /**
+     * {count, totalBytes} of the files matching {@code filter}: the count is of
+     * uploads (roots) only, the bytes are the uploads' plus their media views' —
+     * the only derived bytes that count toward an owner's quota.
+     */
     private long[] usage(Bson filter) {
         long count = 0;
         long totalBytes = 0;
         for (GridFSFile file : primaryReadBucket.find(filter)) {
-            count++;
-            totalBytes += file.getLength();
+            if (meta(file, META_ROOT_REF) == null) {
+                count++;
+                totalBytes += file.getLength();
+            } else if (DerivedCaps.countsTowardOwnerQuota(kindOf(file))) {
+                totalBytes += file.getLength();
+            }
         }
         return new long[]{count, totalBytes};
+    }
+
+    // ------------------------------------------------------------------ lineage
+
+    @Override
+    public Attachment storeDerived(byte[] bytes, String mimeType, String filename, Derivation derivation,
+                                   String requestingConversationId)
+            throws AttachmentStoreException {
+        if (derivation == null) {
+            throw new AttachmentStoreException("A derived blob needs its derivation");
+        }
+        if (bytes == null || bytes.length == 0) {
+            throw new AttachmentStoreException("Attachment data is empty");
+        }
+        if (bytes.length > maxSizeBytes) {
+            throw new AttachmentStoreException(
+                    "Attachment exceeds max size: %d bytes (limit: %d)".formatted(bytes.length, maxSizeBytes));
+        }
+        if (!MimeValidator.isCompatibleContent(mimeType, bytes)) {
+            throw new AttachmentStoreException(
+                    "MIME type mismatch: declared='%s', detected='%s'".formatted(mimeType, MimeValidator.detectMime(bytes)));
+        }
+        String resolvedMime = MimeValidator.normalize(mimeType != null ? mimeType : MimeValidator.detectMime(bytes));
+        String sha256 = DerivedBlobs.sha256Hex(bytes);
+        Kind kind = derivation.kind();
+
+        GridFSFile source = resolveSource(derivation, requestingConversationId);
+        GridFSFile root = readableRootOf(source, requestingConversationId,
+                derivation.parentRef() != null ? derivation.parentRef() : derivation.rootRef());
+        String rootRef = canonicalRef(root);
+        String parentRef = meta(source, META_ROOT_REF) != null ? canonicalRef(source) : null;
+        String conversationId = meta(root, META_CONVERSATION_ID);
+        String userId = meta(root, META_USER_ID);
+        String ownerKey = meta(root, META_OWNER_KEY) != null ? meta(root, META_OWNER_KEY) : conversationId;
+        if (ownerKey == null) {
+            // A pre-ownership legacy root a grant made readable: a view is stored under
+            // its root's owner, and this one records none to store it under.
+            throw new AttachmentStoreException("This file records no owner, so no view of it can be stored.");
+        }
+
+        boolean media = DerivedCaps.countsTowardOwnerQuota(kind);
+        boolean conversationQuota = media && maxTotalBytesPerConversation > 0;
+        boolean userQuota = media && userId != null && maxTotalBytesPerUser > 0;
+        // Lock order: conversation → user → source, as every writer takes them.
+        List<String> lockKeys = new ArrayList<>();
+        if (conversationQuota) {
+            lockKeys.add("conversation:" + conversationId);
+        }
+        if (userQuota) {
+            lockKeys.add("user:" + userId);
+        }
+        lockKeys.add("source:" + rootRef);
+        List<String[]> held = new ArrayList<>();
+        ObjectId uploaded;
+        try {
+            for (String key : lockKeys) {
+                held.add(new String[]{key, acquireLock(key)});
+            }
+            // The root again, under the lock and from the primary: it may have been
+            // deleted, or have changed owner, since it was read.
+            GridFSFile current = primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first();
+            if (current == null) {
+                throw new AttachmentNotFoundException("Attachment not found: " + rootRef);
+            }
+            String currentKey = meta(current, META_OWNER_KEY) != null ? meta(current, META_OWNER_KEY) : meta(current, META_CONVERSATION_ID);
+            if (!ownerKey.equals(currentKey) || !Objects.equals(conversationId, meta(current, META_CONVERSATION_ID))) {
+                throw new AttachmentStoreException("The owner of this file changed while a view of it was being stored. Please retry.");
+            }
+            GridFSFile duplicate = primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_OWNER_KEY, ownerKey),
+                    Filters.eq("metadata." + META_ROOT_REF, rootRef), Filters.eq("metadata." + META_SHA256, sha256)))
+                    .sort(Sorts.ascending("uploadDate", "_id")).first();
+            if (duplicate != null) {
+                finishSliceEviction(rootRef, duplicate);
+                return toAttachment(duplicate, canonicalRef(duplicate));
+            }
+            List<String> evict = DerivedCaps.check(kind, bytes.length, lineageOf(rootRef, null), derivedLimits());
+            if (conversationQuota) {
+                AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_CONVERSATION, 0,
+                        usage(Filters.eq("metadata." + META_CONVERSATION_ID, conversationId))[1], bytes.length, 0, maxTotalBytesPerConversation);
+            }
+            if (userQuota) {
+                AttachmentQuotas.check(AttachmentQuotaExceededException.SCOPE_USER, 0, usage(Filters.eq("metadata." + META_USER_ID, userId))[1],
+                        bytes.length, 0, maxTotalBytesPerUser);
+            }
+            String storageRef = UUID.randomUUID().toString();
+            Document metadata = new Document()
+                    .append(META_CONVERSATION_ID, conversationId)
+                    .append(META_TENANT_ID, meta(root, META_TENANT_ID))
+                    .append(META_MIME_TYPE, resolvedMime)
+                    .append("sizeBytes", (long) bytes.length)
+                    .append(META_STORAGE_REF, storageRef)
+                    .append(META_OWNER_SCOPE, OwnerScope.fromStored(meta(root, META_OWNER_SCOPE)).name())
+                    .append(META_OWNER_KEY, ownerKey)
+                    .append(META_ROOT_REF, rootRef)
+                    .append(META_PARENT_REF, parentRef)
+                    .append(META_KIND, kind.name())
+                    .append(META_UNIT_ID, derivation.unitId())
+                    .append(META_PAGE, derivation.page())
+                    .append(META_SHA256, sha256)
+                    .append(META_LAST_ACCESSED_AT, new Date());
+            if (userId != null) {
+                metadata.append(META_USER_ID, userId);
+            }
+            uploaded = gridFSBucket.uploadFromStream(filename != null ? filename : "unnamed", new ByteArrayInputStream(bytes),
+                    new GridFSUploadOptions().metadata(metadata));
+            // A root deleted while this upload ran (a delete takes no source lock)
+            // must not leave an orphan view: take it back.
+            if (primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first() == null) {
+                deleteIfPresent(uploaded);
+                throw new AttachmentNotFoundException("Attachment not found: " + rootRef);
+            }
+            // Still the holder of every lock it checked the caps under? A writer that
+            // stalled past its lease may have been taken over by another, which then
+            // saw the same lineage and published its own view; this one must not stay
+            // next to it. The check runs after the upload is visible, so a writer
+            // that took a lock over before it saw this view, and one that took it over
+            // later sees it in the lineage and counts it.
+            if (!holdsAll(held)) {
+                deleteIfPresent(uploaded);
+                throw new AttachmentStoreException("A view of this file was being stored concurrently. Please retry.");
+            }
+            // Evicted only now that the replacement is stored: a failed upload must not
+            // cost the owner the slices it was meant to join. An eviction that fails
+            // here is finished by the retry, which finds this view as a duplicate.
+            evictSlices(rootRef, evict);
+            DerivedBlobs.recordStored(meterRegistry, kind, bytes.length);
+            LOGGER.debugf("Stored derived %s (%d bytes) of attachment %s", kind, bytes.length, rootRef);
+            return new Attachment(storageRef, filename, resolvedMime, bytes.length, conversationId);
+        } finally {
+            releaseAll(held);
+        }
+    }
+
+    /** The root's lineage as the cap rule reads it, without {@code exceptRef}. */
+    private List<DerivedCaps.Existing> lineageOf(String rootRef, String exceptRef) {
+        List<DerivedCaps.Existing> lineage = new ArrayList<>();
+        for (GridFSFile existing : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, rootRef))) {
+            String ref = canonicalRef(existing);
+            if (exceptRef != null && exceptRef.equals(ref)) {
+                continue;
+            }
+            Document metadata = existing.getMetadata();
+            Date accessed = metadata != null ? metadata.getDate(META_LAST_ACCESSED_AT) : null;
+            lineage.add(new DerivedCaps.Existing(ref, kindOf(existing), existing.getLength(), accessed != null ? accessed.toInstant() : null));
+        }
+        return lineage;
+    }
+
+    private void evictSlices(String rootRef, List<String> refs) {
+        for (String ref : refs) {
+            for (GridFSFile slice : primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_STORAGE_REF, ref),
+                    Filters.eq("metadata." + META_ROOT_REF, rootRef)))) {
+                deleteIfPresent(slice.getObjectId());
+            }
+        }
+    }
+
+    /**
+     * A slice found as a duplicate may be the replacement of an earlier attempt
+     * that was stored but stopped before it evicted what it replaced (GridFS has no
+     * transaction to undo the upload with). The slice budget is checked again as if
+     * the duplicate were being stored now, and what it should have evicted goes —
+     * never the duplicate itself. Other kinds evict nothing.
+     */
+    private void finishSliceEviction(String rootRef, GridFSFile duplicate) throws AttachmentStoreException {
+        Kind kind = kindOf(duplicate);
+        if (kind == null || DerivedCaps.categoryOf(kind) != DerivedCaps.Category.SLICE) {
+            return;
+        }
+        List<String> evict;
+        try {
+            evict = DerivedCaps.check(kind, duplicate.getLength(), lineageOf(rootRef, canonicalRef(duplicate)), derivedLimits());
+        } catch (AttachmentDerivedCapException e) {
+            // The duplicate alone exceeds a slice limit lowered since it was stored:
+            // nothing to evict that would make it fit, and it is still a valid view.
+            return;
+        }
+        evictSlices(rootRef, evict);
+    }
+
+    /**
+     * What the new view is taken from: its parent when one is named, else the named
+     * root; either may itself be derived. A root and a parent of different lineages
+     * are refused.
+     */
+    private GridFSFile resolveSource(Derivation derivation, String requester) throws AttachmentStoreException {
+        String named = derivation.parentRef() != null ? derivation.parentRef() : derivation.rootRef();
+        if (named == null) {
+            throw new AttachmentStoreException("A derived blob needs its root");
+        }
+        GridFSFile source = primaryReadBucket.find(refFilter(named)).first();
+        if (source == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + named);
+        }
+        if (derivation.parentRef() != null && derivation.rootRef() != null) {
+            GridFSFile parentRoot = readableRootOf(source, requester, named);
+            GridFSFile named2 = primaryReadBucket.find(refFilter(derivation.rootRef())).first();
+            if (named2 == null) {
+                throw new AttachmentNotFoundException("Attachment not found: " + derivation.rootRef());
+            }
+            if (!canonicalRef(parentRoot).equals(canonicalRef(readableRootOf(named2, requester, derivation.rootRef())))) {
+                throw new AttachmentStoreException("The parent of a derived blob belongs to another root");
+            }
+        }
+        return source;
+    }
+
+    /**
+     * The root of {@code file}'s lineage (the file itself for a root), if the
+     * requester may read it; "not found" otherwise — a missing root, a missing blob
+     * and a forbidden one are the same answer, so it is no oracle.
+     */
+    private GridFSFile readableRootOf(GridFSFile file, String requester, String askedFor) throws AttachmentStoreException {
+        GridFSFile root = rootFileOf(file);
+        if (root == null || !mayRead(root, requester)) {
+            throw new AttachmentNotFoundException("Attachment not found: " + askedFor);
+        }
+        return root;
+    }
+
+    /** The root file of {@code file}'s lineage, or {@code null} if it is gone. */
+    private GridFSFile rootFileOf(GridFSFile file) {
+        String rootRef = meta(file, META_ROOT_REF);
+        if (rootRef == null) {
+            return file;
+        }
+        return primaryReadBucket.find(Filters.and(refFilter(rootRef), ROOTS_ONLY)).first();
+    }
+
+    private GridFSFile readable(String storageRef, String requester) throws AttachmentStoreException {
+        GridFSFile file = findFileByRef(storageRef);
+        if (file == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        readableRootOf(file, requester, storageRef);
+        return file;
+    }
+
+    /** The readable root of {@code storageRef}'s lineage. */
+    private GridFSFile readableRoot(String storageRef, String requester) throws AttachmentStoreException {
+        GridFSFile file = findFileByRef(storageRef);
+        if (file == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        return readableRootOf(file, requester, storageRef);
+    }
+
+    private DerivedCaps.Limits derivedLimits() {
+        return new DerivedCaps.Limits(derivedMaxPerSource, derivedMaxTotalBytesPerSource, derivedMaxSlicesPerSource, derivedMaxSliceBytesPerSource,
+                derivedMaxTextBytesPerSource);
+    }
+
+    @Override
+    public Optional<Derivation> getDerivation(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        GridFSFile file = readable(storageRef, requestingConversationId);
+        String rootRef = meta(file, META_ROOT_REF);
+        if (rootRef == null) {
+            return Optional.empty();
+        }
+        Document metadata = file.getMetadata();
+        return Optional.of(new Derivation(rootRef, metadata.getString(META_PARENT_REF), kindOf(file), metadata.getString(META_UNIT_ID),
+                metadata.getInteger(META_PAGE), metadata.getString(META_SHA256)));
+    }
+
+    @Override
+    public List<Attachment> listDerived(String rootRef, Kind kind, String requestingConversationId) throws AttachmentStoreException {
+        GridFSFile root = readableRoot(rootRef, requestingConversationId);
+        Bson filter = Filters.eq("metadata." + META_ROOT_REF, canonicalRef(root));
+        if (kind != null) {
+            filter = Filters.and(filter, Filters.eq("metadata." + META_KIND, kind.name()));
+        }
+        List<Attachment> results = new ArrayList<>();
+        for (GridFSFile file : primaryReadBucket.find(filter).sort(Sorts.ascending("uploadDate", "_id"))) {
+            results.add(toAttachment(file, canonicalRef(file)));
+        }
+        stillReadable(root, requestingConversationId, rootRef);
+        return results;
+    }
+
+    @Override
+    public Optional<Attachment> findDerived(String rootRef, Kind kind, String unitId, String requestingConversationId)
+            throws AttachmentStoreException {
+        GridFSFile root = readableRoot(rootRef, requestingConversationId);
+        GridFSFile match = primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_ROOT_REF, canonicalRef(root)),
+                Filters.eq("metadata." + META_KIND, kind.name()), Filters.eq("metadata." + META_UNIT_ID, unitId)))
+                .sort(Sorts.descending("uploadDate", "_id")).first();
+        stillReadable(root, requestingConversationId, rootRef);
+        return match == null ? Optional.empty() : Optional.of(toAttachment(match, canonicalRef(match)));
+    }
+
+    /**
+     * The access check again, after a lineage query: MongoDB cannot check the root
+     * and read its views in one statement, and a grant revoked in between (its
+     * conversation deleted) would otherwise let the views read after it — possibly
+     * created after it — through. Passing here means the requester could read the
+     * root after the views were read, so it could have read them then.
+     */
+    private void stillReadable(GridFSFile root, String requester, String askedFor) throws AttachmentStoreException {
+        GridFSFile current = primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first();
+        if (current == null || !mayRead(current, requester)) {
+            throw new AttachmentNotFoundException("Attachment not found: " + askedFor);
+        }
+    }
+
+    @Override
+    public String rootOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        GridFSFile file = findFileByRef(storageRef);
+        if (file == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        return canonicalRef(readableRootOf(file, requestingConversationId, storageRef));
+    }
+
+    @Override
+    public OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        GridFSFile root = readableRoot(storageRef, requestingConversationId);
+        String conversationId = meta(root, META_CONVERSATION_ID);
+        String ownerKey = meta(root, META_OWNER_KEY);
+        return new OwnerRef(OwnerScope.fromStored(meta(root, META_OWNER_SCOPE)), ownerKey != null ? ownerKey : conversationId,
+                meta(root, META_USER_ID));
+    }
+
+    @Override
+    public Integer pageCount(String rootRef, String requestingConversationId) throws AttachmentStoreException {
+        GridFSFile root = readableRoot(rootRef, requestingConversationId);
+        // From the primary, whichever ref was asked: a root ref may have been read from
+        // a lagging secondary that does not have the count setPageCount just wrote,
+        // while a derived ref resolves its root on the primary.
+        GridFSFile current = primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first();
+        if (current == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + rootRef);
+        }
+        Document metadata = current.getMetadata();
+        return metadata != null ? metadata.getInteger(META_PAGE_COUNT) : null;
+    }
+
+    @Override
+    public void setPageCount(String rootRef, int pages) {
+        filesCollection.updateOne(Filters.and(refFilter(rootRef), ROOTS_ONLY), Updates.set("metadata." + META_PAGE_COUNT, pages));
+    }
+
+    private static String meta(GridFSFile file, String field) {
+        Document metadata = file.getMetadata();
+        return metadata != null ? metadata.getString(field) : null;
+    }
+
+    private static Kind kindOf(GridFSFile file) {
+        return Kind.fromStored(meta(file, META_KIND));
     }
 
     /**
@@ -639,6 +1223,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
     }
 
+    /** Whether every one of these locks is still held by the token that took it. */
+    boolean holdsAll(List<String[]> held) {
+        for (String[] lock : held) {
+            if (locksCollection.find(Filters.and(Filters.eq("_id", lock[0]), Filters.eq("owner", lock[1]))).first() == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Release a lock this holder still owns; a lease taken over by another is left
      * alone.
@@ -652,8 +1246,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
     }
 
+    /**
+     * Reads where the deployment's read preference says, and asks the primary again
+     * on a miss: a ref just returned by {@code findDerived}, {@code
+     * listDerived} or a store (all of which read the primary) may not have reached
+     * a lagging secondary yet, and must not be reported as not found.
+     */
     private GridFSFile findFileByRef(String storageRef) {
-        return gridFSBucket.find(refFilter(storageRef)).first();
+        Bson filter = refFilter(storageRef);
+        GridFSFile file = gridFSBucket.find(filter).first();
+        return file != null || primaryReadBucket == gridFSBucket ? file : primaryReadBucket.find(filter).first();
     }
 
     private Bson refFilter(String storageRef) {
@@ -679,26 +1281,41 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         return file.getObjectId() != null ? file.getObjectId().toHexString() : null;
     }
 
-    private void authorize(GridFSFile file, String requester) throws AttachmentStoreException {
-        Document metadata = file.getMetadata();
+    /**
+     * Owner-or-grant on the root. A stranger asking for a root is denied (the
+     * established answer); one asking for a derived blob — or for a blob whose root
+     * is gone — is told it does not exist, so a view's reference is no oracle.
+     */
+    private void authorize(GridFSFile file, String storageRef, String requester) throws AttachmentStoreException {
+        if (meta(file, META_ROOT_REF) != null) {
+            readableRootOf(file, requester, storageRef);
+            return;
+        }
+        if (mayRead(file, requester)) {
+            return;
+        }
+        // The owner is deliberately not named: this text reaches clients, and an owning
+        // conversation id would tell a prober who holds a legacy blob. The requester is
+        // the caller's own id.
+        throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
+    }
+
+    /** Owner or grantee of a root file, in either grant shape. */
+    private boolean mayRead(GridFSFile root, String requester) {
+        Document metadata = root.getMetadata();
         // Fails closed, as the PostgreSQL store does: a blob with no recorded owner
         // (a pre-ownership legacy blob) used to be readable by any conversation that
         // knew its reference. Ownership that cannot be established is not ownership.
         String owner = metadata != null ? metadata.getString(META_CONVERSATION_ID) : null;
         if (owner != null && owner.equals(requester)) {
-            return;
+            return true;
         }
         List<String> grants = metadata != null ? metadata.getList(META_GRANTS, String.class) : null;
         if (grants != null && grants.contains(requester)) {
-            return;
+            return true;
         }
-        String ref = canonicalRef(file);
-        if (requester != null && ref != null && grantsCollection.countDocuments(
-                Filters.and(Filters.eq(GRANT_STORAGE_REF, ref), Filters.eq(GRANT_CONVERSATION_ID, requester))) > 0) {
-            return;
-        }
-        throw new AttachmentAccessDeniedException(
-                "Cross-conversation access denied: attachment belongs to '%s', requested from '%s'"
-                        .formatted(owner, requester));
+        String ref = canonicalRef(root);
+        return requester != null && ref != null && grantsCollection.countDocuments(
+                Filters.and(Filters.eq(GRANT_STORAGE_REF, ref), Filters.eq(GRANT_CONVERSATION_ID, requester))) > 0;
     }
 }

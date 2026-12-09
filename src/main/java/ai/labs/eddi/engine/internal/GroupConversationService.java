@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
@@ -12,12 +13,15 @@ import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.userevents.GroupUserEvents;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.events.GroupHitlPauseCommittedEvent;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 
@@ -58,6 +62,7 @@ import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
 import ai.labs.eddi.engine.groups.budget.TeamSpendMeter;
 import ai.labs.eddi.engine.hitl.context.GroupApprovalContextRenderer;
 import ai.labs.eddi.engine.internal.groups.StanceSummaryEngine;
+import ai.labs.eddi.engine.internal.groups.CreatedAgentRecruitGuard;
 import ai.labs.eddi.engine.internal.groups.DebateVerdictParser;
 import ai.labs.eddi.engine.internal.groups.DiscussionOutcomes;
 import ai.labs.eddi.engine.internal.groups.GroupMemberPreflight;
@@ -90,6 +95,7 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.internal.GracefulShutdownService;
 import ai.labs.eddi.engine.runtime.internal.handoff.DecisionHandoffs;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
+import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -102,6 +108,7 @@ import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -238,10 +245,22 @@ public class GroupConversationService implements IGroupConversationService, User
     @Inject
     AttachmentShareService attachmentShareService;
 
+    // Same reason: ephemeral cleanup flags a deleted agent's descriptor through it.
+    @Inject
+    IDocumentDescriptorStore documentDescriptorStore;
+
     // Same reason. Ephemeral cleanup deletes the Agent directly, not via
     // RestAgentStore, so it has to retire the deployment record itself.
     @Inject
     IDeploymentStore deploymentStore;
+
+    /**
+     * Same reason: owns the outcome of each ephemeral agent's permanent delete from
+     * before it starts. {@code null} in the direct-construction unit tests, which
+     * then delete unrecorded.
+     */
+    @Inject
+    PendingSubAgentDeletes pendingSubAgentDeletes;
 
     /**
      * The facilitator RECRUIT move's USE check (M3), same field-injection pattern:
@@ -324,6 +343,37 @@ public class GroupConversationService implements IGroupConversationService, User
     /** Whether every human group decision must carry the pause's plan hash. */
     public boolean planHashStrict() {
         return planHashStrict;
+    }
+
+    /**
+     * {@link GroupHitlPauseCommittedEvent}, fired once a group pause is durable
+     * (see {@link #firePauseCommitted}). Field-injected; {@code null} in a directly
+     * constructed instance, which then fires nothing.
+     */
+    @Inject
+    Event<GroupHitlPauseCommittedEvent> groupHitlPauseCommittedEvent;
+
+    /**
+     * Announces a group pause that is now durable to asynchronous observers — the
+     * Slack pause notifier today. Called by
+     * {@code GroupHitlCoordinator.commitPause} after the commit; never throws,
+     * since the pause is already persisted and an observer's trouble is not the
+     * discussion's.
+     */
+    public void firePauseCommitted(String groupConversationId, Instant pausedAt) {
+        if (groupHitlPauseCommittedEvent == null || groupConversationId == null) {
+            return;
+        }
+        try {
+            String pauseId = HitlDecision.pauseIdOf(pausedAt);
+            if (pauseId == null) {
+                return; // no pause time: nothing an observer could match against
+            }
+            groupHitlPauseCommittedEvent.fireAsync(new GroupHitlPauseCommittedEvent(groupConversationId, pauseId));
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not announce the committed pause of group conversation %s: %s", LogSanitizer.sanitize(groupConversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
     }
 
     /**
@@ -446,7 +496,7 @@ public class GroupConversationService implements IGroupConversationService, User
         // I12: the deployment store is field-injected (RECRUIT's deployed-and-ready
         // check), so the engine takes a supplier that reads it lazily.
         this.facilitatorEngine = new FacilitatorEngine(memberTurnExecutor, () -> deploymentStore, auditLedgerService, meterRegistry,
-                this::discussionOwnerMayUse);
+                this::discussionOwnerMayUse, agentId -> CreatedAgentRecruitGuard.isDynamicAgent(agentStore, agentId));
         this.facilitatorEngine.setSigningGuard(signingGuard);
         this.taskForceEngine = new TaskForceEngine(memberTurnExecutor, templatingEngine, jsonSerialization, executorService, callerIdentityContext,
                 discussionControls, DEFAULT_AGENT_TIMEOUT_SECONDS, MEMBER_TURN_CANCEL_DRAIN_SECONDS);
@@ -2234,6 +2284,7 @@ public class GroupConversationService implements IGroupConversationService, User
                                                 String question)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         rejectIfShuttingDown();
+        rejectIfNestedChild(groupConversationId, targetAgentId == null || targetAgentId.isBlank() ? null : question);
         admitTeamBudgetForExisting(groupConversationId);
         return lifecycleOps().followUpWithMember(groupConversationId, targetAgentId, question);
     }
@@ -2243,6 +2294,7 @@ public class GroupConversationService implements IGroupConversationService, User
                                                 GroupDiscussionEventListener listener)
             throws GroupDiscussionException, IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
         rejectIfShuttingDown();
+        rejectIfNestedChild(groupConversationId, question);
         admitTeamBudgetForExisting(groupConversationId);
         return withArtifacts(lifecycleOps().continueDiscussion(groupConversationId, question, listener));
     }
@@ -2267,6 +2319,42 @@ public class GroupConversationService implements IGroupConversationService, User
 
     private void failConversation(GroupConversation gc) {
         lifecycleOps().failConversation(gc);
+    }
+
+    /** The refusal for a follow-up or continuation of a nested discussion. */
+    public static final String NESTED_CHILD_REFUSAL = "This is a nested discussion run as a GROUP member's turn of a parent discussion; "
+            + "it cannot be continued or followed up on its own. Continue the parent discussion instead.";
+
+    /**
+     * A nested discussion (depth > 0) is one GROUP member's turn of its parent, not
+     * a conversation of its own: it is held to the parent's budget only while the
+     * parent runs it (team admission and charging apply at depth 0), so driving it
+     * directly would spend past an exhausted team budget. Nothing in the engine
+     * continues a child — nested pauses are cancelled, not resumed — so only the
+     * external entry points reach this — the MCP tools rely on it, with no depth
+     * check of their own.
+     * <p>
+     * A discussion that does not exist is left to the operation to report. A store
+     * that cannot be read fails closed: the error propagates, because the operation
+     * reads the discussion again and, if that read succeeded, would run the child
+     * with no depth check at all. A blank question or follow-up target (passed here
+     * as a {@code null} question) is also left to the operation, which refuses it
+     * before it touches the store; this check must not touch it either.
+     */
+    private void rejectIfNestedChild(String groupConversationId, String question)
+            throws GroupDiscussionException, IResourceStore.ResourceStoreException {
+        if (groupConversationId == null || question == null || question.isBlank()) {
+            return;
+        }
+        GroupConversation existing;
+        try {
+            existing = conversationStore.read(groupConversationId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return;
+        }
+        if (existing != null && existing.getDepth() > 0) {
+            throw new GroupDiscussionException(NESTED_CHILD_REFUSAL);
+        }
     }
 
     /**
@@ -2323,6 +2411,9 @@ public class GroupConversationService implements IGroupConversationService, User
                 deploymentStore, sharedArtifactStore, attachmentStore, operationsInProgress, discussionControls, this,
                 counterGroupFollowUp, counterGroupContinue, counterGroupClose, counterGroupFailure);
         ops.setSigningGuard(signingGuard);
+        ops.setPendingDeletes(pendingSubAgentDeletes);
+        ops.setLeaseManager(leaseManager);
+        ops.setDescriptorStore(documentDescriptorStore);
         return ops;
     }
 
@@ -3015,6 +3106,9 @@ public class GroupConversationService implements IGroupConversationService, User
         // The field initialiser is the LEGACY sentinel so key-less stored documents
         // read as legacy — a genuinely new document must claim current explicitly.
         gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        // Likewise: an absent human-member record means "written before it existed",
+        // and the GDPR export then trusts no agent evidence in this discussion.
+        gc.startHumanMemberRecord();
         // M3: counted from 0, so a later failed round can tell the discussion answered
         // before.
         gc.setAnsweredRounds(0);
@@ -3024,6 +3118,9 @@ public class GroupConversationService implements IGroupConversationService, User
         gc.setOriginalQuestion(question);
         gc.setCurrentPhaseIndex(0);
         gc.setDepth(depth);
+        // The origin taint of whatever started the discussion: a tainted turn's tool,
+        // the email poller, or the discussion one level up (MemberTurnExecutor).
+        gc.setOrigin(TurnOrigin.current());
         gc.setCreated(Instant.now());
         gc.setLastModified(Instant.now());
 

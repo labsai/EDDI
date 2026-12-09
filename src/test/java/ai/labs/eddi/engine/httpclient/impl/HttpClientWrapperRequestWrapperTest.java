@@ -9,7 +9,7 @@ import ai.labs.eddi.engine.httpclient.IRequest;
 import ai.labs.eddi.engine.httpclient.IResponse;
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.ext.web.client.HttpRequest;
 import io.vertx.ext.web.client.WebClientSession;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,7 +49,7 @@ class HttpClientWrapperRequestWrapperTest {
         when(mockVertxRequest.addQueryParam(anyString(), anyString())).thenReturn(mockVertxRequest);
         when(mockVertxRequest.basicAuthentication(anyString(), anyString())).thenReturn(mockVertxRequest);
         when(mockVertxRequest.timeout(anyLong())).thenReturn(mockVertxRequest);
-        var headers = HeadersMultiMap.httpHeaders();
+        var headers = HttpHeaders.headers();
         when(mockVertxRequest.headers()).thenReturn(headers);
 
         when(webClient.requestAbs(any(), anyString())).thenReturn(mockVertxRequest);
@@ -205,7 +205,7 @@ class HttpClientWrapperRequestWrapperTest {
             // Reset to track calls clearly
             reset(mockVertxRequest);
             when(mockVertxRequest.putHeader(anyString(), anyString())).thenReturn(mockVertxRequest);
-            var headers = HeadersMultiMap.httpHeaders();
+            var headers = HttpHeaders.headers();
             when(mockVertxRequest.headers()).thenReturn(headers);
             when(webClient.requestAbs(any(), anyString())).thenReturn(mockVertxRequest);
 
@@ -308,7 +308,7 @@ class HttpClientWrapperRequestWrapperTest {
             var thrown = assertThrows(IRequest.HttpRequestException.class, request::send);
 
             assertTrue(thrown.getMessage().contains("no-such-charset"), thrown.getMessage());
-            verify(mockVertxRequest, never()).sendBuffer(any(), any());
+            verify(mockVertxRequest, never()).sendBuffer(any());
         }
     }
 
@@ -346,7 +346,7 @@ class HttpClientWrapperRequestWrapperTest {
         @DisplayName("userAgent present via header")
         void userAgentPresent() {
             // Set a user agent via headers mock
-            var headers = HeadersMultiMap.httpHeaders();
+            var headers = HttpHeaders.headers();
             headers.add("User-Agent", "TESTDOMAIN/1.0");
             when(mockVertxRequest.headers()).thenReturn(headers);
 

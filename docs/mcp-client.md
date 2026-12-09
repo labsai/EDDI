@@ -1,6 +1,6 @@
 # MCP Client — connecting EDDI to external MCP servers
 
-> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 120 tools) *and* an
+> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 126 tools) *and* an
 > MCP **client**. This page is about the client half: pointing one of your agents
 > at somebody else's MCP server so its tools become the agent's tools.
 
@@ -229,12 +229,23 @@ cache itself comes with a separate change, PR #1401.)
 `mcpServerUrl` is an outbound URL chosen by the agent's author. SSRF validation of the
 resolved target is **opt-in**: `eddi.security.ssrf-protection.enabled` defaults to `false`,
 so unless you enable it an `mcpcalls` author can point an agent at internal hosts. The
-cloud instance-metadata endpoints are refused either way. See
+cloud instance-metadata endpoints are refused either way. With it on, an in-cluster
+server stays reachable when its `host` or `host:port` is on
+`eddi.security.ssrf-protection.allowed-hosts`, the list httpCalls honour. See
 [security.md](security.md) and `eddi.security.ssrf-protection.*` in
 [configuration-reference.md](configuration-reference.md).
 
 Related properties: `eddi.mcp.tool-cache.ttl-ms` (default `300000`) and the
 tool-description and schema size limits listed in the configuration reference.
+
+Connections to MCP servers are cached and reused across turns — one client per
+distinct server URL, credential and timeout. The cache is bounded:
+`eddi.mcp.client-cache.max-size` (default `256`) clients at most, each closed after
+`eddi.mcp.client-cache.expire-after-access-ms` (default `1800000`, 30 minutes)
+without use. An evicted client's connection is closed in the background and the
+next call to that server reconnects, so eviction costs one handshake, not a failed
+turn. A client that is still serving a tool call when it is evicted is closed once
+that call returns.
 
 ---
 

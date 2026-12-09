@@ -4,8 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
-import io.micrometer.prometheus.PrometheusMeterRegistry;
-import io.prometheus.client.exporter.common.TextFormat;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import io.quarkus.micrometer.runtime.export.handlers.PrometheusHandler;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
 import io.vertx.core.http.HttpMethod;
@@ -99,9 +99,9 @@ class MetricsScrapeRouteTest {
     @Test
     @DisplayName("content negotiation matches Quarkus' handler")
     void contentType() {
-        assertEquals(TextFormat.CONTENT_TYPE_004, MetricsScrapeRoute.contentTypeFor("text/plain"));
-        assertEquals(TextFormat.CONTENT_TYPE_004, MetricsScrapeRoute.contentTypeFor("text/html,application/xhtml+xml"));
-        assertEquals(TextFormat.CONTENT_TYPE_OPENMETRICS_100, MetricsScrapeRoute.contentTypeFor(null));
-        assertEquals(TextFormat.CONTENT_TYPE_OPENMETRICS_100, MetricsScrapeRoute.contentTypeFor("application/openmetrics-text"));
+        assertEquals(PrometheusHandler.CONTENT_TYPE_004, MetricsScrapeRoute.contentTypeFor("text/plain"));
+        assertEquals(PrometheusHandler.CONTENT_TYPE_004, MetricsScrapeRoute.contentTypeFor("text/html,application/xhtml+xml"));
+        assertEquals(PrometheusHandler.CONTENT_TYPE_OPENMETRICS_100, MetricsScrapeRoute.contentTypeFor(null));
+        assertEquals(PrometheusHandler.CONTENT_TYPE_OPENMETRICS_100, MetricsScrapeRoute.contentTypeFor("application/openmetrics-text"));
     }
 }

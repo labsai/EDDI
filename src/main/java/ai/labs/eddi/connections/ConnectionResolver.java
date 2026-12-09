@@ -14,6 +14,9 @@ import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.secrets.SecretAccess;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -23,7 +26,11 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -57,6 +64,12 @@ import java.util.TreeSet;
  */
 @ApplicationScoped
 public class ConnectionResolver {
+
+    /**
+     * What the transitional overloads resolve for: outside agent grants, as every
+     * resolution did before #1179. Removed by part 2 of the split of PR #1463.
+     */
+    private static final SecretAccess NOT_YET_MIGRATED = SecretAccess.outsideAgentGrants("call site not yet migrated to SecretAccess");
 
     private static final Logger LOGGER = Logger.getLogger(ConnectionResolver.class);
 
@@ -111,9 +124,73 @@ public class ConnectionResolver {
         this.authorizationEnabled = authorizationEnabled;
     }
 
+    /**
+     * Tells {@code listener} whenever a connection changes, on this node or
+     * another: see {@link ConnectionRegistry#onInvalidation}.
+     */
+    public void onConnectionChange(ConnectionRegistry.InvalidationListener listener) {
+        if (connectionRegistry != null) {
+            connectionRegistry.onInvalidation(listener);
+        }
+    }
+
+    /**
+     * The credential references the connection {@code reference} names now, with
+     * their {@code ${vars:…}} expanded, as one string, or {@code ""} when it does
+     * not exist. Nothing is decrypted, but a variable may hold a literal
+     * credential, so the result is key material: digest it, never log it. For a
+     * cache keyed on a {@code ${connection:…}} reference, so that a rebinding is a
+     * new key even on a node that never received the change's event and only
+     * reloaded the connection when its registry entry expired (#1179).
+     */
+    public String bindingFingerprint(String reference) {
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.find(ConnectionReference.parse(reference)).orElse(null);
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        if (connection == null) {
+            return "";
+        }
+        // Expanded, as the grant check reads them: a ${vars:…} repointed from one
+        // secret to another is then another fingerprint, so a card fetched with the
+        // old secret is not reused for an agent checked against the new one.
+        StringBuilder fingerprint = new StringBuilder().append(connection.getAuthType()).append('|').append(connection.getBinding());
+        StaticAuth staticAuth = connection.getStaticAuth();
+        if (staticAuth != null) {
+            fingerprint.append('|').append(expandVariables(staticAuth.getValueTemplate())).append('|')
+                    .append(expandVariables(staticAuth.getUsername())).append('|')
+                    .append(expandVariables(staticAuth.getPasswordRef()));
+        }
+        if (connection.getOauth() != null) {
+            fingerprint.append('|')
+                    .append(expandVariables(connection.getOauth().clientCredentialReference(connection.getAuthType())));
+        }
+        return fingerprint.toString();
+    }
+
+    /**
+     * {@code template} with its {@code ${vars:…}} expanded, when there is a
+     * resolver to expand them.
+     */
+    private String expandVariables(String template) {
+        return credentialReferenceResolver != null ? credentialReferenceResolver.expandVariables(template) : template;
+    }
+
     /** Whether a value carries a connection reference. */
     public static boolean containsReference(String value) {
         return ConnectionReference.contains(value);
+    }
+
+    /**
+     * Transitional: {@link #resolve(String, URI, String, SecretAccess)} for a call
+     * site not yet migrated (the MCP and A2A managers), resolved outside agent
+     * grants as before #1179. Removed by part 2 of the split of PR #1463.
+     */
+    public ResolvedCredential resolve(String reference, URI targetUrl, String principalOverride) {
+        return resolve(reference, targetUrl, principalOverride, NOT_YET_MIGRATED);
     }
 
     /**
@@ -132,10 +209,15 @@ public class ConnectionResolver {
      *            provenance this parameter cannot. A non-null value that disagrees
      *            with the bound principal is refused rather than preferred — see
      *            {@link #resolvePrincipal(ConnectionConfiguration, String)}.
+     * @param access
+     *            the agent (or other caller) the credential is resolved for; every
+     *            vault secret behind the connection must be granted to it, checked
+     *            before any cached token is handed out (see
+     *            {@link #requireCredentialsGranted})
      * @throws ConnectionException
      *             on every failure; never returns null
      */
-    public ResolvedCredential resolve(String reference, URI targetUrl, String principalOverride) {
+    public ResolvedCredential resolve(String reference, URI targetUrl, String principalOverride, SecretAccess access) {
         ConnectionReference parsed = ConnectionReference.parse(reference);
         ConnectionConfiguration connection;
         try {
@@ -148,7 +230,7 @@ public class ConnectionResolver {
             countLookupFailure(e);
             throw e;
         }
-        return resolveLoaded(connection, targetUrl, principalOverride);
+        return resolveLoaded(connection, targetUrl, principalOverride, access);
     }
 
     /**
@@ -156,11 +238,16 @@ public class ConnectionResolver {
      * the document resolves from that same document, not from a second read an edit
      * may have changed in between.
      */
-    private ResolvedCredential resolveLoaded(ConnectionConfiguration connection, URI targetUrl, String principalOverride) {
+    private ResolvedCredential resolveLoaded(ConnectionConfiguration connection, URI targetUrl, String principalOverride,
+                                             SecretAccess access) {
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
         try {
+            refuseMailbox(connection, "an HTTP header (httpcalls, MCP, A2A, ingestion)");
             requireTargetAllowed(connection, targetUrl);
-            ResolvedCredential credential = resolveCredential(connection, principalOverride, targetUrl);
+            requireCredentialsGranted(connection, access);
+            // An OAuth token is checked against the grant once more as it is acquired
+            // (see acquireToken); no other credential is minted.
+            ResolvedCredential credential = resolveCredential(connection, principalOverride, targetUrl, access);
             record(connection, "success", sample);
             return credential;
         } catch (ConnectionException e) {
@@ -205,7 +292,7 @@ public class ConnectionResolver {
      *             {@link ConnectionException.Reason#UNSUPPORTED_PLACEMENT} for a
      *             connection that has no bare token to give
      */
-    public String resolveAccessToken(String reference, URI targetUrl, String principalOverride) {
+    public String resolveAccessToken(String reference, URI targetUrl, String principalOverride, SecretAccess access) {
         ConnectionReference parsed = ConnectionReference.parse(reference);
         ConnectionConfiguration connection;
         try {
@@ -216,9 +303,11 @@ public class ConnectionResolver {
         }
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
         try {
+            refuseMailbox(connection, "a bare access token outside the email channel (for example the system mailer)");
             requireBareTokenAvailable(connection);
             requireTargetAllowed(connection, targetUrl);
-            String accessToken = accessTokenSupplier.accessToken(connection, resolvePrincipal(connection, principalOverride));
+            requireCredentialsGranted(connection, access);
+            String accessToken = acquireToken(connection, resolvePrincipal(connection, principalOverride), access);
             if (accessToken == null || accessToken.isBlank()) {
                 // The supplier contract says never null — but a blank token handed to
                 // XOAUTH2 fails as an authentication error at the mail server, with
@@ -231,6 +320,107 @@ public class ConnectionResolver {
         } catch (ConnectionException e) {
             record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
             throw e;
+        }
+    }
+
+    /**
+     * Resolves the access token of one dedicated mailbox, for the email channel's
+     * IMAP and SMTP {@code XOAUTH2} login — the one place a {@link Binding#MAILBOX}
+     * grant may be spent.
+     * <p>
+     * The grant is the one filed under {@code mailbox:<address>}
+     * ({@link MailboxGrants#principalOf}); no conversation principal is consulted,
+     * because a poll runs as nobody and the mailbox, not a person, owns the grant.
+     * The target must be on the connection's {@code baseUrlAllowlist} exactly as
+     * for every other credential. A missing grant, and one the provider rejected
+     * ({@code invalid_grant}, so the grant reads {@code REFRESH_FAILED}), are both
+     * {@link ConnectionException.Reason#NOT_CONNECTED}: either way an administrator
+     * has to link the mailbox again, and the poll reports exactly that.
+     *
+     * @param reference
+     *            a value containing {@code ${connection:name}}
+     * @param targetUrl
+     *            the mail origin the token is for ({@code imaps://imap.gmail.com},
+     *            {@code smtps://smtp.gmail.com})
+     * @param mailboxAddress
+     *            the integration's mailbox address
+     * @param access
+     *            on whose behalf the token is minted, checked against the grant of
+     *            the credential that mints it exactly as on every other resolve
+     *            path; the email channel passes
+     *            {@link SecretAccess#outsideAgentGrants}
+     * @return the live access token, never null or blank
+     * @throws ConnectionException
+     *             {@link ConnectionException.Reason#UNSUPPORTED_PLACEMENT} for a
+     *             connection that is not {@code MAILBOX}-bound, and on every other
+     *             failure
+     */
+    public String resolveMailboxAccessToken(String reference, URI targetUrl, String mailboxAddress, SecretAccess access) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(parsed);
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
+        try {
+            if (connection.getBinding() != Binding.MAILBOX || connection.getAuthType() != AuthType.OAUTH2_AUTHORIZATION_CODE) {
+                throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                        "Connection '" + connection.getName() + "' is " + connection.getAuthType() + " / " + connection.getBinding()
+                                + ", not an OAUTH2_AUTHORIZATION_CODE connection bound MAILBOX, so it holds no mailbox grants.");
+            }
+            String principal;
+            try {
+                principal = MailboxGrants.principalOf(mailboxAddress);
+            } catch (IllegalArgumentException e) {
+                throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                        "The mailbox address given for connection '" + connection.getName() + "' is not a plain email address: " + e.getMessage());
+            }
+            requireTargetAllowed(connection, targetUrl);
+            requireCredentialsGranted(connection, access);
+            String accessToken;
+            try {
+                accessToken = acquireToken(connection, principal, access);
+            } catch (ConnectionException e) {
+                if (e.getReason() != ConnectionException.Reason.NOT_CONNECTED && e.getReason() != ConnectionException.Reason.GRANT_UNUSABLE) {
+                    throw e;
+                }
+                throw new ConnectionException(ConnectionException.Reason.NOT_CONNECTED,
+                        "The mailbox is not linked to connection '" + connection.getName() + "'"
+                                + (e.getReason() == ConnectionException.Reason.GRANT_UNUSABLE ? " any more (the provider rejected its grant)" : "")
+                                + ". An administrator must link it: POST /connections/" + connection.getName()
+                                + "/mailbox-grants/authorize, or Manager → Connections → Mailbox grants.",
+                        e);
+            }
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE,
+                        "Connection '" + connection.getName() + "' produced an empty access token.");
+            }
+            record(connection, "success", sample);
+            return accessToken;
+        } catch (ConnectionException e) {
+            record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
+            throw e;
+        }
+    }
+
+    /**
+     * Refuses a {@link Binding#MAILBOX} connection on an entry point other than
+     * {@link #resolveMailboxAccessToken}.
+     * <p>
+     * Checked first, before the allowlist: a mailbox grant reads and sends a whole
+     * mailbox, and the answer must name that rule rather than an allowlist the
+     * author could "fix" by adding an origin. Without it the binding would fall
+     * through to {@link #resolvePrincipal}, which maps every non-PER_USER binding
+     * to the service principal and would report a misleading "not connected".
+     */
+    private static void refuseMailbox(ConnectionConfiguration connection, String placement) {
+        if (connection.getBinding() == Binding.MAILBOX) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is bound MAILBOX: its grants belong to dedicated mailboxes and are used only "
+                            + "by the email channel's IMAP/SMTP login, never as " + placement + ". Use a separate connection for anything else.");
         }
     }
 
@@ -261,7 +451,7 @@ public class ConnectionResolver {
      * @throws ConnectionException
      *             on every failure; never returns null
      */
-    public BasicLogin resolveBasicLogin(String reference, URI targetUrl) {
+    public BasicLogin resolveBasicLogin(String reference, URI targetUrl, SecretAccess access) {
         ConnectionReference parsed = ConnectionReference.parse(reference);
         ConnectionConfiguration connection;
         try {
@@ -272,6 +462,7 @@ public class ConnectionResolver {
         }
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
         try {
+            refuseMailbox(connection, "a username and password login");
             if (connection.getAuthType() != AuthType.BASIC || connection.getBinding() == Binding.CALLER_SUPPLIED) {
                 throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
                         "Connection '" + connection.getName() + "' is " + connection.getAuthType()
@@ -287,9 +478,10 @@ public class ConnectionResolver {
                                 + "Re-save the connection to apply the current validation rules.");
             }
             String destination = targetUrl.toString();
+            requireCredentialsGranted(connection, access);
             credentialReferenceResolver.requireHostsAllowed(staticAuth.getUsername(), destination, connection.getName(), "username");
             String password = credentialReferenceResolver.resolveVaultBackedFor(staticAuth.getPasswordRef(), destination, connection.getName(),
-                    "password");
+                    "password", access);
             record(connection, "success", sample);
             return new BasicLogin(staticAuth.getUsername(), password);
         } catch (ConnectionException e) {
@@ -301,9 +493,10 @@ public class ConnectionResolver {
     /**
      * Save-time check of a mail login, without resolving any credential: the
      * connection exists, can log in to a mailbox ({@code BASIC} for an app
-     * password, an OAuth type for {@code XOAUTH2}; never {@code CALLER_SUPPLIED})
-     * and its {@code baseUrlAllowlist} names {@code targetUrl} (a mail origin such
-     * as {@code imaps://outlook.office365.com}). The same rules
+     * password, an OAuth type for {@code XOAUTH2} — a {@code MAILBOX}-bound one
+     * included; never {@code CALLER_SUPPLIED}) and its {@code baseUrlAllowlist}
+     * names {@code targetUrl} (a mail origin such as
+     * {@code imaps://outlook.office365.com}). The same rules
      * {@link #resolveBasicLogin} and {@link #resolveAccessToken} apply when the
      * login happens, checked where the author is waiting for an answer.
      *
@@ -398,8 +591,16 @@ public class ConnectionResolver {
             throw new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED,
                     "A channel credential is only sent over https, not to " + (targetUrl == null ? "no target" : targetUrl.getScheme()) + ".");
         }
-        return resolveLoaded(connection, targetUrl, null);
+        return resolveLoaded(connection, targetUrl, null, CHANNEL_CREDENTIALS);
     }
+
+    /**
+     * A channel integration's credential is used by the channel adapter, not by the
+     * agent it routes to; the agent grant has never governed it (see
+     * {@link SecretAccess}, and {@code ChannelTargetRouter}, which resolves a
+     * channel's own vault references the same way).
+     */
+    private static final SecretAccess CHANNEL_CREDENTIALS = SecretAccess.outsideAgentGrants("channel integration connection");
 
     /**
      * The OAuth client id of the connection a reference names, without resolving
@@ -440,6 +641,166 @@ public class ConnectionResolver {
         }
     }
 
+    /**
+     * Checks, without a network call, that a {@link Binding#SERVICE} OAuth
+     * service-account connection is the identity a channel type demands: its
+     * {@code oauth.clientId} is {@code clientId} (compared case-insensitively, the
+     * ids being GUIDs), its {@code oauth.tokenUrl} is exactly {@code tokenUrl} (a
+     * discovered or substituted endpoint would let a connection "mint" for any
+     * client id), and its scopes contain {@code scope}.
+     * <p>
+     * Run on every inbound activity as well as at save time, because a ZIP import
+     * or a direct store write skips save validation and a connection can be edited
+     * after the integration was saved.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed
+     */
+    public void requireServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+    }
+
+    /**
+     * {@link #requireServiceIdentity} and then proof of possession: one access
+     * token is obtained <em>right now</em> from the pinned token endpoint with the
+     * connection's own secret or certificate, and dropped
+     * ({@link AccessTokenSupplier#freshServiceToken}). A connection that names
+     * someone else's client id with a made-up secret fails here, because the
+     * identity provider refuses it.
+     * <p>
+     * Never a stored grant: a grant is keyed by the connection's name, not by its
+     * client id or endpoint, so one minted before the connection was edited to name
+     * another application would "prove" that application. A successful proof is
+     * remembered for {@link #PROOF_TTL} under a fingerprint of the connection's
+     * identity fields, for {@link #requireProvenServiceIdentity}.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed, or the reason no token was issued
+     */
+    public void proveServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+        mintProof(connection);
+    }
+
+    /**
+     * {@link #requireServiceIdentity}, and a proof of possession for the connection
+     * exactly as it is now: remembered from an earlier proof of the same identity
+     * fields, or obtained now (one token exchange). For inbound traffic of an
+     * integration that never passed save validation (a ZIP import, a direct store
+     * write) or whose connection was edited since. So a check that finds no
+     * remembered proof (after a restart, on another node, or {@link #PROOF_TTL}
+     * after the last one) costs one token request. A failed proof is remembered for
+     * {@link #FAILED_PROOF_TTL} with its reason, so a stream of activities for a
+     * bad connection does not become a stream of token requests; while it is
+     * remembered the check fails with that same reason, so an unreachable token
+     * endpoint ({@link ConnectionException.Reason#TOKEN_ENDPOINT_UNAVAILABLE})
+     * still reads as an outage and not as a refused identity.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed, or the reason no token was issued
+     */
+    public void requireProvenServiceIdentity(String reference, String clientId, String tokenUrl, String scope) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireServiceIdentity(connection, clientId, tokenUrl, scope);
+        String fingerprint = identityFingerprint(connection);
+        if (provenIdentities.getIfPresent(fingerprint) != null) {
+            return;
+        }
+        ConnectionException.Reason failed = failedProofs.getIfPresent(fingerprint);
+        if (failed != null) {
+            throw new ConnectionException(failed,
+                    "Connection '" + connection.getName() + "' recently failed to obtain a token; retrying after a short pause.");
+        }
+        mintProof(connection);
+    }
+
+    /** How long a proof of possession is trusted before it is obtained again. */
+    static final Duration PROOF_TTL = Duration.ofHours(6);
+
+    /** How long a failed proof is remembered before the next attempt. */
+    static final Duration FAILED_PROOF_TTL = Duration.ofMinutes(5);
+
+    private final Cache<String, Boolean> provenIdentities = Caffeine.newBuilder().expireAfterWrite(PROOF_TTL).maximumSize(10_000).build();
+    private final Cache<String, ConnectionException.Reason> failedProofs = Caffeine.newBuilder().expireAfterWrite(FAILED_PROOF_TTL)
+            .maximumSize(10_000)
+            .build();
+
+    private void mintProof(ConnectionConfiguration connection) {
+        String fingerprint = identityFingerprint(connection);
+        try {
+            accessTokenSupplier.freshServiceToken(connection);
+        } catch (RuntimeException e) {
+            failedProofs.put(fingerprint, e instanceof ConnectionException refused && refused.getReason() != null
+                    ? refused.getReason()
+                    : ConnectionException.Reason.GRANT_UNUSABLE);
+            provenIdentities.invalidate(fingerprint);
+            throw e;
+        }
+        failedProofs.invalidate(fingerprint);
+        provenIdentities.put(fingerprint, Boolean.TRUE);
+    }
+
+    /**
+     * A digest of everything that decides which application a connection's token
+     * belongs to: tenant, name, auth type, client id, token endpoint, scopes, the
+     * client authentication method and the secret, key and thumbprint (as stored,
+     * normally vault references). Any edit of one of them yields a new fingerprint
+     * and so needs a new proof.
+     */
+    static String identityFingerprint(ConnectionConfiguration connection) {
+        var oauth = connection.getOauth();
+        String joined = String.join("\u0000", String.valueOf(connection.getTenantId()), String.valueOf(connection.getName()),
+                String.valueOf(connection.getAuthType()), String.valueOf(oauth.getClientId()), String.valueOf(oauth.getTokenUrl()),
+                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientSecret()),
+                String.valueOf(oauth.getPrivateKey()), String.valueOf(oauth.getPrivateKeyId()), String.valueOf(oauth.getCertificateThumbprint()));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    private static void requireServiceIdentity(ConnectionConfiguration connection, String clientId, String tokenUrl, String scope) {
+        String name = connection.getName();
+        if (connection.getBinding() != Binding.SERVICE || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()
+                || connection.getOauth() == null) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + name + "' must be a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS or OAUTH2_JWT_BEARER connection.");
+        }
+        String actualClientId = connection.getOauth().getClientId();
+        if (clientId == null || actualClientId == null || !clientId.trim().equalsIgnoreCase(actualClientId.trim())) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' has oauth.clientId '" + actualClientId + "', but the integration declares application id '"
+                            + clientId + "'. They must be the same app registration.");
+        }
+        if (tokenUrl != null && !sameEndpoint(tokenUrl, connection.getOauth().getTokenUrl())) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' must have oauth.tokenUrl " + tokenUrl + " (found " + connection.getOauth().getTokenUrl() + ").");
+        }
+        List<String> scopes = connection.getOauth().getScopes();
+        if (scope != null && (scopes == null || !scopes.contains(scope))) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + name + "' must request the scope " + scope + ".");
+        }
+    }
+
+    private static boolean sameEndpoint(String expected, String actual) {
+        if (actual == null) {
+            return false;
+        }
+        String a = expected.trim();
+        String b = actual.trim();
+        while (a.endsWith("/")) {
+            a = a.substring(0, a.length() - 1);
+        }
+        while (b.endsWith("/")) {
+            b = b.substring(0, b.length() - 1);
+        }
+        return a.equalsIgnoreCase(b);
+    }
+
     private static void requireBareTokenAvailable(ConnectionConfiguration connection) {
         AuthType authType = connection.getAuthType();
         boolean oauth = authType != null && authType.isOAuth();
@@ -450,6 +811,15 @@ public class ConnectionResolver {
                             + ", which resolves to a header value, not an OAuth access token. A bare token (for example for "
                             + "IMAP/SMTP XOAUTH2) needs an OAUTH2_CLIENT_CREDENTIALS, OAUTH2_JWT_BEARER or OAUTH2_AUTHORIZATION_CODE connection.");
         }
+    }
+
+    /**
+     * Transitional: {@link #resolveForDiscovery(String, URI, SecretAccess)} for a
+     * call site not yet migrated, resolved outside agent grants as before #1179.
+     * Removed by part 2 of the split of PR #1463.
+     */
+    public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl) {
+        return resolveForDiscovery(reference, targetUrl, NOT_YET_MIGRATED);
     }
 
     /**
@@ -478,7 +848,7 @@ public class ConnectionResolver {
      *             if any other connection cannot be resolved; a discovery failure
      *             must be loud, not another silent empty tool list
      */
-    public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl) {
+    public Optional<ResolvedCredential> resolveForDiscovery(String reference, URI targetUrl, SecretAccess access) {
         // Read the binding without resolving. An unknown name falls through to
         // resolve(), which throws NOT_FOUND and counts it — swallowing it here would
         // reintroduce the empty-tool-list-with-no-explanation failure by a new route.
@@ -490,7 +860,7 @@ public class ConnectionResolver {
         if (isWithheldFromDiscovery(binding)) {
             return Optional.empty();
         }
-        return Optional.of(resolve(reference, targetUrl, null));
+        return Optional.of(resolve(reference, targetUrl, null, access));
     }
 
     /**
@@ -540,7 +910,163 @@ public class ConnectionResolver {
         }
     }
 
-    private ResolvedCredential resolveCredential(ConnectionConfiguration connection, String principalOverride, URI targetUrl) {
+    /**
+     * Refuses {@code access} when a vault secret behind the connection
+     * {@code reference} names has a grant that does not admit it, without resolving
+     * anything. For a caller that keeps a client authenticated with the connection
+     * in a cache of its own (an MCP session, an A2A agent card) and so must check
+     * before its own lookup.
+     *
+     * @throws ConnectionException
+     *             {@code SECRET_NOT_GRANTED} when refused, {@code NOT_FOUND} when
+     *             there is no such connection
+     */
+    public void requireGranted(String reference, SecretAccess access) {
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        requireCredentialsGranted(connection, access);
+    }
+
+    /**
+     * Refuses {@code access} when any vault secret behind {@code connection}'s
+     * credential has a grant that does not admit it.
+     * <p>
+     * Read before anything is resolved or looked up, because two of the auth types
+     * never reach the vault on a warm path: an OAuth access token is served from
+     * the grant store, minted with a client secret that was resolved once, possibly
+     * for another agent. Checking only where a secret is decrypted would let a
+     * cached token stand in for a secret the asking agent is not granted (#1179).
+     * The fields checked are the ones the auth type sends, as dispatch selects
+     * them: a stale field the type does not use carries no reference that matters.
+     */
+    private void requireCredentialsGranted(ConnectionConfiguration connection, SecretAccess access) {
+        if (connection == null) {
+            return; // nothing to check: the lookup that follows fails on its own
+        }
+        StaticAuth staticAuth = connection.getStaticAuth();
+        AuthType type = connection.getAuthType();
+        if (staticAuth != null) {
+            // Only the fields the auth type sends: a passwordRef retained on a STATIC
+            // connection is never resolved, so it must not refuse an agent granted the
+            // valueTemplate's secret. An unset type checks every field.
+            if (type == null || type == AuthType.STATIC) {
+                credentialReferenceResolver.requireGranted(staticAuth.getValueTemplate(), access, connection.getName(), "credential");
+            }
+            if (type == null || type == AuthType.BASIC) {
+                credentialReferenceResolver.requireGranted(staticAuth.getUsername(), access, connection.getName(), "username");
+                credentialReferenceResolver.requireGranted(staticAuth.getPasswordRef(), access, connection.getName(), "password");
+            }
+        }
+        if (mintsTokens(connection)) {
+            // The client secret, or for a JWT bearer connection the private key that
+            // signs its assertion: whichever mints the token this agent is handed.
+            requireMintingCredentialGranted(connection, access);
+        }
+    }
+
+    /**
+     * Whether {@code connection}'s OAuth block mints the tokens it hands out: an
+     * OAuth auth type, or an unset one (checked as if it did). A block retained on
+     * a STATIC or BASIC connection after its type changed mints nothing, since
+     * every token path refuses a non-OAuth type, so its client credential must not
+     * refuse an agent granted the credential the connection does send, just as a
+     * retained {@code passwordRef} does not on a STATIC connection.
+     */
+    private static boolean mintsTokens(ConnectionConfiguration connection) {
+        AuthType type = connection.getAuthType();
+        return connection.getOauth() != null && (type == null || type.isOAuth());
+    }
+
+    /**
+     * The grant check of the credential that mints a connection's OAuth tokens. For
+     * an OAuth auth type that credential must name one vault secret: a token is
+     * served from the grant store without it being resolved again, so a check over
+     * a credential that names none would pass for any agent (#1179). A connection
+     * whose type is unset keeps the plain check; one retained on a STATIC or BASIC
+     * connection is not checked at all (see {@link #mintsTokens}).
+     */
+    private void requireMintingCredentialGranted(ConnectionConfiguration connection, SecretAccess access) {
+        AuthType authType = connection.getAuthType();
+        String credential = connection.getOauth().clientCredentialReference(authType);
+        String what = connection.getOauth().clientCredentialDescription(authType);
+        if (authType != null && authType.isOAuth()) {
+            credentialReferenceResolver.requireGrantedVaultBacked(credential, access, connection.getName(), what);
+        } else {
+            credentialReferenceResolver.requireGranted(credential, access, connection.getName(), what);
+        }
+    }
+
+    /**
+     * Reads the grant of the credential that mints an OAuth token again, after the
+     * token supplier returned and before the token leaves this class.
+     * <p>
+     * The check before the lookup reads the client credential's {@code ${vars:…}}
+     * expansion as it was then; a mint resolves it again, outside agent grants,
+     * since one mint is shared by every agent asking at once. A variable repointed
+     * in between would otherwise hand the asking agent a token minted from a secret
+     * its grant leaves out. Read after the supplier, the expansion is the one the
+     * mint used or a later one, so the token is released only for a credential the
+     * agent is granted (#1179). A no-op for a connection that mints no OAuth token.
+     * <p>
+     * The grant check reads the credential the connection names now, which by
+     * itself does not establish which credential minted the token: a variable
+     * repointed during the acquisition and pointed back before this check would
+     * pass it with a token from the other secret. So the token's own credential
+     * binding (the fingerprint of reference, revision and grant it was obtained
+     * under, {@code tokenBinding}) must also be the fingerprint of the expansion
+     * this check read; see
+     * {@link CredentialReferenceResolver#requireGrantedVaultBackedFor}. Together
+     * the two release a token only to an agent granted the credential that actually
+     * minted it.
+     */
+    private void requireMintingCredentialStillGranted(ConnectionConfiguration connection, SecretAccess access, String tokenBinding) {
+        if (!mintsTokens(connection) || access == null || !access.checksGrant()) {
+            return;
+        }
+        AuthType authType = connection.getAuthType();
+        if (authType != null && authType.isOAuth()) {
+            credentialReferenceResolver.requireGrantedVaultBackedFor(connection.getOauth().clientCredentialReference(authType), access,
+                    connection.getName(), connection.getOauth().clientCredentialDescription(authType), tokenBinding);
+        } else {
+            requireMintingCredentialGranted(connection, access);
+        }
+    }
+
+    /**
+     * Acquisitions {@link #acquireToken} makes before a changing credential is
+     * reported.
+     */
+    private static final int TOKEN_ATTEMPTS = 2;
+
+    /**
+     * An OAuth access token for {@code principal}, released only to an agent
+     * granted the credential that minted it (see
+     * {@link #requireMintingCredentialStillGranted}). A token minted under a
+     * credential that changed during the acquisition is withheld and acquired
+     * again: the supplier renews a token whose credential is no longer the current
+     * one. A credential that keeps changing is a transient failure.
+     */
+    private String acquireToken(ConnectionConfiguration connection, String principal, SecretAccess access) {
+        for (int attempt = 1;; attempt++) {
+            AccessTokenSupplier.BoundAccessToken token = accessTokenSupplier.boundAccessToken(connection, principal);
+            try {
+                requireMintingCredentialStillGranted(connection, access, token == null ? null : token.credentialBinding());
+                return token == null ? null : token.value();
+            } catch (CredentialReferenceResolver.CredentialNotTheTokens e) {
+                if (attempt >= TOKEN_ATTEMPTS) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private ResolvedCredential resolveCredential(ConnectionConfiguration connection, String principalOverride, URI targetUrl,
+                                                 SecretAccess access) {
         // Binding decides before authType does: CALLER_SUPPLIED is always STATIC, but
         // its value comes from the turn rather than from the document, so it must not
         // reach the STATIC branch below — that one resolves a valueTemplate this
@@ -553,10 +1079,103 @@ public class ConnectionResolver {
             // behind them are held to their own allowedHosts as well as to the
             // connection's baseUrlAllowlist. An OAuth access token is not a vault
             // secret; its client secret goes to the token endpoint, not here.
-            case STATIC -> staticCredential(connection, targetUrl);
-            case BASIC -> basicCredential(connection, targetUrl);
-            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride);
+            case STATIC -> staticCredential(connection, targetUrl, access);
+            case BASIC -> basicCredential(connection, targetUrl, access);
+            case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_AUTHORIZATION_CODE, OAUTH2_JWT_BEARER -> oauthCredential(connection, principalOverride, access);
+            // A signing key is never a header value: resolving one here would put the
+            // private key into an outbound request.
+            case SMIME_SIGNING -> throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is SMIME_SIGNING: it holds a mail signing certificate, which only an email "
+                            + "integration's transport may use (emailControl.smime.connection). It cannot authenticate an HTTP, MCP or "
+                            + "mail login.");
         };
+    }
+
+    /**
+     * The certificate and key material of an {@code SMIME_SIGNING} connection, as
+     * resolved from the vault. {@link #toString()} prints neither value.
+     *
+     * @param certificate
+     *            a base64 PKCS#12 keystore, or PEM text with the key and chain
+     * @param password
+     *            the keystore or key password, or null
+     */
+    public record SmimeMaterial(String connectionName, String certificate, String password) {
+        @Override
+        public String toString() {
+            return "SmimeMaterial[connection=" + connectionName + "]";
+        }
+    }
+
+    /**
+     * Resolves the signing material of an {@code SMIME_SIGNING} connection for mail
+     * submitted to {@code smtpOrigin} — the one path that may resolve this type.
+     * The connection's {@code baseUrlAllowlist} must name that SMTP origin, and the
+     * vault secrets behind it are held to their own {@code allowedHosts} with the
+     * relay as the destination, exactly as a mail login's password is.
+     *
+     * @param access
+     *            on whose behalf the material is resolved, checked against the
+     *            secrets' grants as on every other resolve path; the email channel
+     *            passes {@link SecretAccess#outsideAgentGrants}
+     * @throws ConnectionException
+     *             on every failure; never returns null
+     */
+    public SmimeMaterial resolveSmimeSigning(String reference, URI smtpOrigin, SecretAccess access) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(parsed);
+        } catch (ConnectionException e) {
+            countLookupFailure(e);
+            throw e;
+        }
+        Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
+        try {
+            requireSmimeSigning(connection);
+            requireTargetAllowed(connection, smtpOrigin);
+            var smime = connection.getSmimeSigning();
+            String destination = smtpOrigin.toString();
+            String certificate = credentialReferenceResolver.resolveVaultBackedFor(smime.getCertificate(), destination, connection.getName(),
+                    "smimeSigning.certificate", access);
+            String password = smime.getPassword() == null || smime.getPassword().isBlank()
+                    ? null
+                    : credentialReferenceResolver.resolveVaultBackedFor(smime.getPassword(), destination, connection.getName(),
+                            "smimeSigning.password", access);
+            record(connection, "success", sample);
+            return new SmimeMaterial(connection.getName(), certificate, password);
+        } catch (ConnectionException e) {
+            record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
+            throw e;
+        }
+    }
+
+    /**
+     * Save-time check of a signing connection, without resolving any secret: it
+     * exists, is {@code SMIME_SIGNING} with a certificate reference, and its
+     * {@code baseUrlAllowlist} names {@code smtpOrigin}.
+     *
+     * @throws ConnectionException
+     *             naming the rule that failed
+     */
+    public void requireSmimeSigningTarget(String reference, URI smtpOrigin) {
+        ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+        requireSmimeSigning(connection);
+        requireTargetAllowed(connection, smtpOrigin);
+    }
+
+    private static void requireSmimeSigning(ConnectionConfiguration connection) {
+        if (connection.getAuthType() != AuthType.SMIME_SIGNING) {
+            throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                    "Connection '" + connection.getName() + "' is " + connection.getAuthType() + ", not SMIME_SIGNING, so it holds no mail "
+                            + "signing certificate.");
+        }
+        if (connection.getSmimeSigning() == null || connection.getSmimeSigning().getCertificate() == null
+                || connection.getSmimeSigning().getCertificate().isBlank()) {
+            throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
+                    "Connection '" + connection.getName() + "' is SMIME_SIGNING but has no smimeSigning.certificate. Re-save the connection "
+                            + "to apply the current validation rules.");
+        }
     }
 
     /**
@@ -570,14 +1189,14 @@ public class ConnectionResolver {
      * circuit breaker, which then told the operator the server was down and
      * suppressed discovery for everybody configured against it.
      */
-    private ResolvedCredential staticCredential(ConnectionConfiguration connection, URI targetUrl) {
+    private ResolvedCredential staticCredential(ConnectionConfiguration connection, URI targetUrl, SecretAccess access) {
         StaticAuth staticAuth = requireStaticAuth(connection, "STATIC");
         if (staticAuth.getValueTemplate() == null || staticAuth.getValueTemplate().isBlank()) {
             throw new ConnectionException(ConnectionException.Reason.INVALID_CONFIGURATION,
                     "Connection '" + connection.getName() + "' is STATIC but has no staticAuth.valueTemplate, so there is no credential to "
                             + "send. Re-save the connection to apply the current validation rules.");
         }
-        return new ResolvedCredential(staticAuth.getHeaderName(), resolveReferences(staticAuth.getValueTemplate(), connection, targetUrl));
+        return new ResolvedCredential(staticAuth.getHeaderName(), resolveReferences(staticAuth.getValueTemplate(), connection, targetUrl, access));
     }
 
     private static StaticAuth requireStaticAuth(ConnectionConfiguration connection, String authType) {
@@ -654,7 +1273,7 @@ public class ConnectionResolver {
      * read back to check which account it belongs to, and hides a password inside
      * something that does not look like one.
      */
-    private ResolvedCredential basicCredential(ConnectionConfiguration connection, URI targetUrl) {
+    private ResolvedCredential basicCredential(ConnectionConfiguration connection, URI targetUrl, SecretAccess access) {
         StaticAuth staticAuth = requireStaticAuth(connection, "BASIC");
         // A null username would be sent as the literal "null:password" — an
         // authentication failure with no visible cause. Refused instead.
@@ -670,15 +1289,15 @@ public class ConnectionResolver {
         }
         credentialReferenceResolver.requireHostsAllowed(staticAuth.getUsername(), targetUrl.toString(), connection.getName(), "username");
         String password = credentialReferenceResolver.resolveVaultBacked(staticAuth.getPasswordRef(), connection.getName(), "password",
-                targetUrl);
+                targetUrl, access);
         String encoded = Base64.getEncoder()
                 .encodeToString((staticAuth.getUsername() + ":" + password).getBytes(StandardCharsets.UTF_8));
         return new ResolvedCredential(staticAuth.getHeaderName(), "Basic " + encoded);
     }
 
-    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride) {
+    private ResolvedCredential oauthCredential(ConnectionConfiguration connection, String principalOverride, SecretAccess access) {
         String principal = resolvePrincipal(connection, principalOverride);
-        String accessToken = accessTokenSupplier.accessToken(connection, principal);
+        String accessToken = acquireToken(connection, principal, access);
         return new ResolvedCredential("Authorization", "Bearer " + accessToken);
     }
 
@@ -707,6 +1326,9 @@ public class ConnectionResolver {
      * config document. This is where the refusal actually happens.
      */
     private String resolvePrincipal(ConnectionConfiguration connection, String principalOverride) {
+        // Every public entry point refuses MAILBOX first; this is the backstop for one
+        // added later that forgets to, so it can never resolve the service principal.
+        refuseMailbox(connection, "a conversation or service credential");
         if (connection.getBinding() != Binding.PER_USER) {
             return SERVICE_PRINCIPAL;
         }
@@ -847,8 +1469,8 @@ public class ConnectionResolver {
      * expand to a vault reference, and the reverse is never intended. Every vault
      * secret the template names is checked against {@code targetUrl} first.
      */
-    private String resolveReferences(String template, ConnectionConfiguration connection, URI targetUrl) {
-        return credentialReferenceResolver.resolveRequired(template, connection.getName(), "credential", targetUrl);
+    private String resolveReferences(String template, ConnectionConfiguration connection, URI targetUrl, SecretAccess access) {
+        return credentialReferenceResolver.resolveRequired(template, connection.getName(), "credential", targetUrl, access);
     }
 
     /**

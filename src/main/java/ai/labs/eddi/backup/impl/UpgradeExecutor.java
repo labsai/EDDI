@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.backup.IResourceSource;
@@ -19,6 +21,7 @@ import ai.labs.eddi.backup.model.UpgradeResult;
 import ai.labs.eddi.backup.model.UpgradeResult.ResourceFailure;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.apicalls.IRestApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
@@ -29,6 +32,7 @@ import ai.labs.eddi.configs.dictionary.IDictionaryStore;
 import ai.labs.eddi.configs.dictionary.IRestDictionaryStore;
 import ai.labs.eddi.configs.dictionary.model.DictionaryConfiguration;
 import ai.labs.eddi.configs.llm.ILlmStore;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.mcpcalls.IRestMcpCallsStore;
@@ -54,10 +58,13 @@ import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
+import ai.labs.eddi.configs.workflows.WorkflowConfigSaveValidator;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
+import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
@@ -66,6 +73,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
 import io.quarkus.security.ForbiddenException;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -124,6 +132,31 @@ public class UpgradeExecutor {
     @Inject
     void useCallerTokenAuthorPolicy(CallerTokenAuthorPolicy policy) {
         this.callerTokenAuthorPolicy = policy;
+    }
+
+    /**
+     * Who may write restricted LLM providers, Jlama paths and content logging. Null
+     * when built outside the container, where the check is skipped; applied to the
+     * direct create in createExtension like the caller-token policy above.
+     */
+    private LlmProviderAuthorPolicy llmProviderAuthorPolicy;
+
+    @Inject
+    void useLlmProviderAuthorPolicy(LlmProviderAuthorPolicy policy) {
+        this.llmProviderAuthorPolicy = policy;
+    }
+
+    /**
+     * Refuses a {@code ${vault:…}} outside a model's credential parameters. Null
+     * when built outside the container, where the check is skipped. Updates go
+     * through the REST stores, which apply it; the direct create in createExtension
+     * applies it here.
+     */
+    private VaultReferencePlacementGuard vaultReferencePlacementGuard;
+
+    @Inject
+    void useVaultReferencePlacementGuard(VaultReferencePlacementGuard guard) {
+        this.vaultReferencePlacementGuard = guard;
     }
 
     /**
@@ -219,6 +252,32 @@ public class UpgradeExecutor {
                                         Set<String> selectedSourceIds,
                                         List<String> workflowOrder,
                                         boolean compatible) {
+        // Configs from another instance or an older release keep importing: every
+        // write of this run, its compensations included, is the write of an existing
+        // configuration, so the stores' save-time checks only log. What they find is
+        // collected before each write (Outcome.addFindings) into the result's warnings.
+        return LenientConfigWrite.call(() -> runUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible));
+    }
+
+    /**
+     * What the save-time checks find in a document about to be written: LLM
+     * configurations and workflows have them; every other type has none here.
+     */
+    private static List<String> saveFindings(Object content) {
+        if (content instanceof LlmConfiguration llm) {
+            return LlmConfigSaveValidator.problems(llm);
+        }
+        if (content instanceof WorkflowConfiguration workflow) {
+            return WorkflowConfigSaveValidator.problems(workflow);
+        }
+        return List.of();
+    }
+
+    private UpgradeResult runUpgrade(IResourceSource source,
+                                     String targetAgentId,
+                                     Set<String> selectedSourceIds,
+                                     List<String> workflowOrder,
+                                     boolean compatible) {
         var outcome = new Outcome();
         metrics.upgradeAttempted();
         try {
@@ -238,6 +297,9 @@ public class UpgradeExecutor {
             // Before anything is written, like the EDIT check above: an agent's own call
             // may not change the target's oversight policy through a sync.
             requireNoAgentOriginatedOversightChange(preview, targetAgentId, selectedSourceIds);
+            // The agent's adopted settings are written last; a refusal of them must come
+            // before the first snippet, extension or workflow is.
+            requireMayAdoptAgentSettings(preview, selectedSourceIds, targetAgentId);
 
             List<WorkflowSourceData> sourceWorkflows = source.readWorkflows();
             List<SnippetSourceData> sourceSnippets = source.readSnippets();
@@ -399,7 +461,7 @@ public class UpgradeExecutor {
             int failuresBeforeAgent = outcome.failures.size();
             URI writtenAgentUri = agentMayChange
                     ? updateAgentConfig(targetAgentId, updatedWorkflowUris, newWorkflowUris, removedWorkflowIds,
-                            agentSettings, workflowOrder, compatible, outcome)
+                            agentSettings, agentSettings != null ? agentDiff.targetVersion() : null, workflowOrder, compatible, outcome)
                     : null;
             boolean agentUpdated = writtenAgentUri != null;
             URI agentUri = agentUpdated ? writtenAgentUri : currentAgentUri(targetAgentId);
@@ -514,10 +576,22 @@ public class UpgradeExecutor {
             failures.add(new ResourceFailure(sourceId, resourceType, name, reason));
         }
 
+        /**
+         * What the stores' save-time checks find in the documents this run writes —
+         * they only log inside {@link LenientConfigWrite}, so they are collected here,
+         * before each write, and reported whether or not the agent moved.
+         */
+        private final List<String> findings = new ArrayList<>();
+
+        void addFindings(List<String> found) {
+            found.stream().filter(finding -> !findings.contains(finding)).forEach(findings::add);
+        }
+
         UpgradeResult toResult(URI agentUri, boolean agentUpdated) {
+            List<String> reported = new ArrayList<>(agentUpdated ? warnings : List.of());
+            findings.stream().filter(finding -> !reported.contains(finding)).forEach(reported::add);
             return new UpgradeResult(agentUri, agentUpdated, updated, created, skipped, List.copyOf(failures),
-                    agentUpdated ? compatible : null, agentUpdated ? compatibilityGeneration : null,
-                    agentUpdated ? warnings : List.of());
+                    agentUpdated ? compatible : null, agentUpdated ? compatibilityGeneration : null, reported);
         }
     }
 
@@ -636,7 +710,7 @@ public class UpgradeExecutor {
             descriptor.setName(name);
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
             return true;
         } catch (Exception e) {
             LOGGER.warnf(e, "Created %s '%s' but could not write its descriptor",
@@ -1009,14 +1083,12 @@ public class UpgradeExecutor {
             // deserialization then turned
             // into a live one.
             Object content = jsonSerialization.deserialize(source.contentJson(), ops.configClass());
-            if (callerTokenAuthorPolicy != null) {
-                // Inside the per-resource try on purpose: an upgrade is not transactional
-                // and reports each resource's outcome, so a refusal is recorded as that
-                // resource failing (nothing is written), exactly as the same refusal from
-                // the REST store does on the update path. Throwing here would abort the
-                // run with earlier resources already written and no rollback.
-                callerTokenAuthorPolicy.requireMayAuthor(content, source.type());
-            }
+            // Inside the per-resource try on purpose: an upgrade is not transactional
+            // and reports each resource's outcome, so a refusal is recorded as that
+            // resource failing (nothing is written), exactly as the same refusal from
+            // the REST store does on the update path. Throwing here would abort the run
+            // with earlier resources already written and no rollback.
+            requireMayCreate(content, source.type());
             if (content instanceof ParserConfiguration parser) {
                 // RestParserStore's create check, recorded like the one above: a
                 // dictionary the source did not serve keeps the source's reference,
@@ -1029,22 +1101,33 @@ public class UpgradeExecutor {
                 // could keep the legacy "name" layout and name another knowledge base's
                 // collection, whose search then runs without an isolation filter.
                 applyStorageRulesToNewRag(rag);
+                // The ceiling the import and the update path apply: stored unchanged, a
+                // source from before it would keep a value its next save refuses.
+                RestImportService.clampImportedPageCaps(rag);
             }
+            outcome.addFindings(saveFindings(content));
             // The REST stores refuse a document carrying the read-redaction marker; this
             // direct create must too, for the five types whose reads produce it. A sync
             // source read through a non-admin peer credential carries it, and storing
             // it would replace a credential with the marker. Recorded as this resource
             // failing, like the check above.
             RedactionMarkerGuard.requireNoneIfRedactedType(content);
+            // The REST stores refuse a vault reference outside a model's credential
+            // parameters; this direct create must too. Recorded as this resource failing.
+            if (vaultReferencePlacementGuard != null) {
+                vaultReferencePlacementGuard.requireNone(content);
+            }
             // Copied from the sync source, where it exists already: a ruleset among
-            // them keeps a retired condition config, with a WARN, as on deploy.
-            IResourceId created = ExistingRuleSetWrite.call(() -> store.create(content));
+            // them keeps a retired condition config, with a WARN, as on deploy, and the
+            // save-time LLM config checks and the graph and timesOccurred checks of a save
+            // only warn.
+            IResourceId created = ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> store.create(content)));
             URI createdUri = URI.create(ops.resourceUri() + created.getId() + ops.versionQueryParam() + created.getVersion());
             DocumentDescriptor descriptor = createDocumentDescriptor(createdUri);
             descriptor.setName(source.name());
             descriptor.setSyncedVersion(created.getVersion());
             documentDescriptorStore.createDescriptor(created.getId(), created.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
             outcome.created++;
             LOGGER.infof("Created %s '%s': %s", LogSanitizer.sanitize(source.type()),
                     LogSanitizer.sanitize(source.name()), LogSanitizer.sanitize(why));
@@ -1099,8 +1182,10 @@ public class UpgradeExecutor {
                     RuleSetConfiguration.class,
                     IRuleSetStore.class,
                     // A synced ruleset exists on the source already: a retired condition
-                    // config is accepted with a WARN, as on deploy.
-                    (id, version, config) -> ExistingRuleSetWrite.call(() -> getStore(IRestRuleSetStore.class).updateRuleSet(id, version, config)),
+                    // config is accepted with a WARN, as on deploy, and the graph checks
+                    // of a save only warn.
+                    (id, version, config) -> ExistingRuleSetWrite.call(() -> LenientConfigWrite
+                            .call(() -> getStore(IRestRuleSetStore.class).updateRuleSet(id, version, config))),
                     IRestRuleSetStore.resourceURI,
                     IRestRuleSetStore.versionQueryParam);
             case "httpcalls" -> new ExtensionStoreOps<>(
@@ -1112,7 +1197,7 @@ public class UpgradeExecutor {
             case "langchain" -> new ExtensionStoreOps<>(
                     LlmConfiguration.class,
                     ILlmStore.class,
-                    (id, version, config) -> getStore(IRestLlmStore.class).updateLlm(id, version, config),
+                    (id, version, config) -> LenientConfigWrite.call(() -> getStore(IRestLlmStore.class).updateLlm(id, version, config)),
                     IRestLlmStore.resourceURI,
                     IRestLlmStore.versionQueryParam);
             case "property" -> new ExtensionStoreOps<>(
@@ -1124,7 +1209,7 @@ public class UpgradeExecutor {
             case "output" -> new ExtensionStoreOps<>(
                     OutputConfigurationSet.class,
                     IOutputStore.class,
-                    (id, version, config) -> getStore(IRestOutputStore.class).updateOutputSet(id, version, config),
+                    (id, version, config) -> LenientConfigWrite.call(() -> getStore(IRestOutputStore.class).updateOutputSet(id, version, config)),
                     IRestOutputStore.resourceURI,
                     IRestOutputStore.versionQueryParam);
             case "mcpcalls" -> new ExtensionStoreOps<>(
@@ -1136,7 +1221,9 @@ public class UpgradeExecutor {
             case "rag" -> new ExtensionStoreOps<>(
                     RagConfiguration.class,
                     IRagStore.class,
-                    (id, version, config) -> getStore(IRestRagStore.class).updateRag(id, version, config),
+                    // Clamped first, as the import's merge does: an archive from before
+                    // the maxBytesPerPage ceiling would otherwise fail the REST validation.
+                    (id, version, config) -> RestImportService.updateRagClamped(getStore(IRestRagStore.class), id, version, config),
                     IRestRagStore.resourceURI,
                     IRestRagStore.versionQueryParam);
             // Loud, not silent: a type registered in WorkflowExtensions but missing
@@ -1192,6 +1279,7 @@ public class UpgradeExecutor {
         ExtensionStoreOps<?> ops = resolveExtensionOps(source.type());
         try {
             String contentJson = restoreRedactedSecrets(source, source.contentJson(), targetContentJson);
+            outcome.addFindings(saveFindings(jsonSerialization.deserialize(contentJson, ops.configClass())));
             Integer version = targetVersion;
             Response resp;
             try {
@@ -1350,6 +1438,21 @@ public class UpgradeExecutor {
      * operator left out has nothing to point that step at, so it is refused before
      * anything is written rather than created half-wired.
      */
+    /**
+     * The authoring policies a created extension must pass, on its decoded content:
+     * no {@code ${caller:token}} an editor may not write, and no LLM provider
+     * setting only an administrator may author. A created resource has no stored
+     * version to carry a setting over from.
+     */
+    private void requireMayCreate(Object content, String type) {
+        if (callerTokenAuthorPolicy != null) {
+            callerTokenAuthorPolicy.requireMayAuthor(content, type);
+        }
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(content, null, type);
+        }
+    }
+
     private URI createNewWorkflow(WorkflowSourceData sourceWf, Set<String> selectedSourceIds, Outcome outcome) {
         for (ExtensionSourceData extension : sourceWf.extensions().values()) {
             if (!isSelected(selectedSourceIds, extension.sourceId())) {
@@ -1384,6 +1487,14 @@ public class UpgradeExecutor {
                 ref.repointTo(created);
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
+            // Every extension's authoring policies too, before the first is created: a
+            // refusal of the third (a restricted LLM config, say) once the first two were
+            // written left those two behind, unreferenced, on every retry. The checks
+            // run again in createExtension on what is actually stored.
+            for (ExtensionSourceData extension : sourceWf.extensions().values()) {
+                ExtensionStoreOps<Object> ops = resolveExtensionOps(extension.type());
+                requireMayCreate(jsonSerialization.deserialize(extension.contentJson(), ops.configClass()), extension.type());
+            }
         } catch (Exception e) {
             outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), e);
             return null;
@@ -1427,6 +1538,7 @@ public class UpgradeExecutor {
             }
 
             IWorkflowStore store = CDI.current().select(IWorkflowStore.class).get();
+            outcome.addFindings(WorkflowConfigSaveValidator.problems(config));
             IResourceId resourceId = store.create(config);
             URI createdUri = RestUtilities.createURI(IRestWorkflowStore.resourceURI, resourceId.getId(),
                     IRestWorkflowStore.versionQueryParam, resourceId.getVersion());
@@ -1437,7 +1549,7 @@ public class UpgradeExecutor {
             descriptor.setName(sourceWf.name());
             descriptor.setSyncedVersion(resourceId.getVersion());
             documentDescriptorStore.createDescriptor(resourceId.getId(), resourceId.getVersion(),
-                    resourceAccessGuard.stampNewDescriptor(descriptor));
+                    resourceAccessGuard.stampNewDescriptor(descriptor), ChangeKind.IMPORT);
 
             return createdUri;
         } catch (Exception e) {
@@ -1537,6 +1649,7 @@ public class UpgradeExecutor {
             }
 
             if (changed) {
+                outcome.addFindings(WorkflowConfigSaveValidator.problems(configToWrite));
                 Response resp = workflowStore.updateWorkflow(workflowId, workflowVersion, configToWrite);
                 if (resp != null && resp.getStatus() == 200) {
                     // A workflow is the one resource a deployment resolves through its
@@ -1658,6 +1771,27 @@ public class UpgradeExecutor {
                 return "its new " + added.type() + " '" + added.name() + "' was left out of the selection";
             }
         }
+        // Every added resource's authoring policies too, before the first is created,
+        // as createNewWorkflow does: a refusal of the second addition (a restricted LLM
+        // config, say) once the first was created refused the adoption and left the
+        // first behind, unreferenced, on every retry. createExtension checks again on
+        // what it stores.
+        for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(sourceWf.config())) {
+            if (targetRefs.containsKey(ref.key())) {
+                continue;
+            }
+            ExtensionSourceData added = sourceWf.extensions().get(ref.key());
+            ResourceDiff addedDiff = diffMap.get(added.sourceId());
+            if (addedDiff.action() != DiffAction.CREATE) {
+                continue;
+            }
+            try {
+                ExtensionStoreOps<Object> ops = resolveExtensionOps(added.type());
+                requireMayCreate(jsonSerialization.deserialize(added.contentJson(), ops.configClass()), added.type());
+            } catch (Exception refused) {
+                return "its new " + added.type() + " '" + added.name() + "' cannot be created: " + refused.getMessage();
+            }
+        }
         return null;
     }
 
@@ -1728,6 +1862,10 @@ public class UpgradeExecutor {
      * @param adoptedSettings
      *            the source agent as the preview rewrote it onto this target, or
      *            null to keep the target's own settings
+     * @param adoptedFromVersion
+     *            the target version the preview compared against and rewrote
+     *            {@code adoptedSettings} onto; when the agent is at another version
+     *            by the time it is written, nothing is written and the run fails
      * @return the agent's new URI, or null when the result is what the agent
      *         already is — nothing is written and no version is burned
      */
@@ -1736,6 +1874,7 @@ public class UpgradeExecutor {
                                   List<URI> newWorkflowUris,
                                   Set<String> removedWorkflowIds,
                                   String adoptedSettings,
+                                  Integer adoptedFromVersion,
                                   List<String> workflowOrder,
                                   boolean compatible,
                                   Outcome outcome) {
@@ -1750,7 +1889,33 @@ public class UpgradeExecutor {
                         + " could not be established from its descriptor, so it was not written");
             }
             int currentVersion = resolved;
-            AgentConfiguration current = agentStore.readAgent(agentId, currentVersion);
+            if (adoptedSettings != null && adoptedFromVersion != null && adoptedFromVersion != currentVersion) {
+                // The adopted settings are the preview's: the source rewritten onto the
+                // target as it stood at version adoptedFromVersion, the target's own
+                // credentials restored into it. Written against a newer version they
+                // would silently undo whatever changed here since — a rotated key comes
+                // back as the old one, with no conflict anywhere, because the version
+                // passed to the store is the one resolved just now.
+                //
+                // The message deliberately does not promise that a re-run recovers.
+                // The workflow and extension versions written above stay in their
+                // stores while the agent keeps its old references, so a new preview
+                // names those old versions as its targets. The next upgrade then
+                // finds each store at a newer version that it did not write itself:
+                // an extension fails as changed since the preview (updateExtension),
+                // a workflow as a refused write.
+                outcome.failed(agentId, "agent", null, "the agent changed on this instance (v" + adoptedFromVersion + " → v"
+                        + currentVersion + ") after the upgrade compared against it, so its settings were not overwritten."
+                        + " The workflow and extension versions this run wrote stay in their stores, but the agent still"
+                        + " references the earlier ones, so none of them is deployed. Upgrading again does not clear this:"
+                        + " a new preview still targets the earlier versions, and the next upgrade's writes of the"
+                        + " resources this run wrote are refused because each store now holds a newer version. Review the"
+                        + " agent and those resources here before syncing again");
+                return null;
+            }
+            // Unredacted: this document is written back, and an editor's redacted copy
+            // carries the marker in place of the agent's stored credentials.
+            AgentConfiguration current = RestAgentStore.readUnredacted(agentStore, agentId, currentVersion);
 
             // Replace workflow URIs with updated versions, and take off the ones the
             // source no longer has
@@ -1850,6 +2015,76 @@ public class UpgradeExecutor {
         outcome.failed(agentId, "agent", null, "the agent update was refused (" + refused.getMessage()
                 + "), so the workflows and extensions written by this run are not deployed");
         return null;
+    }
+
+    /**
+     * Refuses, before anything is written, agent settings this run would adopt that
+     * the caller may not author ({@link LlmProviderAuthorPolicy}). The agent is
+     * written last, after every snippet, extension and workflow, so a refusal there
+     * left those behind, referenced by nothing, on every retry.
+     * {@link #updateAgentConfig} checks again through the agent store on what it
+     * actually writes. A target that cannot be read here is checked with no stored
+     * version to carry settings over from.
+     */
+    private void requireMayAdoptAgentSettings(ImportPreview preview, Set<String> selectedSourceIds, String agentId) {
+        if (llmProviderAuthorPolicy == null) {
+            return;
+        }
+        ResourceDiff agentDiff = preview.resources().stream().filter(diff -> "agent".equals(diff.resourceType())).findFirst()
+                .orElse(null);
+        if (agentDiff == null || agentDiff.sourceContent() == null || !isSelected(selectedSourceIds, agentDiff.sourceId())) {
+            return;
+        }
+        // As resolveConflict decides it, without recording anything: a CONFLICT is
+        // adopted only when named.
+        boolean adopted = agentDiff.action() == DiffAction.UPDATE || (agentDiff.action() == DiffAction.CONFLICT
+                && selectedSourceIds != null && selectedSourceIds.contains(agentDiff.sourceId()));
+        if (!adopted) {
+            return;
+        }
+        AgentConfiguration settings;
+        try {
+            settings = jsonSerialization.deserialize(agentDiff.sourceContent(), AgentConfiguration.class);
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read the settings agent %s would adopt ahead of the upgrade; the agent write checks them: %s",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
+            return;
+        }
+        if (settings == null) {
+            return;
+        }
+        Integer version = resolveLatestVersion(agentId);
+        Integer previewed = agentDiff.targetVersion();
+        if (version != null && previewed != null && !version.equals(previewed)) {
+            // The settings were compared against an older version. The agent write
+            // would refuse them at the end (updateAgentConfig), after the workflows and
+            // extensions were written and left referenced by nothing; and the carry-over
+            // below would be judged against a version the settings were not built from.
+            throw new ClientErrorException("Agent " + agentId + " changed on this instance (v" + previewed + " → v" + version
+                    + ") after the upgrade compared against it; nothing was written. Preview the upgrade again.",
+                    Response.Status.CONFLICT);
+        }
+        AgentConfiguration current;
+        try {
+            // Unredacted, as the agent store reads it for its own check: an editor's
+            // redacted copy carries the marker in place of a stored credential, which
+            // would make an unchanged restricted Dream setting look changed.
+            current = version != null ? RestAgentStore.readUnredacted(agentStore, agentId, version) : null;
+        } catch (Exception e) {
+            // Checked against no stored version, i.e. with no carry-over: a caller who
+            // may author these settings outright passes, anyone else is refused here,
+            // before anything is written — not by the agent write at the end, after
+            // the workflows and extensions it would have left behind.
+            LOGGER.debugf("Could not read agent %s ahead of the upgrade; its settings are checked without carry-over: %s",
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
+            current = null;
+        }
+        if (current != null) {
+            // What updateAgentConfig binds to this instance whatever the source says.
+            settings.setIdentity(current.getIdentity());
+            settings.setWorkflows(current.getWorkflows());
+        }
+        llmProviderAuthorPolicy.requireMayAuthor(settings, current, "agent");
     }
 
     /**
@@ -1991,7 +2226,9 @@ public class UpgradeExecutor {
             // descriptor a deployment of that version looks up.
             descriptor = catchUpLaggingDescriptor(resourceId, previousVersion);
         }
-        advanceDescriptor(resourceId, previousVersion, descriptor);
+        // IMPORT: this executor serves a ZIP upgrade and a live sync alike; the
+        // recorder records SYNC when the request's origin is a sync.
+        advanceDescriptor(resourceId, previousVersion, descriptor, ChangeKind.IMPORT);
     }
 
     /**
@@ -2028,7 +2265,9 @@ public class UpgradeExecutor {
         LOGGER.infof("Descriptor of %s lags its resource (v%d vs v%d) — moving it forward",
                 LogSanitizer.sanitize(resourceId), lagging, previousVersion);
         for (int version = lagging; version < previousVersion; version++) {
-            advanceDescriptor(resourceId, version, descriptor);
+            // NONE: catching a lagging descriptor up to versions that are already
+            // stored; the sync's own version is recorded by the final advance.
+            advanceDescriptor(resourceId, version, descriptor, ChangeKind.NONE);
         }
         return descriptor;
     }
@@ -2045,7 +2284,7 @@ public class UpgradeExecutor {
      * Rewrites the descriptor at {@code fromVersion} to name
      * {@code fromVersion + 1}.
      */
-    private void advanceDescriptor(String resourceId, int fromVersion, DocumentDescriptor descriptor) throws Exception {
+    private void advanceDescriptor(String resourceId, int fromVersion, DocumentDescriptor descriptor, ChangeKind kind) throws Exception {
         descriptor.setLastModifiedOn(new Date());
         descriptor.setResource(withVersion(descriptor.getResource(), fromVersion + 1));
         // The baseline a later sync measures local edits against: this version came
@@ -2055,7 +2294,7 @@ public class UpgradeExecutor {
         // already carries ownership, and rebuilding lets a descriptor written before
         // the access index existed acquire one the first time it is touched.
         DescriptorAccess.rebuildIndex(descriptor);
-        documentDescriptorStore.updateDescriptor(resourceId, fromVersion, descriptor);
+        documentDescriptorStore.updateDescriptor(resourceId, fromVersion, descriptor, kind);
     }
 
     /**

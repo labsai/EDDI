@@ -1,13 +1,76 @@
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
 import {
+  EMAIL_MAX_ALIASES,
+  EMAIL_MAX_MENTIONS_PER_TARGET,
   EMAIL_MAX_AI_DISCLOSURE_CHARS,
   EMAIL_MAX_FROM_NAME_CHARS,
   EMAIL_MAX_OWNER_ADDRESSES,
   EMAIL_MAX_REPLY_TEMPLATE_CHARS,
   EMAIL_MAX_TEMPLATE_CHARS,
+  type EmailControlProblem,
   type EmailProblem,
 } from "./email-channel";
+
+/** The translated sentence for one `emailControl` problem. */
+export function emailControlProblemMessage(problem: EmailControlProblem, t: TFunction): string {
+  switch (problem) {
+    case "smimeConnectionRequired":
+      return t(
+        "emailChannel.problem.smimeConnectionRequired",
+        "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
+      );
+    case "smimeConnectionInvalid":
+      return t(
+        "emailChannel.problem.smimeConnectionInvalid",
+        "A connection name has letters, digits, '.', '_' and '-' only.",
+      );
+  }
+}
+
+/** The title of a self-test finding, by its stable code; unknown codes get none (the text stands alone). */
+export function selfTestFindingTitle(code: string, t: TFunction): string | null {
+  switch (code) {
+    case "dkim.aligned":
+      return t("emailChannel.selfTest.finding.dkimAligned", "DKIM signs for your domain");
+    case "dkim.unaligned":
+      return t("emailChannel.selfTest.finding.dkimUnaligned", "DKIM signs for another domain");
+    case "dkim.missing":
+      return t("emailChannel.selfTest.finding.dkimMissing", "No DKIM signature");
+    case "dkim.inconclusive":
+      return t("emailChannel.selfTest.finding.dkimInconclusive", "DKIM: inconclusive inside Microsoft 365");
+    case "dkim.failed":
+      return t("emailChannel.selfTest.finding.dkimFailed", "DKIM signature does not verify");
+    case "dkim.dns-temporary":
+      return t("emailChannel.selfTest.finding.dkimDnsTemporary", "DNS lookup failed");
+    case "smime.verified":
+      return t("emailChannel.selfTest.finding.smimeVerified", "S/MIME signature verified");
+    case "smime.missing":
+      return t("emailChannel.selfTest.finding.smimeMissing", "Expected an S/MIME signature, none arrived");
+    case "smime.off":
+      return t("emailChannel.selfTest.finding.smimeOff", "Not S/MIME-signed");
+    case "smime.invalid":
+      return t("emailChannel.selfTest.finding.smimeInvalid", "S/MIME signature does not verify");
+    case "smime.wrong-signer":
+      return t("emailChannel.selfTest.finding.smimeWrongSigner", "S/MIME certificate is for another address");
+    case "smime.untrusted-root":
+      return t("emailChannel.selfTest.finding.smimeUntrustedRoot", "S/MIME signature verified; the root is not publicly trusted");
+    case "smime.chain-broken":
+      return t("emailChannel.selfTest.finding.smimeChainBroken", "S/MIME signature verified, but the certificate chain is broken");
+    case "dmarc.present":
+      return t("emailChannel.selfTest.finding.dmarcPresent", "DMARC record published");
+    case "dmarc.absent":
+      return t("emailChannel.selfTest.finding.dmarcAbsent", "No DMARC record");
+    case "dmarc.unknown":
+      return t("emailChannel.selfTest.finding.dmarcUnknown", "DMARC could not be checked");
+    case "send.failed":
+      return t("emailChannel.selfTest.finding.sendFailed", "The test mail could not be sent");
+    case "test.expired":
+      return t("emailChannel.selfTest.finding.testExpired", "The test mail did not come back");
+    default:
+      return null;
+  }
+}
 
 /**
  * The translated sentence for one email-settings problem. Literal keys on
@@ -86,6 +149,35 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       });
     case "maxRepliesPerThreadPerHour":
       return t("emailChannel.problem.maxRepliesPerThreadPerHour", "The reply limit must be a whole number from 1 to 1000.");
+    case "aliasesTooMany":
+      return t("emailChannel.problem.aliasesTooMany", {
+        max: EMAIL_MAX_ALIASES,
+        defaultValue: "Name at most {{max}} aliases.",
+      });
+    case "aliasesInvalid":
+      return t("emailChannel.problem.aliasesInvalid", "Each alias must be a valid email address.");
+    case "aliasIsAddress":
+      return t("emailChannel.problem.aliasIsAddress", "The mailbox address itself is not an alias; list only additional addresses.");
+    case "mentionInvalid":
+      return t("emailChannel.problem.mentionInvalid", "A mention is 1–40 letters, digits, _ or -, starting with a letter or digit, written without the @.");
+    case "mentionsTooMany":
+      return t("emailChannel.problem.mentionsTooMany", {
+        max: EMAIL_MAX_MENTIONS_PER_TARGET,
+        defaultValue: "A target can have at most {{max}} mentions.",
+      });
+    case "mentionDuplicate":
+      return t("emailChannel.problem.mentionDuplicate", "Each mention can address one target only.");
+    case "targetAddressInvalid":
+      return t("emailChannel.problem.targetAddressInvalid", "Each target address must be a valid email address.");
+    case "targetAddressNotReceived":
+      return t(
+        "emailChannel.problem.targetAddressNotReceived",
+        "A target address must be one of the aliases or a plus-address of the mailbox address, so the mailbox receives it.",
+      );
+    case "targetAddressDuplicate":
+      return t("emailChannel.problem.targetAddressDuplicate", "Each target address can address one target only.");
+    case "targetAllowedSendersInvalid":
+      return t("emailChannel.problem.targetAllowedSendersInvalid", "Each allowed sender of a target must be user@domain, *@domain or *@*.domain.");
   }
 }
 
@@ -111,6 +203,41 @@ export function channelWarningMessage(code: string, t: TFunction): string {
       return t(
         "emailChannel.warning.honorReplyTo",
         "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
+      );
+    case "email.allowlist-emptied":
+      return t(
+        "emailChannel.warning.allowlistEmptied",
+        "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
+      );
+    case "email.allowlist-broad":
+      return t(
+        "emailChannel.warning.allowlistBroad",
+        "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
+      );
+    case "email.mailbox-not-linked":
+      return t(
+        "emailChannel.warning.mailboxNotLinked",
+        "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      );
+    case "email.smime-no-certificate":
+      return t(
+        "emailChannel.warning.smimeNoCertificate",
+        "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
+      );
+    case "email.smime-certificate-unusable":
+      return t(
+        "emailChannel.warning.smimeCertificateUnusable",
+        "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
+      );
+    case "email.smime-certificate-expiring":
+      return t(
+        "emailChannel.warning.smimeCertificateExpiring",
+        "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
+      );
+    case "email.smime-untrusted-chain":
+      return t(
+        "emailChannel.warning.smimeUntrustedChain",
+        "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted.",
       );
     default:
       return code;

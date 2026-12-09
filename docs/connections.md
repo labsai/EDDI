@@ -8,6 +8,7 @@
 **Contents:** [Why](#why) · [Quick start](#quick-start) · [The model](#the-model) ·
 [Where a reference may appear](#where-a-reference-may-appear) ·
 [Enabling connections](#enabling-connections) · [Per-user accounts](#per-user-accounts) ·
+[Dedicated mailboxes](#dedicated-mailboxes-mailbox) ·
 [Refresh, and what happens when it fails](#refresh-and-what-happens-when-it-fails) ·
 [Rotating the key that holds them](#rotating-the-key-that-holds-them) ·
 [Export and import](#export-and-import) · [Security rules](#security-rules) · [Metrics](#metrics) ·
@@ -206,6 +207,44 @@ The Manager's **New connection** dialog offers both shapes as templates
 are JSON files under `ui/manager/src/lib/connection-presets/`, not code — a template
 only pre-fills the form, and the document it produces is validated like any other.
 
+### An S/MIME signing certificate
+
+`SMIME_SIGNING` is the one connection type that authenticates nothing over the network: it holds the certificate and
+private key an [email integration](email-integration.md#smime-signing) signs its outgoing mail with. Nothing is sent to
+a server — the key signs inside EDDI, and only the public certificate travels in the signature.
+
+```json
+{
+  "name": "agent-smime",
+  "authType": "SMIME_SIGNING",
+  "binding": "SERVICE",
+  "smimeSigning": {
+    "certificate": "${vault:agent-smime-p12}",
+    "password": "${vault:agent-smime-password}"
+  },
+  "baseUrlAllowlist": ["smtp://smtp.office365.com:587"]
+}
+```
+
+- `smimeSigning.certificate` is a `${vault:…}` reference to either a **PKCS#12 keystore, base64-encoded**, or **PEM
+  text** with the private key (PKCS#8, PKCS#1 or SEC1, optionally encrypted) followed by the certificate chain.
+  `smimeSigning.password` (optional, also a reference) unlocks the keystore or an encrypted key. Literals are refused,
+  as for every secret-bearing field.
+- `binding` is `SERVICE` only: the certificate belongs to a mailbox, and the email transport uses it outside any
+  conversation.
+- `baseUrlAllowlist` names the **SMTP relays** whose mail it may sign (`smtps://<host>` or `smtp://<host>:587`); an
+  http origin is refused. The vault secrets behind it are held to their own `allowedHosts` with that relay as the
+  destination, exactly as a mail login's password is. Agent grants (`allowedAgents`) do not apply: no agent resolves
+  this connection.
+- It is resolved **only** by the email transport (`emailControl.smime.connection`). Every other path —
+  `${connection:…}` in an HTTP call, an MCP server, a mail login, XOAUTH2 — refuses it with `UNSUPPORTED_PLACEMENT`,
+  so the key can never leave as a header.
+- Whether the certificate fits the mailbox (address, key usages, expiry, chain) is checked by the integration that names
+  it, at save time and daily — see [S/MIME signing](email-integration.md#smime-signing). Ship the intermediate
+  certificates with the leaf; the root may be left out (the usual `.p12` of an S/MIME-only CA): such a chain signs, with
+  a warning, because whether to trust the root is each recipient's decision. Prefer a **signing-only** certificate
+  (no `keyEncipherment`): EDDI cannot read mail encrypted to it.
+
 ### Per-end-user OAuth
 
 ```json
@@ -301,13 +340,15 @@ onto everybody after them — the same rule `PER_USER` follows.
 `binding` and `authType` constrain each other in **both** directions, and both
 rules are enforced at save time. `PER_USER` requires
 `OAUTH2_AUTHORIZATION_CODE`, because nothing else produces a grant per end user.
-`OAUTH2_AUTHORIZATION_CODE` equally requires `PER_USER` — the flow files its
+`OAUTH2_AUTHORIZATION_CODE` equally requires `PER_USER` (or `MAILBOX`, below) — the flow files its
 grant under whoever completed the consent screen, so a `SERVICE`-bound one would
 look for a grant under a service principal that nothing can ever create. Since
 `binding` defaults to `SERVICE`, omitting it here used to produce a connection
 that saved, deployed, showed a working consent screen, and then failed every call
 as "not connected". Use `OAUTH2_CLIENT_CREDENTIALS` or `OAUTH2_JWT_BEARER` for a service
-account; `OAUTH2_JWT_BEARER` is likewise `SERVICE`-only.
+account; `OAUTH2_JWT_BEARER` is likewise `SERVICE`-only. The one other legal pairing is
+`MAILBOX` with `OAUTH2_AUTHORIZATION_CODE`: a dedicated mailbox an administrator links for
+the email channel — see [Dedicated mailboxes](#dedicated-mailboxes-mailbox).
 
 ---
 
@@ -318,10 +359,10 @@ account; `OAUTH2_JWT_BEARER` is likewise `SERVICE`-only.
 | `name` | What `${connection:name}` refers to. Must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` — letters, digits, `.`, `_`, `-`, starting with a letter or digit, at most 64 characters, no surrounding whitespace. Refused otherwise, never trimmed: a space, `/`, `}` or `:` would make the name unreferenceable, and the `X-EDDI-Connection-Credential` header splits at the first space |
 | `description` | Free text shown in the connection list |
 | `authType` | `STATIC` (the default), `BASIC`, `OAUTH2_CLIENT_CREDENTIALS`, `OAUTH2_JWT_BEARER`, `OAUTH2_AUTHORIZATION_CODE` |
-| `binding` | `SERVICE` (the default; one grant for everyone), `PER_USER` (the caller's own, stored), or `CALLER_SUPPLIED` (the caller's own, handed over per request) |
+| `binding` | `SERVICE` (the default; one grant for everyone), `PER_USER` (the caller's own, stored), `CALLER_SUPPLIED` (the caller's own, handed over per request), or `MAILBOX` (one grant per dedicated mailbox, for the email channel only — see [Dedicated mailboxes](#dedicated-mailboxes-mailbox)) |
 | `allowUnverifiedPrincipal` | `PER_USER` only. Accept a user id EDDI never authenticated, on the grounds that a front proxy did. Default `false` — see [Whose identity counts](#whose-identity-counts) |
 | `staticAuth` | Header name plus a reference-only value template |
-| `oauth` | Endpoints, client id, a **vaulted** client secret or private key, scopes |
+| `oauth` | Endpoints, client id, a **vaulted** client secret or private key, scopes; for `MAILBOX` also `accountCheck` (`google-gmail-profile`), required there and refused on every other binding |
 | `baseUrlAllowlist` | The origins this credential may be sent to. **Required.** Bare origins (`scheme://host[:port]`) with an `http`/`https` scheme, or a mail scheme (`smtps://`, `smtp://`, `imaps://`, `imap://`) for a credential that logs in to a mail server — the system mailer's XOAUTH2 or BASIC login (`eddi.mail.smtp.connection`). A mail origin folds the port its TLS mode implies (`smtps` 465, `smtp` 587, `imaps` 993, `imap` 143), and an `https` entry for the same host does not cover it. `http://` to a loopback host (`localhost`, `127.0.0.1`, `[::1]`) is always accepted. `http://` to any other host sends the credential across the network unencrypted, so it is **refused** unless the deployment allows it — `allowPlaintextRemoteOrigins` in the [connection settings](#enabling-connections), or the `eddi.connections.allow-plaintext-remote-origins` property; see [Plaintext origins](#plaintext-origins) |
 | `timeoutMs` | Token-endpoint timeout in milliseconds, **1–60000**; refused outside that range at save time. Unset means the resolver's default. The token client applies its own lower ceiling at use so the refresh lease always outlasts the request |
 
@@ -385,7 +426,8 @@ characters.
 | httpcall **header** | ✅ Resolved per request |
 | mcpcalls `apiKey` | ✅ Resolved per request (on discovery too, unless `PER_USER` — see below) |
 | A2A `apiKey` | ✅ Resolved per call (same discovery rule) |
-| Mail login — the system mailer (`eddi.mail.smtp.connection`) and an [email channel](email-integration.md)'s mailbox | ✅ A `BASIC` connection logs in with username and password; an OAuth connection supplies a bare access token for XOAUTH2. `CALLER_SUPPLIED`, and `PER_USER` for a mailbox, are refused (`UNSUPPORTED_PLACEMENT`) |
+| Mail login — the system mailer (`eddi.mail.smtp.connection`) and an [email channel](email-integration.md)'s mailbox | ✅ A `BASIC` connection logs in with username and password; an OAuth connection supplies a bare access token for XOAUTH2. `CALLER_SUPPLIED`, and `PER_USER` for a mailbox, are refused (`UNSUPPORTED_PLACEMENT`). A `MAILBOX` connection logs in **only** an email channel's mailbox, with that mailbox's own grant |
+| Anything else with a `MAILBOX` connection — httpcall headers, MCP, A2A, discovery, ingestion, the system mailer | ❌ Refused (`UNSUPPORTED_PLACEMENT`) before any token is fetched |
 | httpcall path / query / body | ❌ Refused at build time |
 | LLM, embedding, vector-store parameters | ❌ Refused — see [Limitations](#limitations) |
 
@@ -576,6 +618,8 @@ console; none of them stops the boot.
 | a `PER_USER` connection while `/v1` is enabled in api-key mode with `eddi.openai-compat.trust-user-headers=true` | Conversations opened through `/v1` carry a caller-supplied user id, so a holder of the shared api key can open a conversation as anyone. Those conversations are refused a `PER_USER` credential — see [Whose identity counts](#whose-identity-counts). |
 | a `CALLER_SUPPLIED` connection with `authorization.enabled=false` | Every call through it is refused as `NO_CALLER_CREDENTIAL`: the credential header is read only from an authenticated caller, and with OIDC off every caller is anonymous. |
 | an OAuth connection with an inert vault | Every grant it would store or read is refused. Grants are envelope-encrypted with the tenant DEK, and this is the one place the `autoVaultSecret` degrade-to-plaintext pattern is unacceptable — these are refresh tokens. |
+| a `MAILBOX` connection with `authorization.enabled=false` | Mailboxes linked before keep working, but no new one can be linked: linking needs an authenticated `eddi-admin`. The write boundary refuses such a connection with a **400**. |
+| a `MAILBOX` connection whose `authType` is not `OAUTH2_AUTHORIZATION_CODE` (only reachable past validation) | No mailbox can ever be linked to it. |
 | a first-release `OAUTH2_AUTHORIZATION_CODE` connection still bound to `SERVICE` | Validation runs on write only, so the document loads — and fails every call as "not connected", because the flow files its grant under the user who consented and a `SERVICE`-bound resolution looks under a principal nothing can create a grant for. Linking an account to it is refused too: `authorize` answers **400** naming the binding, before the user is sent to the provider's consent screen. Re-save it as `PER_USER`. |
 
 A connection whose `baseUrlAllowlist` sends its credential over plaintext `http://`
@@ -845,6 +889,83 @@ no way to revoke it. Unlinking must never be harder than linking was.
 
 ---
 
+## Dedicated mailboxes (`MAILBOX`)
+
+A Google Workspace **dedicated mailbox** (`eddi@eddi.solutions`) can only be read over IMAP
+with an authorization-code grant: somebody signs in to Google as that mailbox once. That
+somebody is an `eddi-admin` acting for the mailbox — not a person linking their own account —
+so it is its own binding rather than `PER_USER`. The setup is in
+[email-integration.md → Google Workspace](email-integration.md#google-workspace-a-dedicated-mailbox-linked-once-by-an-administrator).
+
+```
+POST /connections/{name}/mailbox-grants/authorize?returnTo=…  {"address": "eddi@eddi.solutions"}   → {"authorizationUrl": "…"}
+GET  /connections/callback?code=…&state=…                                                     (the same callback)
+GET  /connections/{name}/mailbox-grants                                                       → address, status, timestamps
+POST /connections/{name}/mailbox-grants/unlink                {"address": "eddi@eddi.solutions"}   → 204
+```
+
+All three are `eddi-admin` only, checked in code as well as by annotation. **There is one
+flow, not two**: the authorize route writes the same state row, PKCE verifier and nonce
+cookie a per-user link does, plus the mailbox address and a hash of the administrator's own
+`email` claim, and the one callback branches on the row. The row's principal stays the
+administrator — so erasing them withdraws a pending link like any other — while the grant is
+filed under **`mailbox:<normalised address>`**, a reserved principal no signed-in user, token
+claim or email identity can carry.
+
+Before anything is stored the callback checks two things, and refuses with a redirect error
+code otherwise (nothing stored, the state consumed):
+
+| Check | Refusal |
+| --- | --- |
+| **The account is the mailbox.** `oauth.accountCheck: google-gmail-profile` reads `GET https://gmail.googleapis.com/gmail/v1/users/me/profile` with the new token, through `OutboundHttp` with no redirect; its `emailAddress` must equal the address. The endpoint is a constant, never a document field, and the connection's `baseUrlAllowlist` must name `https://gmail.googleapis.com` — checked at save and again before the token is sent. | `mailbox_account_mismatch`, or `mailbox_account_unverified` when the profile could not be read |
+| **The mailbox is not the administrator's own** (their token's `email` claim). Checked at `authorize` too, answering **400** there. A token without an `email` claim skips this check; the account check still binds the grant to the requested address. | `mailbox_is_own` |
+
+The successful link writes an audit-ledger entry `connection.mailbox.link` (connection,
+address, administrator); an unlink writes `connection.mailbox.unlink`. The browser returns to
+`returnTo` with `?mailboxLinked=<connection>`.
+
+**What a mailbox grant can do.** Only the email channel's IMAP and SMTP login can spend it,
+through `ConnectionResolver.resolveMailboxAccessToken`, which takes the integration's own
+address and reads the grant filed under it. Every other entry point — `resolve` (httpcall
+headers, MCP, A2A, ingestion), `resolveForDiscovery`, `resolveAccessToken` (the system mailer)
+and `resolveBasicLogin` — refuses a `MAILBOX` connection with `UNSUPPORTED_PLACEMENT` before
+any token is fetched. A grant that reads and sends a whole mailbox is not a tool credential.
+
+**Linking is admin-only; using a linked mailbox is not.** Whoever may save an email
+integration (`eddi-admin` or `eddi-editor`) can point one at a `MAILBOX` connection and a
+linked address, and its agent then reads and answers that mailbox — exactly as an editor can
+already attach an integration to a `SERVICE` connection's shared mailbox. The grant fences off
+*how* the credential is spent (only the mail login of an integration naming that address), not
+*who* may configure such an integration. Restrict integration authoring where that matters.
+
+**Refresh re-checks the account.** Every refresh that mints a new access token runs the
+account check before the token is used. Until the check passes, the new tokens are stored
+unbound and with an expiry at the Unix epoch, so no replica serves them, a replica of an
+earlier version included, whatever its clock says. A mismatch deletes the grant, logs
+`[SECURITY]`, counts `eddi.connection.token.refresh.count{outcome="account_mismatch"}`, and the
+poll fails `NOT_CONNECTED`. The delete is fenced by the refresh's claim as well as by the
+version and the access token it stored: if the check stalled past the claim's lease and
+another replica claimed the grant meanwhile, or the mailbox was linked again, nothing is
+deleted, the token is withheld (`503`, still logged `[SECURITY]` and counted), and the claimant
+that holds the grant checks the account itself. A profile that cannot be read is not proof of
+anything: the grant and a rotated refresh token are kept, but the new access token stays
+stored expired, so it is never served unverified and the next request refreshes and checks
+again.
+
+**When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
+grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
+the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
+mailbox for re-linking. Re-linking replaces the grant.
+
+**What it is not.** Not a person's mailbox, and not domain-wide delegation. Deleting an email
+integration does not unlink its mailbox — the grant belongs to the mailbox. A GDPR erasure of
+the address as a sender leaves the grant alone, and an erasure of the principal
+`mailbox:<address>` is refused as a reserved principal: unlinking is a deliberate
+administrator action. Only `google-gmail-profile` exists as an account check today; the field
+is an enumeration so other providers can be added.
+
+---
+
 ## Refresh, and what happens when it fails
 
 Two conversations hitting an expired grant at once both call the token endpoint.
@@ -854,9 +975,52 @@ the first and a user who did nothing wrong is silently logged out.
 The fix is a claim taken **before** the network call:
 
 1. **Claim** — one atomic conditional update on the grant row. Cross-replica gate.
+   It also advances the row's version, which therefore doubles as the claim
+   generation: the claimant reads the row after claiming, and every later write
+   of its refresh is guarded by the version it read.
 2. The claimant refreshes; non-claimants poll for its result rather than
-   refreshing blind.
-3. **Write**, guarded by a version CAS, clearing the lease.
+   refreshing blind. Immediately before it sends the refresh token, the claimant
+   **renews its lease**, in one conditional write that lands only while the claim
+   is still its own at the version it read. Reading the grant, opening the refresh
+   token and resolving the client credential from the vault all happen after the
+   claim and can stall; a claimant whose lease was taken over meanwhile sends
+   nothing (`503`, the grant unchanged), because its successor presents the same
+   refresh token, and a rotating provider would reject one of the two or revoke
+   the grant. A renewal that lands leaves a fresh lease, longer than the longest
+   token-endpoint timeout, and the request goes out at once, so the provider has
+   it long before anybody else could claim. What this cannot rule out is a
+   claimant that stalls for a whole lease between the renewal and the request
+   leaving the machine, or a provider that handles a request only after the lease
+   ran out.
+3. **Keep** the provider's answer at once — the new refresh token, unbound — guarded
+   by a version CAS, holding the claim and renewing its lease. A provider that
+   rotates refresh tokens has retired the stored one by the time it answers, so the
+   checks that still follow (the client credential's fingerprint, a mailbox's
+   account) run with the live token already stored: a claimant that stalls or dies
+   there leaves its successor that token rather than a dead one.
+4. **Bind and release** — a second write binds the grant to the confirmed
+   credential and clears the lease. It lands only while the claim is still this
+   claimant's with its lease unexpired (by the database's clock), the version is the
+   one the keep left, and the stored access token is still the one kept; a DEK
+   re-seal in between does not advance the version, and the bind must not write the
+   pre-re-seal ciphertext back. A bind that misses writes nothing: the kept pair
+   stays unbound and is renewed on its next use.
+
+Every write and the release are **fenced by the claim's own id** (each claim gets a
+fresh one, so two claims of the same replica are told apart too) **and by the version
+read after the claim**. Once a successor has claimed, a former claimant writes
+nothing: not its answer, not a binding, not a `REFRESH_FAILED` mark, and its release
+leaves the successor's claim alone. The successor read the row at its own claim's
+version, so its keep cannot lose to a late write of the claimant it replaced. A keep
+whose lease merely ran out with nobody claiming still lands, and renews the lease.
+
+One case is left to the provider. A claimant that stalls for a whole lease **between
+the provider's answer and its keep** loses that answer to the successor that claimed
+meanwhile. If the provider rotates refresh tokens, it has already retired the one the
+successor presents, so the successor's refresh is rejected and the grant is marked
+`REFRESH_FAILED`: the user reconnects. Letting the stalled answer land instead would
+make the successor's own answer the one that is dropped whenever the provider
+answered both, so one writer per claim is the rule.
 
 The ordering is the design. A version CAS alone is checked at *write* time, by
 which point both replicas have already called the endpoint and the provider has
@@ -887,6 +1051,167 @@ itself.
 There is deliberately **no proactive refresh sweeper**. Lazy refresh with
 single-flight is correct and simpler; add one only if telemetry shows cold-start
 latency matters.
+
+### A stored token belongs to the credential that obtained it
+
+A stored OAuth token is shared by every agent that uses the connection, and an agent
+asking for it is checked against the vault grant of the client secret (or private
+key) the connection names **now**. That check alone would not say which credential
+**minted** the token: after the secret was rotated, a `${vars:…}` client secret was
+repointed to another secret, or the secret's agent grant was changed, a token
+obtained under the old state could still be handed out until it expired. So every
+grant records a **credential binding**: a fingerprint (a SHA-256, never the secret
+itself) of the vault secret the client credential expanded to, that secret's revision
+checksum and its agent grant, taken when the tokens were obtained. Over a keyed
+checksum (`h1:`) the fingerprint cannot be tested against a guessed secret without
+the vault's checksum key. A **legacy** checksum is an unkeyed SHA-256 of the value,
+so a fingerprint derived from one supports offline guessing of a low-entropy secret
+by whoever can read the grant row, as the legacy checksum itself does, until the
+checksum is upgraded to the keyed form (on the secret's next read or a DEK rotation
+sweep). A token is handed out only while the connection's credential
+still has that fingerprint. Otherwise it is renewed first, through the same claim as
+an expiry:
+
+| Grant | When the credential changed |
+| --- | --- |
+| Service account (`OAUTH2_CLIENT_CREDENTIALS`, `OAUTH2_JWT_BEARER`) | A new token is minted with the current credential and bound to it. |
+| Per-user or mailbox (`OAUTH2_AUTHORIZATION_CODE`) | The stored refresh token is presented **with the current client credential**, and the result is bound to it. The grant is never deleted for a changed credential: the user's consent is carried over by the refresh. A provider that refuses it (`invalid_client`, `invalid_grant` — say the secret now belongs to another client) marks the grant `REFRESH_FAILED`, and the user authorizes again. A grant without a refresh token cannot be carried over and needs the same. |
+
+The fingerprint is taken in the same resolution as the credential sent to the
+provider: the value is read from the vault, not from this node's plaintext cache,
+in one read of the secret's stored record, and the fingerprint is computed from that
+record's checksum and grant. Two reads of the stored state on either side of the
+value would not do: a value replaced and then restored within the read leaves both
+equal while the value read in between is the other one, and a token minted with it
+would be stored under the restored state's fingerprint. It is read again after the token request. If the
+credential changed while the request was in flight, the token is not handed out
+(`503`, `SECRET_CHANGING`; retry): a service token is discarded, and a refreshed
+grant stays unbound (its new tokens were stored, unbound, as soon as the provider
+answered; see [Refresh](#refresh-and-what-happens-when-it-fails)), so the refresh
+token a provider may have rotated is not lost and the next use renews it again. The
+one exception is a refresh whose claim was taken over before it could store the
+answer (it stalled for a whole lease): it stored nothing, the grant is the
+successor's, and if that successor's refresh was rejected because the provider had
+rotated the token for the stalled one, the next request finds the grant
+`REFRESH_FAILED` and the user reconnects. A
+refreshed grant whose fingerprint cannot be read after the provider answered (the
+vault briefly unavailable) stays unbound the same way and the request fails with
+`503`. A request that joins a token acquisition already under way on its node takes
+that token only when it is bound to the credential the connection names now, in
+every grant-enforcement mode; otherwise it acquires one under the current credential.
+An authorization-code callback whose
+credential changed during the exchange, or could not be read after it, completes the
+link and stores the grant unbound, provided the provider issued a refresh token: an
+unbound grant is renewed on its first use, and without a refresh token it could not
+be, so the link is refused instead (`error=exchange_failed`) and the user links again.
+A refreshed mailbox grant whose account could not be verified is stored unbound as
+well as expired (at the Unix epoch), so no replica serves it before it is checked again,
+whatever its clock says and whatever its version.
+
+The secret's `allowedHosts` is checked on the same record, before its value is
+decrypted: nothing is decrypted for a token endpoint the list refuses, and the list
+checked is the one stored with the value sent (the revision checksum does not cover
+the list). A record that cannot be read is a vault outage (`503`, retried), not a
+refusal. The agent grant is not part of this read: the credential is resolved for
+the token endpoint, outside agent grants, because one token serves every agent of
+the connection. The asking agent's grant is checked separately by the connection
+resolver, before the token is acquired and again, against the token's fingerprint,
+before it is released (below).
+
+The check made after the token is obtained compares the token's fingerprint with the
+fingerprint of the credential whose grant it has just checked, expanded once for
+both. A grant check alone reads the credential the connection names at that moment:
+a `${vars:…}` client secret repointed to a secret the agent is not granted while the
+token was minted, and pointed back before the check, would pass it with a token
+minted from the other secret. A token whose fingerprint differs is withheld and
+obtained once more (the token service renews a token whose credential is no longer
+the current one); a credential that keeps changing fails with `503`
+(`SECRET_CHANGING`). The token is released only on one snapshot of the secret's
+state, this node's cached one or else one read fresh from the vault, whose
+fingerprint is the token's **and** whose grant admits the agent: a grant check and a
+separate fingerprint lookup could disagree, a grant narrowed between them passing
+the check on the wider grant and matching the narrower state's token. A snapshot
+with the token's fingerprint that leaves the agent out refuses it (`403`,
+`SECRET_NOT_GRANTED`). This applies
+under `eddi.vault.grant-enforcement=enforce`, for an access the grant governs.
+With grants `off` the binding still decides whether a stored token is served: it
+names the credential that minted the token, so a token of a rotated or replaced
+client secret is renewed in every mode, and a renewal of a credential that no longer
+names a vault secret is refused.
+
+The binding is stored tied to the access token it was written with (the fingerprint
+followed by that token's seal IV). A node that replaces the tokens without writing a
+binding, such as a node of an earlier version during a rolling upgrade or a
+rollback, leaves the binding of the previous tokens on the row; the tie no longer
+matches, so the row reads as unbound and is renewed once, rather than as bound to a
+credential its new tokens were perhaps not obtained with. A DEK rotation sweep
+re-ties the binding to the re-sealed token.
+
+The comparison reads the secret's state as this node has cached it, the same state
+the agent's grant check just read, and confirms a difference against the vault
+before renewing anything. A rotation, a variable write or a grant edit therefore
+takes effect the way every grant change does: on the node that made it at once, on
+the others when the secret-changed event reaches them (or when their cache entry
+expires). No token is deleted eagerly; a token bound to an old state is simply never
+handed out again. The token request itself does not use that cache for the value:
+on a node that has not yet seen another node's rotation, a cached value could be the
+old one while the vault already reports the new revision, and the token minted with
+it would be stored as the new revision's.
+
+**Upgrading.** A grant stored before this release has no binding (MongoDB: no
+`credentialBinding` field; PostgreSQL: `credential_binding` is `NULL`). On PostgreSQL
+the column is added to an existing `connection_grants` table on the store's first use
+(`ALTER TABLE … ADD COLUMN IF NOT EXISTS`), **when the database role EDDI runs as may
+run DDL**. A role without DDL rights is served only while the table already has every
+column the store needs, so the schema owner adds this one **before** a replica of this
+release serves traffic:
+
+```sql
+ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+```
+
+Until then every grant read and write of the new replicas fails (`Failed to create the
+connection_grants schema`), and every connection call with them. Replicas of the
+previous release name their columns explicitly and are unaffected by the added column,
+so it can be added while they still serve traffic. MongoDB needs nothing.
+
+Each grant stored before this release is renewed **once**, on its next use: a service
+account mints a new token, a per-user grant refreshes. Nothing has to be re-linked,
+except:
+
+- **An authorization-code grant that holds no refresh token.** Its access token cannot
+  be served (nothing says which client credential obtained it), cannot be bound to the
+  current credential for the same reason, and cannot be renewed under it. On its
+  **first use after the upgrade**, even while its access token is still valid, it is
+  marked `REFRESH_FAILED` and the user (or, for a mailbox, the administrator) links the
+  account again. Find these grants before the upgrade, so their users can re-link right
+  after it and the workflows that depend on them do not stop unannounced:
+
+  ```sql
+  -- PostgreSQL
+  SELECT tenant_id, connection_name, principal, expires_at FROM connection_grants
+   WHERE encrypted_refresh_token IS NULL AND status = 'ACTIVE';
+  ```
+
+  ```javascript
+  // MongoDB
+  db.connection_grants.find({ encryptedRefreshToken: null, status: "ACTIVE" },
+                            { tenantId: 1, connectionName: 1, principal: 1, expiresAt: 1 })
+  ```
+
+  Keep the rows whose connection is `OAUTH2_AUTHORIZATION_CODE`; a service account
+  (`OAUTH2_CLIENT_CREDENTIALS`, `OAUTH2_JWT_BEARER`) has no refresh token by design and
+  simply mints again. The same happens after the upgrade to a grant without a refresh
+  token whose client credential changes.
+- **A grant whose renewal the provider rejects.** If the connection now uses another
+  client credential than the one the grant was obtained with, the provider can refuse
+  the refresh (`invalid_client`, `invalid_grant`), the grant is marked `REFRESH_FAILED`,
+  and the user authorizes again.
+
+A DEK rotation sweep that upgrades a secret's
+legacy checksum changes its fingerprint the same way, and costs the same one renewal.
+A binding written by an earlier build of this release, before it was tied to its
+access token, reads as unbound and costs the same one renewal.
 
 ---
 
@@ -999,6 +1324,7 @@ resolves) — which fails the import rather than leaving a connection behind it.
 | `POST`, `PUT`, `DELETE` and the duplicate `POST /{id}` | `eddi-admin` only |
 | `GET /connectionstore/connections/jsonSchema` | `eddi-admin` only |
 | `POST /connections/{name}/authorize`, `GET /connections/mine`, `DELETE /connections/{name}/grant` | any authenticated user — see [Per-user accounts](#per-user-accounts) |
+| `POST /connections/{name}/mailbox-grants/authorize`, `POST …/mailbox-grants/unlink`, `GET /connections/{name}/mailbox-grants` | `eddi-admin` only — see [Dedicated mailboxes](#dedicated-mailboxes-mailbox) |
 
 Writes are admin-only because a connection is an egress channel plus a
 credential — the same class of capability as a vault write. The two reads admit
@@ -1128,8 +1454,8 @@ who can read the endpoint.
 | `eddi.connection.resolve.time` | `authType`, `binding` | — |
 | `eddi.connection.grant.missing.count` | `binding` | — (incremented alongside a `not_connected` resolve: the per-user "not connected yet" signal) |
 | `eddi.connection.oauth.authorize.count` | `outcome`, `authType` | `issued` |
-| `eddi.connection.oauth.callback.count` | `outcome`, `authType` | `success`, `bad_state`, `binding_mismatch`, `provider_error`, `exchange_failed` |
-| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient` |
+| `eddi.connection.oauth.callback.count` | `outcome`, `authType` | `success`, `bad_state`, `binding_mismatch`, `provider_error`, `exchange_failed`, and for mailbox links `account_mismatch`, `account_unverified`, `own_mailbox` |
+| `eddi.connection.token.refresh.count` | `outcome` | `success`, `minted`, `invalid_grant`, `transient`, `credential_changed` (the client credential changed while a token was obtained with it), `account_mismatch` (a refreshed mailbox grant of another account: deleted, or its token withheld when the refresh no longer held the grant) |
 | `eddi.connection.token.refresh.claim.count` | `outcome` | `claimed`, `awaited`, `lease_released`, `lease_expired` |
 
 All seven carry the `eddi.` prefix (scraped as `eddi_connection_…_total`), which is
