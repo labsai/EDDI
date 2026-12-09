@@ -8,6 +8,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IRestAgentHealth;
 import ai.labs.eddi.engine.api.IRestHealthPortfolio;
 import ai.labs.eddi.engine.health.HealthDrillDownAccess;
+import ai.labs.eddi.engine.org.OrgBound;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -45,6 +46,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
  * @since 6.7.0
  */
 @ApplicationScoped
+@OrgBound
 @McpErrorResults
 public class McpHealthTools {
 

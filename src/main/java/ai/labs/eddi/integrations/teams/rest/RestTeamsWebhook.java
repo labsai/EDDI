@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.teams.TeamsActivityHandler;
 import ai.labs.eddi.integrations.teams.TeamsMetrics;
 import ai.labs.eddi.integrations.teams.TeamsTokenVerifier;
@@ -56,6 +57,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "Integrations / Teams", description = "Microsoft Teams (Bot Connector) messaging endpoint")
 @PermitAll
+@OrgBound
 public class RestTeamsWebhook {
 
     private static final Logger LOGGER = Logger.getLogger(RestTeamsWebhook.class);

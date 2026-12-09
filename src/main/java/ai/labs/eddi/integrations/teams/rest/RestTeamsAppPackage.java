@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.teams.rest;
 
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.teams.TeamsChannelType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.security.RolesAllowed;
@@ -55,6 +56,7 @@ import java.util.zip.ZipOutputStream;
 @Path("/channelstore/teams")
 @Tag(name = "Integrations / Teams", description = "Microsoft Teams app package")
 @RolesAllowed({"eddi-admin", "eddi-editor"})
+@OrgBound
 public class RestTeamsAppPackage {
 
     static final String MANIFEST_VERSION = "1.29";

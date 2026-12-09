@@ -56,6 +56,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -1402,6 +1403,62 @@ class ScheduleFireExecutorTest {
 
         when(conversationMemoryStore.loadConversationMemorySnapshot("conv-land")).thenThrow(new IResourceStore.ResourceStoreException("down"));
         assertTrue(executor.occurrenceMayStillLandIn(schedule), "unreadable: refuse the reset rather than risk the retry");
+    }
+
+    /**
+     * A dead-lettered row whose last attempt was a manual fire: that attempt
+     * recorded its own run id ({@code <run>#<fireId>}) on the row and committed its
+     * turn under that key after it timed out. The reset must find it there: runIdOf
+     * reads the record only for FAILED and CLAIMED rows (the fire path never sees a
+     * DEAD_LETTERED one), so a lookup under the plain key let the reset detach the
+     * check-back and a requeue run the input again in a new conversation.
+     */
+    @Test
+    void occurrenceMayStillLandIn_aDeadLetteredRowWhoseManualTurnCommitted() throws Exception {
+        var idempotency = mock(TurnIdempotencyService.class);
+        setField(executor, "turnIdempotency", idempotency);
+        var schedule = makeCronSchedule("sched-dlm", "persistent");
+        schedule.setNextFire(Instant.ofEpochMilli(5_000));
+        schedule.setPersistentConversationId("conv-dlm");
+        schedule.setFireStatus(FireStatus.DEAD_LETTERED);
+        schedule.setOccurrenceRunId("sched-dlm@5000#sched-dlm_manual");
+        storedConversation("conv-dlm", ConversationState.READY, 1);
+        when(conversationService.mayHaveLiveTurn("conv-dlm")).thenReturn(false);
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf("sched-dlm@5000#sched-dlm_manual"))))
+                .thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "the manual attempt's turn is stored under the click's key");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        when(idempotency.isRecordedAtAnyTime(any(), eq(ScheduleFireExecutor.idempotencyKeyOf("sched-dlm@5000")))).thenReturn(true);
+        assertTrue(executor.occurrenceMayStillLandIn(schedule), "an earlier polled attempt's turn under the plain key counts too");
+
+        when(idempotency.isRecordedAtAnyTime(any(), anyString())).thenReturn(false);
+        assertFalse(executor.occurrenceMayStillLandIn(schedule), "no turn of the run under either key: the reset may detach");
+    }
+
+    /**
+     * The keys a reset looks under: the due time's plain run id always, and the
+     * manual run id recorded for that due time while the row is still on that run.
+     */
+    @Test
+    void storedRunIdsOf_addsTheRecordedManualRunOnlyForAnUnresolvedRunOfThatDueTime() {
+        var s = makeCronSchedule("sched-k", "persistent");
+        s.setNextFire(Instant.ofEpochMilli(5_000));
+        s.setOccurrenceRunId("sched-k@5000#sched-k_manual");
+        for (FireStatus unresolved : List.of(FireStatus.CLAIMED, FireStatus.FAILED, FireStatus.DEAD_LETTERED)) {
+            s.setFireStatus(unresolved);
+            assertEquals(List.of("sched-k@5000", "sched-k@5000#sched-k_manual"), ScheduleFireExecutor.storedRunIdsOf(s),
+                    unresolved.name());
+        }
+        s.setFireStatus(FireStatus.PENDING); // a new occurrence at the same due time
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+        s.setFireStatus(FireStatus.DEAD_LETTERED);
+        s.setOccurrenceRunId("sched-k@9000#sched-k_other"); // another due time's record
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
+        s.setOccurrenceRunId("sched-k@5000"); // an ordinary (strategy=new) record
+        assertEquals(List.of("sched-k@5000"), ScheduleFireExecutor.storedRunIdsOf(s));
     }
 
     /**
@@ -2827,6 +2884,78 @@ class ScheduleFireExecutorTest {
         s.setNextFire(Instant.now().minusSeconds(60));
         s.setMetadata(RagIngestionSchedules.metadata(ragConfigId, version, sourceId));
         return s;
+    }
+
+    /** Shaped like the schedule FollowUpTools writes for target 'conversation'. */
+    private static ScheduleConfiguration makeCheckBack(String id, String bookedConversationId) {
+        var s = makeCronSchedule(id, "persistent");
+        s.setUserId("user-1");
+        s.setPersistentConversationId(bookedConversationId);
+        s.setMetadata(new LinkedHashMap<>(Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId",
+                bookedConversationId)));
+        return s;
+    }
+
+    @Test
+    void endPersistentConversation_neverEndsTheConversationACheckBackWasBookedInto() throws Exception {
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+
+        assertFalse(executor.endPersistentConversation(makeCheckBack("cb-1", "user-chat")));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
+        verify(conversationService, never()).endConversation(any(), any());
+    }
+
+    @Test
+    void endPersistentConversation_checkBackMarkerWithoutBookedConversation_endsTheScheduleOwnConversation() throws Exception {
+        // No booked conversation recorded: nothing proves the conversation is
+        // borrowed, so it is the one the schedule's own fire created, and it ends.
+        // (The marker alone used to count as proof; a schedule writer could supply it.)
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-2", "fire-created");
+        checkBack.getMetadata().remove("conversationId");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
+    @Test
+    void endPersistentConversation_endsAConversationTheCheckBacksFirePathCreated() throws Exception {
+        // A rollover moved the check-back to a conversation the fire path created.
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-3", "user-chat");
+        checkBack.setPersistentConversationId("fire-created");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
+    @Test
+    void endPersistentConversation_endsTheConversationOfAnAgentTargetCheckBackSwitchedToPersistent() throws Exception {
+        // Booked with target 'agent': no booked conversation, so the one it points at
+        // was created by its own fire after an edit switched it to persistent.
+        storedConversation("fire-created", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(eq("fire-created"), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-4", "fire-created");
+        checkBack.getMetadata().remove("conversationId");
+        checkBack.getMetadata().put("followupTarget", "agent");
+
+        assertTrue(executor.endPersistentConversation(checkBack));
+    }
+
+    @Test
+    void endPersistentConversation_checkBackRelabelledAsAgentTarget_stillSparesItsBookedConversation() throws Exception {
+        // An agent-target label next to a recorded booked conversation is not a
+        // genuine agent booking: the conversation it points at is the user's.
+        storedConversation("user-chat", ConversationState.READY, 3);
+        when(conversationService.endInTurnOrder(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        var checkBack = makeCheckBack("cb-5", "user-chat");
+        checkBack.getMetadata().put("followupTarget", "agent");
+
+        assertFalse(executor.endPersistentConversation(checkBack));
+
+        verify(conversationService, never()).endInTurnOrder(any(), any());
     }
 
     private static ScheduleConfiguration makeCronSchedule(String id, String strategy) {

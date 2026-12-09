@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.ErasureIncompleteException;
 import ai.labs.eddi.engine.health.HealthDirtyDays;
 import ai.labs.eddi.engine.health.IHealthOutcomeStore;
+import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
@@ -362,6 +363,15 @@ public class ConversationPurgeService {
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not delete the Agent Health rows of deleted conversation %s; they expire with the health retention: %s",
                     sanitize(conversationId), sanitize(e.getMessage()));
+            // Part of the rows may be gone already: have their days recomputed.
+            if (e instanceof HealthStoreException failure && failure.mayHaveDeleted() != null && healthDirtyDays != null
+                    && healthDirtyDays.isResolvable()) {
+                try {
+                    healthDirtyDays.get().markDeletedRows(conversationId, agentId == null ? List.of() : List.of(agentId), failure.mayHaveDeleted());
+                } catch (RuntimeException markFailure) {
+                    LOGGER.debugf("Could not mark the days of partly deleted Agent Health rows dirty: %s", markFailure.getMessage());
+                }
+            }
         }
         if (healthOutcomeStore == null || !healthOutcomeStore.isResolvable()) {
             return;

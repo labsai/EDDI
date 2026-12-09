@@ -248,9 +248,12 @@ They are recomputed, never incremented:
    costs nothing extra. **What this rests on:** a row is found only if its
    write commits within the one-minute grace of the time the self-heal goes by
    — the capture for an on-time row, the start of the write for a late one —
-   less the clock skew between nodes. A write that takes longer than that, on
-   a node that then stops before its flush, can still be missed, for late and
-   on-time rows alike. The **drain** of the
+   less the clock skew between nodes. On PostgreSQL every turn-row write is
+   cancelled after 15 seconds (lock waits included), so a write blocked on a
+   row lock fails — the row is then not stored, counted in
+   `eddi_health_dropped_total` — instead of committing after the self-heal has
+   passed its time. On MongoDB a write that takes longer than the grace, on a
+   node that then stops before its flush, can still be missed. The **drain** of the
    queue, which runs before the self-heal: for
    each entry it **claims** the agent-day (a generation per day, advanced
    atomically), streams that day's turn rows, **replaces** the day's daily rows
@@ -307,21 +310,20 @@ They are recomputed, never incremented:
 
 The rollup is idempotent for passes that run one after another: recomputing a
 day from unchanged turn rows writes the same rows, so a retried pass does no
-harm. Overlapping passes are not fenced: the daily-row replacement carries no
-version check, so a rollup of a day that stalls past the schedule's lease (the
-poller's fire timeout, a wedged store call) and finishes after a newer rollup of
-the same day overwrites that day's rows with what it read earlier. The newer
-rollup has already cleared the dirty entry, so the day keeps the older counts
-until a later turn marks it again. On MongoDB a day's replacement is also not
-atomic — each version and origin row is written on its own before the obsolete
-ones are removed — so a reader can see a day half replaced while a pass runs,
-and until a later pass when it fails midway (the day stays queued); PostgreSQL
-replaces a day in one transaction. The
+harm. Overlapping passes are fenced (see the claim above): a rollup of a day
+that stalls past the schedule's lease (the poller's fire timeout, a wedged
+store call) and finishes after a newer rollup claimed the same day stores
+nothing, so it cannot overwrite the newer counts. A day is replaced as one unit
+on both stores — one generation-filtered update on MongoDB, one transaction that
+holds the day's claim on PostgreSQL — so a reader never sees a day half
+replaced; a pass that fails midway leaves the day queued for the next one. The
 schedule is server-managed like `alerts-maintenance`: it cannot be created,
 changed or deleted over REST or MCP (`SYSTEM_SCHEDULE`), only fired, and the
 name `health-rollup` (and the `healthType` metadata key) is reserved — a user
 schedule cannot take it. A changed `eddi.health.rollup-interval` updates the
-schedule at the next start.
+schedule at the next start. When the schedule cannot be looked up or created at
+startup (the database is not reachable yet), the node tries again every minute
+until it succeeds, so no restart is needed once the store is back.
 
 `dataThrough` in a report is the day before the earliest day of the agent that
 has waited for the rollup longer than one rollup interval, else today: a day
@@ -681,7 +683,8 @@ Every timestamp is ISO-8601 UTC and every day `YYYY-MM-DD` (UTC).
 | `GET` | `/agents/{agentId}/health/outcome-suggestions` | The actions that most often end engaged, closed sessions and are not mapped in the current version's `healthConfig.outcomes`, with `sessionsEndingWith`, a `suggested` outcome from the action's name (`*confirm*`, `*done*`, `*complete*`, `*booked*` → `RESOLVED`; `*handoff*`, `*human*`, `*escalat*` → `ESCALATED`; `*out_of_scope*`, `*not_supported*` → `DEFLECTED`; else none) and a `reason`. At most 20; reserved actions are left out. Never applies anything |
 
 **Query parameters.** `period=7d|30d|90d` (default `30d`; the portfolio `7d`)
-ending today, or `from`/`to` (both, at most 90 days, not after today);
+ending today, or `from`/`to` (both, at most 90 days, not after today, and
+`from` not before 2000-01-01);
 `version=<n>`; `origin=<id>` repeatable. Without `origin` the **preset's**
 default applies: an agent with interactive traffic in the period or its
 baseline (or none) is `support` and
@@ -694,9 +697,15 @@ equal length.
 
 **Compare.** The newer of the two versions is measured since its first turn
 (at most 90 days), the older one over its last `days` days before the newer took
-over. A version without turns gets empty sections, not an error. Each side is
-computed on its own; `deltas` lists every measure with a value on both sides,
-with `significant` and `better` (null for a measure with no direction).
+over. A version without turns in its window — none rolled up and none counted
+— gets a side whose every measure is `value: null` ("This version has no turns
+in this window"), never zeros, and therefore no `deltas`; not an error. Each
+side is computed on its own; `deltas` lists every measure with a value on both
+sides, with `significant` and `better` (null for a measure with no direction).
+`from` and `to` are each side's own value; for a count (`sessions`,
+`engagedSessions`, `distinctUsers`) `delta` is taken at equal exposure — the
+newer version's 3 days against 3 days' worth of the older one's 14 — and Apdex
+has no delta when the two sides were rolled up with different T values.
 
 **Portfolio.** `sessions` is null (with a `hint`) when the period reaches past
 the turn-row retention, and `sessionsDelta` when its baseline does — so the
@@ -715,7 +724,7 @@ daily granularity, because that is what the rollup keeps.
 
 | Part | Rule |
 | --- | --- |
-| Every endpoint | Roles `eddi-admin`, `eddi-editor`, `eddi-viewer`, and **`VIEW` on the agent** — the rule of `GET /agents/{agentId}/usage`. `403` without it, `404` for an unknown agent |
+| Every endpoint | Roles `eddi-admin`, `eddi-editor`, `eddi-viewer`, and **`VIEW` on the agent** — the rule of `GET /agents/{agentId}/usage`. `403` without it. An unknown agent, or the id of a resource that is not an agent, is `404` for a caller the access check admits; a caller it refuses gets `403` whether or not the id exists, as everywhere else (answering `404` would tell anyone which ids exist) |
 | Quality section (ratings) | The [ratings rule](conversation-ratings.md#analyzing-and-triaging-the-people-running-the-agent) exactly: `eddi-admin` or `eddi-editor` (never `eddi-viewer`), and `EDIT` on the agent unless the caller sees every agent. Anyone else gets `{"restricted": true, "measures": []}`, and rating series points are `null` |
 | Portfolio | Only agents the caller may `VIEW`; platform incidents are computed over those agents only |
 | Session drill-down | The [conversation-review rule](workspaces.md): the caller **maintains** the agent (`EDIT`), else `403 {"reason": "FORBIDDEN"}`, and conversation review is enabled on the version asked for — without `version`, on the agent's current version — else `403 {"reason": "REVIEW_DISABLED"}`. Without `version` the page lists only sessions of versions that have review enabled (of the 100 newest). The version checked is the one of the session's **last** turn: a session that moved from a version without review to one with it is listed. The rows carry ids, counts and outcomes, no content; reading the conversation itself goes through the conversation endpoints, which apply the review rule to the conversation's own version |
@@ -735,7 +744,7 @@ intent); health profiles will override them per agent.
 | --- | --- | --- | --- |
 | Reliability | `agentFailureRate` | Failed turns the agent is accountable for ÷ turns (see attribution below) | Scored, **critical**: green ≤ 1 %, red ≥ 5 %, min 30 turns |
 | | `platformFailureRate` | Turns touched by a provider or platform failure — a platform-caused failure, or any failed attempt of class `TRANSIENT`, `RATE_LIMITED` or `TIMEOUT`, **recovered or not** — ÷ turns; `breakdown` lists failed attempts per class | Informational |
-| | `apdex` | (satisfied + tolerating ÷ 2) ÷ timed turns, with satisfied ≤ T and tolerating ≤ 4T (`eddi.health.apdex-t`, 4 s). The label names T ("Response time (Apdex, T = 4 s)"). A period whose days were rolled up with different T values is `null` with a hint rather than a mix. A paused turn is not a latency sample | Scored: green ≥ 0.85, red ≤ 0.70 |
+| | `apdex` | (satisfied + tolerating ÷ 2) ÷ timed turns, with satisfied ≤ T and tolerating ≤ 4T (`eddi.health.apdex-t`, 4 s). The label names T ("Response time (Apdex, T = 4 s)"). A period whose days were rolled up with different T values is `null` with a hint rather than a mix; a period and a baseline (or two compared versions) rolled up with different T values each keep their score but are not compared — no `baseline`, `delta` or `significant`. A paused turn is not a latency sample | Scored: green ≥ 0.85, red ≤ 0.70 |
 | | `turnDurationP95` | The 95th percentile of turn duration, **approximate**: interpolated inside fixed buckets (100 ms … 5 min) | Informational |
 | | `fallbackRate` | Turns that served the configured fallback ÷ turns | Scored: green ≤ 2 %, red ≥ 10 % |
 | Effectiveness | `resolutionRate` | `RESOLVED` + `ASSUMED_RESOLVED` ÷ closed, engaged sessions of judged origins (`n`). `breakdown` always has four parts, each a share of `n` that add up to the rate: `confirmed` (mapped agent actions; external events in H5), `selfReported`, `agentClosed`, `silence`. A rate resting mostly on `silence` is an assumption, not a result | Scored, **critical**: green ≥ 70 %, red ≤ 40 %, min 30 sessions; `null` below the coverage minimum |
@@ -745,7 +754,7 @@ intent); health profiles will override them per agent.
 | | `ratingResponseRate` | Conversation ratings ÷ sessions | Informational |
 | | `replyThumbsUp` | Thumbs-up reply ratings ÷ reply ratings | Scored: green ≥ 80 %, red ≤ 60 %, min 10 |
 | | `guardrailTripRate` | Guardrail trips per turn (can exceed 1) | Informational |
-| Efficiency | `costPerSession` | Spend of every row (undone executions included, so it matches the conversations' cost) ÷ sessions | Informational until budgets (H4) |
+| Efficiency | `costPerSession` | Spend of every row (undone executions included, so it matches the conversations' cost) ÷ sessions. The spend comes from the daily rows and the sessions from the session rows: while none of the counted turns has been rolled up yet, the value is `null` ("Not rolled up yet"), not `$0`. A window whose turns are only partly rolled up (today, between two passes) divides the spend rolled up so far — `dataThrough` says how far that is | Informational until budgets (H4) |
 | | `costPerResolvedSession` | The period's spend (the selected origins) ÷ resolved sessions — what one resolution costs, failures included | Informational until budgets (H4) |
 | | `tokensPerTurn` | Tokens ÷ turns | Informational |
 | Adoption | `sessions`, `engagedSessions` | Sessions that **ended** in the period (open ones included), from the outcome rows; engaged as [defined above](#sessions) | Informational |
@@ -805,7 +814,11 @@ both.
 `goldenSuite` is the newest finished [agent test](agent-testing.md) run of the
 version deployed to production (any version when none is deployed): `PASS` or
 `FAIL`, `UNKNOWN` when no run finished (an `ERROR`, aborted or cancelled run
-says nothing about the agent), `stale` when older than 14 days.
+says nothing about the agent), `stale` when older than 14 days. The runs are
+looked through newest first until one qualifies, so newer runs of another
+version do not hide the deployed one's. When the deployments cannot be read
+the check is `UNKNOWN` — a run of whatever version ran last is never taken
+for the deployed one's.
 
 ## Diagnosing a worse agent
 
@@ -946,7 +959,12 @@ Turn rows are personal data about a user's use of an agent:
   participant `agentHealthTurns`. Group member conversations are owned by the
   discussion's user and are covered by the same erasure. The delete returns the
   (agent, day)s of the deleted rows, and those days are re-rolled without the
-  user. If the days cannot be read, the rows are deleted all the same, but the
+  user. On MongoDB, which has no delete that returns what it deleted, the
+  delete reads the (agent, day)s first and removes only the rows on those
+  days, repeating while rows remain (up to three rounds) — so a row written
+  between the read and the delete is never removed with a day nobody re-rolls;
+  and a delete that fails part-way still has the days it read re-rolled before
+  the erasure is retried. If the days cannot be read, the rows are deleted all the same, but the
   participant has no agent to fall back on, so those days are **not** re-rolled.
   The rows of the user's own conversations are normally gone before the
   participant runs: the cascade erases them through the erasure guarantee while

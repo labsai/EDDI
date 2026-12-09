@@ -58,7 +58,10 @@ public interface IRestScheduleStore {
     @Path("/{scheduleId}")
     @Consumes(MediaType.APPLICATION_JSON)
     @Operation(description = "Update an existing schedule. Omitted metadata, tenantId and allowSelfScheduling keep their "
-            + "stored values. enabled is ignored and always keeps its stored value — use /enable and /disable. A RAG-ingestion schedule cannot be updated here (409 — change the source's cron on the knowledge "
+            + "stored values. enabled is ignored and always keeps its stored value — use /enable and /disable. While a run is "
+            + "unresolved (firing, retrying or dead-lettered), the update keeps its due time, which names that run; the edited "
+            + "cron or interval applies once the run completes or is resolved with /enable or /dismiss (/retry fires at once, and "
+            + "the edited timing applies after it); an edited oneTimeAt is armed only by /enable. A RAG-ingestion schedule cannot be updated here (409 — change the source's cron on the knowledge "
             + "base); a team-cadence schedule requires EDIT on its group.")
     Response updateSchedule(@PathParam("scheduleId") String scheduleId, ScheduleConfiguration schedule);
 
@@ -82,11 +85,18 @@ public interface IRestScheduleStore {
     @Operation(description = "Start over with a fresh persistent conversation: the schedule forgets its persistent conversation, "
             + "and the next fire creates a new one. The old conversation is ended when it is idle (READY, ERROR or interrupted); "
             + "one that is running or awaiting a human is left as it is. Use it when a persistent conversation has outgrown the "
-            + "document limit and every fire fails. The schedule's own settings, schedule state and fire history are untouched.")
-    @APIResponse(responseCode = "200", description = "The schedule no longer points at a conversation.")
+            + "document limit and every fire fails. The schedule's own settings, schedule state and fire history are untouched. "
+            + "An agent check-back that continues the conversation it was booked in is only detached, and only after a run "
+            + "failed (retrying or dead-lettered) without reaching that conversation: the pointer goes, and the user's "
+            + "conversation is left open as it is.")
+    @APIResponse(responseCode = "200", description = "The schedule no longer points at a conversation. For an agent check-back "
+            + "booked into a user's conversation, after a failed or dead-lettered run that did not reach it: the check-back "
+            + "is detached and that conversation stays open.")
     @APIResponse(responseCode = "404", description = "No schedule with this id.")
     @APIResponse(responseCode = "409", description = "The schedule is firing, or a pending retry's turn is running or stored in "
-            + "the conversation; reset it once that run is over.")
+            + "the conversation; reset it once that run is over. For an agent check-back booked into a user's conversation: "
+            + "no run has failed, so that conversation is not the schedule's to reset; or the dead-lettered run's turn is "
+            + "running or stored there, so the check-back cannot be detached (delete it instead).")
     Response resetPersistentConversation(@PathParam("scheduleId") String scheduleId);
 
     @POST

@@ -246,6 +246,62 @@ class HealthMeasuresTest {
     }
 
     @Test
+    @DisplayName("cost per session is unknown, not $0, while none of the counted turns is rolled up; a rolled-up zero stays zero")
+    void costBeforeTheFirstRollup() {
+        Measure before = HealthMeasures.measure("costPerSession", data(null, new HealthUsage(1, 0, 1, 1, 0), null), null);
+        assertNull(before.value());
+        assertEquals(HealthMeasures.HINT_NOT_ROLLED_UP, before.hint());
+        Measure free = HealthMeasures.measure("costPerSession",
+                data(row(10, 0, 0, 0, 0.0, 0, 0, 0, 0, Map.of()), new HealthUsage(2, 0, 10, 1, 0), null),
+                null);
+        assertEquals(0.0, free.value());
+    }
+
+    @Test
+    @DisplayName("a period without turns answers null for every measure, never a zero a delta is taken against")
+    void withoutTurns() {
+        PeriodData none = PeriodData.withoutTurns(1.0);
+        Measure sessions = HealthMeasures.measure("sessions", none, null);
+        assertNull(sessions.value());
+        assertEquals(HealthMeasures.HINT_NO_TURNS, sessions.hint());
+        assertNull(HealthMeasures.measure("costPerSession", none, null).value());
+        PeriodData v7 = data(row(1000, 10, 0, 0, 1.0, 0, 0, 0, 0, Map.of()), new HealthUsage(100, 0, 1000, 0, 0), null);
+        assertTrue(HealthMeasures.deltas(v7, none, false).isEmpty());
+    }
+
+    @Test
+    @DisplayName("apdex of two periods rolled up with different T is not compared; each keeps its score")
+    void apdexAcrossThresholds() {
+        HealthTurnAggregate atTwo = new HealthTurnAggregate("agent", 1, "api", DAY.minusDays(1), 100, 100, 100, 0, Map.of(), 0, 0, Map.of(), 0, 0,
+                0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 100, List.of(), 2000, 50, 0);
+        PeriodData now = data(row(100, 0, 0, 0, 0, 0, 100, 95, 5, Map.of()), null, null);
+        PeriodData before = new PeriodData(Totals.of(List.of(atTwo)), null, null);
+        Measure apdex = HealthMeasures.measure("apdex", now, before);
+        assertNotNull(apdex.value());
+        assertNull(apdex.baseline());
+        assertNull(apdex.delta());
+        assertFalse(apdex.significant());
+        assertEquals(HealthMeasures.HINT_APDEX_T_CHANGED, apdex.hint());
+        assertTrue(HealthMeasures.deltas(before, now, false).stream().noneMatch(d -> d.measureId().equals("apdex")));
+        // The same T still compares.
+        assertNotNull(HealthMeasures.measure("apdex", now, data(row(100, 0, 0, 0, 0, 0, 100, 50, 0, Map.of()), null, null)).delta());
+    }
+
+    @Test
+    @DisplayName("a compare delta of a count is taken at equal exposure: 3 days of v8 against 3 of v7's 14")
+    void deltaCountsAtEqualExposure() {
+        PeriodData v7 = new PeriodData(Totals.EMPTY, new HealthUsage(140, 0, 0, 0, 0), null, 14.0);
+        PeriodData v8 = new PeriodData(Totals.EMPTY, new HealthUsage(30, 0, 0, 0, 0), null, 3.0);
+        CompareDelta sessions = HealthMeasures.deltas(v7, v8, true).stream().filter(d -> d.measureId().equals("sessions")).findFirst()
+                .orElseThrow();
+        assertEquals(140.0, sessions.from());
+        assertEquals(30.0, sessions.to());
+        assertEquals(0.0, sessions.delta(), 1e-9);
+        assertNull(sessions.better(), "no direction for a count");
+        assertFalse(sessions.significant());
+    }
+
+    @Test
     @DisplayName("unknown measure ids answer null")
     void unknown() {
         assertNull(HealthMeasures.measure("nope", data(null, null, null), null));
