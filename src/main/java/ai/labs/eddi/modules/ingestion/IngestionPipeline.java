@@ -1085,7 +1085,7 @@ public class IngestionPipeline {
         // the named part, which compareDestinations reads as AMBIGUOUS (#1179).
         String named = address.schema() != null
                 ? "space:" + address.server() + "|" + address.schema() + "." + address.name()
-                : "pgvector".equals(knowledgeBase.getStoreType()) ? table + "|login=" + pgVectorLogin(expanded) : table;
+                : "pgvector".equals(knowledgeBase.getStoreType()) ? table + "|login=" + pgVectorUserRef(expanded) : table;
         return DESTINATION_PREFIX + sha256(named) + ":" + sha256(table) + ":" + (address.schema() == null ? UNQUALIFIED : QUALIFIED);
     }
 
@@ -1094,7 +1094,7 @@ public class IngestionPipeline {
      * {@code user} parameter, else {@code eddi}. A reference, never a resolved
      * value: the login is compared by what the configuration names.
      */
-    private static String pgVectorLogin(Map<String, String> parameters) {
+    private static String pgVectorUserRef(Map<String, String> parameters) {
         String user = parameters == null ? null : parameters.get("user");
         return user == null || user.isBlank() ? "eddi" : user.trim();
     }

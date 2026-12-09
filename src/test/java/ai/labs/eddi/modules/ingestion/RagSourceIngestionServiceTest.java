@@ -1290,7 +1290,7 @@ class RagSourceIngestionServiceTest {
                 boolean broken = true;
 
                 @Override
-                public boolean deleteVersion(String sourceKey, StoredFile listed) {
+                public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
                     if (broken) {
                         broken = false;
                         throw new IllegalStateException("file store unwell");
@@ -1322,7 +1322,7 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore = new InMemoryIngestedFileStore() {
                 @Override
-                public boolean deleteVersion(String sourceKey, StoredFile listed) {
+                public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
                     throw new IllegalStateException("file store unwell");
                 }
             };
@@ -1670,7 +1670,7 @@ class RagSourceIngestionServiceTest {
         void aFailedPurgeLeavesStateThatEmbedsAgain() throws Exception {
             stateStore = new InMemoryIngestionStateStore() {
                 @Override
-                public PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
+                public synchronized PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
                     throw new IngestionStateStoreException("state store unwell", new IllegalStateException());
                 }
             };
@@ -1911,7 +1911,7 @@ class RagSourceIngestionServiceTest {
             var replacement = new AtomicReference<StoredFile>();
             fileStore = new InMemoryIngestedFileStore() {
                 @Override
-                public boolean deleteVersion(String sourceKey, StoredFile listed) {
+                public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
                     // The source is re-added and the same file uploaded again — same name,
                     // same bytes, same content hash — after every check a caller could
                     // make, right before the delete. Only the store's own conditional

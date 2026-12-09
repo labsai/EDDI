@@ -353,7 +353,7 @@ class IngestedFileServiceTest {
             var theirs = new AtomicReference<IIngestedFileStore.StoredFile>();
             var racingStore = new InMemoryIngestedFileStore() {
                 @Override
-                public IIngestedFileStore.StoredFile store(String key, String fileName, String mimeType,
+                public synchronized IIngestedFileStore.StoredFile store(String key, String fileName, String mimeType,
                                                            byte[] content) {
                     IIngestedFileStore.StoredFile mine = super.store(key, fileName, mimeType, content);
                     theirs.set(super.store(key, fileName, mimeType, content));
