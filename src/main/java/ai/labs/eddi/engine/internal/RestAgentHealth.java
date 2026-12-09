@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IRestAgentHealth;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.health.HealthAccess;
@@ -86,6 +88,13 @@ public class RestAgentHealth implements IRestAgentHealth {
     @Inject
     HealthReportLinks reportLinks;
 
+    /**
+     * Tells a permanently deleted agent from a soft-deleted one, for the fence
+     * after a profile save.
+     */
+    @Inject
+    IAgentStore agentStore;
+
     /** Audit-ledger records of profile saves and deletes. */
     @Inject
     HealthAdminAudit audit;
@@ -111,6 +120,16 @@ public class RestAgentHealth implements IRestAgentHealth {
         access.requireEdit(agentId);
         try {
             HealthProfile saved = profiles.save(agentId, profile, access.callerName(), reports.autoPreset(agentId));
+            if (permanentlyDeleted(agentId)) {
+                // The access check passed before a permanent delete, and the save landed
+                // after the delete's profile cleanup: it would keep a retired agent's
+                // thresholds and the saver's name. The delete went through before its
+                // cleanup, so either this check sees it and removes the row, or the
+                // cleanup that follows does.
+                profiles.delete(agentId);
+                return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON_TYPE)
+                        .entity(ErrorResponses.body("not_found", "Agent not found: " + agentId)).build();
+            }
             LOGGER.infof("[HEALTH] '%s' saved the health profile of agent %s", sanitize(access.callerName()), sanitize(agentId));
             if (audit != null) {
                 audit.profileSaved(access.callerName(), agentId);
@@ -119,6 +138,22 @@ public class RestAgentHealth implements IRestAgentHealth {
         } catch (InvalidProfileException e) {
             return Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON_TYPE)
                     .entity(Map.of("error", "bad_request", "message", "The health profile is invalid", "violations", e.violations())).build();
+        }
+    }
+
+    /**
+     * Whether the agent is gone for good: no version is left, not even a
+     * soft-deleted one (a soft-deleted agent can be restored, with its profile).
+     */
+    private boolean permanentlyDeleted(String agentId) {
+        if (agentStore == null) {
+            return false;
+        }
+        try {
+            agentStore.getNewestVersionIncludingDeleted(agentId);
+            return false;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return true;
         }
     }
 

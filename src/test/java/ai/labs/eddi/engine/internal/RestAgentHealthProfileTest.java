@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IRestAgentHealth.ReportLinkRequest;
 import ai.labs.eddi.engine.health.HealthAccess;
 import ai.labs.eddi.engine.health.HealthProfileValidator.Violation;
@@ -100,6 +102,23 @@ class RestAgentHealthProfileTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> body = (Map<String, Object>) invalid.getEntity();
         assertEquals(List.of(new Violation("thresholds.resolutionRate.red", "must be below green")), body.get("violations"));
+    }
+
+    @Test
+    @DisplayName("PUT for an agent deleted permanently after the access check removes the row it wrote and answers 404; a soft-deleted agent keeps it")
+    void putAfterPermanentDelete() throws Exception {
+        IAgentStore agentStore = mock(IAgentStore.class);
+        rest.agentStore = agentStore;
+        HealthProfile saved = empty();
+        when(profiles.save("a", saved, "alice", "support")).thenReturn(saved);
+
+        when(agentStore.getNewestVersionIncludingDeleted("a")).thenReturn(3);
+        assertEquals(200, rest.updateProfile("a", saved).getStatus());
+        verify(profiles, never()).delete("a");
+
+        when(agentStore.getNewestVersionIncludingDeleted("a")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(404, rest.updateProfile("a", saved).getStatus());
+        verify(profiles).delete("a");
     }
 
     @Test
