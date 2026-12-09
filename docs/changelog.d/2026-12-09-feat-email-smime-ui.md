@@ -25,3 +25,8 @@ The Manager side of the S/MIME, self-test and `emailControl` backend that landed
 `feat/email-smime-backend` was squash-merged into `main` as #1514, so this branch was merged with `origin/main` using the
 last backend commit it contained as the merge base; the backend files are `main`'s. Where `main` had condensed the operator
 prompt's email section, the S/MIME text was re-fitted to it.
+
+### i18n fix
+
+The merge with `main` had left the self-test and S/MIME strings inside the `emailSenders` namespace of every locale file;
+they are back under `emailChannel`, where the components ask for them (`i18n:check` and `i18n-drift.test.ts` were red).
