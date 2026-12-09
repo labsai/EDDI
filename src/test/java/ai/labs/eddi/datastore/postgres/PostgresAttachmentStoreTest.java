@@ -236,6 +236,7 @@ class PostgresAttachmentStoreTest {
         order.verify(lock).setString(1, "eddi-attachments-quota:conversation:conv-1");
         order.verify(lock).executeQuery();
         order.verify(locked).close();
+        order.verify(lock).close();
         order.verify(reservations).executeUpdate();
     }
 
