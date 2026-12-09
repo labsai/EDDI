@@ -659,7 +659,8 @@ public class PostgresScheduleStore implements IScheduleStore {
      * added, never cleared.
      */
     private static String originClause(String turnOrigin) {
-        return turnOrigin == null ? ""
+        return turnOrigin == null
+                ? ""
                 : ", metadata=(CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)"
                         + " || jsonb_build_object('turnOrigin', ?::text)";
     }

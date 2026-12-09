@@ -824,15 +824,18 @@ public interface IScheduleStore {
      * @param turnOrigin
      *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
      *            {@code null}; merged into the row's metadata in the SAME write, so
-     *            a dismissal that is written is tainted and one that is not
-     *            written leaves the stored origin as it was. Never clears a taint.
+     *            a dismissal that is written is tainted and one that is not written
+     *            leaves the stored origin as it was. Never clears a taint.
      * @return whether the row was written; {@code false} when it is missing, no
      *         longer dead-lettered, or its timing changed since it was read
      */
     boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
             throws IResourceStore.ResourceStoreException;
 
-    /** {@link #dismissDeadLetterIfTimingUnchanged} for a request with no origin taint. */
+    /**
+     * {@link #dismissDeadLetterIfTimingUnchanged} for a request with no origin
+     * taint.
+     */
     default boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
             throws IResourceStore.ResourceStoreException {
         return dismissDeadLetterIfTimingUnchanged(scheduleId, nextFire, expectedTiming, null);
