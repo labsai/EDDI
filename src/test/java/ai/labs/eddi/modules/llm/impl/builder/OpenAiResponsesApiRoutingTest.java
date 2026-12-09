@@ -244,7 +244,8 @@ class OpenAiResponsesApiRoutingTest {
             assertEquals("flex", body.path("service_tier").asText());
             assertFalse(body.path("parallel_tool_calls").asBoolean(true));
             assertTrue(body.path("store").asBoolean(false));
-            assertFalse(body.has("include"), "stored responses need no encrypted reasoning: " + body);
+            assertEquals("reasoning.encrypted_content", body.path("include").path(0).asText(),
+                    "stored responses still replay reasoning by hand: " + body);
             assertEquals("s-1", body.path("safety_identifier").asText());
             assertEquals("cache-1", body.path("prompt_cache_key").asText());
             assertEquals("24h", body.path("prompt_cache_retention").asText());
