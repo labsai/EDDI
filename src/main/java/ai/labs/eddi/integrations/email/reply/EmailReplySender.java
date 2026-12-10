@@ -350,7 +350,7 @@ public class EmailReplySender {
         if (rejectedBeforeRun(snapshot.getConversationOutputs(), inbound.messageId())) {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
         } else if (verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
-                && AWAITING_HUMAN_NOTE.equals(inbound.lastError())) {
+                && (AWAITING_HUMAN_NOTE.equals(inbound.lastError()) || RECOVERED_AWAITING_HUMAN_NOTE.equals(inbound.lastError()))) {
             // The turn ran after all: the mail is an answered contact now (firstContact).
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, null, false, now);
         }
@@ -359,6 +359,12 @@ public class EmailReplySender {
 
     /** The note the inbound processor closes a paused mail's row with. */
     static final String AWAITING_HUMAN_NOTE = "awaiting_human";
+
+    /**
+     * The same note, as the sweeper writes it when it closes a paused mail whose
+     * completion callback was lost.
+     */
+    static final String RECOVERED_AWAITING_HUMAN_NOTE = "recovered:awaiting_human";
 
     /** The latest mail of {@code conversationId} when the email gate holds it. */
     private Optional<LedgerEntry> heldStartOf(String conversationId) {
@@ -442,6 +448,11 @@ public class EmailReplySender {
             outcome = EmailApprovalNotes.REJECTED;
         } else if (state == ConversationState.ERROR) {
             outcome = EmailApprovalNotes.START_FAILED;
+        } else if (state == ConversationState.EXECUTION_INTERRUPTED) {
+            // An operator cancelled the start's own tool approval after the mail was
+            // approved: cancelling a turn is terminal for it, so the held mail must not
+            // go back to the poll and run again.
+            outcome = EmailApprovalNotes.START_CANCELLED;
         } else if (HitlVerdict.APPROVED.name().equals(verdict)) {
             outcome = EmailApprovalNotes.START_APPROVED;
         } else {

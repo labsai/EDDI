@@ -963,7 +963,10 @@ public class EmailInboundProcessor {
                 }
             }
         }
-        if (agentTargets.stream().allMatch(candidate -> sameGate(candidate, routed))) {
+        // No agent target left (a GROUP-only configuration) is not "all the same gate":
+        // allMatch is vacuously true there, and the routed GROUP target would then
+        // govern a reply on an earlier AGENT conversation. Fall through to the lookup.
+        if (!agentTargets.isEmpty() && agentTargets.stream().allMatch(candidate -> sameGate(candidate, routed))) {
             return routed;
         }
         String agentId;

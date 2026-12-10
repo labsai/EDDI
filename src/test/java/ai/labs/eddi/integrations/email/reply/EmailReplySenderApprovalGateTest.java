@@ -273,6 +273,19 @@ class EmailReplySenderApprovalGateTest {
     }
 
     @Test
+    @DisplayName("approved, then the start's own tool approval was cancelled: start_cancelled, the mail is not reopened")
+    void approvedThenCancelledStartIsTerminal() throws Exception {
+        storeInbound(EmailApprovalNotes.AWAITING_START);
+        conversation(ConversationState.EXECUTION_INTERRUPTED, decidedStep("", HitlVerdict.APPROVED));
+
+        var outcome = sender.settleHeldStart(stored(), conversations.readConversation(CONVERSATION, true, false, List.of()), null, NOW);
+
+        assertEquals(EmailApprovalNotes.START_CANCELLED, outcome.outcome());
+        assertEquals(State.DONE, stored().state());
+        assertEquals(EmailApprovalNotes.START_CANCELLED, stored().lastError());
+    }
+
+    @Test
     @DisplayName("rejected and its conversation ended: rejected, read from the step before the state")
     void rejectedEnded() throws Exception {
         storeInbound(EmailApprovalNotes.AWAITING_START);
@@ -329,6 +342,16 @@ class EmailReplySenderApprovalGateTest {
     @DisplayName("an approved paused turn becomes an answered contact")
     void approvedPauseClearsAwaitingNote() throws Exception {
         storeInbound("awaiting_human");
+        conversation(ConversationState.READY, output("Refund issued.", mail()));
+
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+        assertNull(stored().lastError());
+    }
+
+    @Test
+    @DisplayName("an approved resume also clears the sweeper's recovered pause note")
+    void approvedPauseClearsRecoveredAwaitingNote() throws Exception {
+        storeInbound("recovered:awaiting_human");
         conversation(ConversationState.READY, output("Refund issued.", mail()));
 
         assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());

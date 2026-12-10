@@ -40,13 +40,15 @@ import { NO_SENDER_EDITS, hasSenderEdits, type SenderEdits } from "@/lib/email-s
 import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
+  emailControlProblems,
   emailMode,
   emailTargetProblems,
   withEmailFixedKeys,
   withoutEmailTargetRules,
 } from "@/lib/email-channel";
 import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
-import { emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
+import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
+import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
 import {
   APPROVAL_POLICIES, CHANNEL_TYPES, DEFAULT_EMAIL_APPROVAL_POLICY, withoutEmailApproval,
   type ApprovalPolicy, type ChannelIntegrationConfiguration, type ChannelTarget,
@@ -559,6 +561,11 @@ export function ChannelDetailPage() {
         toast.error(emailProblemMessage(problems[0]!, t));
         return;
       }
+      const controlProblems = emailControlProblems(draft.emailControl);
+      if (controlProblems.length > 0) {
+        toast.error(emailControlProblemMessage(controlProblems[0]!, t));
+        return;
+      }
       toSave = { ...draft, platformConfig: withEmailFixedKeys(draft.platformConfig) };
       // Emptying a non-empty allowlist opens the integration to every sender: the
       // backend refuses that save unless it is confirmed, so ask first.
@@ -809,12 +816,13 @@ export function ChannelDetailPage() {
               if (channelType === draft.channelType) return;
               // Keys of the old type must not reach the new type's save: the
               // email backend refuses unknown keys outright.
-              // Approval fields belong to email targets only; the backend refuses them elsewhere.
+              // Approval fields and emailControl belong to email only; the backend refuses them elsewhere.
               setDraft({
                 ...draft,
                 channelType,
                 platformConfig: platformConfigForType(channelType, draft.channelType, draft.platformConfig),
                 ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
+                emailControl: channelType === "email" ? draft.emailControl : undefined,
               });
             }}>
               {CHANNEL_TYPES.map((ct) => (<option key={ct} value={ct}>{ct.charAt(0).toUpperCase() + ct.slice(1)}</option>))}
@@ -851,6 +859,8 @@ export function ChannelDetailPage() {
                 />
               ) : undefined
             }
+            emailControl={draft.emailControl}
+            onEmailControlChange={(emailControl) => setDraft((prev) => prev ? { ...prev, emailControl } : prev)}
           />
         ) : isWebhook ? (
           <WebhookPlatformFields draft={draft} onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)} />
@@ -920,6 +930,19 @@ export function ChannelDetailPage() {
         <section id="mail-log" className="rounded-xl border border-border bg-card p-5 space-y-3 scroll-mt-4" data-testid="email-mail-log-section">
           <h2 className="text-sm font-semibold flex items-center gap-2"><Inbox className="h-4 w-4 text-primary" />{t("emailLog.title", "Mail log")}</h2>
           <EmailMailLog key={id} channelId={id} />
+        </section>
+      )}
+
+      {/* Email: the sending-health self-test of the saved integration. */}
+      {isEmail && id && (
+        <section className="rounded-xl border border-border/50 p-5 space-y-3" data-testid="email-self-test-section">
+          <h2 className="text-sm font-semibold flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" />{t("emailChannel.selfTest.title", "Sending-health self-test")}</h2>
+          <EmailSelfTestPanel
+            key={`${id}@${version}`}
+            integrationId={id}
+            hasSmtp={!!(baseline ? (JSON.parse(baseline) as { platformConfig?: Record<string, string> }).platformConfig?.smtpHost : draft.platformConfig.smtpHost)}
+            dirty={isDirty}
+          />
         </section>
       )}
 

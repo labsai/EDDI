@@ -10,7 +10,11 @@ import ai.labs.eddi.engine.ratings.model.RatingFilter;
 import ai.labs.eddi.engine.ratings.model.RatingKind;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
+import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
@@ -172,5 +176,26 @@ class ConversationRatingStoreTest {
 
         assertEquals(new BsonDocument(), render(ConversationRatingStore.toBson(RatingFilter.all())));
         assertEquals(new BsonDocument(), render(ConversationRatingStore.toBson(null)));
+    }
+
+    @Test
+    @DisplayName("readByConversationCommitted reads from the primary at majority; readByConversation keeps the client default")
+    void committedReadGoesToThePrimary() {
+        MongoCollection<Document> primary = mock(MongoCollection.class);
+        MongoCollection<Document> committed = mock(MongoCollection.class);
+        when(collection.withReadPreference(ReadPreference.primary())).thenReturn(primary);
+        when(primary.withReadConcern(ReadConcern.MAJORITY)).thenReturn(committed);
+        FindIterable<Document> found = mock(FindIterable.class);
+        when(committed.find(any(Bson.class))).thenReturn(found);
+        when(collection.find(any(Bson.class))).thenReturn(found);
+        when(found.sort(any())).thenReturn(found);
+        when(found.iterator()).thenReturn(mock(MongoCursor.class));
+
+        assertTrue(store.readByConversationCommitted("conv").isEmpty());
+        verify(committed).find(any(Bson.class));
+        verify(collection, never()).find(any(Bson.class));
+
+        assertTrue(store.readByConversation("conv").isEmpty());
+        verify(collection).find(any(Bson.class));
     }
 }

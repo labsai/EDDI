@@ -7,13 +7,13 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
+import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthTurn;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.model.HealthUsagePoint;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
-import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,10 +30,11 @@ import java.time.ZoneOffset;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -42,8 +43,10 @@ import java.util.function.BooleanSupplier;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static ai.labs.eddi.utils.LogCaptureSupport.captureLogsOf;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -91,10 +94,6 @@ class HealthTurnRetentionTest {
 
     private double orphaned() {
         return registry.counter("eddi.health.dropped", "reason", HealthMetrics.REASON_ORPHANED).count();
-    }
-
-    private static ConversationListingSummary summary(String conversationId) {
-        return new ConversationListingSummary(conversationId, null, null, null, null, null, 0);
     }
 
     /** A store whose recent conversations are {@code ids}. */
@@ -168,7 +167,7 @@ class HealthTurnRetentionTest {
         void deletesOrphans() throws Exception {
             IHealthTurnStore store = storeWith(List.of("live", "gone-1", "gone-2"));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(Map.of("live", summary("live")));
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of("live"));
 
             long removed = retention(store, conversations, HealthSettings.defaults(), CLOCK).removeOrphans();
 
@@ -186,12 +185,12 @@ class HealthTurnRetentionTest {
             List<String> ids = IntStream.range(0, HealthTurnRetention.BATCH + 1).mapToObj(i -> "gone-" + i).toList();
             IHealthTurnStore store = storeWith(ids);
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenThrow(new IResourceStore.ResourceStoreException("down"))
+            when(conversations.existingConversationIds(any())).thenThrow(new IResourceStore.ResourceStoreException("down"))
                     .thenThrow(new IllegalStateException("still down"));
 
             assertEquals(0L, retention(store, conversations, HealthSettings.defaults(), CLOCK).removeOrphans());
 
-            verify(conversations, times(2)).loadListingSummaries(any());
+            verify(conversations, times(2)).existingConversationIds(any());
             verify(store, never()).deleteConversationReturningDays(anyString());
             assertEquals(0.0, orphaned());
         }
@@ -201,10 +200,27 @@ class HealthTurnRetentionTest {
         void nullAnswerIsKept() throws Exception {
             IHealthTurnStore store = storeWith(List.of("gone"));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(null);
+            when(conversations.existingConversationIds(any())).thenReturn(null);
 
             assertEquals(0L, retention(store, conversations, HealthSettings.defaults(), CLOCK).removeOrphans());
             verify(store, never()).deleteConversationReturningDays(anyString());
+        }
+
+        @Test
+        @DisplayName("existence is asked of the authoritative copy: a conversation a lagging listing read misses is never deleted")
+        void authoritativeReadDecides() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("live", "gone"));
+            IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+            // The listing read may come from a secondary that has not seen "live" yet;
+            // the primary has it.
+            when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of("live"));
+
+            assertEquals(2L, retention(store, conversations, HealthSettings.defaults(), CLOCK).removeOrphans());
+
+            verify(store, never()).deleteConversationReturningDays("live");
+            verify(store).deleteConversationReturningDays("gone");
+            verify(conversations, never()).loadListingSummaries(any());
         }
 
         @Test
@@ -214,9 +230,9 @@ class HealthTurnRetentionTest {
             IHealthTurnStore store = storeWith(ids);
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
             List<Integer> batchSizes = new ArrayList<>();
-            when(conversations.loadListingSummaries(any())).thenAnswer(inv -> {
+            when(conversations.existingConversationIds(any())).thenAnswer(inv -> {
                 batchSizes.add(((Collection<?>) inv.getArgument(0)).size());
-                return Map.of();
+                return Set.of();
             });
             HealthSettings settings = new HealthSettings(true, 10, Duration.ofDays(90), Duration.ofHours(48), 1_000);
 
@@ -234,7 +250,7 @@ class HealthTurnRetentionTest {
             IHealthTurnStore failingRead = mock(IHealthTurnStore.class);
             doThrow(new HealthStoreException("down", null)).when(failingRead).forEachConversationAgentUpdatedSince(any(), anyInt(), any());
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of());
             assertEquals(0L, retention(failingRead, conversations, HealthSettings.defaults(), CLOCK).removeOrphans());
 
             IHealthTurnStore store = storeWith(List.of("gone-1", "gone-2"));
@@ -257,7 +273,7 @@ class HealthTurnRetentionTest {
             IHealthTurnStore store = storeWith(List.of("gone"));
             when(store.deleteOlderThan(any())).thenThrow(new HealthStoreException("down", null));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of());
 
             retention(store, conversations, HealthSettings.defaults(), CLOCK).sweep();
 
@@ -281,7 +297,7 @@ class HealthTurnRetentionTest {
             HealthDeletedRows unknown = new HealthDeletedRows(2L, null);
             when(store.deleteConversationReturningDays("gone")).thenReturn(unknown);
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of());
             HealthTurnRetention retention = retention(store, conversations, HealthSettings.defaults(), CLOCK);
             HealthDirtyDays dirty = dirtyDays(retention);
 
@@ -303,14 +319,250 @@ class HealthTurnRetentionTest {
             }).when(store).forEachConversationAgentUpdatedSince(any(), anyInt(), any());
             HealthDeletedRows deleted = new HealthDeletedRows(3L, Map.of());
             when(store.deleteConversationReturningDays("two-agents")).thenReturn(deleted);
+            // No agent, and its days cannot be read either: nothing could be re-rolled.
+            when(store.agentDaysOfConversation("no-agent")).thenThrow(new HealthStoreException("down", null));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of());
             HealthTurnRetention retention = retention(store, conversations, HealthSettings.defaults(), CLOCK);
             HealthDirtyDays dirty = dirtyDays(retention);
 
             assertEquals(3L, retention.removeOrphans());
             verify(store, never()).deleteConversationReturningDays("no-agent");
             verify(dirty).markDeletedRows("two-agents", Set.of("a1", "a2"), deleted);
+        }
+    }
+
+    @Nested
+    @DisplayName("the orphan sweep with session outcomes")
+    class WithOutcomes {
+
+        private static final String TRUNCATED = "The Agent Health orphan sweep checks";
+
+        @SuppressWarnings("unchecked")
+        private HealthTurnRetention retention(IHealthTurnStore store, IHealthOutcomeStore outcomes, IConversationMemoryStore conversations,
+                                              int max) {
+            HealthSettings settings = new HealthSettings(true, 10, Duration.ofDays(90), Duration.ofHours(48), max);
+            HealthTurnRetention retention = HealthTurnRetentionTest.this.retention(store, conversations, settings, CLOCK);
+            Instance<IHealthOutcomeStore> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(outcomes);
+            retention.outcomeStore = instance;
+            return retention;
+        }
+
+        @SuppressWarnings("unchecked")
+        private IHealthOutcomeStore outcomesWith(List<String> ids) {
+            IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+            doAnswer(inv -> {
+                int limit = inv.getArgument(1);
+                ids.stream().limit(limit).forEach(((Consumer<String>) inv.getArgument(2))::accept);
+                return null;
+            }).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
+            return outcomes;
+        }
+
+        /**
+         * A conversation store where none of the conversations exist; it records what
+         * it was asked.
+         */
+        @SuppressWarnings("unchecked")
+        private IConversationMemoryStore noneExist(List<String> checked) throws Exception {
+            IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+            when(conversations.existingConversationIds(any())).thenAnswer(inv -> {
+                checked.addAll((Collection<String>) inv.getArgument(0));
+                return Set.of();
+            });
+            return conversations;
+        }
+
+        @Test
+        @DisplayName("a failing session-outcome read is logged; the turn rows' conversations are still checked and their orphans removed")
+        void outcomeReadFailureKeepsTurnSweep() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("gone"));
+            IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+            doThrow(new HealthStoreException("down", null)).when(outcomes).forEachConversationEvaluatedSince(any(), anyInt(), any());
+            List<String> checked = new ArrayList<>();
+
+            assertEquals(2L, retention(store, outcomes, noneExist(checked), 4).removeOrphans());
+
+            assertEquals(List.of("gone"), checked);
+            verify(store).deleteConversationReturningDays("gone");
+            verify(outcomes).deleteByConversationId("gone");
+        }
+
+        @Test
+        @DisplayName("turn rows of conversations already taken from the sessions use no capacity: the free places go to the next ones, "
+                + "and no WARN")
+        void sharedConversationsTakeNoPlace() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("A", "B", "C", "D"));
+            IHealthOutcomeStore outcomes = outcomesWith(List.of("A", "B"));
+            List<String> checked = new ArrayList<>();
+            HealthTurnRetention retention = retention(store, outcomes, noneExist(checked), 4);
+
+            List<String> logs = captureLogsOf(HealthTurnRetention.class, retention::removeOrphans);
+
+            assertEquals(List.of("A", "B", "C", "D"), checked);
+            verify(store).deleteConversationReturningDays("D");
+            verify(store).forEachConversationAgentUpdatedSince(any(), eq(5), any());
+            assertTrue(logs.stream().noneMatch(line -> line.contains(TRUNCATED)), logs.toString());
+        }
+
+        @Test
+        @DisplayName("more conversations than the cap: at most the cap are checked, and a WARN says so")
+        void pastTheCapWarns() throws Exception {
+            IHealthTurnStore store = storeWith(List.of("A", "B", "C", "D", "E"));
+            IHealthOutcomeStore outcomes = outcomesWith(List.of("A", "B"));
+            List<String> checked = new ArrayList<>();
+            HealthTurnRetention retention = retention(store, outcomes, noneExist(checked), 4);
+
+            List<String> logs = captureLogsOf(HealthTurnRetention.class, retention::removeOrphans);
+
+            assertEquals(List.of("A", "B", "C", "D"), checked);
+            verify(store, never()).deleteConversationReturningDays("E");
+            assertTrue(logs.stream().anyMatch(line -> line.contains(TRUNCATED)), logs.toString());
+        }
+
+        /**
+         * The full scan: sessions a delete coordinated by an older release never
+         * reached — however long ago they were evaluated.
+         */
+        @Nested
+        @DisplayName("the full scan")
+        class FullScan {
+
+            private IHealthTurnStore turnStore() {
+                IHealthTurnStore store = mock(IHealthTurnStore.class);
+                when(store.agentDaysOfConversation(anyString())).thenReturn(Map.of("agent", Set.of(DAY)));
+                when(store.deleteConversationReturningDays(anyString())).thenReturn(new HealthDeletedRows(2L, Map.of("agent", Set.of(DAY))));
+                return store;
+            }
+
+            private IHealthOutcomeStore scanning(String position, List<String> page) {
+                IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+                when(outcomes.orphanScanPosition()).thenReturn(Optional.ofNullable(position));
+                when(outcomes.conversationsAfter(position, 4)).thenReturn(page);
+                when(outcomes.deleteByConversationId(anyString())).thenReturn(1L);
+                when(outcomes.advanceOrphanScanPosition(any(), any())).thenReturn(true);
+                return outcomes;
+            }
+
+            private IConversationMemoryStore existing(String... live) throws Exception {
+                IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+                Set<String> found = new HashSet<>();
+                for (String id : live) {
+                    found.add(id);
+                }
+                when(conversations.existingConversationIds(any())).thenReturn(found);
+                return conversations;
+            }
+
+            @Test
+            @DisplayName("a full page: the orphans' turns and sessions are removed, live ones kept, and the position moves to the page's last id")
+            void fullPageMovesOn() throws Exception {
+                IHealthTurnStore store = turnStore();
+                IHealthOutcomeStore outcomes = scanning("A", List.of("B", "C", "D", "E"));
+
+                long removed = retention(store, outcomes, existing("C", "E"), 4).scanForOrphans();
+
+                assertEquals(6L, removed);
+                verify(outcomes).deleteByConversationId("B");
+                verify(outcomes).deleteByConversationId("D");
+                verify(outcomes, never()).deleteByConversationId("C");
+                verify(outcomes, never()).deleteByConversationId("E");
+                verify(store).deleteConversationReturningDays("B");
+                verify(outcomes).advanceOrphanScanPosition("A", "E");
+                assertEquals(6.0, orphaned());
+            }
+
+            @Test
+            @DisplayName("a page shorter than the cap reached the end: the next run starts again from the first conversation")
+            void shortPageWraps() throws Exception {
+                IHealthOutcomeStore outcomes = scanning("A", List.of("B"));
+
+                retention(turnStore(), outcomes, existing("B"), 4).scanForOrphans();
+
+                verify(outcomes).advanceOrphanScanPosition("A", null);
+                verify(outcomes, never()).deleteByConversationId(anyString());
+            }
+
+            @Test
+            @DisplayName("a conversation store that cannot answer deletes nothing and writes no position — not even the one it read, which "
+                    + "another node may have moved on since")
+            void unansweredKeepsPosition() throws Exception {
+                IHealthTurnStore store = turnStore();
+                IHealthOutcomeStore outcomes = scanning("A", List.of("B", "C"));
+                IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+                when(conversations.existingConversationIds(any())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+                assertEquals(0L, retention(store, outcomes, conversations, 4).scanForOrphans());
+
+                verify(outcomes, never()).deleteByConversationId(anyString());
+                verify(store, never()).deleteConversationReturningDays(anyString());
+                verify(outcomes, never()).advanceOrphanScanPosition(any(), any());
+            }
+
+            @Test
+            @DisplayName("the position moves past the batches answered and stops before the first that was not")
+            void stopsBeforeUnansweredBatch() throws Exception {
+                List<String> page = new ArrayList<>();
+                for (int i = 0; i < HealthTurnRetention.BATCH + 10; i++) {
+                    page.add(String.format("c%04d", i));
+                }
+                IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+                when(outcomes.orphanScanPosition()).thenReturn(Optional.empty());
+                when(outcomes.conversationsAfter(null, page.size())).thenReturn(page);
+                IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+                when(conversations.existingConversationIds(any())).thenReturn(Set.of())
+                        .thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+                retention(turnStore(), outcomes, conversations, page.size()).scanForOrphans();
+
+                verify(outcomes).advanceOrphanScanPosition(null, page.get(HealthTurnRetention.BATCH - 1));
+                verify(outcomes).deleteByConversationId(page.get(0));
+                verify(outcomes, never()).deleteByConversationId(page.get(HealthTurnRetention.BATCH));
+            }
+
+            @Test
+            @DisplayName("an unreadable page deletes nothing and leaves the position as it was")
+            void unreadablePage() throws Exception {
+                IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+                when(outcomes.orphanScanPosition()).thenReturn(Optional.of("A"));
+                when(outcomes.conversationsAfter(any(), anyInt())).thenThrow(new HealthStoreException("down", null));
+                IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
+
+                assertEquals(0L, retention(turnStore(), outcomes, conversations, 4).scanForOrphans());
+
+                verify(conversations, never()).existingConversationIds(any());
+                verify(outcomes, never()).advanceOrphanScanPosition(any(), any());
+            }
+
+            @Test
+            @DisplayName("the daily sweep runs the scan after the windowed sweep")
+            void sweepRunsScan() throws Exception {
+                IHealthTurnStore store = turnStore();
+                IHealthOutcomeStore outcomes = scanning(null, List.of("gone"));
+
+                retention(store, outcomes, existing(), 4).sweep();
+
+                verify(outcomes).deleteByConversationId("gone");
+                // From the start to the end in one page: nothing to move.
+                verify(outcomes, never()).advanceOrphanScanPosition(any(), any());
+            }
+
+            @Test
+            @DisplayName("a position another node moved on first is kept: the lost update is no failure and sets nothing back")
+            void staleAdvanceIsDropped() throws Exception {
+                IHealthTurnStore store = turnStore();
+                IHealthOutcomeStore outcomes = scanning("A", List.of("B", "C", "D", "E"));
+                // Another node read "A" too and has stored its own advance meanwhile.
+                when(outcomes.advanceOrphanScanPosition("A", "E")).thenReturn(false);
+
+                long removed = retention(store, outcomes, existing("C", "E"), 4).scanForOrphans();
+
+                assertEquals(6L, removed, "the rows of the page are still cleaned up");
+                verify(outcomes).advanceOrphanScanPosition("A", "E");
+                verify(outcomes, never()).advanceOrphanScanPosition(eq("E"), any());
+            }
         }
     }
 
@@ -330,11 +582,11 @@ class HealthTurnRetentionTest {
             InMemoryHealthTurnStore store = new InMemoryHealthTurnStore();
             Map<String, Boolean> stored = new ConcurrentHashMap<>(Map.of("conv-1", true));
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenAnswer(inv -> {
-                Map<String, ConversationListingSummary> found = new HashMap<>();
+            when(conversations.existingConversationIds(any())).thenAnswer(inv -> {
+                Set<String> found = new HashSet<>();
                 for (Object id : (Collection<?>) inv.getArgument(0)) {
                     if (stored.containsKey(id.toString())) {
-                        found.put(id.toString(), summary(id.toString()));
+                        found.add(id.toString());
                     }
                 }
                 return found;
@@ -391,7 +643,7 @@ class HealthTurnRetentionTest {
             store.failDayReads = true;
 
             IConversationMemoryStore conversations = mock(IConversationMemoryStore.class);
-            when(conversations.loadListingSummaries(any())).thenReturn(Map.of());
+            when(conversations.existingConversationIds(any())).thenReturn(Set.of());
             IHealthDirtyDayStore dirtyStore = mock(IHealthDirtyDayStore.class);
             Instance<IHealthDirtyDayStore> dirtyStoreInstance = mock(Instance.class);
             when(dirtyStoreInstance.get()).thenReturn(dirtyStore);
@@ -511,6 +763,16 @@ class HealthTurnRetentionTest {
         }
 
         @Override
+        public List<HealthTurn> findByConversationSteps(String conversationId, int fromStep, Integer toStep, int limit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<ConversationActivity> conversationsUpdatedBetween(Instant since, String afterConversationId, Instant until, int limit) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public List<HealthTurn> findByAgentAndDayRange(String agentId, LocalDate from, LocalDate to, int limit) {
             throw new UnsupportedOperationException();
         }
@@ -560,8 +822,12 @@ class HealthTurnRetentionTest {
 
         @Override
         public synchronized void forEachConversationAgentUpdatedSince(Instant since, int limit, BiConsumer<String, String> consumer) {
-            rows.values().stream().filter(turn -> turn.updatedAt() != null && !turn.updatedAt().isBefore(since))
-                    .map(turn -> new AbstractMap.SimpleImmutableEntry<>(turn.conversationId(), turn.agentId())).distinct().limit(limit).toList()
+            // The limit counts conversations, each passed with every agent of its rows.
+            List<HealthTurn> recent = rows.values().stream().filter(turn -> turn.updatedAt() != null && !turn.updatedAt().isBefore(since))
+                    .toList();
+            Set<String> picked = recent.stream().map(HealthTurn::conversationId).distinct().limit(limit).collect(Collectors.toSet());
+            recent.stream().filter(turn -> picked.contains(turn.conversationId()))
+                    .map(turn -> new AbstractMap.SimpleImmutableEntry<>(turn.conversationId(), turn.agentId())).distinct().toList()
                     .forEach(e -> consumer.accept(e.getKey(), e.getValue()));
         }
 

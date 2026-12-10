@@ -421,6 +421,21 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     @Test
+    @DisplayName("a GROUP-only configuration is not 'all targets share one gate': an earlier AGENT thread fails closed, never takes the group's policy")
+    void groupOnlyConfigurationDoesNotUngateAnAgentThread() throws Exception {
+        ChannelTarget panel = EmailInboundProcessorTest.target("panel", "0d0d0d0d0d0d0d0d0d0d0d0d");
+        panel.setType(ChannelTarget.TargetType.GROUP);
+        panel.setApprovalPolicy(ApprovalPolicy.NONE);
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setTargets(List.of(panel));
+        var agentThread = new SimpleConversationMemorySnapshot();
+        agentThread.setAgentId(AGENT);
+        when(conversations.readConversation(eq("conv-old"), any(), any(), any())).thenReturn(agentThread);
+
+        assertNull(processor.gateTargetOf(integration, panel, "conv-old"), "unknown target: the caller applies the strictest fallback");
+    }
+
+    @Test
     @DisplayName("targets that carry the same gate need no lookup: the routed one is used")
     void sameGateEverywhereNeedsNoLookup() throws Exception {
         ChannelTarget ops = EmailInboundProcessorTest.target("ops", OPS_AGENT, "ops");

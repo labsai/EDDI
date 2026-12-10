@@ -273,3 +273,12 @@ Repo: EDDI, branch `feat/email-approval-gate`.
   approval address by its path (`http.post:/orders`), as the rule-driven path does, instead of by the raw configured
   string. An agent `requireApproval` pattern written against that raw string no longer matches such a call: rewrite it
   as a path pattern. Email-gated turns are unaffected (the email gate holds every call that is not read-only).
+
+- **Review round (main merged in).** A GROUP-only configuration no longer lets the routed GROUP target's policy
+  (possibly `none`) govern a reply on an earlier AGENT thread: with no agent target left the lookup runs and fails
+  closed. An approved held start whose own tool approval is then cancelled settles as `start_cancelled` instead of
+  reopening the mail for another run. A successful approved resume also clears the sweeper's `recovered:awaiting_human`
+  note, so the answered mail counts as a contact for `firstContact`. A one-shot check-back that carries the booking
+  mail's gate and is skipped because its own startup waits for an approval is re-armed 30 s later without counting a
+  failure (it no longer dead-letters during the wait; the retry reuses the occurrence's conversation). Operator
+  revision follows main's plus one.
