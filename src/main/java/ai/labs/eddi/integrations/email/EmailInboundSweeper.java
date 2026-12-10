@@ -289,7 +289,13 @@ public class EmailInboundSweeper {
             }
             boolean idle = state == ConversationState.READY || state == ConversationState.AWAITING_HUMAN;
             int step = snapshot == null ? -1 : EmailReplyThread.mailStep(snapshot.getConversationOutputs(), row.messageId());
-            if (snapshot != null && step < 0 && idle) {
+            // The mail is only on the conversation's start step and no hold is recorded:
+            // the gate held the start, and the node stopped before recording it. The
+            // mail's own turn never ran, so it is handed back like one whose step is
+            // missing; without a recorded approval its turn waits in its own right.
+            boolean unrecordedHeldStart = step == 0 && snapshot.getConversationOutputs().get(0).get("input") == null
+                    && !EmailApprovalNotes.AWAITING_START.equals(row.approvalState());
+            if (snapshot != null && (step < 0 || unrecordedHeldStart) && idle) {
                 if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, now, RESUBMIT, false, now)) {
                     resolved++;
                     metrics.stranded("resubmitted");
@@ -321,7 +327,93 @@ public class EmailInboundSweeper {
                 metrics.stranded(outcome);
             }
         }
+        // After the submitted rows: a node that died between recording a hold and
+        // closing its row left it TURN_SUBMITTED, and the loop above closes it first.
+        resolved += settleHeldStarts(now);
         return resolved;
+    }
+
+    /**
+     * Mails the email approval gate held before their conversation started
+     * ({@link EmailApprovalNotes#AWAITING_START}) whose pause is no longer pending:
+     * the resume observer settles them when the decision is made, but not when its
+     * node died, the start ended in an error or the pause was cancelled. Those are
+     * settled here from what the conversation shows
+     * ({@link EmailReplySender#settleHeldStart}); one still waiting is looked at
+     * again after {@code stranded-after}.
+     */
+    int settleHeldStarts(Instant now) {
+        if (replies == null) {
+            return 0;
+        }
+        int settled = 0;
+        for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.AWAITING_START, now, BATCH)) {
+            if (row.state() == State.REFUSED) {
+                // Ended without its hold being settled (the stranded sweep refused it
+                // because its conversation was gone). Settle it, or it fills the
+                // bounded batch and every sweep skips it again.
+                if (ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START, EmailApprovalNotes.CONVERSATION_GONE, null, now)) {
+                    settled++;
+                    metrics.stranded("held_gone");
+                }
+                continue;
+            }
+            if (row.state() != State.DONE) {
+                // Still submitted: the stranded-turn resolution closes it first.
+                continue;
+            }
+            try {
+                ConversationState state;
+                try {
+                    state = row.conversationId() == null ? null : conversationService.getConversationState(row.conversationId());
+                } catch (IConversationService.ConversationNotFoundException e) {
+                    state = null;
+                }
+                if (state == null) {
+                    if (replies.settleHeldStartGone(row, now)) {
+                        settled++;
+                        metrics.stranded("held_gone");
+                    }
+                    continue;
+                }
+                if (state == ConversationState.AWAITING_HUMAN || state == ConversationState.IN_PROGRESS) {
+                    ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
+                    continue;
+                }
+                SimpleConversationMemorySnapshot snapshot = readFull(row.conversationId());
+                if (snapshot == null) {
+                    if (replies.settleHeldStartGone(row, now)) {
+                        settled++;
+                        metrics.stranded("held_gone");
+                    }
+                    continue;
+                }
+                var outcome = replies.settleHeldStart(row, snapshot, null, now);
+                if (outcome.outcome() != null) {
+                    settled++;
+                    metrics.stranded("held_settled");
+                    LOGGER.infof("Email integration %s: held mail %s settled by the sweep (%s)", sanitize(row.integrationId()), row.id(),
+                            outcome.outcome());
+                } else {
+                    ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
+                }
+            } catch (RuntimeException e) {
+                // The store could not answer: try again next sweep.
+                LOGGER.debugf("Held mail %s could not be settled yet: %s", row.id(), e.getMessage());
+            }
+        }
+        // Approvals a node recorded and did not hand back to the poll.
+        for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.START_REOPENING, now, BATCH)) {
+            try {
+                if (replies.completeApprovedStart(row.id(), now)) {
+                    settled++;
+                    metrics.stranded("held_reopened");
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Approved mail %s could not be reopened yet: %s", row.id(), e.getMessage());
+            }
+        }
+        return settled;
     }
 
     /**

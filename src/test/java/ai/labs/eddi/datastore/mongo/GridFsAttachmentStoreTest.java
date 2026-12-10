@@ -97,11 +97,28 @@ class GridFsAttachmentStoreTest {
         filesField.set(store, files);
         Field locksField = GridFsAttachmentStore.class.getDeclaredField("locksCollection");
         locksField.setAccessible(true);
-        locksField.set(store, mock(MongoCollection.class));
+        locksField.set(store, heldLocks());
         Field grantsField = GridFsAttachmentStore.class.getDeclaredField("grantsCollection");
         grantsField.setAccessible(true);
         grantsField.set(store, grantsCollection);
+        // No reservations: the usage counts and the conversation cascade find none.
+        Field reservationsField = GridFsAttachmentStore.class.getDeclaredField("reservationsCollection");
+        reservationsField.setAccessible(true);
+        reservationsField.set(store, mock(MongoCollection.class, RETURNS_DEEP_STUBS));
         return store;
+    }
+
+    /**
+     * A locks collection in which every lock taken stays held: each holder check
+     * finds its document.
+     */
+    @SuppressWarnings("unchecked")
+    private static MongoCollection<Document> heldLocks() {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> held = mock(FindIterable.class);
+        when(held.first()).thenReturn(new Document("owner", "held"));
+        when(locks.find(any(Bson.class))).thenReturn(held);
+        return locks;
     }
 
     /** The ObjectId a single-field filter such as {@code eq("_id", id)} matches. */
@@ -732,6 +749,56 @@ class GridFsAttachmentStoreTest {
         assertThrows(MongoOperationTimeoutException.class, () -> sut.deleteByConversation("conv-1"));
         verifyDeleted(id);
         assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
+    }
+
+    @Test
+    @DisplayName("the erasure deletes the reservations and scans the files under the conversation lock, and deletes the files after it")
+    @SuppressWarnings("unchecked")
+    void deleteByConversation_deletesReservationsAndScansUnderTheConversationLock() throws Exception {
+        MongoCollection<Document> locks = heldLocks();
+        setField("locksCollection", locks);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        setField("reservationsCollection", reservations);
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        whenFindIterate(file);
+
+        assertEquals(1, sut.deleteByConversation("conv-1"));
+
+        // A reserve or convert, which take the same lock, cannot fall between the
+        // reservation delete and the scan
+        ArgumentCaptor<Document> taken = ArgumentCaptor.forClass(Document.class);
+        InOrder order = inOrder(locks, reservations, gridFSBucket, filesCollection);
+        order.verify(locks).insertOne(taken.capture());
+        order.verify(reservations).deleteMany(any(Bson.class));
+        order.verify(gridFSBucket).find(any(Bson.class));
+        order.verify(locks).deleteOne(any(Bson.class));
+        order.verify(filesCollection).deleteOne(any(Bson.class));
+        assertEquals("conversation:conv-1", taken.getValue().getString("_id"));
+    }
+
+    @Test
+    @DisplayName("an erasure that lost its lock's lease part way scans again, and gives up rather than miss a reservation")
+    @SuppressWarnings("unchecked")
+    void deleteByConversation_lostLease_scansAgain_thenGivesUp() throws Exception {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> lost = mock(FindIterable.class);
+        when(lost.first()).thenReturn(null);
+        when(locks.find(any(Bson.class))).thenReturn(lost);
+        setField("locksCollection", locks);
+        MongoCollection<Document> reservations = mock(MongoCollection.class);
+        setField("reservationsCollection", reservations);
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        whenFindIterate(file);
+
+        assertThrows(IllegalStateException.class, () -> sut.deleteByConversation("conv-1"));
+
+        verify(reservations, times(GridFsAttachmentStore.ERASURE_SCAN_ATTEMPTS)).deleteMany(any(Bson.class));
+        verify(locks, times(GridFsAttachmentStore.ERASURE_SCAN_ATTEMPTS)).deleteOne(any(Bson.class));
+        verifyDocumentNotDeleted(id);
     }
 
     @Test

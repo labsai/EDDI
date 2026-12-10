@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
@@ -11,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -106,6 +108,59 @@ class FollowUpToolsTest {
 
         assertTrue(parse(tools().scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
         assertNull(TurnOrigin.fromMetadata(stored.get(1).getMetadata()), "an untainted booking carries none");
+    }
+
+    @Test
+    void aCheckBackBookedUnderAnEmailGateCarriesTheGateNextToTheOrigin() throws Exception {
+        Map<String, Object> gate = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"), "rejectedReply", "No.");
+        var booker = new FollowUpTools.Booker("agent-1", "alice", "conv-1", false, List.of(), gate);
+        var principals = new ResolutionPrincipalContext();
+        principals.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL));
+        try {
+            assertTrue(parse(new FollowUpTools(booker, null, store, CLOCK).scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+        } finally {
+            principals.clear();
+        }
+
+        Map<String, Object> metadata = stored.get(0).getMetadata();
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(metadata));
+        assertEquals(gate, metadata.get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    void anUntaintedBookingCarriesNoGateEvenIfOneIsKnown() throws Exception {
+        var booker = new FollowUpTools.Booker("agent-1", "alice", "conv-1", false, List.of(), Map.of("policy", "actions"));
+
+        assertTrue(parse(new FollowUpTools(booker, null, store, CLOCK).scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+
+        assertNull(stored.get(0).getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY), "the gate is armed only with the taint");
+    }
+
+    @Test
+    void aTaintedBookingWithoutAGateCarriesNone() throws Exception {
+        var principals = new ResolutionPrincipalContext();
+        principals.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL));
+        try {
+            assertTrue(parse(tools().scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
+        } finally {
+            principals.clear();
+        }
+
+        assertFalse(stored.get(0).getMetadata().containsKey(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+    }
+
+    @Test
+    void theGateIsTakenFromTheTurnsMemory() {
+        var memory = new ConversationMemory("conv-1", "agent-1", 1, "alice");
+        memory.setOrigin(TurnOrigin.EMAIL);
+        memory.setEmailApprovalGate(Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup")));
+
+        Map<String, Object> carried = EmailApprovalGate.carriedBy(memory);
+
+        assertEquals("everyTurn", carried.get("policy"));
+        assertEquals(List.of("lookup"), carried.get("readOnlyTools"));
+        assertFalse(carried.containsKey("preRun"), "the per-turn flag is not carried");
+        assertNull(EmailApprovalGate.carriedBy(new ConversationMemory("c", "a", 1, "u")), "untainted: no gate");
     }
 
     @Test
