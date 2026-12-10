@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.org.OrgContext;
 import ai.labs.eddi.engine.org.OrgId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -21,6 +22,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -211,17 +213,17 @@ class MaintenanceClaimLeaseTest {
     void theScheduledTickCarriesTheOrg() throws Exception {
         var executor = mock(ScheduledExecutorService.class);
         ScheduledFuture<?> future = mock(ScheduledFuture.class);
-        var captured = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        var captured = ArgumentCaptor.forClass(Runnable.class);
         doReturn(future).when(executor).scheduleWithFixedDelay(captured.capture(), anyLong(), anyLong(), any(TimeUnit.class));
-        var seen = new java.util.concurrent.atomic.AtomicReference<Optional<OrgId>>();
+        var seen = new AtomicReference<Optional<OrgId>>();
 
-        OrgContext.runAs(OrgId.of("acme"),
+        OrgContext.runAs(OrgId.DEFAULT,
                 () -> MaintenanceClaimLease.scheduleOn(executor, Duration.ofMinutes(1), () -> seen.set(OrgContext.current())));
         Thread heartbeatThread = new Thread(captured.getValue());
         heartbeatThread.start();
         heartbeatThread.join();
 
-        assertEquals(Optional.of(OrgId.of("acme")), seen.get());
+        assertEquals(Optional.of(OrgId.DEFAULT), seen.get());
     }
 
     @Test
