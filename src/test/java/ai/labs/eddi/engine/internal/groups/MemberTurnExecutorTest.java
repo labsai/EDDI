@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
+import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
@@ -213,7 +214,9 @@ class MemberTurnExecutorTest {
         assertEquals("unknown", entry.speakerAgentId());
         assertEquals("Unknown", entry.speakerDisplayName());
         assertEquals(TranscriptEntryType.ERROR, entry.type());
-        assertEquals("boom", entry.errorReason());
+        // K9: the exception text is logged, never stored or streamed.
+        assertEquals(MemberTurnExecutor.REASON_EXECUTION_FAILED, entry.errorReason());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
     }
 
     @Test
@@ -242,7 +245,9 @@ class MemberTurnExecutorTest {
 
         assertEquals(TranscriptEntryType.SKIPPED, entry.type());
         assertEquals("target-x", entry.targetAgentId());
-        assertTrue(entry.errorReason().contains("down"));
+        // K9: the stable reason only — the cause's text stays in the server log.
+        assertEquals("Agent failed", entry.errorReason());
+        assertEquals(GroupConversation.TurnOutcome.FAILED, entry.outcome());
     }
 
     // =================================================================
@@ -850,10 +855,10 @@ class MemberTurnExecutorTest {
         subConversation.setId("sub-gc-1");
         subConversation.setSynthesizedAnswer("Nested answer");
         subConversation.setTotalCost(0.42);
-        // The 8-arg overload — I1 added the inherited-cost-ceiling parameter, and the
+        // The nested overload — I1 added the inherited-cost-ceiling parameter, the
         // parent discussion's id rides along as the source its attachments' storageRefs
-        // must be readable from.
-        when(groupConversationService.discuss(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1")))
+        // must be readable from, and K8 the parent's control token and remaining turns.
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
                 .thenReturn(subConversation);
 
         var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
@@ -875,6 +880,34 @@ class MemberTurnExecutorTest {
         assertEquals(0.42, gc.getTotalCost());
     }
 
+    @Test
+    void executeGroupMemberTurn_closesTheChildDiscussionAfterReadingItsAnswer() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setSynthesizedAnswer("Nested answer");
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenReturn(subConversation);
+        // A child that cannot be closed must not fail the parent's turn.
+        when(groupConversationService.closeGroupConversation("sub-gc-1")).thenThrow(new RuntimeException("store down"));
+
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+        var groupMember = new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP);
+
+        var entry = executor.executeAgentTurn(groupMember, gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertEquals("Nested answer", entry.content());
+        // Nothing else ever closed a nested child: its dynamic agents stayed deployed,
+        // and it stayed open to a continuation outside the team budget.
+        verify(groupConversationService).closeGroupConversation("sub-gc-1");
+    }
+
     /**
      * I6 defense in depth: the phase loops intercept HUMAN speakers BEFORE this
      * method and pause the discussion — any caller reaching it with a human
@@ -885,6 +918,7 @@ class MemberTurnExecutorTest {
     @Test
     void executeAgentTurn_humanMember_skippedInAutomatedContexts() throws Exception {
         var gc = new GroupConversation();
+        gc.startHumanMemberRecord();
         gc.setId("gc-1");
         gc.setGroupId("group-1");
         var human = new GroupMember("h-1", "Hannah", 1, null, MemberType.HUMAN);
@@ -896,5 +930,9 @@ class MemberTurnExecutorTest {
         assertEquals("h-1", entry.speakerAgentId());
         assertEquals("Hannah", entry.speakerDisplayName());
         assertTrue(entry.errorReason().contains("Human member"), entry.errorReason());
+        // the GDPR export reads this reason back as evidence of a person
+        assertTrue(entry.errorReason().startsWith(HumanTurnSkipReasons.AUTOMATED_TURN), entry.errorReason());
+        assertTrue(HumanTurnSkipReasons.isHumanSkipReason(entry.errorReason()));
+        assertEquals(List.of("h-1"), gc.getHumanMemberIds());
     }
 }

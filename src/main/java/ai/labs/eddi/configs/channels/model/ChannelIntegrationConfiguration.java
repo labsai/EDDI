@@ -28,9 +28,9 @@ public class ChannelIntegrationConfiguration {
     private String name;
     private String channelType;
     private Map<String, String> platformConfig;
+    private EmailControl emailControl;
     private List<ChannelTarget> targets;
     private String defaultTargetName;
-    private EmailControl emailControl;
 
     public ChannelIntegrationConfiguration() {
         this.platformConfig = new HashMap<>();
@@ -49,12 +49,12 @@ public class ChannelIntegrationConfiguration {
     }
 
     /**
-     * Platform type. Validated server-side against registered adapters. Currently
-     * supported: {@code "slack"}, {@code "webhook"}, {@code "email"}. Future:
-     * {@code "teams"}, {@code "discord"}.
+     * Platform type. Validated server-side against the registered
+     * {@code ChannelTypeDescriptor} beans. Built in: {@code "slack"},
+     * {@code "webhook"}, {@code "email"}.
      * <p>
      * Deliberately a String (not an enum) so downstream forks can register custom
-     * adapters without recompiling core.
+     * adapters by adding a descriptor bean.
      */
     public String getChannelType() {
         return channelType;
@@ -70,10 +70,13 @@ public class ChannelIntegrationConfiguration {
      * <ul>
      * <li><b>slack:</b> {@code channelId}, {@code botToken},
      * {@code signingSecret}</li>
-     * <li><b>teams:</b> {@code channelId}, {@code appId}, {@code appPassword},
-     * {@code serviceUrl}</li>
-     * <li><b>discord:</b> {@code guildId}, {@code channelId}, {@code botToken},
-     * {@code publicKey}</li>
+     * <li><b>Connection-backed types</b> (new adapters, e.g. a future {@code teams}
+     * or {@code discord}): ids and options only, exactly the keys the type's
+     * {@code ChannelTypeDescriptor} declares. That declaration must include
+     * {@code connection}, the EDDI connection that holds the credential, next to
+     * the adapter's own keys; the registry refuses a descriptor that omits it. Any
+     * other key is refused at save time, a plaintext token as much as a
+     * {@code ${vault:...}} reference.</li>
      * <li><b>webhook:</b> {@code signingSecret} (required, a vault reference),
      * {@code signatureScheme}, {@code signatureHeader}, {@code signatureEncoding},
      * {@code signaturePrefix}, {@code eventTypeHeader}, {@code eventTypePath},
@@ -85,7 +88,8 @@ public class ChannelIntegrationConfiguration {
      * {@code address}, ... — see {@link EmailChannelSettings}. No secrets: the
      * credentials come from the named connection.</li>
      * </ul>
-     * Secret values should use vault references: {@code ${vault:key-name}}.
+     * Slack and webhook secret values should use vault references:
+     * {@code ${vault:key-name}}.
      * <p>
      * <b>Optional HITL (human-in-the-loop) keys — slack only:</b>
      * <ul>
@@ -110,6 +114,24 @@ public class ChannelIntegrationConfiguration {
     }
 
     /**
+     * The typed settings of an email integration that the flat
+     * {@link #getPlatformConfig() platformConfig} cannot hold (S/MIME signing, and
+     * the sender, review and approval policies of later phases) — see
+     * {@link EmailControl}. Email integrations only: any other channel type
+     * carrying it is refused. Null when unset; every field then reads as its
+     * default.
+     *
+     * @since 6.7.0
+     */
+    public EmailControl getEmailControl() {
+        return emailControl;
+    }
+
+    public void setEmailControl(EmailControl emailControl) {
+        this.emailControl = emailControl;
+    }
+
+    /**
      * Available targets in this channel. Each target maps trigger keywords to an
      * agent or group. At least one target is required.
      */
@@ -131,19 +153,5 @@ public class ChannelIntegrationConfiguration {
 
     public void setDefaultTargetName(String defaultTargetName) {
         this.defaultTargetName = defaultTargetName;
-    }
-
-    /**
-     * Email only: the typed control settings (email plan v3 §4) — today the sender
-     * roles. Absent for every other channel type; refused there on save.
-     *
-     * @since 6.8.0
-     */
-    public EmailControl getEmailControl() {
-        return emailControl;
-    }
-
-    public void setEmailControl(EmailControl emailControl) {
-        this.emailControl = emailControl;
     }
 }

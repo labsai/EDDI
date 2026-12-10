@@ -37,6 +37,7 @@ import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
@@ -58,6 +59,7 @@ import org.mockito.ArgumentCaptor;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -330,6 +332,20 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("an automated mail is refused as a loop even under a temporary verdict, not deferred (the digest would count it)")
+        void temporaryVerdictStillRefusesLoops() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "dns", true, List.of());
+            EmailTestMail mail = EmailTestMail.mail().header("Auto-Submitted: auto-generated");
+
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), Instant.now()));
+            assertEquals(State.REFUSED, row(mail).state());
+            assertEquals("loop:auto_submitted", row(mail).lastError());
+            assertEquals("refused:loop", IEmailMessageLedger.outcomeKey(row(mail).state(), row(mail).lastError()),
+                    "the digest leaves loop refusals out");
+            verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
         @DisplayName("requireAuthentication (the default) refuses an unauthenticated sender, and nothing is answered")
         void unauthenticatedRefused() throws Exception {
             verdict = new MailAuthentication(MailAuthentication.Verdict.NONE, null);
@@ -404,6 +420,57 @@ class EmailInboundProcessorTest {
             verdict = passCovering("d5", "from", "subject", "date");
             processor.process(context(Map.of()), withId.polled(3), Instant.now());
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
+        }
+
+        @Test
+        @DisplayName("every aligned signature is claimed even when the selected one covers the Message-ID")
+        void signaturesClaimedWhenTheMessageIdIsSigned() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "supplier.com", "verified", false, List.of(),
+                    new SignedHeaders(true, Set.of("from", "subject", "date", "message-id"), List.of(), List.of(), List.of("s1", "s2")));
+            processor.process(context(Map.of()), EmailTestMail.mail().polled(1), Instant.now());
+
+            // A copy that verifies only under the signature that does not cover the
+            // Message-ID, under a new Message-ID: no row, but the marker.
+            verdict = passCovering("s2", "from", "subject", "date");
+            EmailTestMail replay = EmailTestMail.mail().messageId("<other@attacker.example>");
+            processor.process(context(Map.of()), replay.polled(2), Instant.now());
+
+            verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
+            assertEquals("duplicate:replayed_signature", row(replay).lastError());
+        }
+
+        @Test
+        @DisplayName("a mail whose Message-ID looks like a signature marker cannot occupy it")
+        void messageIdCannotOccupyASignatureMarker() throws Exception {
+            verdict = passCovering("zz", "from", "subject", "date", "message-id");
+            processor.process(context(Map.of()), EmailTestMail.mail().messageId("<dkim.m1@eddi.invalid>").polled(1), Instant.now());
+
+            verdict = passCovering("m1", "from", "subject", "date");
+            EmailTestMail genuine = EmailTestMail.mail().messageId("<genuine@supplier.com>");
+            processor.process(context(Map.of()), genuine.polled(2), Instant.now());
+
+            verify(conversations, times(2)).startConversation(any(), anyString(), anyString(), any());
+            assertNotEquals("duplicate:replayed_signature", row(genuine).lastError());
+        }
+
+        @Test
+        @DisplayName("an unsigned Subject saying Fwd: does not keep quoted history the integration strips")
+        void unsignedForwardSubjectDoesNotKeepQuotedHistory() throws Exception {
+            String body = "Here is my answer.\r\n\r\nOn Mon, 1 Jan 2024 at 10:00, Bob <bob@example.com> wrote:\r\n"
+                    + "> SECRET-HISTORY line one\r\n> SECRET-HISTORY line two\r\n";
+            verdict = passCovering("f1", "from", "date", "message-id");
+            processor.process(context(Map.of(EmailChannelSettings.KEY_STRIP_QUOTED_HISTORY, "true")),
+                    EmailTestMail.mail().subject("Fwd: invoice").body(body).polled(1), Instant.now());
+
+            assertEquals(1, inputs.size());
+            assertTrue(inputs.get(0).getInput().contains("Here is my answer."), inputs.get(0).getInput());
+            assertFalse(inputs.get(0).getInput().contains("SECRET-HISTORY"), inputs.get(0).getInput());
+
+            // Signed, the Subject still marks a forward, whose history is the content.
+            verdict = passCovering("f2", "from", "subject", "date", "message-id");
+            processor.process(context(Map.of(EmailChannelSettings.KEY_STRIP_QUOTED_HISTORY, "true")),
+                    EmailTestMail.mail().messageId("<second@supplier.com>").subject("Fwd: invoice").body(body).polled(2), Instant.now());
+            assertTrue(inputs.get(1).getInput().contains("SECRET-HISTORY"), inputs.get(1).getInput());
         }
 
         @Test
@@ -552,12 +619,14 @@ class EmailInboundProcessorTest {
         @DisplayName("the per-sender daily limit defers further mail to the next UTC day and notifies the owners")
         void perSender() throws Exception {
             var ctx = context(Map.of("maxTurnsPerSenderPerDay", "1"));
-            processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now());
+            // midday UTC, so the next UTC day is hours away whenever the test runs
+            Instant now = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(12));
+            processor.process(ctx, EmailTestMail.mail().polled(1), now);
             EmailTestMail second = EmailTestMail.mail();
 
-            assertEquals(Disposition.DEFERRED, processor.process(ctx, second.polled(2), Instant.now()));
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, second.polled(2), now));
             assertEquals("throttled", row(second).lastError());
-            assertTrue(row(second).nextAttemptAt().isAfter(Instant.now().plus(Duration.ofMinutes(1))));
+            assertEquals(now.truncatedTo(ChronoUnit.DAYS).plus(Duration.ofDays(1)), row(second).nextAttemptAt());
             verify(ownerNotifier).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.THROTTLED), any());
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
         }
@@ -705,6 +774,12 @@ class EmailInboundProcessorTest {
             processor.process(ctx, EmailTestMail.mail().messageId(root).polled(1), Instant.now());
             handlers.get(0).onComplete(snapshot(ConversationState.READY, 0));
 
+            // The reply is another mail, with a signature of its own: every aligned
+            // signature is claimed as a replay key, so one digest for both would read as
+            // a replay of the first.
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "supplier.com", "verified", false, List.of(),
+                    new SignedHeaders(true, Set.of("mime-version", "date", "message-id", "subject", "from", "to", "cc", "reply-to"), List.of(),
+                            List.of(), "g2"));
             processor.process(ctx, EmailTestMail.mail().header("In-Reply-To: " + root).header("References: " + root).polled(2), Instant.now());
 
             assertEquals(List.of("conv-1", "conv-1"), sayConversations);
@@ -873,6 +948,10 @@ class EmailInboundProcessorTest {
             var ctx = context(Map.of(), target("intake", AGENT), finance, legal);
             verdict = signed(List.of("invoices@contoso.com"), List.of(), "from", "date", "message-id", "subject", "to", "cc");
             processor.process(ctx, EmailTestMail.mail().header("To: invoices+finance@contoso.com").polled(1), Instant.now());
+            // A signature of its own: the same signature twice is a replay, refused since
+            // every
+            // verifying signature is claimed.
+            verdict = signed(List.of("invoices@contoso.com"), List.of(), "from", "date", "message-id", "subject", "to", "cc");
             processor.process(ctx, EmailTestMail.mail().header("Cc: invoices+finance@contoso.com").polled(2), Instant.now());
 
             ArgumentCaptor<String> agents = ArgumentCaptor.forClass(String.class);
@@ -1321,10 +1400,12 @@ class EmailInboundProcessorTest {
         @DisplayName("a stored role cap above the integration's does not raise it")
         void roleCapDoesNotWiden() throws Exception {
             var ctx = withRoles(Map.of("maxTurnsPerSenderPerDay", "1"), Map.of("exec", new RolePolicy(null, null, null, null, 50)));
-            processor.process(ctx, EmailTestMail.mail().from(CFO).polled(1), Instant.now());
+            // One instant for both calls: the daily window starts at UTC midnight.
+            Instant now = Instant.now();
+            processor.process(ctx, EmailTestMail.mail().from(CFO).polled(1), now);
             EmailTestMail second = EmailTestMail.mail().from(CFO);
 
-            processor.process(ctx, second.polled(2), Instant.now());
+            processor.process(ctx, second.polled(2), now);
 
             assertEquals("throttled", row(second).lastError());
         }
@@ -1333,10 +1414,11 @@ class EmailInboundProcessorTest {
         @DisplayName("a role's lower cap applies")
         void roleCapNarrows() throws Exception {
             var ctx = withRoles(Map.of(), Map.of("customer", new RolePolicy(null, null, null, null, 1)));
-            processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now());
+            Instant now = Instant.now();
+            processor.process(ctx, EmailTestMail.mail().polled(1), now);
             EmailTestMail second = EmailTestMail.mail();
 
-            processor.process(ctx, second.polled(2), Instant.now());
+            processor.process(ctx, second.polled(2), now);
 
             assertEquals("throttled", row(second).lastError());
         }
@@ -1477,6 +1559,16 @@ class EmailInboundProcessorTest {
             UserConversation existing = mappings.get(key(intent, userId));
             if (existing != null && conversationId.equals(existing.getConversationId())) {
                 mappings.remove(key(intent, userId));
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean confirmThreadParticipation(String intent, String userId) {
+            UserConversation existing = mappings.get(key(intent, userId));
+            if (existing != null && Boolean.TRUE.equals(existing.getSilentObserver())) {
+                existing.setSilentObserver(null);
                 return true;
             }
             return false;

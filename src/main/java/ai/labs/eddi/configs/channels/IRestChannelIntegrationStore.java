@@ -6,6 +6,8 @@ package ai.labs.eddi.configs.channels;
 
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.EmailLogView;
+import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
@@ -117,6 +119,32 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     Response clearEmailSuppression(@PathParam("id") String id, EmailSuppressionView.ClearRequest request);
 
     @GET
+    @Path("/{id}/email-log")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "The mail log of an email integration, newest first: every mail it received or sent in the ledger's retention "
+            + "(30 days by default), its state and, for a mail it did not act on, the reason (e.g. blocked:not_allowlisted). No subjects or "
+            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
+            + "since/until (ISO-8601), limit (default 50, clamped to 1-200); pass nextCursor as 'after' for the next page. Needs edit access.")
+    EmailLogView.Page readEmailLog(@PathParam("id") String id,
+                                   @QueryParam("direction") String direction,
+                                   @QueryParam("kind") String kind,
+                                   @QueryParam("state") String state,
+                                   @QueryParam("reason") String reason,
+                                   @QueryParam("since") String since,
+                                   @QueryParam("until") String until,
+                                   @QueryParam("limit") String limit,
+                                   @QueryParam("after") String after);
+
+    @POST
+    @Path("/{id}/email-log/lookup")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Look up one message in an email integration's mail log by its Message-ID — why EDDI did or did not answer "
+            + "a mail. The body is {\"messageId\": \"<...@...>\"}; returns the row of that id (an inbound mail, or a reply or notice EDDI sent, which has its own Message-ID; the conversationId links a mail to its reply), 404 when the "
+            + "ledger has none. Read-only. Needs edit access.")
+    List<EmailLogView> lookupEmailLog(@PathParam("id") String id, EmailLogView.LookupRequest request);
+
+    @GET
     @Path("/{id}/email-senders")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read the sender allowlist and blocklist of an email integration's current version: "
@@ -135,6 +163,24 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
             + "the last allowlist entry without confirmOpen: true. Needs edit access.")
     Response updateEmailSenders(@PathParam("id") String id, EmailSenderLists.UpdateRequest request);
 
+    @POST
+    @Path("/{id}/email-self-test")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Start the sending-health self-test of an email integration: it sends one short mail from the "
+            + "integration to its own address through its SMTP relay (smtpHost; trigger mode too), signed as emailControl.smime says, "
+            + "carrying a single-use token valid for 15 minutes. The answer holds the token — shown only here — and status 'waiting'; "
+            + "poll GET .../email-self-test/{token} for the result once the mailbox poll has picked the mail up. The test mail never "
+            + "starts an agent turn. At most 5 tests per integration per hour (429). Needs edit access.")
+    EmailSelfTestResult startEmailSelfTest(@PathParam("id") String id);
+
+    @GET
+    @Path("/{id}/email-self-test/{token}")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "The result of an email self-test: status waiting | done | expired | send_failed and, once done, "
+            + "the DKIM verdict and signing domain, DMARC alignment, whether the S/MIME signature verified and whether the domain "
+            + "publishes DMARC, each as a plain-language finding with what to do. On Microsoft 365 an unsigned result is "
+            + "'inconclusive' (it does not DKIM-sign mail inside one organisation). 404 for an unknown token. Needs edit access.")
+    EmailSelfTestResult readEmailSelfTest(@PathParam("id") String id, @PathParam("token") String token);
     @GET
     @Path("/{id}/email-roles")
     @Produces(MediaType.APPLICATION_JSON)

@@ -134,7 +134,7 @@ public class EmailMailboxPoller {
             return new PollReport(false, "The integration no longer exists; its poll schedule was removed.");
         }
         EmailIntegration integration = found.get();
-        List<String> errors = EmailChannelSettings.validate(integration.configuration().getPlatformConfig());
+        List<String> errors = EmailChannelSettings.validate(integration.configuration());
         EmailChannelSettings settings = integration.settings();
         if (!errors.isEmpty() || settings.mode() == null) {
             LOGGER.errorf("Email integration %s is not polled: its configuration does not validate: %s", sanitize(integrationId),
@@ -146,6 +146,11 @@ public class EmailMailboxPoller {
             return pollOnce(integration, settings, started);
         } catch (MailboxException e) {
             outcome = "error";
+            if (e.getCategory() == MailboxException.Category.NOT_CONNECTED) {
+                // Backing off cannot fix this one: an administrator has to link the
+                // mailbox. Said once a day, beside the backoff the failure still gets.
+                ownerNotifier.notifyOnce(integrationId, integration.configuration().getName(), settings, Reason.MAILBOX_NOT_LINKED, started);
+            }
             return fail(integrationId, settings, e, started);
         } catch (RuntimeException e) {
             outcome = "error";
@@ -264,7 +269,9 @@ public class EmailMailboxPoller {
         for (var row : processor.pendingResubmissions(context.integrationId(), Instant.now())) {
             Optional<MailTransport.FoundMessage> found;
             try {
-                found = session.findByMessageId(row.messageId(), settings, settings.maxMessageBytes());
+                // A held mail an approver let through is fetched by what was approved: its
+                // hash first, then where it was seen (EmailApprovalNotes).
+                found = session.findByMessageId(row.messageId(), settings, settings.maxMessageBytes(), row.sourceRef(), row.contentHash());
             } catch (MailboxException e) {
                 if (e.getCategory() != MailboxException.Category.TOO_LARGE) {
                     throw e;

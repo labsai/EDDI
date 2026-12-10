@@ -48,6 +48,36 @@ describe("EmailSenderRolesEditor", () => {
     expect(sent).toMatchObject({ expectedVersion: 1, senderRoles: [{ role: "exec", senders: ["cfo@x.com"] }], reason: "CFO" });
   });
 
+  it("sends the version the draft was started from, even when a refresh loads a newer one", async () => {
+    let sent: Record<string, unknown> | undefined;
+    server.use(
+      http.put("*/channelstore/channels/:id/email-roles", async ({ request }) => {
+        sent = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ previousVersion: 1, version: 3, changed: true, senderRoles: [], rolePolicies: {}, changes: [], warnings: [] });
+      }),
+    );
+    const { queryClient } = renderWithProviders(
+      <>
+        <Toaster />
+        <EmailSenderRolesEditor integrationId="mail1" onChanged={vi.fn()} />
+      </>,
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-roles-json")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("email-roles-json"), {
+      target: { value: JSON.stringify({ senderRoles: [{ role: "exec", senders: ["cfo@x.com"] }], rolePolicies: { exec: {} } }) },
+    });
+    // Another admin saved version 2 meanwhile, and a refresh loaded it.
+    server.use(
+      http.get("*/channelstore/channels/:id/email-roles", () => HttpResponse.json({ version: 2, senderRoles: [], rolePolicies: {} })),
+    );
+    await queryClient.invalidateQueries();
+    await user.click(screen.getByTestId("email-roles-apply"));
+
+    await waitFor(() => expect(sent).toBeDefined());
+    expect(sent).toMatchObject({ expectedVersion: 1 });
+  });
+
   it("does not apply text that is not a roles document", async () => {
     render();
     await waitFor(() => expect(screen.getByTestId("email-roles-json")).toBeInTheDocument());

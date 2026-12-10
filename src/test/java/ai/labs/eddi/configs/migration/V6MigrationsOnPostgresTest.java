@@ -12,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -77,12 +78,14 @@ class V6MigrationsOnPostgresTest {
     }
 
     @Test
-    @DisplayName("the datastore type is matched exactly, as DataStoreProducers matches it")
-    void datastoreTypeIsMatchedExactly() {
-        // "Postgres" selects the MongoDB stores in DataStoreProducers, so it must not
-        // switch these migrations off either.
-        var migration = new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "Postgres");
+    @DisplayName("the datastore type is read as DataStoreProducers reads it: MongoDB in any case, PostgreSQL exactly, anything else refused")
+    void datastoreTypeIsReadLikeEveryOtherReader() {
+        var migration = new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "MongoDB");
 
         assertTrue(migration.holdsRetention());
+        // "Postgres" selected MongoDB in earlier releases; it is refused, not switched
+        assertThrows(IllegalArgumentException.class,
+                () -> new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "Postgres"));
+        assertThrows(IllegalArgumentException.class, () -> new V6RenameMigration(unreachableMongo(), mock(IMigrationLogStore.class), false, "mongo"));
     }
 }

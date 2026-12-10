@@ -38,8 +38,8 @@ with `tools` cannot reach a GROUP target, whose members use their own tools. The
 prompts only.
 
 **Editing (REST and MCP parity).** `GET`/`PUT /channelstore/channels/{id}/email-roles` and the MCP tools
-`list_email_roles` / `update_email_roles` (124 tools): `expectedVersion` (409 with the current roles), a new version
-through the ordinary save, one `EMAIL_SENDER_ROLES_CHANGED` audit entry (role names only, reason scrubbed of
+`list_email_roles` / `update_email_roles` (133 tools): `expectedVersion` (409 with the current roles), a new version
+through the ordinary save, one `EMAIL_SENDER_ROLES_CHANGED` audit entry, best effort (role names only, reason scrubbed of
 addresses). A whole-document save that leaves `emailControl` out while the stored version has roles is refused, so a
 client that does not know the field cannot drop them silently.
 
@@ -97,6 +97,38 @@ each killed by their own test; a mutant letting thread correlation admit unauthe
 
 ### What's next
 
-- C4 (approval gate) to give `approvalPolicy` and `anonymous`'s `readOnlyTools` meaning; C6 for `sendOut`.
+- The approval gate has shipped per target (#1519); a role-level `approvalPolicy` stays `none` only, and
+  `anonymous`'s `readOnlyTools` is a follow-up decision. C6 for `sendOut`.
 - Whether the operator may write roles is a decision for the plan's owner.
 - A live run against the test mailbox was not done.
+
+## fix(email): sender roles, review round after #1519 landed (2026-12-10)
+
+**Repo:** EDDI (`feat/email-sender-roles`). The branch merged `origin/main` (which now holds the squash of #1519, the
+approval gate, together with the sender-list, addressing and guard work this branch was stacked on) and keeps main's
+gate semantics; sender roles sit on top. `emailControl` now carries both `smime` (main) and `senderRoles` /
+`rolePolicies` (this branch), and the roles edit leaves `smime` as stored.
+
+- **A role cannot be widened by how a target or a policy is spelt.** Two targets whose names differ only in case or
+  padding, two policy keys that differ only in padding (the later one used to replace the first, so a `tools: []`
+  ceiling could vanish), and `"*"` mixed with named targets are refused on save. An oversized sender list of a role
+  stops being scanned once refused. A change of precedence is recorded in the audit diff also when the same edit adds
+  or removes a role.
+- **One target must admit both the sender and the role** for a continued conversation: two targets of one agent, the
+  first admitting the sender only and the second the role only, grant neither.
+- **The tool ceiling follows into more places.** `followup_with_member` and `continue_group_discussion` are refused
+  under any ceiling (they run group members with their own tools); under a ceiling an httpcall whose resolved request
+  starts or runs a conversation (`/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…`,
+  `/a2a/…`) and any A2A delegation are refused, because only the origin taint crosses an HTTP hop.
+- **`update_email_roles` parses strictly** (the configuration parser, a JSON object only): a misspelt field such as
+  `rolePolices` is an error instead of an empty replacement that removed every role.
+- **A mail's turn cannot change a team budget cap:** `adjust_team_budget`, `transfer_team_budget` and
+  `PUT /groupstore/groups/{id}/budget/**` are on the escalation guard's lists.
+- **Manager:** the sender-roles editor sends the version its draft was started from, so a refresh that loads a newer
+  version produces a 409 instead of overwriting another admin's change. The hints and docs say the anonymous
+  no-tools guarantee holds once roles are active.
+- **Operator:** revision 104 (a one-line pointer to the roles endpoint and docs; the fingerprint is refreshed from CI).
+
+Not changed here, because the code is not this branch's: the sender-list audit and descriptor behaviour, the Postgres
+ledger index, the group `origin` schema version and the `SenderAuthenticator` retry handling belong to the work that
+#1519 and its predecessors already merged.

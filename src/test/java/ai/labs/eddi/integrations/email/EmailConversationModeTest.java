@@ -54,6 +54,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -351,6 +352,41 @@ class EmailConversationModeTest {
         complete(1, "Second answer.");
         assertEquals(1, sent.size(), "never to a suppressed address");
         assertTrue(ledger.all().stream().anyMatch(r -> r.kind() == Kind.REPLY && r.state() == State.SUPPRESSED));
+    }
+
+    /** A temporary (DNS) verdict for a sender, whichever case the parser keeps. */
+    private void temporaryVerdictFor(String address) {
+        var temporary = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "dns", true, List.of());
+        verdicts.put(address, temporary);
+        verdicts.put(address.toLowerCase(Locale.ROOT), temporary);
+    }
+
+    @Test
+    @DisplayName("an unsigned report under a temporary verdict is deferred, not applied: no reply state or suppression changes early")
+    void temporaryVerdictDefersReports() throws Exception {
+        processor.process(context(Map.of()), EmailTestMail.mail().polled(1), Instant.now());
+        complete(0, "First answer.");
+        String eddiId = replyId(0);
+        temporaryVerdictFor("MAILER-DAEMON@mx.supplier.com");
+        EmailTestMail.Polled report = dsn(eddiId, ALICE, 2);
+
+        assertEquals(Disposition.DEFERRED, processor.process(context(Map.of()), report, Instant.now()));
+
+        assertFalse(suppressions.isSuppressed(INTEGRATION, ALICE), "not before the final verdict");
+        assertTrue(ledger.all().stream().noneMatch(r -> r.kind() == Kind.REPLY && r.state() == State.FAILED));
+        assertTrue(ledger.all().stream().anyMatch(r -> r.kind() != Kind.REPLY && "auth_temporary".equals(r.lastError())));
+    }
+
+    @Test
+    @DisplayName("an unsigned report about no reply of this integration (a digest's bounce) is refused as a loop at once, not deferred")
+    void temporaryVerdictRefusesUnrelatedReports() throws Exception {
+        temporaryVerdictFor("MAILER-DAEMON@mx.supplier.com");
+
+        assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), dsn("<digest.1@contoso.com>", ALICE, 1), Instant.now()));
+
+        assertFalse(suppressions.isSuppressed(INTEGRATION, ALICE));
+        assertTrue(ledger.all().stream().anyMatch(r -> r.state() == State.REFUSED && r.lastError().startsWith("loop:")));
+        assertTrue(ledger.all().stream().noneMatch(r -> "auth_temporary".equals(r.lastError())));
     }
 
     @Test

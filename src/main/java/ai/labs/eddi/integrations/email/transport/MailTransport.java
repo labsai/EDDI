@@ -5,9 +5,13 @@
 package ai.labs.eddi.integrations.email.transport;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.MailSendException;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
@@ -85,6 +89,21 @@ public interface MailTransport {
             return Optional.empty();
         }
 
+        /**
+         * As {@link #findByMessageId(String, EmailChannelSettings, long)}, choosing
+         * among several messages that carry the id: the one whose raw bytes hash to
+         * {@code expectedSha256} (the mail an approver let through, see
+         * {@code EmailApprovalNotes}), else the one at {@code preferredSourceRef}
+         * (where it was first seen), else the first. A Message-ID is not a secret, so a
+         * second mail can carry it; only the hash says which one was approved. Both
+         * preferences may be null.
+         */
+        default Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings settings, long maxBytes, String preferredSourceRef,
+                                                       String expectedSha256)
+                throws MailboxException {
+            return findByMessageId(messageId, settings, maxBytes);
+        }
+
         @Override
         void close();
     }
@@ -101,6 +120,38 @@ public interface MailTransport {
      *             retry cannot change
      */
     default String send(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "Transport " + id() + " cannot send mail.", null);
+    }
+
+    /**
+     * What a submission produced: the relay's answer, and whether the message left
+     * S/MIME-signed ({@code emailControl.smime}).
+     */
+    record Sent(String providerResponse, boolean signed) {
+    }
+
+    /**
+     * {@link #send}, reporting whether the message was signed. A transport that
+     * signs overrides this. The default cannot sign: it sends what it is given,
+     * unsigned — except under {@code emailControl.smime.sign: required}, where it
+     * sends nothing and fails with a {@code SIGNING} error (not permanent, so the
+     * reply is held, exactly as when the certificate is missing).
+     */
+    default Sent sendMail(String integrationId, EmailChannelSettings settings, byte[] mime, String recipient) throws MailSendException {
+        if (settings != null && settings.smimeSign() == EmailControl.SignMode.REQUIRED) {
+            throw new MailSendException(MailSendException.Category.SIGNING, false,
+                    "smime_unavailable: transport " + id() + " cannot S/MIME-sign, and emailControl.smime.sign is required.", null);
+        }
+        return new Sent(send(integrationId, settings, mime, recipient), false);
+    }
+
+    /**
+     * Submits the sending-health self-test (email channel v3 plan §6.5): one
+     * message from the mailbox to its own address, through its SMTP relay, signed
+     * as {@code emailControl.smime} says. Unlike {@link #send} it is allowed in
+     * trigger mode, which never replies but may test its relay.
+     */
+    default Sent sendSelfTest(String integrationId, EmailChannelSettings settings, byte[] mime) throws MailSendException {
         throw new MailSendException(MailSendException.Category.NOT_CONFIGURED, true, "Transport " + id() + " cannot send mail.", null);
     }
 
@@ -121,6 +172,41 @@ public interface MailTransport {
         @Override
         public String toString() {
             return "FoundMessage[" + raw.length + " bytes, " + sourceRef + "]";
+        }
+
+        /** SHA-256 (hex) of {@link #raw()}. */
+        public String sha256() {
+            try {
+                return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 is not available", e);
+            }
+        }
+
+        /**
+         * Of the messages found under one Message-ID: the one hashing to
+         * {@code expectedSha256}, else the one at {@code preferredSourceRef}, else the
+         * first; empty for none.
+         */
+        public static Optional<FoundMessage> choose(List<FoundMessage> candidates, String preferredSourceRef, String expectedSha256) {
+            if (candidates == null || candidates.isEmpty()) {
+                return Optional.empty();
+            }
+            if (expectedSha256 != null) {
+                for (FoundMessage candidate : candidates) {
+                    if (expectedSha256.equalsIgnoreCase(candidate.sha256())) {
+                        return Optional.of(candidate);
+                    }
+                }
+            }
+            if (preferredSourceRef != null) {
+                for (FoundMessage candidate : candidates) {
+                    if (preferredSourceRef.equals(candidate.sourceRef())) {
+                        return Optional.of(candidate);
+                    }
+                }
+            }
+            return Optional.of(candidates.get(0));
         }
     }
 

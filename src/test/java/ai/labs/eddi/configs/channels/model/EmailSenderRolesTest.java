@@ -159,4 +159,40 @@ class EmailSenderRolesTest {
         List<String> changes = EmailSenderRoles.diff(before, after);
         assertTrue(changes.containsAll(List.of("role~:a", "role+:c", "role-:b", "policy~:a[tools]", "policy+:c", "policy-:b")), changes.toString());
     }
+
+    @Test
+    @DisplayName("two targets that differ only in case or padding are refused: one role name would reach both")
+    void ambiguousTargetNamesAreRefused() {
+        var twins = List.of(target("Support", ChannelTarget.TargetType.AGENT), target(" support ", ChannelTarget.TargetType.AGENT));
+        var control = control(List.of(new SenderRole("staff", List.of("*@company.com"))),
+                Map.of("staff", policy(List.of("Support"), null, null)));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> EmailSenderRoles.validate(control, twins, 50)).getMessage()
+                .contains("same name"));
+    }
+
+    @Test
+    @DisplayName("two policy keys that normalise to one role are refused instead of the later one winning")
+    void duplicatePolicyKeysAreRefused() {
+        var policies = new LinkedHashMap<String, RolePolicy>();
+        policies.put("default", policy(null, List.of(), null));
+        policies.put(" default ", policy(null, null, null));
+        assertTrue(refusal(control(null, policies)).contains("given twice"));
+    }
+
+    @Test
+    @DisplayName("the all-targets wildcard must stand alone")
+    void wildcardStandsAlone() {
+        assertTrue(refusal(control(List.of(new SenderRole("staff", List.of("*@company.com"))),
+                Map.of("staff", policy(List.of("*", "missing"), null, null)))).contains("must stand alone"));
+    }
+
+    @Test
+    @DisplayName("a swap of two roles is recorded as an order change even when another role is added")
+    void orderChangeIsRecordedWithOtherEdits() {
+        var before = control(List.of(new SenderRole("a", List.of("a@x.com")), new SenderRole("b", List.of("b@x.com"))), Map.of());
+        var after = control(
+                List.of(new SenderRole("b", List.of("b@x.com")), new SenderRole("a", List.of("a@x.com")), new SenderRole("c", List.of("c@x.com"))),
+                Map.of());
+        assertTrue(EmailSenderRoles.diff(before, after).contains("order"));
+    }
 }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -15,6 +16,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.InternalServerErrorException;
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,13 +57,14 @@ class RestChannelIntegrationStoreEmailSendersTest {
 
     private IChannelIntegrationStore channelStore;
     private EmailChannelSupport support;
+    private IDocumentDescriptorStore descriptors;
     private RestChannelIntegrationStore sut;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         channelStore = mock(IChannelIntegrationStore.class);
-        IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
+        descriptors = mock(IDocumentDescriptorStore.class);
         when(descriptors.readDescriptors(eq("ai.labs.channel"), eq(""), eq(0), eq(IDescriptorStore.NO_LIMIT), eq(false))).thenReturn(List.of());
         support = mock(EmailChannelSupport.class);
         Instance<EmailChannelSupport> instance = mock(Instance.class);
@@ -120,6 +124,23 @@ class RestChannelIntegrationStoreEmailSendersTest {
     }
 
     @Test
+    @DisplayName("a conflict found only at the store write answers 409 with the current lists")
+    void lateConflict() throws Exception {
+        when(channelStore.read(ID, 3)).thenReturn(email(Map.of()));
+        when(channelStore.read(ID, 4)).thenReturn(email(Map.of("senderAllowlist", "carol@partner.com")));
+        when(channelStore.update(eq(ID), eq(3), any())).thenAnswer(invocation -> {
+            // Another writer got there between the version check and this write.
+            when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(4));
+            throw new IResourceStore.ResourceModifiedException("modified");
+        });
+
+        Response response = sut.updateEmailSenders(ID, addAllow(3, "alice@partner.com"));
+
+        assertEquals(409, response.getStatus());
+        assertEquals(List.of("carol@partner.com"), ((EmailSenderLists.View) response.getEntity()).allow());
+    }
+
+    @Test
     @DisplayName("a channel that is not an email integration has no sender lists (404)")
     void notEmail() throws Exception {
         var slack = email(Map.of());
@@ -142,12 +163,17 @@ class RestChannelIntegrationStoreEmailSendersTest {
         verify(channelStore).update(eq(ID), eq(3), captor.capture());
         assertEquals("bob@partner.com,alice@partner.com", captor.getValue().getPlatformConfig().get("senderAllowlist"));
         // The same deployment checks and follow-up as a save of the whole document.
-        verify(support).validateAgainstDeployment(any(), eq(ID));
+        verify(support).validateAgainstDeployment(any(), eq(ID), any());
         verify(support).afterSave(eq(ID), any());
         verify(support).auditSenderListChange(ID, 3, 4, List.of("allow:alice@partner.com"), List.of(), "partner onboarding", false);
         var result = (EmailSenderLists.UpdateResult) response.getEntity();
         assertEquals(4, result.version());
         assertTrue(result.changed());
+        // A POST answering 200 is no update to DocumentDescriptorFilter: the new
+        // version's descriptor and its UPDATE row come from here.
+        var written = ArgumentCaptor.forClass(URI.class);
+        verify(descriptors).advanceDescriptor(eq(ID), written.capture(), eq(ChangeKind.UPDATE));
+        assertEquals(4, RestUtilities.extractResourceId(written.getValue()).getVersion());
     }
 
     @Test

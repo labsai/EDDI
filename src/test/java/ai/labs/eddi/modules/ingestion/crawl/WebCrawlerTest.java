@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion.crawl;
 import ai.labs.eddi.modules.ingestion.crawl.CrawlRequest.Limits;
 import ai.labs.eddi.modules.ingestion.crawl.CrawlRequest.Politeness;
 import ai.labs.eddi.modules.ingestion.crawl.CrawlRequest.Scope;
+import ai.labs.eddi.modules.ingestion.crawl.PageFetcher.FetchCommand;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler.CrawlSummary;
 import ai.labs.eddi.modules.ingestion.crawl.WebCrawler.StopReason;
 import org.junit.jupiter.api.DisplayName;
@@ -327,6 +328,123 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("an encoded dot segment cannot climb out of the path prefix or past an exclude")
+        void encodedDotSegmentsStayOutOfScope() {
+            // nginx and Apache decode %2e%2e and serve /users/evil; the prefix and the
+            // exclude were checked against a decoded but unresolved /docs/../users/evil.
+            String climbing = SITE + "/docs/%2e%2e/users/evil";
+            String tomcat = SITE + "/docs/..;/users/evil";
+            String excluded = SITE + "/x/%2E%2E/users/evil";
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/docs/", linkTo(climbing, tomcat, SITE + "/docs/a"))
+                    .page(SITE + "/docs/a", "<html><body>A</body></html>")
+                    .page(climbing, "<html><body>EVIL</body></html>")
+                    .page(tomcat, "<html><body>EVIL</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(
+                    request(SITE + "/docs/", new Scope(true, false, "/docs/", 3, List.of()), Limits.defaults()), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/docs/a"));
+            assertFalse(site.wasRequested(climbing), "%2e%2e must not climb out of /docs/");
+            assertFalse(site.wasRequested(tomcat), "..; must not climb out of /docs/");
+
+            FakeSite second = new FakeSite()
+                    .page(SITE + "/", linkTo(excluded, SITE + "/ok"))
+                    .page(SITE + "/ok", "<html><body>OK</body></html>")
+                    .page(excluded, "<html><body>EVIL</body></html>");
+            new WebCrawler(second).crawl(
+                    request(SITE + "/", new Scope(true, false, "/", 3, List.of("/users/**")), Limits.defaults()), new RecordingSink());
+            assertFalse(second.wasRequested(excluded), "the exclude must see /users/evil");
+        }
+
+        @Test
+        @DisplayName("an encoded dot before a literal .., and ;parameters, cannot slip past the prefix or an exclude")
+        void mixedDotSegmentsAndPathParametersStayOutOfScope() {
+            String mixed = SITE + "/docs/%2e/../private";
+            String parameterized = SITE + "/docs/private;x=1/secret";
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/docs/", linkTo(parameterized, SITE + "/docs/a"))
+                    .page(SITE + "/docs/a", "<html><body>A</body></html>")
+                    .page(parameterized, "<html><body>EVIL</body></html>");
+
+            new WebCrawler(site).crawl(request(SITE + "/docs/",
+                    new Scope(true, false, "/docs/", 3, List.of("/docs/private/**")), Limits.defaults()), new RecordingSink());
+
+            assertTrue(site.wasRequested(SITE + "/docs/a"));
+            assertFalse(site.wasRequested(parameterized), "/docs/private;x=1/secret is served as /docs/private/secret");
+
+            // The redirect check the crawler hands the fetcher reads the hop as it will
+            // be requested: a Location of /docs/%2e/../private is /private to a server.
+            FetchCommand command = site.requests().stream().filter(c -> c.url().equals(SITE + "/docs/a")).findFirst().orElseThrow();
+            assertFalse(command.redirectAllowed().test(mixed), "a mixed dot-segment redirect leaves /docs/");
+            assertFalse(command.redirectAllowed().test(parameterized), "a parameterized redirect into an exclude");
+            assertTrue(command.redirectAllowed().test(SITE + "/docs/b"), "an ordinary in-scope redirect");
+            // nginx keeps "..;" as a segment (/private/..;/docs/a is under /private/);
+            // Tomcat
+            // drops ";x=1" and merges the empty segment (/docs/;x=1/../private is /private)
+            assertFalse(command.redirectAllowed().test(SITE + "/private/..;/docs/a"), "a parameterized dot segment");
+            assertFalse(command.redirectAllowed().test(SITE + "/docs/;x=1/../private"), "an empty parameter-only segment");
+        }
+
+        @Test
+        @DisplayName("an https seed does not follow http:// or another port on its host")
+        void scopeKeepsSchemeAndPort() {
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/", linkTo("http://example.com/plain", SITE + ":8443/admin", SITE + "/ok"))
+                    .page(SITE + "/ok", "<html><body>OK</body></html>")
+                    .page("http://example.com/plain", "<html><body>P</body></html>")
+                    .page(SITE + ":8443/admin", "<html><body>A</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(request(SITE + "/"), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/ok"));
+            assertFalse(site.wasRequested("http://example.com/plain"));
+            assertFalse(site.wasRequested(SITE + ":8443/admin"));
+        }
+
+        @Test
+        @DisplayName("an https seed fetches the site's http:// links over https, from a page and from a sitemap")
+        void httpsSeedUpgradesPlainHttpLinks() {
+            FakeSite site = new FakeSite()
+                    .robots(SITE, "User-agent: *" + NEWLINE + "Sitemap: " + SITE + "/sitemap.xml")
+                    .page(SITE + "/", linkTo("http://example.com/plain"))
+                    .page(SITE + "/plain", "<html><body>P</body></html>")
+                    .sitemap(SITE + "/sitemap.xml", "http://example.com:80/listed")
+                    .page(SITE + "/listed", "<html><body>L</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(new CrawlRequest(SITE + "/", Scope.defaults(), Limits.defaults(),
+                    new Politeness(Duration.ZERO, "EDDI-Crawler/1.0", true)), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/plain"));
+            assertTrue(sink.documentIds().contains(SITE + "/listed"));
+            assertFalse(site.wasRequested("http://example.com/plain"));
+            assertFalse(site.wasRequested("http://example.com:80/listed"));
+        }
+
+        @Test
+        @DisplayName("an https seed upgrades an http:// link it must encode first, from a page and from a sitemap")
+        void httpsSeedUpgradesPlainHttpLinksThatNeedEncoding() {
+            // The upgrade parses with new URI(), which refuses a raw space: run before
+            // encoding, it left these links on http and the scope dropped them.
+            FakeSite site = new FakeSite()
+                    .robots(SITE, "User-agent: *" + NEWLINE + "Sitemap: " + SITE + "/sitemap.xml")
+                    .page(SITE + "/", linkTo("http://example.com/my doc.html"))
+                    .page(SITE + "/my%20doc.html", "<html><body>D</body></html>")
+                    .sitemap(SITE + "/sitemap.xml", "http://example.com:0080/my listed.html")
+                    .page(SITE + "/my%20listed.html", "<html><body>L</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            new WebCrawler(site).crawl(new CrawlRequest(SITE + "/", Scope.defaults(), Limits.defaults(),
+                    new Politeness(Duration.ZERO, "EDDI-Crawler/1.0", true)), sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/my%20doc.html"), sink.documentIds().toString());
+            assertTrue(sink.documentIds().contains(SITE + "/my%20listed.html"), sink.documentIds().toString());
+        }
+
+        @Test
         @DisplayName("applies exclude globs against the path")
         void appliesExcludes() {
             FakeSite site = new FakeSite()
@@ -609,6 +727,32 @@ class WebCrawlerTest {
         }
 
         @Test
+        @DisplayName("links read from a page cut at the per-page cap are not coverage: a page linked past the cut was never seen")
+        void truncatedPageIsNotCoverage() {
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/", "<html><body><a href=\"" + SITE + "/a\">a</a>" + "x".repeat(4096)
+                            + "<a href=\"" + SITE + "/b\">b</a></body></html>")
+                    .page(SITE + "/a", "<html><body>a</body></html>")
+                    .page(SITE + "/b", "<html><body>b</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            CrawlSummary summary = new WebCrawler(site).crawl(
+                    request(SITE + "/", Scope.defaults(),
+                            new Limits(10, 10, 1024, 0, Duration.ofMinutes(1), Duration.ofSeconds(5))),
+                    sink);
+
+            assertTrue(sink.documentIds().contains(SITE + "/a"), "what was read is still crawled");
+            assertFalse(sink.documentIds().contains(SITE + "/b"), sink.documentIds().toString());
+            assertFalse(summary.coveredWholeSource(), "the rest of the page was never read");
+
+            CrawlSummary whole = new WebCrawler(site).crawl(
+                    request(SITE + "/", Scope.defaults(),
+                            new Limits(10, 10, 1024 * 1024, 0, Duration.ofMinutes(1), Duration.ofSeconds(5))),
+                    new RecordingSink());
+            assertTrue(whole.coveredWholeSource(), "control: read in full, the same site is covered: " + whole);
+        }
+
+        @Test
         @DisplayName("stops when the time budget is spent")
         void stopsAtTimeLimit() {
             FakeSite site = new FakeSite().page(SITE + "/", linkTo(SITE + "/a"))
@@ -733,6 +877,24 @@ class WebCrawlerTest {
             assertEquals(1, summary.errors());
             assertEquals(500, sink.errors().get(0).statusCode());
             assertTrue(sink.documentIds().contains(SITE + "/ok"), "one bad page must not end the crawl");
+        }
+
+        @Test
+        @DisplayName("a redirect the scope refuses is skipped, not recorded as unreachable")
+        void scopeRefusedRedirectIsSkippedNotUnreachable() {
+            FakeSite site = new FakeSite()
+                    .page(SITE + "/", linkTo(SITE + "/moved", SITE + "/ok"))
+                    .scopeRefusedRedirect(SITE + "/moved")
+                    .page(SITE + "/ok", "<html><body>OK</body></html>");
+            RecordingSink sink = new RecordingSink();
+
+            CrawlSummary summary = new WebCrawler(site).crawl(request(SITE + "/"), sink);
+
+            assertEquals(0, summary.errors(), sink.errors().toString());
+            assertTrue(sink.errors().isEmpty(), "a scope refusal is not a transport failure: " + sink.errors());
+            assertFalse(sink.documentIds().contains(SITE + "/moved"));
+            assertTrue(sink.documentIds().contains(SITE + "/ok"));
+            assertEquals(StopReason.COMPLETED, summary.stopReason());
         }
 
         @Test
@@ -948,6 +1110,25 @@ class WebCrawlerTest {
 
             assertTrue(sink.documentIds().contains(SITE + "/orphan"),
                     "a page in the sitemap must be found even when nothing links to it");
+        }
+
+        @Test
+        @DisplayName("an ambiguous sitemap URL (encoded slash before ..) is not fetched under a normalized identity")
+        void ambiguousSitemapUrlIsNotFetched() {
+            // URI.normalize() turns /docs/a%2f../../safe into /docs/safe, while a server
+            // decoding the slash resolves it to /safe: the URL stays out of scope.
+            String ambiguous = SITE + "/docs/a%2f../../safe";
+            FakeSite site = new FakeSite()
+                    .robots(SITE, "User-agent: *\nSitemap: " + SITE + "/sitemap.xml")
+                    .sitemap(SITE + "/sitemap.xml", ambiguous, SITE + "/orphan")
+                    .page(SITE + "/", "<html><body>no links here</body></html>")
+                    .page(SITE + "/orphan", "<html><body>listed</body></html>")
+                    .page(ambiguous, "<html><body>EVIL</body></html>");
+
+            new WebCrawler(site).crawl(politeRequest(SITE + "/"), new RecordingSink());
+
+            assertTrue(site.wasRequested(SITE + "/orphan"));
+            assertFalse(site.wasRequested(ambiguous), "an ambiguous path is never in scope");
         }
 
         @Test

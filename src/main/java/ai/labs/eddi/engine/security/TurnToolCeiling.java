@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.engine.model.Context;
 
+import java.net.URI;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -70,7 +71,61 @@ public final class TurnToolCeiling {
             // EDDI's MCP server, reached through an MCP client connection
             "discuss_with_group", "start_group_discussion", "add_team_task", "create_schedule", "fire_schedule_now",
             "retry_failed_schedule", "create_team_cadence", "schedule_lesson_consolidation", "chat_with_agent", "talk_to_agent",
-            "create_conversation", "accept_team_handoff");
+            "create_conversation", "accept_team_handoff",
+            // they run group members, who use their own tools
+            "followup_with_member", "continue_group_discussion");
+
+    /**
+     * EDDI endpoints that start or run another conversation (or a group
+     * discussion): only the origin taint crosses the HTTP hop, so what they start
+     * runs with no ceiling. A request to one is refused under a ceiling, whatever
+     * the httpcall that sends it is called. Same path syntax as
+     * {@link EscalationGuard#GUARDED_PATHS}: matched anywhere in the path of any
+     * host, so a request to another service with such a path is refused too (a
+     * deliberate over-match: a role that needs an outbound call to one lists a
+     * different path or goes without).
+     */
+    public static final List<List<String>> CONVERSATION_PATHS = List.of(
+            // start a conversation
+            List.of("agents", "*", "start", "$"),
+            // say something in a conversation (POST /agents/{conversationId})
+            List.of("agents", "*", "$"),
+            // group discussions and their follow-ups
+            List.of("groups", "*", "conversations", "**"),
+            // managed agents, and the OpenAI-compatible adapter (chat/completions)
+            List.of("agents", "managed", "**"),
+            List.of("v1", "**"),
+            // schedules (create, fire, retry) and a team's workspace (backlog, handoffs,
+            // cadences): work a later run carries out without the ceiling
+            List.of("schedulestore", "schedules", "**"),
+            List.of("groupstore", "groups", "*", "**"),
+            // A2A: the peer starts a conversation of its own
+            List.of("a2a", "**"));
+
+    /**
+     * The refusal for a request that starts or runs a conversation under a ceiling.
+     */
+    public static final String CONVERSATION_REFUSAL = "Refused: this request starts or runs another conversation, where the tool limits of "
+            + "this email's sender role would not apply, so it is not available under a sender role's tool limits.";
+
+    /**
+     * The refusal for sending this request in the turn on this thread, if any: a
+     * write to a conversation-starting endpoint under a ceiling.
+     */
+    public static Optional<String> refuseRequest(String method, URI uri) {
+        if (current() == null || uri == null || !EscalationGuard.isWrite(method)) {
+            return Optional.empty();
+        }
+        return EscalationGuard.matchesPaths(CONVERSATION_PATHS, uri.getRawPath()) ? Optional.of(CONVERSATION_REFUSAL) : Optional.empty();
+    }
+
+    /**
+     * The refusal for delegating to an A2A peer in the turn on this thread, if any:
+     * the ceiling does not cross the protocol, so no delegation runs under one.
+     */
+    public static Optional<String> refuseDelegation() {
+        return current() == null ? Optional.empty() : Optional.of(CONVERSATION_REFUSAL);
+    }
 
     /** Separators an MCP proxy or a tool namespace puts in front of a name. */
     private static final String NAMESPACE_SEPARATORS = "_.:/-";

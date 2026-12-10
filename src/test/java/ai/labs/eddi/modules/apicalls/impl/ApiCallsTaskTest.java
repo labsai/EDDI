@@ -518,4 +518,88 @@ class ApiCallsTaskTest {
         assertFalse(ApiCallsTask.isFailureResult(Map.of("body", "legacy")));
         assertFalse(ApiCallsTask.isFailureResult(Map.of()));
     }
+
+    /**
+     * A declared tool argument in a string literal is escaped on the tool path, so
+     * it is no splice worth a warning — but only where the escaper actually runs: a
+     * JSON content type by its own predicate, and escaping not opted out.
+     */
+    @Test
+    void unescapedSplices_skipDeclaredArgumentsOnlyWhereTheyAreEscaped() {
+        ApiCall call = jsonCall("{\"a\":\"{name}\",\"b\":\"{properties.p}\",\"c\":\"{data:name}\"}", "application/json");
+        call.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{properties.p}"), ApiCallsTask.unescapedSplices(call));
+
+        call.getRequest().setContentType("application/x-ndjson");
+        assertEquals(3, ApiCallsTask.unescapedSplices(call).size(), "a content type the escaper does not treat as JSON");
+
+        call.getRequest().setContentType("application/json");
+        call.setEscapeToolArguments(false);
+        assertEquals(3, ApiCallsTask.unescapedSplices(call).size(), "escaping opted out");
+
+        call.setEscapeToolArguments(null);
+        call.setActions(List.of("lookup"));
+        assertEquals(3, ApiCallsTask.unescapedSplices(call).size(), "a rule action runs the call without the escaper");
+    }
+
+    /**
+     * CodeRabbit PRRT_kwDOBDh3Hs6-d-TU: inside {#with properties} the name {name}
+     * may resolve to properties.name, which the escaper does not escape; the same
+     * goes for an alias of the argument's name over author data. The warning stays
+     * for those; a data: read is the template data itself.
+     */
+    @Test
+    void unescapedSplices_keepTheWarningWhereASectionMayGiveTheNameAnotherMeaning() {
+        ApiCall call = jsonCall("{\"a\":\"{#with properties}{name}{/with}\",\"b\":\"{#for name in properties.list}{name}{/for}\","
+                + "\"c\":\"{#with properties}{data:name}{/with}\",\"d\":\"{name}\",\"e\":\"{#for t in properties.list}{name}{/for}\"}",
+                "application/json");
+        call.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{name}", "{name}"), ApiCallsTask.unescapedSplices(call));
+        ApiCall let = jsonCall("{\"a\":\"{#let name?=properties.x}{name}{/let}\",\"b\":\"{name}\"}", "application/json");
+        let.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{name}"), ApiCallsTask.unescapedSplices(let), "a conditional-default local shadows the name too");
+        // CodeRabbit PRRT_kwDOBDh3Hs6-fyWc: a {/with} inside a comment closes nothing
+        ApiCall commented = jsonCall("{\"v\":\"{#with properties}{! {/with} !}{name}{/with}\",\"w\":\"{name}\"}", "application/json");
+        commented.setParameters(Map.of("name", "the name"));
+        assertEquals(List.of("{name}"), ApiCallsTask.unescapedSplices(commented));
+    }
+
+    /**
+     * CodeRabbit PRRT_kwDOBDh3Hs6-fyWT: a json: read through a section variable is
+     * reported on its own, not among the constructs a single JSON token clears.
+     */
+    @Test
+    void rawAliasFindings_areReportedApartFromTheCompoundFindings() {
+        ApiCall call = jsonCall("{\"v\":{#let v=name}{json:serialize(v)}{/let},\"n\":{n ?: 0}}", "application/json");
+        call.setParameters(Map.of("name", "the name", "n", "a number"));
+        assertEquals(List.of("{json:serialize(v)}"), ApiCallsTask.rawAliasFindings(call));
+        assertTrue(ApiCallsTask.toolArgumentFindings(call).stream().noneMatch(f -> f.contains("json:")),
+                ApiCallsTask.toolArgumentFindings(call).toString());
+        call.setEscapeToolArguments(false);
+        assertEquals(List.of(), ApiCallsTask.rawAliasFindings(call));
+    }
+
+    @Test
+    void toolArgumentFindings_nameTheConstructsCheckedPerCall() {
+        ApiCall call = jsonCall("{\"ids\":[{id ?: 0}],\"n\":{id}}", "application/json");
+        call.setArgumentSchema(Map.of("type", "object", "properties", Map.of("id", Map.of("type", "string"))));
+        List<String> findings = ApiCallsTask.toolArgumentFindings(call);
+        assertEquals(1, findings.size(), findings.toString());
+        assertTrue(findings.getFirst().contains("{id ?: 0}"), findings.toString());
+
+        call.setEscapeToolArguments(false);
+        assertTrue(ApiCallsTask.toolArgumentFindings(call).isEmpty());
+    }
+
+    private static ApiCall jsonCall(String body, String contentType) {
+        var request = new Request();
+        request.setMethod("post");
+        request.setPath("/x");
+        request.setContentType(contentType);
+        request.setBody(body);
+        var call = new ApiCall();
+        call.setName("c");
+        call.setRequest(request);
+        return call;
+    }
 }

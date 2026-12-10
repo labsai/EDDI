@@ -4,7 +4,10 @@
  */
 package ai.labs.eddi.configs.rules.mongo;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
+import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.model.RuleConditionConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleGroupConfiguration;
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -130,6 +134,37 @@ class RuleSetStoreSaveTimeValidationTest {
     }
 
     @Test
+    @DisplayName("a dependency cycle is refused at save time and never reaches storage")
+    void dependencyCycleIsRefusedOnCreate() throws Exception {
+        var ruleSet = ruleSetWith("A", "dependency", Map.of("reference", "B"));
+        var b = new RuleConfiguration();
+        b.setName("B");
+        b.setActions(List.of("do_other"));
+        var back = new RuleConditionConfiguration();
+        back.setType("dependency");
+        back.setConfigs(Map.of("reference", "A"));
+        b.setConditions(List.of(back));
+        var rules = new ArrayList<>(ruleSet.getBehaviorGroups().getFirst().getRules());
+        rules.add(b);
+        ruleSet.getBehaviorGroups().getFirst().setRules(rules);
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> ruleSetStore.create(ruleSet));
+
+        assertTrue(thrown.getMessage().contains("cycle"), thrown.getMessage());
+        verify(resourceStorage, never()).newResource(any());
+    }
+
+    @Test
+    @DisplayName("a dangling dependency reference is refused at save time")
+    void danglingDependencyIsRefusedOnCreate() throws Exception {
+        var ruleSet = ruleSetWith("A", "dependency", Map.of("reference", "nope"));
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> ruleSetStore.create(ruleSet));
+
+        assertTrue(thrown.getMessage().contains("nope"), thrown.getMessage());
+    }
+
+    @Test
     @DisplayName("update is guarded too — an invalid ruleset never reaches storage")
     void invalidRuleSetIsRefusedOnUpdate() throws Exception {
         var ruleSet = ruleSetWith("Start over", "actionmatcher", Map.of("actions", "confirm_creation", "occurrence", "lastSteps"));
@@ -137,6 +172,63 @@ class RuleSetStoreSaveTimeValidationTest {
         assertThrows(IllegalArgumentException.class, () -> ruleSetStore.update("rs1", 1, ruleSet));
 
         verify(resourceStorage, never()).read(any(), any());
+    }
+
+    @Test
+    @DisplayName("a retired tagMatches is refused when an author saves the ruleset (REST/MCP create)")
+    void tagMatchesIsRefusedOnCreate() throws Exception {
+        var ruleSet = ruleSetWith("Cautious In Production", "deploymentContext", Map.of("when", "production", "tagMatches", "high-risk"));
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> ruleSetStore.create(ruleSet));
+
+        assertTrue(thrown.getMessage().contains("Cautious In Production"), thrown.getMessage());
+        assertTrue(thrown.getMessage().contains("tagMatches"), thrown.getMessage());
+        verify(resourceStorage, never()).newResource(any());
+    }
+
+    @Test
+    @DisplayName("a retired tagMatches is refused on an author's update too")
+    void tagMatchesIsRefusedOnUpdate() throws Exception {
+        var ruleSet = ruleSetWith("Cautious In Production", "deploymentContext", Map.of("tagMatches", "high-risk"));
+
+        assertThrows(IllegalArgumentException.class, () -> ruleSetStore.update("rs1", 1, ruleSet));
+
+        verify(resourceStorage, never()).read(any(), any());
+    }
+
+    @Test
+    @DisplayName("a dependency without a reference is refused when an author saves the ruleset")
+    void dependencyWithoutReferenceIsRefusedOnCreate() throws Exception {
+        var ruleSet = ruleSetWith("Follow Up", "dependency", Map.of());
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> ruleSetStore.create(ruleSet));
+
+        assertTrue(thrown.getMessage().contains("reference"), thrown.getMessage());
+        verify(resourceStorage, never()).newResource(any());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    @DisplayName("an existing ruleset with a retired config is persisted when imported, synced or duplicated")
+    void retiredConfigIsAcceptedForAnExistingRuleSet() throws Exception {
+        var createdResource = mock(IResourceStorage.IResource.class);
+        when(resourceStorage.newResource(any(RuleSetConfiguration.class))).thenReturn(createdResource);
+        var ruleSet = ruleSetWith("Cautious In Production", "deploymentContext", Map.of("when", "production", "tagMatches", "high-risk"));
+
+        ExistingRuleSetWrite.call(() -> ruleSetStore.create(ruleSet));
+
+        verify(resourceStorage).newResource(ruleSet);
+        verify(resourceStorage).store(createdResource);
+    }
+
+    @Test
+    @DisplayName("every other check still applies to an existing ruleset")
+    void otherChecksStillApplyToAnExistingRuleSet() throws Exception {
+        var ruleSet = ruleSetWith("Start over", "actionmatcher", Map.of("actions", "confirm_creation", "occurrence", "lastSteps"));
+
+        assertThrows(IllegalArgumentException.class, () -> ExistingRuleSetWrite.call(() -> ruleSetStore.create(ruleSet)));
+
+        verify(resourceStorage, never()).newResource(any());
     }
 
     @SuppressWarnings("unchecked")
@@ -151,5 +243,52 @@ class RuleSetStoreSaveTimeValidationTest {
 
         verify(resourceStorage).newResource(ruleSet);
         verify(resourceStorage).store(createdResource);
+    }
+
+    @Test
+    @DisplayName("an import, sync or copy (lenient write) is not refused for a cycle, a dangling dependency or duplicate names")
+    void graphProblemsOnlyWarnInALenientWrite() throws Exception {
+        var ruleSet = ruleSetWith("A", "dependency", Map.of("reference", "nope"));
+        var duplicate = new RuleConfiguration();
+        duplicate.setName("A");
+        duplicate.setActions(List.of("x"));
+        var rules = new ArrayList<>(ruleSet.getBehaviorGroups().getFirst().getRules());
+        rules.add(duplicate);
+        ruleSet.getBehaviorGroups().getFirst().setRules(rules);
+
+        assertThrows(IllegalArgumentException.class, () -> ruleSetStore.create(ruleSet));
+
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> ruleSetStore.create(ruleSet)));
+        verify(resourceStorage).newResource(any());
+    }
+
+    @Test
+    @DisplayName("a lenient write keeps a ruleset with an A -> B -> A cycle and stores it")
+    void cycleOnlyWarnsInALenientWrite() throws Exception {
+        var createdResource = mock(IResourceStorage.IResource.class);
+        when(resourceStorage.newResource(any(RuleSetConfiguration.class))).thenReturn(createdResource);
+        var ruleSet = ruleSetWith("A", "dependency", Map.of("reference", "B"));
+        var b = new RuleConfiguration();
+        b.setName("B");
+        b.setActions(List.of("do_other"));
+        var back = new RuleConditionConfiguration();
+        back.setType("dependency");
+        back.setConfigs(Map.of("reference", "A"));
+        b.setConditions(List.of(back));
+        var rules = new ArrayList<>(ruleSet.getBehaviorGroups().getFirst().getRules());
+        rules.add(b);
+        ruleSet.getBehaviorGroups().getFirst().setRules(rules);
+
+        assertDoesNotThrow(() -> LenientConfigWrite.call(() -> ruleSetStore.create(ruleSet)));
+
+        verify(resourceStorage).store(createdResource);
+    }
+
+    @Test
+    @DisplayName("the lenient write does not excuse a broken condition")
+    void lenientWriteStillRefusesBrokenConditions() {
+        var ruleSet = ruleSetWith("Start over", "actionmatcher", Map.of("actions", "confirm_creation", "occurrence", "lastSteps"));
+
+        assertThrows(IllegalArgumentException.class, () -> LenientConfigWrite.call(() -> ruleSetStore.create(ruleSet)));
     }
 }

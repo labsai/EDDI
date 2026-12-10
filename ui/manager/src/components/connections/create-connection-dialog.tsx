@@ -7,6 +7,7 @@ import {
   FileKey,
   KeyRound,
   Lock,
+  MailCheck,
   Server,
   UserCheck,
   type LucideIcon,
@@ -32,6 +33,7 @@ import {
   type Binding,
   type ConnectionConfiguration,
   type OAuthConfig,
+  type SmimeSigningConfig,
   type StaticAuth,
 } from "@eddi/app-kit/lib/api/connections";
 import { validateConnection } from "@eddi/app-kit/lib/connection-validation";
@@ -119,7 +121,9 @@ export function CreateConnectionDialog({
     JSON.stringify(draft.staticAuth) !==
       JSON.stringify(emptyConnection(draft.authType, draft.binding).staticAuth) ||
     JSON.stringify(draft.oauth) !==
-      JSON.stringify(emptyConnection(draft.authType, draft.binding).oauth);
+      JSON.stringify(emptyConnection(draft.authType, draft.binding).oauth) ||
+    JSON.stringify(draft.smimeSigning ?? null) !==
+      JSON.stringify(emptyConnection(draft.authType, draft.binding).smimeSigning ?? null);
 
   const reset = useCallback(() => {
     setStep("basics");
@@ -190,7 +194,19 @@ export function CreateConnectionDialog({
    * the binding refuses it.
    */
   const changeBinding = (binding: Binding) =>
-    setDraft((prev) => ({ ...prev, binding }));
+    setDraft((prev) => ({
+      ...prev,
+      binding,
+      // A dedicated-mailbox connection needs its account check; the only one
+      // there is is the default. Other bindings must not carry one.
+      oauth: prev.oauth
+        ? {
+            ...prev.oauth,
+            accountCheck:
+              binding === "MAILBOX" ? (prev.oauth.accountCheck ?? "google-gmail-profile") : null,
+          }
+        : prev.oauth,
+    }));
 
   const patchStatic = (patch: Partial<StaticAuth>) =>
     setDraft((prev) => ({
@@ -201,9 +217,19 @@ export function CreateConnectionDialog({
   const patchOAuth = (patch: Partial<OAuthConfig>) =>
     setDraft((prev) => ({ ...prev, oauth: { ...prev.oauth, ...patch } }));
 
+  const patchSmime = (patch: Partial<SmimeSigningConfig>) =>
+    setDraft((prev) => ({ ...prev, smimeSigning: { ...prev.smimeSigning, ...patch } }));
+
   const stepIndex = STEPS.indexOf(step);
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === STEPS.length - 1;
+
+  /**
+   * The account-check error that only an origin can fix (the Gmail API missing
+   * from the allowlist). It belongs to the origins step: on the credentials step
+   * it would block Next before the user has reached the field that fixes it.
+   */
+  const originDependentAccountCheck = errors["oauth.accountCheck"] === "accountCheckOriginRequired";
 
   /** Which errors belong to which step, so Next only blocks on this step's fields. */
   const stepErrors = useMemo(() => {
@@ -216,15 +242,19 @@ export function CreateConnectionDialog({
         // reached yet is the classic way a wizard becomes unusable.
         return Object.fromEntries(
           Object.entries(errors).filter(
-            ([field]) => field !== "name" && field !== "baseUrlAllowlist",
+            ([field]) =>
+              field !== "name" &&
+              field !== "baseUrlAllowlist" &&
+              !(field === "oauth.accountCheck" && originDependentAccountCheck),
           ),
         );
       case "origins":
-        return errors.baseUrlAllowlist
-          ? { baseUrlAllowlist: errors.baseUrlAllowlist }
-          : {};
+        return {
+          ...(errors.baseUrlAllowlist ? { baseUrlAllowlist: errors.baseUrlAllowlist } : {}),
+          ...(originDependentAccountCheck ? { "oauth.accountCheck": errors["oauth.accountCheck"] } : {}),
+        };
     }
-  }, [errors, step]);
+  }, [errors, step, originDependentAccountCheck]);
 
   const stepIsValid = Object.keys(stepErrors).length === 0;
 
@@ -388,8 +418,15 @@ export function CreateConnectionDialog({
                 draft={draft}
                 onPatchStatic={patchStatic}
                 onPatchOAuth={patchOAuth}
+                onPatchSmime={patchSmime}
                 onBindingChange={changeBinding}
-                errors={touched ? errors : {}}
+                errors={
+                  touched
+                    ? originDependentAccountCheck
+                      ? { ...errors, "oauth.accountCheck": undefined }
+                      : errors
+                    : {}
+                }
                 idPrefix="create-connection"
               />
             )}
@@ -400,10 +437,15 @@ export function CreateConnectionDialog({
                   {t("connections.allowedOrigins", "Where the credential may be sent")}
                 </label>
                 <p className="text-xs text-muted-foreground">
-                  {t(
-                    "connections.allowedOriginsHint",
-                    "List every origin this credential is allowed to reach. Anything not listed is refused, so a later config edit cannot redirect it somewhere else.",
-                  )}
+                  {draft.authType === "SMIME_SIGNING"
+                    ? t(
+                        "connections.smimeOriginsHint",
+                        "List the SMTP relays whose mail this certificate may sign, e.g. smtp://smtp.office365.com:587 or smtps://smtp.gmail.com.",
+                      )
+                    : t(
+                        "connections.allowedOriginsHint",
+                        "List every origin this credential is allowed to reach. Anything not listed is refused, so a later config edit cannot redirect it somewhere else.",
+                      )}
                 </p>
                 <OriginAllowlistField
                   value={draft.baseUrlAllowlist}
@@ -415,6 +457,12 @@ export function CreateConnectionDialog({
                   error={touched ? errors.baseUrlAllowlist : undefined}
                   testId="create-connection-origins"
                 />
+                {touched && originDependentAccountCheck && (
+                  <ValidationMessage
+                    code={errors["oauth.accountCheck"]}
+                    testId="create-connection-origins-account-check-error"
+                  />
+                )}
               </div>
             )}
           </div>
@@ -471,10 +519,11 @@ const AUTH_TYPE_ICONS: Record<AuthType, LucideIcon> = {
   OAUTH2_CLIENT_CREDENTIALS: Server,
   OAUTH2_JWT_BEARER: FileKey,
   OAUTH2_AUTHORIZATION_CODE: UserCheck,
+  SMIME_SIGNING: MailCheck,
 };
 
 /**
- * The five auth types as a real radio group.
+ * The six auth types as a real radio group.
  *
  * `role="radio"` without an owning `radiogroup` is invalid ARIA: the options
  * are announced as four unrelated toggles with no group name and no "1 of 4",

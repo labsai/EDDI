@@ -42,7 +42,7 @@ interface EmailMessageLedgerContract {
     /** Every field a row may store — and no body, subject or MIME. */
     Set<String> ALLOWED_FIELDS = Set.of("id", "integrationid", "kind", "direction", "messageid", "conversationid", "sourceref",
             "idempotencykey", "recipient", "state", "attempts", "nextattemptat", "claimtoken", "providerid", "lasterror", "createdat",
-            "updatedat", "expiresat", "threadkey");
+            "updatedat", "expiresat", "threadkey", "approvalstate", "contenthash", "signed");
 
     IEmailMessageLedger ledger();
 
@@ -66,6 +66,55 @@ interface EmailMessageLedgerContract {
         return new LedgerEntry(UUID.randomUUID().toString(), IEmailMessageLedger.SYSTEM_INTEGRATION, Kind.NOTIFY, Direction.OUT,
                 "<eddi." + UUID.randomUUID() + "@example.com>", "conv-1", "pause-1", idempotencyKey, recipient, State.PENDING, 0, nextAttemptAt, null,
                 null, null, NOW, NOW, NOW.plus(Duration.ofDays(30)));
+    }
+
+    @Test
+    @DisplayName("whether an OUT row left S/MIME-signed is stored with its completion and read back (v3 C2)")
+    default void signedFlag() {
+        assertTrue(ledger().insertIfAbsent(entry("signed-1", NOW, "a@example.com")));
+        assertTrue(ledger().insertIfAbsent(entry("signed-2", NOW, "b@example.com")));
+        for (LedgerEntry row : ledger().claimDue(Kind.NOTIFY, NOW, NOW.plusSeconds(60), 10)) {
+            boolean signed = "signed-1".equals(row.idempotencyKey());
+            assertTrue(ledger().complete(row.id(), row.claimToken(), State.SENT, "250 ok", null, signed, NOW));
+        }
+        assertEquals(Boolean.TRUE, ledger().findByIdempotencyKey("signed-1").orElseThrow().signed());
+        assertEquals(Boolean.FALSE, ledger().findByIdempotencyKey("signed-2").orElseThrow().signed());
+
+        assertTrue(ledger().insertIfAbsent(entry("signed-3", NOW, "c@example.com")));
+        assertNull(ledger().findByIdempotencyKey("signed-3").orElseThrow().signed(), "not known until sent");
+    }
+
+    @Test
+    @DisplayName("a held row waits without spending an attempt, and is claimable again when its hold ends (v3 C2)")
+    default void holdKeepsAttempts() {
+        assertTrue(ledger().insertIfAbsent(entry("held-1", NOW, "a@example.com")));
+        LedgerEntry claimed = ledger().claimDue(Kind.NOTIFY, NOW, NOW.plusSeconds(60), 10).get(0);
+        assertEquals(1, claimed.attempts());
+        assertTrue(ledger().hold(claimed.id(), claimed.claimToken(), NOW.plusSeconds(3600), "smime_unavailable: expired", NOW));
+        LedgerEntry held = ledger().findById(claimed.id()).orElseThrow();
+        assertEquals(State.PENDING, held.state());
+        assertEquals(0, held.attempts());
+        assertEquals("smime_unavailable: expired", held.lastError());
+        assertTrue(ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(60), NOW.plusSeconds(120), 10).isEmpty(), "held for an hour");
+        assertEquals(1, ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(3601), NOW.plusSeconds(3700), 10).size());
+        assertFalse(ledger().hold(claimed.id(), "stale-token", NOW.plusSeconds(10), "x", NOW), "only the claim holds");
+    }
+
+    @Test
+    @DisplayName("a self-test slot row — terminal, no recipient, no next attempt — is a claim: its key is taken once")
+    default void selfTestSlotRow() {
+        LedgerEntry slot = new LedgerEntry(UUID.randomUUID().toString(), "integration-1", Kind.SELF_TEST, Direction.OUT,
+                "<self-test-slot.1.0@eddi.invalid>", null, "slot", "self-test-slot:integration-1:1:0", null, State.DONE, 0, null, null, null, null,
+                NOW, NOW, NOW.plus(Duration.ofHours(2)));
+        assertTrue(ledger().insertIfAbsent(slot));
+        LedgerEntry again = new LedgerEntry(UUID.randomUUID().toString(), "integration-1", Kind.SELF_TEST, Direction.OUT,
+                "<self-test-slot.1.0.b@eddi.invalid>", null, "slot", "self-test-slot:integration-1:1:0", null, State.DONE, 0, null, null, null,
+                null, NOW, NOW, NOW.plus(Duration.ofHours(2)));
+        assertFalse(ledger().insertIfAbsent(again), "the slot is taken");
+        LedgerEntry stored = ledger().findByIdempotencyKey("self-test-slot:integration-1:1:0").orElseThrow();
+        assertNull(stored.recipient());
+        assertEquals(State.DONE, stored.state());
+        assertEquals(0, ledger().countPending(), "a slot is not pending");
     }
 
     @Test
@@ -511,5 +560,41 @@ interface EmailMessageLedgerContract {
         assertEquals(State.FAILED, after.state());
         assertEquals("BOUNCED: 5.1.1", after.lastError());
         assertEquals("conv-9", after.conversationId());
+    }
+
+    @Test
+    @DisplayName("approval hold: its own fields, changed only conditionally, untouched by a transition, a deferral or a claim")
+    default void approvalHold() {
+        LedgerEntry row = inbound("int-1", "<held@example.com>", "alice@example.com", NOW);
+        ledger().insertIfAbsent(row);
+        String hash = "0123456789abcdef".repeat(4);
+
+        assertTrue(ledger().transitionApproval(row.id(), null, "email_gate:awaiting_start", hash, NOW));
+        assertFalse(ledger().transitionApproval(row.id(), null, "email_gate:awaiting_start", hash, NOW), "only from the expected state");
+        assertTrue(ledger().transition(row.id(), State.RECEIVED, State.DONE, "conv-h", null, "email_gate:awaiting_start", false, NOW));
+
+        LedgerEntry held = ledger().findById(row.id()).orElseThrow();
+        assertEquals("email_gate:awaiting_start", held.approvalState());
+        assertEquals(hash, held.contentHash());
+        assertEquals(List.of(row.id()), ledger().findByApprovalState("email_gate:awaiting_start", NOW, 10).stream().map(LedgerEntry::id).toList(),
+                "a held row without a due time is found");
+
+        assertTrue(ledger().transitionApproval(row.id(), "email_gate:awaiting_start", "email_gate:start_approved", null, NOW));
+        assertTrue(ledger().transition(row.id(), State.DONE, State.RECEIVED, null, NOW, "email_gate:start_approved", false, NOW));
+        // A deferral and a claim rewrite lastError; the approval stays.
+        assertTrue(ledger().transition(row.id(), State.RECEIVED, State.RECEIVED, null, NOW.plusSeconds(60), "conversation_busy", false, NOW));
+        assertTrue(ledger().transition(row.id(), State.RECEIVED, State.CLAIMED, null, NOW.plusSeconds(60), null, true, NOW));
+        LedgerEntry claimed = ledger().findById(row.id()).orElseThrow();
+        assertNull(claimed.lastError());
+        assertEquals("email_gate:start_approved", claimed.approvalState());
+        assertEquals(hash, claimed.contentHash(), "a null hash keeps the recorded one");
+        assertTrue(ledger().findByApprovalState("email_gate:awaiting_start", NOW, 10).isEmpty());
+
+        LedgerEntry later = inbound("int-1", "<later@example.com>", "alice@example.com", NOW);
+        ledger().insertIfAbsent(later);
+        ledger().transitionApproval(later.id(), null, "email_gate:awaiting_start", hash, NOW);
+        ledger().transition(later.id(), State.RECEIVED, State.DONE, "conv-l", NOW.plusSeconds(600), "email_gate:awaiting_start", false, NOW);
+        assertTrue(ledger().findByApprovalState("email_gate:awaiting_start", NOW, 10).isEmpty(), "not due before its next look");
+        assertEquals(1, ledger().findByApprovalState("email_gate:awaiting_start", NOW.plusSeconds(601), 10).size());
     }
 }

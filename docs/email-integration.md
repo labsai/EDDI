@@ -37,21 +37,30 @@ existing mailbox (Exchange Online, Microsoft 365, any IMAP host), like a mail cl
 Credentials never sit in the integration. It names an EDDI [connection](connections.md), and the connection's
 `baseUrlAllowlist` must name the mailbox server's IMAP origin — `imaps://<host>` (port 993) or `imap://<host>:143`
 (STARTTLS). An `https` entry for the same host does not cover it, so a token allowed to call an HTTP API is not
-thereby allowed to log in to a mailbox. The connection must be bound `SERVICE`: a poll runs as no verified user, so a
-`PER_USER` connection is refused at save time.
+thereby allowed to log in to a mailbox. The connection must be bound `SERVICE` — or `MAILBOX` for a
+[Google Workspace dedicated mailbox](#google-workspace-a-dedicated-mailbox-linked-once-by-an-administrator): a poll
+runs as no verified user, so a `PER_USER` connection is refused at save time.
+
+Which providers work, with each one's hosts, ports, permissions, sending limits and DKIM behaviour and the
+provider's own documentation for every value, is on [Email Providers](email-providers.md).
 
 #### Exchange Online (OAuth client credentials)
+
+[Microsoft 365 Setup](microsoft-365.md#mailbox-over-imap-and-smtp) covers the app registration, a certificate instead
+of a client secret, and the negative test; the steps below are the short version.
 
 Basic authentication is retired on Exchange Online; IMAP uses OAuth 2.0 client credentials and SASL `XOAUTH2`.
 
 1. In Microsoft Entra ID, register an application and create a client secret.
-2. Add the API permission **Office 365 Exchange Online → Application permissions → `IMAP.AccessAsApp`** and grant
-   admin consent.
+2. Add the API permission **Office 365 Exchange Online → Application permissions → `IMAP.AccessAsApp`** — and, for
+   [conversation mode](#conversation-mode), **`SMTP.SendAsApp`** — and grant admin consent.
 3. In Exchange Online PowerShell, register the app's service principal and give it access to **this mailbox only**:
 
    ```powershell
    New-ServicePrincipal -AppId <application-id> -ObjectId <enterprise-application-object-id>
    Add-MailboxPermission -Identity "invoices@contoso.com" -User <service-principal-object-id> -AccessRights FullAccess
+   # conversation mode only: Microsoft requires SendAs for a client-credentials flow that sends
+   Add-RecipientPermission -Identity "invoices@contoso.com" -Trustee <service-principal-object-id> -AccessRights SendAs
    ```
 
    `IMAP.AccessAsApp` lets the app use the protocol; which mailboxes it may open is decided by `Add-MailboxPermission`.
@@ -76,6 +85,17 @@ Basic authentication is retired on Exchange Online; IMAP uses OAuth 2.0 client c
 
 EDDI logs in with the integration's `address` as the user and the token as the secret.
 
+Use a **dedicated mailbox**, never a person's own. An unlicensed shared mailbox is the obvious choice for a process
+address, but whether an app-only token can open one is not yet tested, and Microsoft requires a licensed mailbox for
+SMTP submission — so for conversation mode use a licensed one until that is settled
+([Email Providers → Shared mailboxes](email-providers.md#shared-mailboxes)).
+
+**Senders in your own tenant.** Microsoft documents that Microsoft 365 omits the DKIM signature between senders of the
+same organisation (EDDI has not yet confirmed this against a live tenant). Such a colleague's mail would arrive
+unsigned and be refused as `unauthenticated:none` while `requireAuthentication` is on (always, in conversation mode).
+Mail from outside the tenant is not affected. Details:
+[Email Providers → Microsoft 365](email-providers.md#microsoft-365--exchange-online).
+
 #### Any other IMAP host (app password)
 
 Create an app password at the provider (or a dedicated mailbox password), store it in the vault, and use a `BASIC`
@@ -91,22 +111,85 @@ connection. `headerName` is required by the connection model but not used by a m
 }
 ```
 
-#### Gmail and Google Workspace
+<a id="gmail-and-google-workspace"></a>
 
-**Not supported as an inbound channel today.** Gmail's IMAP takes OAuth through SASL `XOAUTH2`, and the token for a
-mailbox comes from an authorization-code grant: a person consents on Google's screen. EDDI files that grant `PER_USER`
-only — an `OAUTH2_AUTHORIZATION_CODE` connection must be bound `PER_USER`, the model refuses any other binding at save
-time — and a poll runs as no verified user, so it has no principal to look the grant up under. The integration is
-therefore refused at save: `platformConfig.connection` fails the check above with "is bound PER_USER, but a mailbox
-poll runs as no verified user".
+#### Google Workspace (a dedicated mailbox, linked once by an administrator)
+
+Gmail's IMAP and SMTP take OAuth through SASL `XOAUTH2`, and a Workspace user mailbox's token comes from an
+authorization-code grant — somebody has to sign in to Google **as the mailbox** once. A connection bound
+[`MAILBOX`](connections.md#dedicated-mailboxes-mailbox) holds one such grant per dedicated mailbox, linked by an
+`eddi-admin`; only an email integration's mail login can use it (any integration author can attach an
+integration to a linked mailbox, as with any connection). Only **dedicated** mailboxes
+(`eddi@eddi.solutions`), never a person's own: domain-wide delegation stays out.
+
+**Prerequisites** are those of the [Google Workspace recipe](google-workspace.md#prerequisites) for connections:
+connection settings `enabled`, `publicBaseUrl`, `credentialEndpointAllowlist` with `https://accounts.google.com` and
+`https://oauth2.googleapis.com`, an active vault, and the redirect URI from `GET /connectionstore/settings`. The
+mailbox does not sign in to EDDI, so it needs no OIDC account; the **linking administrator** does — a `MAILBOX`
+connection is refused at save (400) while `authorization.enabled=false`.
+
+1. **Google Cloud project and consent screen.** User type **Internal** (no Google verification for an internal app;
+   re-check Google's current policy). Scope `https://mail.google.com/` — IMAP and SMTP need the full-mail scope. Use
+   **a separate OAuth client** from the per-user recipe, so this scope never appears on the consent screen ordinary
+   users see.
+2. **OAuth client** (Web application), authorized redirect URI `<publicBaseUrl>/connections/callback`.
+3. **Workspace admin:** IMAP access enabled for the dedicated user.
+4. **Connection** (vault the client secret first):
+
+```json
+{
+  "name": "gws-support-mailbox",
+  "authType": "OAUTH2_AUTHORIZATION_CODE",
+  "binding": "MAILBOX",
+  "oauth": {
+    "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+    "tokenUrl": "https://oauth2.googleapis.com/token",
+    "clientId": "<client-id>",
+    "clientSecret": "${vault:gws-mailbox-client-secret}",
+    "scopes": ["https://mail.google.com/"],
+    "extraAuthParams": { "access_type": "offline", "prompt": "consent" },
+    "accountCheck": "google-gmail-profile"
+  },
+  "baseUrlAllowlist": ["imaps://imap.gmail.com", "smtps://smtp.gmail.com", "https://gmail.googleapis.com"]
+}
+```
+
+5. **Link the mailbox:** Manager → Connections → the connection → **Mailbox grants** → address → **Link mailbox**, and
+   sign in to Google **as the dedicated account**. (REST: `POST /connections/{name}/mailbox-grants/authorize` with
+   `{"address": "eddi@eddi.solutions"}`, then follow the returned URL in a browser.) The callback stores the grant only
+   when the Gmail profile (`users.getProfile`) of the new token is that address and the address is not the linking
+   administrator's own; either refusal comes back as `?error=mailbox_account_mismatch` or `?error=mailbox_is_own`, and
+   nothing is stored. The own-address check reads the administrator's `email` claim: when their token has no usable
+   one, it is skipped at authorize and at the callback, and a grant whose Gmail profile matches the address is stored.
+6. **Integration:** `connection: gws-support-mailbox`, `host: imap.gmail.com`, `address` the linked mailbox; in
+   conversation mode `smtpHost: smtp.gmail.com`, `smtpPort: 465`. `processedAction` `move:<folder>` is the safer choice
+   until Gmail's handling of the `$EddiProcessed` keyword is verified.
+
+**Saving before linking is allowed:** the save answers with the warning `email.mailbox-not-linked`, and every poll fails
+with category `NOT_CONNECTED` (backing off) until the mailbox is linked. The same happens when Google rejects the
+grant (`invalid_grant` — the password was reset, access was revoked): the integration's owners get one notice a day
+with reason `mailbox_not_linked`, and the Manager's Mailbox grants panel marks the mailbox for re-linking. The account
+is re-checked on **every** token refresh; a grant whose account is no longer the address is deleted and logged
+`[SECURITY]`.
+
+**Deleting the integration does not unlink the mailbox** — the grant belongs to the mailbox, not the integration.
+Unlink it on the connection's page, or `POST /connections/{name}/mailbox-grants/unlink`.
+
+> **Not verified against Google yet.** That `users.getProfile` accepts a token carrying only
+> `https://mail.google.com/`, and that refresh tokens of an Internal app do not expire like a Testing app's, are
+> taken from Google's documentation and must be confirmed on a real Workspace tenant before relying on them.
 
 An **app password** over `BASIC`, with `imaps://imap.gmail.com` in the connection's allowlist (and
-`smtps://smtp.gmail.com` or `smtp://smtp.gmail.com:587`, matching `smtpPort`, for conversation-mode replies), is not blocked by any code path — but it is **untested** with
-Gmail, and Google Workspace administrators commonly disable app passwords and IMAP access, so do not plan on it.
-
-What is planned: an admin-linked `SERVICE` grant (an administrator consents once for the integration's mailbox) and
-Workspace **domain-wide delegation**. Until then, Gmail and Drive work as **conversation tools** on each signed-in
-user's own account — see [Google Workspace](google-workspace.md).
+`smtps://smtp.gmail.com` or `smtp://smtp.gmail.com:587`, matching `smtpPort`, for conversation-mode replies), is not
+blocked by any code path. For **personal Gmail** that is the supported route, best effort: it needs 2-Step
+Verification, and EDDI has not tested it against a real mailbox. For **Google Workspace** it depends on the
+administrator, who controls IMAP access, and an app password may not be offered for an organisation account
+([Email Providers → Google Workspace](email-providers.md#google-workspace)), so prefer the `MAILBOX` connection.
+Linking only dedicated mailboxes is an **operator policy, not an enforced account-type restriction**: EDDI refuses the
+linking administrator's own address (when their token carries an `email` claim) and checks that the consenting account
+is the requested address, but an administrator who can sign in to another person's Gmail account can link it when the
+profile matches. There is **no domain-wide delegation**. A person's own Gmail and Drive work as
+**conversation tools** on each signed-in user's own account — see [Google Workspace](google-workspace.md).
 
 ### 2. The integration
 
@@ -183,8 +266,18 @@ conversation integration, which always keeps a thread in one conversation.
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
 | `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) or a mail was lost to a crash |
+| `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
 | `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. The Manager preselects `addressed` for new integrations; existing ones keep `always` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
+| `smtpHost` | *(none; required in conversation mode)* | The SMTP submission server. In trigger mode it is optional and used **only** for the [self-test](#sending-health-self-test): a trigger-mode integration still never replies. The connection's `baseUrlAllowlist` must then also name `smtp://<smtpHost>:587` or `smtps://<smtpHost>` |
+| `smtpPort` | `587` | `587` (STARTTLS, required — never a plaintext login) or `465` (TLS) |
+| `fromName` | *(none)* | Display name of the mail the integration sends; the address is `address`. At most 100 characters |
+
+Settings that a flat string map cannot hold — nested objects and lists — live in **`emailControl`**, an object next to
+`platformConfig` on the integration ([S/MIME signing](#smime-signing) is its first section; the sender, review and
+approval policies of later phases join it). It is valid on email integrations only (anywhere else: 400), its fields are
+all optional with the defaults below, and a typo in it is refused like an unknown key. It is stored with the integration
+in both datastores. Channel integrations are not part of a ZIP export, so it travels the way the integration does.
 
 **Targets.** Besides `name`, `type`, `targetId` and `triggers`, an email target takes three optional lists — all
 email-only, refused on any other channel type:
@@ -351,7 +444,9 @@ never sees the connecting IP). Details: [security.md → Mail Sender Authenticat
 authenticated mail, the headers that choose where it goes count only when its signature covers them: an unsigned
 `Subject` is no subject (no trigger-word routing), an unsigned `Reply-To` is ignored (the reply goes to the `From`),
 and only the signed `To`/`Cc` instances carry a plus-tag. `In-Reply-To` and `References` are used unsigned — Gmail does
-not sign them, and a continuation only ever reaches a conversation of the same authenticated sender. A
+not sign them, and a continuation only ever reaches a conversation that its authenticated sender started or — with
+`threadParticipants: anyAuthenticatedParticipant` — one that sent a reply to that address (see
+[Threads in conversation mode](#threads-in-conversation-mode)). A
 `Content-Type`, `Content-Transfer-Encoding` or `MIME-Version` added above the signed ones makes the mail
 unauthenticated; an unsigned `multipart/*` `Content-Type` (Gmail does not sign it) is accepted only when the signed
 body begins with its boundary, and `eddi.email.dkim.require-signed-content-headers=true` refuses it altogether — the
@@ -384,7 +479,8 @@ waiting for an approval waits in the mailbox and is retried.
    delivered twice runs once.
 2. **Sender authentication** (DKIM + DMARC alignment) as of the server's delivery time (`INTERNALDATE`). A temporary
    result (DNS trouble) leaves the mail unmarked for a later poll, for at most a day — it is not treated as
-   unauthenticated.
+   unauthenticated. Automated mail is not held back this way: the loop guard (step 3) needs no verdict, so such a
+   mail is refused as a loop at once.
 3. **Loop guard**: auto-replies and automated mail (`Auto-Submitted`, `X-Autoreply`, `X-Autorespond`, `Precedence:
    bulk|junk|list`, `List-Id`, `List-Unsubscribe`), bounces and delivery reports, null or daemon return paths, mail
    from the integration's own address or from another email integration's, mail EDDI itself sent, and replies to mail
@@ -496,8 +592,21 @@ curl -X POST "http://localhost:7070/channelstore/channels/$CHANNEL_ID/email-send
   change made by saving the whole integration as well, with no reason — with
   the actor, the integration, the old and new version, what was added and removed, and the `reason` (at most 500
   characters). An exact address is recorded as its keyed pseudonym — the token the inbound refusals and GDPR erasure
-  use for it — and only a domain pattern in clear, because a ledger entry can never be erased.
+  use for it — and only a domain pattern in clear, because a ledger entry can never be erased. **The entry is best
+  effort, not a guarantee:** it is written after the new version is stored, and a failed write never undoes the
+  change. With the ledger disabled (`eddi.audit.enabled=false`), unavailable, dropping the entry, or the node stopping
+  between the two steps, the change stands without its entry (a write that throws is logged as a warning; an entry the
+  ledger drops because its queue is full is not), and retrying
+  with the old `expectedVersion` gets a `409`, not the missing entry. The version history of the integration still
+  shows every change; who made it and why is in the ledger only.
 - Reading needs view access to the integration, changing it edit access.
+
+**Through the Platform Operator.** The operator reads the lists with the `GET` above and, with write scope, changes
+them only with the `POST` — never by saving the whole integration, whose `PUT` is not on its allow-list. It finds the
+integration's id with `GET /channelstore/channels/descriptors`, prefers exact addresses over `*@domain`, always sends a
+`reason` (it is what the audit entry records), reads the lists again after a `409`, and sends `"confirmOpen": true`
+only when the administrator asked for exactly that: letting every sender in. A conversation that a mail started, or
+led to, can never change channel integrations or sender lists or decide an approval ([below](#a-mail-cannot-change-its-own-rules)).
 
 ### A mail cannot change its own rules
 
@@ -507,6 +616,12 @@ and every member and nested discussion of it, a check-back it books (`schedule_f
 over A2A (the `X-Eddi-Turn-Origin` header). The taint is stored with the conversation, so a HITL resume next week or
 a self-continuation still carries it, and nothing clears it. A conversation of an `email:` or `email-anon:` user
 counts as tainted even when it predates the stored taint.
+
+The A2A header is accepted from any caller, without proof that a mail was involved, because it can only restrict. It
+is stored like any taint: when a peer reuses an A2A context, the conversation behind it stays tainted, and later turns
+in that context are refused the guarded operations below even if they did not send the header. That is a loss of
+availability for the peer, never a gain of privilege; a peer that mixes mail-started and other work under one
+principal should open a new context for the other work.
 
 **A team backlog carries it too.** A task a tainted turn files or changes — a team handoff (AUTO, or a REVIEW item a
 person later accepts), `POST /groupstore/groups/{id}/workspace/backlog`, the MCP `add_team_task`, a member's task
@@ -524,7 +639,7 @@ starts or continues is tainted too:
 |---|---|
 | `POST /agents/{id}/start`, `POST /agents/{conversationId}` (and the streaming, `/v1` and A2A variants); MCP `chat_with_agent`, `create_conversation`, `talk_to_agent`, `chat_managed` | the conversation, for good |
 | `POST`/`PUT /schedulestore/schedules`; MCP `create_schedule` | the schedule (`metadata.turnOrigin`), so every fire runs tainted; an edit never removes a stored taint |
-| `POST …/schedules/{id}/fire`, the dead-letter retry; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire; a retry also taints the schedule (setting `metadata.turnOrigin` alone, so a concurrent edit is kept) |
+| `POST …/schedules/{id}/fire`, the dead-letter retry and dismissal, enabling a schedule; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire, and the schedule itself (setting `metadata.turnOrigin` alone, so a concurrent edit is kept; only once the fire, retry or enable is allowed, so a refused one changes nothing); a fire also takes the taint of the stored row it claimed |
 | team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted |
 | `POST /groups/{id}/conversations` (and streaming); MCP `discuss_with_group`, `start_group_discussion` | the discussion and every member conversation |
 | a continuation or a follow-up of an existing discussion; MCP `continue_group_discussion`, `followup_with_member` | the discussion from then on, and every member turn, also of members an untainted round started |
@@ -597,7 +712,154 @@ This runtime check is the boundary. On top of it, saving an email integration is
 holds one of those tools by name (an LLM task's `tools` or `builtInToolsWhitelist`, an `mcpcalls` whitelist or call)
 or an `httpcalls` write to one of those paths. That check is best effort: it cannot see the tools an MCP server lists
 at runtime, skips GROUP targets and documents it cannot read, and does not run when the agent changes after the
-integration was saved.
+integration was saved. On an update it inspects only the targets the save adds or repoints: a target whose type and
+agent the stored version already had is not inspected again. So an edit that changes no target — tightening the sender
+lists, through the sender-list endpoint or a whole-document save — stays possible for exactly the integration whose
+agent gained such a tool after it was saved (the runtime refusal above still applies to its turns), while a save that
+points a target at another agent, or restores an older version that does, is checked as before. An update that turns
+another channel type into an email integration has every target inspected: none of them received mail before.
+
+## Keeping an email agent in bounds
+
+An approved sender can still ask for something nobody should do on their word alone. Several layers keep an email
+agent in bounds, from the outermost in:
+
+1. **The agent's tools are the blast radius.** Give an email-facing agent the fewest tools it needs. What it cannot
+   call, no mail can make it call.
+2. **The email approval gate**, per target (below): a mail turn's tool calls wait for a person, and a mail can wait
+   before the agent runs at all.
+3. **The agent's own tool approvals** (`hitlConfig.toolApprovals`, [hitl.md](hitl.md#tool-level-approval-gating)),
+   which apply to every turn — mail or not — and to which the email gate adds, never subtracts.
+4. **Sender lists and authentication** ([Managing senders](#managing-senders)): who can reach the agent at all.
+5. Later phases of the email plan add sender roles (it matters who said it), a review of the reply before it leaves,
+   and input/output guardrails once they ship.
+
+### The approval gate of a target
+
+Each AGENT target of an email integration takes three optional fields:
+
+```json
+{
+  "name": "orders",
+  "type": "AGENT",
+  "targetId": "<agentId>",
+  "triggers": ["orders"],
+  "approvalPolicy": "actions",
+  "readOnlyTools": ["http.get:*", "lookup_order"],
+  "rejectedReply": "We can't do that by mail. Please call us."
+}
+```
+
+| `approvalPolicy` | What happens to a mail for this target |
+|---|---|
+| `none` | Only the agent's own `toolApprovals` apply. The default of every target saved before the gate existed, so saved targets keep their behaviour; a tainted conversation with no recorded gate (one from before the gate existed) still fails closed as under `actions` until its next mail records one |
+| `actions` | The agent runs and answers; **every tool call that `readOnlyTools` does not name pauses for approval**. What the Manager preselects for a new email target |
+| `firstContact` | As `actions`, and a sender's **first mail to this target** waits for approval before the agent runs |
+| `everyTurn` | **Every mail** waits for approval before the agent runs |
+
+The values are ordered by strictness — `none` < `actions` < `firstContact` < `everyTurn` — and each one does
+everything the one before it does.
+
+- **Its own gate, not a merge.** The gate is applied to a mail turn after the agent's and the task's tool approvals
+  have been resolved, and only adds pauses. A call the agent exempts (`exempt` always wins inside `toolApprovals`), a
+  task under `eddi.hitl.tool.task-approvals.mode=replace` and an agent `timeoutPolicy: AUTO_APPROVE` do not let a mail
+  turn's call through. It covers every tool source the LLM task assembles (built-in, HTTP, MCP, A2A, delegation and the
+  others), the `CONVERSATION_START` turn of a new conversation included.
+- **`readOnlyTools`** are [tool-approval patterns](hitl.md#pattern-language): a bare name (`lookup_order`), a source
+  (`mcp:search`), or an HTTP endpoint (`http.get:*`, `http.get:/orders/{id}`). At most 100. A call that matches one runs
+  without the email gate — but **never one the agent's own `toolApprovals` gate**: `readOnlyTools` cannot un-gate
+  anything. EDDI cannot tell what changes something; list only tools that do not. Two built-in loop helpers that only
+  read what the turn already has are never held by the email gate: `discover_tools` (LAZY tool loading) and
+  `fetch_tool_response_page` — the built-in ones only (source `builtin`); a tool of another source with the same name is
+  gated like any other. A pattern that matches every tool (`*`) turns the gate off for tools: saving warns
+  `email.read-only-everything`. The reply tool of an answer-tool agent is not a tool call either. Every other call
+  counts — the conversation-recall and memory tools included (sources `recall:*` and `memory:*`) — so name them if they
+  should run freely.
+- **Timeout:** a pause the email gate caused is rejected automatically after `eddi.email.approval-gate.expiry`
+  (default `PT72H`) — `AUTO_REJECT`, whatever the agent's policy says. Any other pause of a mail turn keeps the agent's
+  timeout policy, except that it never auto-approves (`AUTO_APPROVE` becomes `AUTO_REJECT`). While the gate is armed
+  every tool call gets an id of its own, also for an agent without `toolApprovals` and for a model that sends no id, a
+  blank one or the same one twice, so each gated call can be decided separately and the expiry applies to it.
+- **Rule-driven calls are refused.** `httpcalls` (`ApiCallsTask`), `mcpcalls` (`McpCallsTask`) and an LLM task's
+  `httpCallRag` run from behavior rules, with no tool loop to pause in, so on a target with a policy a mail turn
+  **refuses** them unless `readOnlyTools` names them — an httpcall as `http.<method>:<path>`, `http:<name>` or its
+  name, an mcpcall as `mcp:<tool>`, its tool or its call name. The path is normalised exactly as the HTTP tools'
+  endpoints are (a leading slash added, an absolute URL reduced to its path), so one pattern means the same endpoint
+  for a rule-driven call and a tool call. The refusal is recorded on the step
+  (`httpCalls:emailGateRefused`, or the mcpcall's `…Error` entry). Saving warns `email.rule-calls-refused` when such a
+  target's workflow has `httpcalls` or `mcpcalls` steps.
+- **Refused** on GROUP targets (a group turn rejects tool approvals automatically, so the gate could not pause
+  anything — gate the member agents instead) and on non-email integrations: `400`.
+- Saving warns `email.approval-policy-none` for a target on `none` whose agent has tools or rule-driven calls.
+- **A mail that continues a conversation is gated as that conversation's target.** Which target a mail is routed to is
+  the sender's choice (a plus-tag, a word of the subject, or neither), while a reply continues its thread's
+  conversation whatever it is routed to. So for a continued conversation the gate is taken from the target of the
+  conversation's own agent, not from the routed one: a reply that falls to a default target without a gate still
+  waits, pauses and is refused as the thread's target says. When the conversation's agent cannot be read, or no single
+  target of the integration names it (the target was removed), the turn **fails closed**: no `readOnlyTools`, every
+  tool call waits, and the strictest policy of the integration's agent targets applies, so with an `everyTurn` or
+  `firstContact` target among them the mail also waits before the agent runs. Targets that all carry the same policy and `readOnlyTools` need no lookup. Two targets of the
+  *same* agent are not told apart: either may run that agent.
+- **Later turns of the conversation.** The gate reaches a turn in the reserved context key `emailApproval`, which
+  every mail turn carries — `policy: "none"` included. It is also **recorded on the conversation** (snapshot field
+  `emailApprovalGate`, next to `origin`; the latest mail's gate wins), so a turn of that conversation that no mail
+  started — a [self-continuation](long-jobs.md), a scheduled check-back on the same conversation, a HITL resume — is
+  gated exactly as the mail's turn was; under `everyTurn` such a new turn waits before it runs too (a rerun does not).
+  A tainted conversation that the email channel started but that has no recorded gate (one from before the gate was
+  recorded) **fails closed**: every tool call waits and rule-driven calls are refused, as under `actions` with no
+  `readOnlyTools`. A gate value that cannot be read fails closed the same way.
+- **A check-back that opens a new conversation.** `schedule_followup` with `target: agent` starts a fresh conversation, which
+  has no recorded gate to inherit. The booking turn's gate is therefore copied into the schedule
+  (`metadata.emailApprovalGate`, next to `metadata.turnOrigin`) and put into the new conversation's start context: the
+  tool overlay and the rule-call refusal apply from `CONVERSATION_START` on, and the conversation records the gate. Under
+  `everyTurn` the **scheduled message** waits for approval before the agent runs, like any later turn; the start turn
+  itself does not, because it holds nothing a mail wrote. The message stays on the held step and runs once, after the
+  approval. A gate that cannot be read fails closed. Editing the schedule keeps its gate. Schedules created through the
+  schedule API or MCP rather than `schedule_followup` are tainted but carry no gate.
+
+### Waiting before the agent runs
+
+Under `firstContact` and `everyTurn` the mail's conversation pauses **before any task of the turn runs**: for a new
+conversation before `CONVERSATION_START`, so no model is called and nothing is spent; for a continued conversation
+before its pipeline. It is an ordinary rule pause, so everything that handles approvals handles it unchanged:
+
+- approvers get the [notification](hitl.md#email-notifications), the Manager's **Approvals** page lists it, and MCP
+  `list_pending_approvals` / `resume_conversation` decide it. The pause reason names the target and whether the sender
+  was authenticated, never the address or the subject — it reaches the write-once audit ledger and the sender's own
+  notice. **What the approver reads is the pause's approval context**, which every approval surface shows (the
+  Manager's Approvals page and approval banner, `get_approval_status`, Slack): its first item, `Mail`, holds the
+  sender and whether they were authenticated, the subject, the attachment names and the first 2,000 characters of the
+  text, with credential shapes redacted;
+- in conversation mode an authenticated sender gets the [in-thread notice](#approvals-in-the-thread);
+- **approved** (with or without a note): the whole turn runs, from its first task. An edited answer has nothing to
+  replace and is ignored. For a new conversation the approval runs `CONVERSATION_START`, then puts the mail back: the
+  next poll fetches it again and runs it in that conversation, without asking a second time. **The approval binds the
+  mail that was held, not its Message-ID**, which any mail can carry: the ledger row keeps a SHA-256 of the raw mail
+  (`contentHash`), the poll fetches the candidate with that hash first (then the one where the mail was first seen),
+  and a mail that does not hash the same waits for approval again. The approval has its own ledger field
+  (`approvalState`), so a deferral or a retry before the turn runs keeps it;
+- **rejected** (or timed out): nothing of the turn runs. In conversation mode the sender gets the target's
+  `rejectedReply` — default "Your request was not approved." — and in trigger mode, which never replies, nothing. The
+  rejected mail stays on its step for the audit trail, but it is **withheld from every later model request** of the
+  conversation (the history, the rolling summary and the recall tool show `[earlier message withheld by a guardrail]`
+  in its place), so the next approved mail does not carry it to the agent. A
+  rejected **start** also ends the new conversation: its `CONVERSATION_START` never ran, so a later mail of the thread
+  starts a fresh one instead of continuing it.
+
+A held start is settled when its pause is decided, in either mode. The stranded sweep (`EmailInboundSweeper`) settles
+what that missed — a node that died, a start that ended in an error, a pause that was cancelled: from the conversation,
+approved → back to the poll; rejected → `email_gate:rejected` (and `rejectedReply`); approved but the start failed →
+`email_gate:start_failed`; no verdict → `email_gate:start_cancelled`; the conversation gone →
+`email_gate:conversation_gone`. In conversation mode the sender, who got the pause notice, hears the outcome. A hold
+still waiting for its approver is looked at again every `eddi.email.inbound.stranded-after`.
+
+**First contact** means: no earlier mail from that address to this integration whose turn ran to an answer in a
+conversation of this target's agent. Mail that was rejected, skipped, failed or is still waiting does not count. An
+unauthenticated sender is always a first contact — its `From` proves nothing. The check reads the message ledger, so a
+sender counts as new again once their rows expire (`eddi.email.ledger-retention`, default 30 days).
+
+A conversation that a mail turn starts — a delegate, a group member — is tainted ([above](#a-mail-cannot-change-its-own-rules))
+but carries no target, so it has no email gate of its own; the delegating tool call itself is gated.
 
 ## Sender roles
 
@@ -628,13 +890,13 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
   a replay before any role is looked at.
 - An authenticated sender no entry names is role **`default`**; an unauthenticated mail (only possible with
   `requireAuthentication: false`) is role **`anonymous`**. Both may have a policy; without one, `default` is today's
-  behaviour, and `anonymous` reaches every target but **never gets a tool**, whatever is stored.
+  behaviour, and `anonymous` reaches every target but **never gets a tool**, whatever is stored — once roles are active. With no `senderRoles` and no `rolePolicies` there is no ceiling at all, and unauthenticated mail (only possible with `requireAuthentication: false`) reaches the agent's own tools.
 - Every role in `senderRoles` needs a policy, even `{}`. A stored document whose role lacks one refuses that
   sender's mail (`blocked:role_without_policy`) rather than guess.
 - Without any `senderRoles` **and** any `rolePolicies`, nothing changes: every sender is `default`. Roles apply as soon
   as either is non-empty: a lone `anonymous` or `default` policy is a restriction and is enforced as one.
-- **Deviation until the approval gate (phase C4) ships:** the plan gives `anonymous` the target's `readOnlyTools`; that
-  field does not exist yet, so `anonymous` gets **no tools at all**, and once roles are active, unauthenticated mail
+- **`anonymous` gets no tools at all:** the plan gives it the target's `readOnlyTools`; the approval gate is configured
+  per target and a role does not read it, so `anonymous` gets **no tools**, and once roles are active, unauthenticated mail
   cannot reach a GROUP target either.
 
 **A role only narrows** — what applies is always the intersection of the role and what was already there:
@@ -642,12 +904,12 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
 | Policy field | Meaning | Limit |
 |---|---|---|
 | `targets` | Target names the role may reach; `["*"]` or absent for all | A mail routed elsewhere is refused `blocked:role_target_not_allowed`, never rerouted. A target's own `allowedSenders` still apply: a role never lets a sender past them. A continued conversation is judged by its agent, as for [per-target senders](#per-target-senders) |
-| `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`scheduleFollowup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `talk_to_agent`, `create_conversation`, `create_schedule`, …). A tool that calls EDDI's API by other means (an httpcall, an A2A peer) runs its target under the target's own tools, since only the origin taint crosses an HTTP hop: name such a tool in a role only deliberately. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
+| `tools` | The only tool names the role's turns may call | A ceiling, intersected with what the agent has: LLM tools of every source, `mcpcalls` and rule-driven `httpcalls` (by call name). It holds from the `CONVERSATION_START` turn on, survives a HITL resume, and is carried into an in-process delegation (`converseWithAgent`) and a follow-up check-back (`scheduleFollowup`, both conversation strategies). The model is only offered the permitted tools; LAZY loading is off under a ceiling (`discover_tools` is dropped and the permitted tools are offered directly). Tools that hand work to somewhere the ceiling cannot follow are **refused under any ceiling, even when named**: `handoff_to_team`, `addGroupTask` (the backlog a cadence works later), and EDDI's own MCP tools that start a group discussion, a conversation, a schedule or a cadence over the API (`discuss_with_group`, `start_group_discussion`, `add_team_task`, `chat_with_agent`, `talk_to_agent`, `create_conversation`, `create_schedule`, `followup_with_member`, `continue_group_discussion`, …). The ceiling does not cross an HTTP hop either (only the origin taint does), so under a ceiling an httpcall whose resolved request starts or runs a conversation (a write to `/agents/{id}/start`, `/agents/{conversationId}`, `/groups/{id}/conversations…` or `/a2a/…`) is refused whatever the call is named, and an A2A delegation is refused outright. A role with `tools` cannot reach a **GROUP** target — named, or through `["*"]` / no targets — whose members use their own tools |
 | `maxTurnsPerSenderPerDay` | The per-sender daily cap | At most the integration's `maxTurnsPerSenderPerDay`; absent or `0` inherits it; the lower one always applies |
 | `approvalPolicy` | Reserved for the email approval gate | Only `"none"` is accepted until the gate ships |
 | `sendOut` | Reserved for send-out to third parties | Only `false` is accepted until send-out ships |
 
-Saving refuses a widening policy (a cap above the integration's, a target it does not have), an `anonymous` policy
+Saving refuses a widening policy (a cap above the integration's, a target it does not have, `"*"` mixed with named targets), two targets whose names differ only in case or padding, two policy keys that differ only in padding, an `anonymous` policy
 with tools, reserved names (`default`, `anonymous`) in `senderRoles`, and `emailControl` on any other channel type.
 The runtime computes every limit as an intersection again, so a document that slipped past the check widens nothing.
 
@@ -669,11 +931,11 @@ bind to addresses, not EDDI users; identities stay `SELF_ASSERTED` and `PER_USER
 | `PUT` | `/channelstore/channels/{id}/email-roles` | `{expectedVersion, senderRoles, rolePolicies, reason}` (edit access); replaces both as a whole |
 
 A stale `expectedVersion` answers `409` with the current roles. Every change is a new version of the integration
-and one `EMAIL_SENDER_ROLES_CHANGED` audit entry naming the roles and policies added, removed or changed, and for a
+and, best effort (a disabled or full audit ledger drops the entry; the version history stays), one `EMAIL_SENDER_ROLES_CHANGED` audit entry naming the roles and policies added, removed or changed, and for a
 changed policy which fields (`policy~:customer[targets,tools,cap]`) — by role and field name, never an address — and
 the reason. The MCP tools are `list_email_roles` and `update_email_roles`. A
 whole-document save that leaves `emailControl` out while the stored version has roles is refused, so a client that
-does not know the field cannot drop them silently; send `"emailControl": {}` to remove them on purpose. Like every
+does not know the field cannot drop them silently (a body that carries only `emailControl.smime` is refused the same way); remove them on purpose with `update_email_roles` / `PUT .../email-roles` and `{}`. Like every
 channel write, a conversation that an email started can never change the roles: the tool and the path are on the
 [escalation guard](#managing-senders)'s lists. The Manager shows the roles under the sender lists; the Platform
 Operator can read them but not change them.
@@ -683,7 +945,12 @@ Operator can read them but not change them.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or
-  subject — for `eddi.email.ledger-retention` (30 days).
+  subject — for `eddi.email.ledger-retention` (30 days). A mail the approval gate held also keeps a SHA-256 of its raw
+  bytes (`contentHash`), which reveals nothing of it.
+- A mail the approval gate holds before the agent runs carries a view of itself for the approver — sender, subject,
+  attachment names and the first 2,000 characters of its text — in the turn's `emailApproval` context (so on the
+  conversation step, also after a rejection) and in the pause's approval context. It is conversation data like the
+  mail's input: erased and exported with the conversation. The recorded gate on the conversation never holds it.
 - **Erasure and export** by address (`DELETE /admin/gdpr/{address}` or the MCP tool) reach every
   `email:<integrationId>:<address>` identity — current integrations and those the address's ledger rows name — and the
   ledger rows. See [gdpr-compliance.md](gdpr-compliance.md).
@@ -694,6 +961,11 @@ Operator can read them but not change them.
   addresses, as the plain SHA-256 written before could. Only a deployment with neither a key nor a place to keep the
   salt falls back to an unsalted hash, and then that guarantee does not hold.
 - The mailbox host is a processor of the mail: [compliance-data-flow.md](compliance-data-flow.md#other-outbound-recipients).
+- **A dedicated mailbox is not a person.** Its grant on a `MAILBOX` connection is filed under `mailbox:<address>`, which
+  no erasure reaches: erasing the address as a *sender* deletes that sender's `email:` identities and ledger rows and
+  leaves the grant alone, and an erasure request for the principal `mailbox:<address>` itself is refused as a reserved
+  principal. Unlinking is a deliberate administrator action (`POST /connections/{name}/mailbox-grants/unlink`), so an
+  integration never stops reading mail as a side effect of a GDPR request.
 
 ## The message ledger
 
@@ -707,7 +979,129 @@ it is `UIDVALIDITY` plus the last settled UID, also kept in the `uidValidity`/`l
 so state written before opaque cursors loads unchanged. A changed `UIDVALIDITY` (the folder was rebuilt) rescans the folder, deduplicated by the ledger and the
 `$EddiProcessed` keyword.
 
+## Troubleshooting: why didn't EDDI act on a mail?
+
+Every mail the poll fetched has a ledger row for the ledger's retention (`eddi.email.ledger-retention`, 30 days), and
+a mail EDDI did not act on carries the reason. Nothing is ever sent back to the sender about it. Three ways to read
+the rows (none shows a subject or a body, since the ledger stores neither; a reason that quotes a provider's error
+is shown with credentials and connection-string passwords redacted):
+
+- **The Manager**: the **Mail log** section of the integration's page (`/manage/channels/<id>#mail-log`). It has
+  filters by direction, state and reason category, and a "Look up Message-ID" box.
+- **REST**, with edit access to the integration (the same rule as the suppression list). The response is 404 for a
+  channel that is not an email integration:
+
+  ```bash
+  # newest first, 50 per page; pass nextCursor back as `after`
+  curl "http://localhost:7070/channelstore/channels/<id>/email-log?direction=IN&state=REFUSED&reason=blocked&limit=50"
+  # one mail by its Message-ID (from the sender's mail client: "show original" / "view source")
+  curl -X POST http://localhost:7070/channelstore/channels/<id>/email-log/lookup \
+       -H 'Content-Type: application/json' -d '{"messageId": "<CAF1234@mail.example.com>"}'
+  ```
+
+  Filters: `direction` (`IN`, `OUT`), `kind` (`TRIGGER` = an inbound mail in either mode, `REPLY`, `NOTIFY`,
+  `NOTICE`), `state`, `reason` (a whole reason category such as `blocked` or `loop`, a row's `reasonCategory`:
+  `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
+  stored text would tell, one guessed character at a time, what the redaction hides), and `since`/`until` (ISO-8601
+  instants; `until` is exclusive). `limit` defaults to 50 and is clamped to 1–200. An unknown or malformed value, or a
+  malformed cursor, is a 400. A cursor is a position (time and row id), not a credential: the listing stays limited to
+  the integration in the path whatever cursor is sent.
+  A row has `id, kind, direction, messageId, state, reason, reasonCategory, conversationId, counterpart` (the sender
+  of an inbound mail, the recipient of an outbound one), `attempts, createdAt, updatedAt`. The lookup is a POST so
+  the Message-ID, which usually names a domain, stays out of access logs. It returns an **array** of the rows with
+  that id, inbound first — an inbound mail's, and that of a reply or notice EDDI sent (which carries a Message-ID of
+  its own; the reply to a mail shares its `conversationId`) — or 404 when there is none. A signature marker row (the replay guard's record of a DKIM signature) is not a mail
+  and is never returned, so looking up its key is a 404.
+- **The daily digest** (`ownerDigest: daily`): from 00:05 UTC, one mail per day to the `ownerNotifyAddresses` that
+  pass `eddi.mail.notify.allowed-recipient-domains`, with the previous UTC day's inbound counts by outcome
+  (`done`, `refused:<category>`, `deferred:<category>`, …) and the Manager link. It holds counts only, no addresses,
+  subjects or bodies. A day without mail sends nothing, and so does a day whose only mail was refused as a loop
+  (`refused:loop`: auto-replies, bounces, mail from EDDI itself — still visible in the mail log); otherwise such
+  mail, the digest included, would trigger the next day's digest. It counts the rows still in the ledger when it is
+  sent: with an `eddi.email.ledger-retention` near one day, the earliest rows of the day may have expired by then,
+  so for complete counts keep the retention above 24 hours plus the longest delay you expect between UTC midnight
+  and the digest (it is due from 00:05 UTC and goes out with the next inbound sweep, `eddi.email.inbound.sweep-interval`,
+  or later if no node runs one) — two days is a comfortable floor. It needs the [system mailer](hitl.md#email-notifications),
+  and the inbound sweep sends it, so no extra schedule is involved. It is sent synchronously, last in the sweep and
+  from the same read of the integrations as the poll-schedule check, so a slow relay never delays that sweep's
+  stranded-turn recovery or schedule repair. A sweep that is due while the digests are still going out is skipped
+  on that node, and so is every later one until they are done: the integrations and their owner addresses are mailed
+  one after another, so with many integrations opted in and a slow relay the digest run can outlast several sweep
+  intervals. It is sent at most
+  once: one node claims the day
+  before counting, so a count or relay failure loses that day's digest rather than risking two. With no owner address
+  inside the allowed domains nothing is claimed, so the digest still goes out once one is added that day.
+
+What the reason means. The category is the part before the first `:`:
+
+| `reason` | State | Meaning |
+|---|---|---|
+| *(none)* | `DONE` | The turn ran. Look at the conversation (`conversationId`) for what the agent did |
+| `group_discussion` | `DONE` | The mail started a group discussion; `conversationId` is the group conversation's id |
+| `reply_rebuild_failed:<n>` | `TURN_SUBMITTED` | Conversation mode: the turn ran, but its reply could not be rebuilt yet; the sweep has tried `n` times and tries again |
+| `loop:<auto_submitted…>`, `loop:own_address`, `loop:other_integration`, `loop:eddi_message_id`, `loop:refers_to_eddi_mail` | `REFUSED` | An auto-reply, a list or bulk mail, a delivery report, mail from this or another integration's address, or a reply to mail EDDI sent. See [How a mail is processed](#how-a-mail-is-processed) step 3 |
+| `blocked:no_single_sender` | `REFUSED` | The mail has no `From`, or more than one |
+| `blocked:blocklist` | `REFUSED` | The sender matches `senderBlocklist` (or is the integration's own address) |
+| `blocked:not_allowlisted` | `REFUSED` | `senderAllowlist` is set and the sender matches none of its entries |
+| `unauthenticated:<verdict>` | `REFUSED` | No aligned DKIM pass (`fail`, `none`, `pass-unaligned`, …) and `requireAuthentication` is on (always in conversation mode) |
+| `processing_restricted` | `REFUSED` | The sender has restricted the processing of their data ([GDPR](gdpr-compliance.md)); the mail is not run |
+| `unroutable` | `REFUSED` | No target matched and there is no usable default target |
+| `too_large`, `too_large:input` | `REFUSED` | Over `maxMessageBytes`, or the rendered input was too long |
+| `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed |
+| `failed:<exception>` | `REFUSED` or `RECEIVED` | Submitting the turn failed; retried with back-off, then refused |
+| `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
+| `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
+| `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
+| `unauthenticated:unsigned_message_id`, `duplicate:replayed_signature` | `REFUSED` | *Coming with the inbound-mail hardening (signed headers only):* a mail whose signature covers no `Message-ID`, or a replay of a signature already seen. Its marker rows (`signature_seen`) are hidden from the log |
+
+When **no row is found**, first rule out the filters and paging (clear the filters, load more). Then: the row may
+have expired (`eddi.email.ledger-retention`, 30 days by default — a mail fetched and processed earlier leaves no
+trace once its row is gone), or the mail was never fetched — it may sit in another folder (`folder` is polled, spam
+folders are not) or have arrived before the integration existed. Check the mailbox and the poll's state in the
+[Operations](#operations) logs.
+
 ## Operations
+
+**Upgrading on PostgreSQL.** Two indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
+the ledger is used: `idx_email_ledger_thread` for the per-thread reply cap and `idx_email_ledger_integration_created`
+for the mail log. The build itself does not block mail processing on a large ledger, and nodes of this version issue
+no other DDL while it runs (they create only what is missing). Until an index exists, the query it serves scans the
+integration's rows. A failed build is retried after 30 seconds, 2 minutes and 10 minutes, then logged as a WARN and
+tried again on the next restart; an index an interrupted build left invalid is dropped and rebuilt. To build them
+ahead of an upgrade instead:
+`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_thread ON email_message_ledger (integration_id, thread_key, kind, created_at);`
+and
+`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_integration_created ON email_message_ledger (integration_id, created_at DESC, id COLLATE "C" DESC);`
+(the first needs the `thread_key` column, which the first start of this version adds).
+A statement that ran without an error has not necessarily built a usable index: `IF NOT EXISTS` skips any index of
+that name, including one an earlier interrupted `CONCURRENTLY` build left **invalid**, and such an index serves no
+query (a node of this version would drop and rebuild it in the background). So check both on the ledger table itself
+before relying on them:
+`SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created');`
+must return both names with `true`. An index is also `false` while its build is still running, so first make sure
+`SELECT * FROM pg_stat_progress_create_index;` shows no build (yours or a node's) in progress; only then is a `false`
+row a leftover: run `DROP INDEX CONCURRENTLY IF EXISTS <name>;`, then its statement above again, and check once more.
+A name missing from the result was not created on this table.
+
+**Upgrading on MongoDB.** The same two indexes (`idx_email_ledger_thread` and `idx_email_ledger_integration_created`)
+are built on a background thread the first time the ledger is used, not while the ledger starts: mail processing never
+waits for them, and a slow or failing build cannot delay or prevent the ledger's start. Until an index exists, the
+query it serves scans the integration's rows and returns the same results. A failed build is retried after 30 seconds,
+2 minutes and 10 minutes, then logged as a WARN and tried again on the next restart. To build them ahead of an upgrade
+instead, in `mongosh`:
+`db.email_message_ledger.createIndex({integrationId: 1, threadKey: 1, kind: 1, createdAt: 1}, {name: "idx_email_ledger_thread"})`
+and
+`db.email_message_ledger.createIndex({integrationId: 1, createdAt: -1, _id: -1}, {name: "idx_email_ledger_integration_created"})`.
+
+**Rolling upgrades and rollbacks.** A node of an **earlier** version behaves differently: on its first use of the
+ledger it runs `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` unconditionally, and both
+take a table lock before they check whether there is anything to do. Issued while the concurrent build runs, that DDL
+waits for the build, and every ledger write queues behind it, which stalls mail processing on all nodes until the
+build ends. So do not start or restart an earlier-version node while the build runs. Upgrade every node, then let the
+build finish: it is done once `SELECT indisvalid FROM pg_index WHERE indexrelid = 'idx_email_ledger_integration_created'::regclass`
+(and the same for `idx_email_ledger_thread`) returns `true` (`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build
+to finish first. Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the
+background once the validity check above returns `true` for both.
 
 | Property | Default | |
 |---|---|---|
@@ -724,6 +1118,9 @@ so state written before opaque cursors loads unchanged. A changed `UIDVALIDITY` 
 | `eddi.email.dns.cache-max-entries`, `eddi.email.dns.cache-max-ttl` | `10000`, `1h` | The DNS answer cache; each record's TTL is honoured up to the cap |
 | `eddi.email.dkim.max-delivery-age` | `7d` | How far back the server's delivery time may date a DKIM check, so a short signature expiry still verifies for mail that waited |
 
+On **Windows**, set `eddi.email.dns.servers`: without it the DNS client takes every resolver the system reports,
+including those of disconnected adapters, and on a development machine every DKIM lookup then failed temporarily.
+
 A failed poll (connection, login, folder) is logged at WARN with its category, recorded on the mailbox state, and
 backs off `pollSeconds × 2^(failures−1)`, up to an hour; the schedule itself is never dead-lettered by a mail server
 outage, and the fire log carries the reason. The poll schedule is managed by the integration: editing or firing it
@@ -737,8 +1134,10 @@ for a mail `actWhen: addressed` refused, `outcome=bounce`
 for a delivery report that applied to a reply), `eddi_email_poll_duration_seconds{…,outcome}`,
 `eddi_email_poll_cursor_resets_total`, `eddi_email_ledger_stranded_recovered_total{outcome}` (`requeued`, `lost`, `done`,
 `failed`, `awaiting_human`, `resubmitted`, `reply_rebuilt`), plus the deployment-wide `eddi_email_auth_total{result}`, `eddi_email_poll_marked_total{result}`, `eddi_email_dns_lookups_total` and the `eddi_email_ledger_pending` gauge (see [metrics.md](metrics.md) for the full list).
-Conversation mode adds `eddi_email_outbound_total{kind="reply",outcome}` (`sent`, `retry`, `failed`, `suppressed`,
-`throttled`, `refused`, `bounced`, `no_output`), `eddi_email_outbound_latency_seconds{kind="reply"}` and
+Conversation mode adds `eddi_email_outbound_total{kind="reply",outcome,signed}` (`sent`, `retry`, `failed`, `suppressed`,
+`throttled`, `refused`, `bounced`, `no_output`, `held` — S/MIME required and impossible; `signed` is `true` only for a
+message that left S/MIME-signed), the self-test's `eddi_email_outbound_total{kind="self_test"}`, the gauge
+`eddi_email_smime_certificate_days_left{integration}`, `eddi_email_outbound_latency_seconds{kind="reply"}` and
 `eddi_email_suppressions_total{reason}`. Described in [metrics.md](metrics.md), charted in the Full Metrics dashboard's
 Integrations row.
 
@@ -752,6 +1151,112 @@ Integrations row.
 - A mail resubmitted after a crash needs the mail still in the polled or move folder, with a real Message-ID.
 - Up to `eddi.email.poll.max-messages-per-poll × 20` envelopes are listed per poll; a backlog of mail deferred
   beyond that waits until the deferred mail settles.
+
+## S/MIME signing
+
+Mail the integration sends through **its own SMTP relay** — replies, pause notices and the [self-test](#sending-health-self-test)
+— is S/MIME-signed by default once a signing certificate is configured: a clear-signed `multipart/signed` message
+(detached `application/pkcs7-signature`, SHA-256; RSA PKCS#1 v1.5 or ECDSA by the key's type). The recipient's mail
+client shows it as signed by the mailbox, the signature survives forwarding, and a client without S/MIME still shows the
+text. It is signed immediately before SMTP submission, after the body is final. Owner notices, digests and HITL
+notifications go through the deployment's system mailer and are **not** signed.
+
+The signed text part is always **quoted-printable** (or base64). Replies are `format=flowed`, which ends every
+soft-wrapped line in a space; sent as `7bit`, a relay that strips trailing whitespace would change the signed bytes
+and break the signature, and the part cannot be re-encoded after signing (RFC 1847). So EDDI re-encodes a `7bit` or
+`8bit` text part as quoted-printable before it signs: a trailing space travels as `=20` (RFC 3676 §4.2), and the
+recipient sees the same text.
+
+The signature carries **no `SMIMECapabilities`** attribute. That attribute tells a correspondent's client which
+encryption algorithms the signer can decrypt, and EDDI never decrypts mail: an encrypted reply would reach the agent as
+an unreadable attachment. A client can still encrypt to a certificate it collected from a signature, so prefer a
+**signing-only certificate** (key usage `digitalSignature`/`nonRepudiation`, without `keyEncipherment`), to which no
+client encrypts.
+
+```json
+{
+  "channelType": "email",
+  "platformConfig": { "mode": "conversation", "address": "agent@contoso.com", "smtpHost": "smtp.office365.com", "...": "..." },
+  "emailControl": { "smime": { "sign": "required", "connection": "agent-smime" } }
+}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned and the save warns `email.smime-no-certificate`, so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `true`, with a WARN, so the integration still loads |
+| `emailControl.smime.connection` | *(none)* | Name of a connection of auth type [`SMIME_SIGNING`](connections.md#an-smime-signing-certificate) holding the certificate and key |
+
+Under `true`, a configured certificate that cannot sign (expired, say) does not stop mail: it goes out unsigned, the
+save warns `email.smime-certificate-unusable` and the daily check tells the owners.
+
+**The certificate** is a credential, so it lives on a connection, never in these settings. It must fit the mailbox,
+checked when the integration is saved and again every day (`eddi.email.smime.check-interval`, default `24h`):
+
+- an `rfc822Name` subject alternative name — or, without one, the subject's e-mail attribute — equals `address`
+  (compared normalised). A certificate for another address is refused under `required` and a warning otherwise;
+- key usage, when present, includes `digitalSignature` or `nonRepudiation` (either is enough, RFC 8550 §4.4.2);
+  extended key usage, when present, includes `emailProtection`;
+- it is valid now. Within 30 days of expiry the save warns `email.smime-certificate-expiring`, the owners get the notice
+  `certificate_expiring` once a day, and `eddi_email_smime_certificate_days_left{integration}` shows the days left;
+- its chain is sound. Best, it builds to a root in the JDK trust store. A bundle that builds from the leaf through
+  its intermediate(s) to a root that is **not** in the JDK trust store — shipped with the bundle, or absent from it, as
+  in the usual `.p12` of an S/MIME-only CA (leaf and intermediate, no root) — still signs, with the warning
+  `email.smime-untrusted-chain`. A chain is refused (`chain`) only when it is broken: a certificate whose issuer is in
+  the bundle does not verify with that issuer's key, or the leaf comes alone without the intermediates that lead to a
+  root. An expired, address-mismatched or wrong-usage leaf is refused whatever its chain.
+
+**What EDDI checks, and what it leaves to the recipient.** EDDI refuses only what makes a signature unusable for
+everyone: the address, the key usages, the validity dates and a chain whose signatures do not verify. It does not check
+revocation, and it does not decide whether a root is trustworthy — **trust is the recipient's decision**, made by their
+mail client and its trust store. A root that is not publicly trusted is a warning, never a refusal.
+
+OUT rows of the [message ledger](#the-message-ledger) record `signed: true|false` (never the signature), and
+`eddi_email_outbound_total` carries `signed="true|false"`.
+
+**How clients show it — unverified.** Whether Gmail (consumer and Workspace), Outlook desktop and web, Apple Mail and
+Thunderbird show a clear-signed message from a public-CA S/MIME certificate as signed, and whether any of them needs
+RSA-PSS, has not been checked against real clients yet; EDDI signs with PKCS#1 v1.5, which every S/MIME client
+supports. Gmail shows S/MIME signatures only on Workspace editions with S/MIME enabled.
+
+## Sending-health self-test
+
+DKIM is done by your mail provider for your domain, not by EDDI — but EDDI can tell you when it is not happening. A
+common case: a domain publishes the provider's DKIM key, but signing was never started, so the provider signs with its
+own stand-in domain and every receiver, EDDI included, treats the mail as unauthenticated
+(`unauthenticated:pass-unaligned`).
+
+`POST /channelstore/channels/{id}/email-self-test` (edit access; at most 5 per integration per clock hour (UTC), else 429 — counted
+atomically across the cluster by claiming one of the hour's slot rows in the ledger, so a fixed window: up to 10 can start across the turn of an hour) sends a
+short mail from the integration to its own `address` through its SMTP relay — trigger mode too, which never replies but
+may test its relay — signed as `emailControl.smime` says, and answers `{status: "waiting", token, expiresAt}`. The
+token is shown only in that answer; only its SHA-256 is stored. When the next poll reads the mail back, it is
+recognised **before** the own-address refusal, its result is recorded and it is settled as `self_test`: it never starts
+a turn. The token travels only in the `X-EDDI-Self-Test` header, never in the body, and the returned mail counts only
+when its `Message-ID` is the one the test was sent with, so a forged or quoting mail cannot write a result. A token is
+valid for 15 minutes and for one use — a replayed or forwarded copy, or an expired test, is refused like any other mail
+from the integration's own address. A relay that rewrites the `Message-ID` or drops unknown headers therefore makes
+the test expire rather than report. Starting a test does not trigger a poll, and expiry is decided when the mail is
+collected: with `pollSeconds` above 900, or while a failing poll is backing off, the mail can arrive back after the
+15 minutes and the test reports `expired`. Fire the poll schedule `email-poll:<integrationId>` through `/schedulestore`
+after starting the test, shorten the interval, or start another test (at most 5 per hour).
+
+`GET /channelstore/channels/{id}/email-self-test/{token}` returns `status` (`waiting`, `done`, `expired`,
+`send_failed`), the raw `checks` and `findings` in plain words, for example:
+
+> Your provider signs as `labs-ai.20230601.gappssmtp.com`, not `labs.ai`: start DKIM authentication for `labs.ai` in
+> your provider's admin console.
+
+It reports the DKIM verdict and signing domain, DMARC alignment, whether the S/MIME signature verified — for this
+mailbox's certificate, and how far the chain the signature carries builds: `verified` (to a publicly trusted root,
+finding `smime.verified`), `verified_untrusted_root` (to a root outside the JDK trust store, finding
+`smime.untrusted-root`, a warning) or `chain_broken` (finding `smime.chain-broken`, a problem) — and whether the domain
+publishes DMARC (advice only). **Microsoft 365 does not DKIM-sign mail
+inside one organisation**, so there an unsigned result is reported as `inconclusive`, with the advice to test from
+outside. The Manager runs it from the integration's page (**Run self-test**); REST clients use `POST /channelstore/channels/{id}/email-self-test` (and `GET` on the token it returns), MCP clients `run_email_self_test`.
+
+On Windows, dnsjava without `eddi.email.dns.servers` uses every adapter's resolvers, including dead or disconnected
+ones, and DKIM lookups can then fail temporarily: the self-test then says the DKIM result is incomplete. Set
+`eddi.email.dns.servers` on such hosts.
 
 ## Conversation mode
 
@@ -777,17 +1282,29 @@ Integrations row.
 }
 ```
 
+The allowlist's `*@contoso.com` entry admits colleagues, but on Microsoft's documentation a colleague in the same
+Microsoft 365 tenant sends **unsigned** mail, which this mode refuses
+([Senders in your own tenant](#exchange-online-oauth-client-credentials)) — so this example would answer only
+`partner.example`. Not yet confirmed against a live tenant.
+
 ### Before you switch it on
 
 - **DKIM and DMARC for the mailbox's domain.** EDDI submits the reply to `smtpHost`; it does not sign it. The mail
   server must sign outgoing mail with DKIM for the domain of `address`, and that domain should publish DMARC —
   otherwise replies land in spam or are rejected, and the people you answer cannot tell your mail from a forgery.
-  Exchange Online and most hosters sign submitted mail once DKIM is enabled for the domain.
+  Microsoft documents that Microsoft 365 does not DKIM-sign custom-domain mail until an administrator enables it, and
+  Google Workspace needs an administrator to publish a key and click Start authentication
+  ([Email Providers](email-providers.md)).
 - **SMTP submission for the connection.** The same connection logs in to IMAP and SMTP, so its `baseUrlAllowlist`
   must also name `smtp://<smtpHost>:587` (STARTTLS, the default) or `smtps://<smtpHost>` (port 465). Exchange Online:
-  add `smtps://smtp.office365.com` or `smtp://smtp.office365.com:587` to the allowlist, and allow SMTP AUTH for the
-  mailbox (`Set-CASMailbox -SmtpClientAuthenticationDisabled $false`); the token's scope
-  `https://outlook.office365.com/.default` covers both. `smtpHost` passes the same socket policy as `host`.
+  keep `smtpPort` at `587` and add `smtp://smtp.office365.com:587` to the allowlist — Microsoft documents port 587 (or
+  25) for client submission and says a client that defaults to 465 lacks the TLS it requires. Give the app
+  `SMTP.SendAsApp`, grant the service principal **SendAs** on the mailbox
+  (`Add-RecipientPermission -Identity <address> -Trustee <service-principal-object-id> -AccessRights SendAs`; Microsoft's note: a
+  client-credentials flow that sends needs it, on top of `FullAccess`), and allow SMTP AUTH for the mailbox
+  (`Set-CASMailbox -Identity <address> -SmtpClientAuthenticationDisabled $false`); with Entra ID security defaults on,
+  SMTP AUTH stays off. The token's scope `https://outlook.office365.com/.default`
+  covers IMAP and SMTP. `smtpHost` passes the same socket policy as `host`.
 - **The agent.** It now writes to people. Everything under [Security](#security) applies, and tool approvals matter
   more: an approved tool's result can end up in a reply.
 
@@ -795,9 +1312,7 @@ Integrations row.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `smtpHost` | — (required) | The SMTP submission server |
-| `smtpPort` | `587` | `587` (STARTTLS, required — never a plaintext login) or `465` (TLS) |
-| `fromName` | *(none)* | Display name of the replies' `From`; the address is `address`. At most 100 characters |
+| `smtpHost` | — (required) | The SMTP submission server ([common key](#every-key) since v3; required here) |
 | `replyTemplate` | `{output}` | Wraps the agent's answer: Qute, with `{output}` and the answered mail's `{mail.subject}`, `{mail.from}`, `{mail.fromName}`, `{mail.date}`. The answer and the subject are data — a `{…}` the model writes is printed, never evaluated. At most 4000 characters |
 | `aiDisclosure` | `This reply was written by an AI assistant.` | Appended after a blank line to every reply. **An empty value switches it off**, and the save warns (`email.ai-disclosure-disabled`): transparency rules such as Art. 50 of the EU AI Act ([eu-ai-act-compliance.md](eu-ai-act-compliance.md)) expect people to know they are talking to an AI. At most 500 characters |
 | `threadParticipants` | `originalSenderOnly` | Who may continue a conversation ([Threads in conversation mode](#threads-in-conversation-mode)) |
@@ -875,7 +1390,8 @@ ends `FAILED` (`CONTENT_UNAVAILABLE`).
 A delivery status notification (`multipart/report`) that arrives in the mailbox is still refused as input, but first
 read: when it names a Message-ID this integration sent and reports a **permanent** failure (5.x.x) **for that reply's
 recipient**, the reply row ends `FAILED` (`BOUNCED: <status>`) and the address goes on the integration's suppression
-list; a delay (4.x.x) is noted on the row. Anything else in a report is ignored — a report is untrusted mail, and it
+list; a delay (4.x.x) is noted on the row. `<status>` is only the leading RFC 3463 code of the report's `Status`
+field (`5.1.1`), or `?` when it does not start with one. Anything else in a report is ignored — a report is untrusted mail, and it
 counts only for an id EDDI minted and sent to that one recipient. **No mail is sent to a suppressed address** (checked
 when the reply is queued and again before every attempt).
 
@@ -899,7 +1415,9 @@ the agent designer wrote — **never the tool or its arguments**. When the pause
 continuation after an approval, or a plain notice after a rejection, a cancellation or a timeout; the approver is
 never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A
 pause in a new conversation's `CONVERSATION_START` turn, before the mail's own turn, sends no notice; the mail waits
-in the mailbox until the conversation continues.
+in the mailbox until the conversation continues. The exception is the email approval gate's own wait before the
+agent runs ([Waiting before the agent runs](#waiting-before-the-agent-runs)): that pause carries the mail, so the
+sender gets the notice.
 
 Human takeover of an email conversation (a person answering from the Manager) does not exist yet: EDDI has no
 takeover feature ([planning/human-takeover-design.md](../planning/human-takeover-design.md) is a design under review).

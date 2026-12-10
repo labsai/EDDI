@@ -8,7 +8,6 @@ import ai.labs.eddi.configs.channels.model.EmailControl.RolePolicy;
 import ai.labs.eddi.configs.channels.model.EmailControl.SenderRole;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,7 +45,7 @@ public final class EmailSenderRoles {
 
     /** {@code targets} entry meaning every target of the integration. */
     public static final String ALL_TARGETS = "*";
-    /** The only {@code approvalPolicy} accepted until the approval gate (C4). */
+    /** The only role-level {@code approvalPolicy} accepted: the gate is per target. */
     public static final String APPROVAL_NONE = "none";
 
     public static final int MAX_ROLES = 20;
@@ -97,7 +96,12 @@ public final class EmailSenderRoles {
         if (targets != null) {
             for (ChannelTarget target : targets) {
                 if (target != null && target.getName() != null) {
-                    targetsByName.putIfAbsent(target.getName().trim().toLowerCase(Locale.ROOT), target);
+                    // One identity for uniqueness and for role admission: two targets that differ
+                    // only in case or padding would otherwise be reached by one role name.
+                    if (targetsByName.putIfAbsent(target.getName().trim().toLowerCase(Locale.ROOT), target) != null) {
+                        errors.add("emailControl: targets '" + clip(target.getName()) + "' and another target have the same name apart "
+                                + "from case and surrounding spaces; sender roles cannot tell them apart. Rename one.");
+                    }
                 }
             }
         }
@@ -137,6 +141,9 @@ public final class EmailSenderRoles {
                 errors.add("emailControl.senderRoles: role '" + role + "' has more than " + MAX_SENDERS_PER_ROLE + " senders.");
             }
             for (String sender : rawSenders) {
+                if (rawSenders.size() > MAX_SENDERS_PER_ROLE) {
+                    break; // already refused; do not scan an oversized list quadratically
+                }
                 try {
                     String normalised = EmailSenderLists.normalise(sender);
                     if (!senders.contains(normalised)) {
@@ -154,6 +161,10 @@ public final class EmailSenderRoles {
         Map<String, RolePolicy> rawPolicies = control.getRolePolicies() == null ? Map.of() : control.getRolePolicies();
         for (Map.Entry<String, RolePolicy> entry : rawPolicies.entrySet()) {
             String role = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (policies.containsKey(role)) {
+                errors.add("emailControl.rolePolicies: '" + role + "' is given twice (keys differ only in surrounding spaces).");
+                continue;
+            }
             if (!declared.contains(role) && !RESERVED_ROLES.contains(role)) {
                 errors.add("emailControl.rolePolicies: '" + clip(entry.getKey()) + "' is not a role in senderRoles (nor 'default' or "
                         + "'anonymous').");
@@ -173,10 +184,11 @@ public final class EmailSenderRoles {
         if (!errors.isEmpty()) {
             throw new IllegalArgumentException(String.join(" ", errors));
         }
-        if (roles.isEmpty() && policies.isEmpty()) {
+        if (roles.isEmpty() && policies.isEmpty() && control.getSmime() == null) {
             return null;
         }
-        return new EmailControl(roles.isEmpty() ? null : roles, policies.isEmpty() ? null : policies);
+        // Everything else the control holds (S/MIME settings) is carried through as is.
+        return new EmailControl(control.getSmime(), roles.isEmpty() ? null : roles, policies.isEmpty() ? null : policies);
     }
 
     private static RolePolicy validatePolicy(String role, RolePolicy policy, Map<String, ChannelTarget> targetsByName, int integrationCap,
@@ -184,6 +196,9 @@ public final class EmailSenderRoles {
         String where = "emailControl.rolePolicies." + role;
         List<String> targets = null;
         boolean allTargets = true;
+        if (policy.targets() != null && policy.targets().contains(ALL_TARGETS) && policy.targets().size() > 1) {
+            errors.add(where + ".targets: '" + ALL_TARGETS + "' means every target and must stand alone.");
+        }
         if (policy.targets() != null && !policy.targets().contains(ALL_TARGETS)) {
             allTargets = false;
             targets = new ArrayList<>();
@@ -234,8 +249,8 @@ public final class EmailSenderRoles {
 
         String approvalPolicy = policy.approvalPolicy() == null ? null : policy.approvalPolicy().trim();
         if (approvalPolicy != null && !APPROVAL_NONE.equals(approvalPolicy)) {
-            errors.add(where + ".approvalPolicy: '" + clip(approvalPolicy) + "' needs the email approval gate, which this version does "
-                    + "not have yet; only 'none' is accepted. Restrict the role's tools instead.");
+            errors.add(where + ".approvalPolicy: '" + clip(approvalPolicy) + "' cannot be set on a role: the email approval gate is "
+                    + "configured per target (approvalPolicy of the target); only 'none' is accepted here. Restrict the role's tools instead.");
         }
         if (Boolean.TRUE.equals(policy.sendOut())) {
             errors.add(where + ".sendOut: send-out to third parties is not available in this version; leave it out or false.");
@@ -274,8 +289,13 @@ public final class EmailSenderRoles {
                 changes.add("role-:" + name);
             }
         }
-        if (!new ArrayList<>(oldRoles.keySet()).equals(new ArrayList<>(newRoles.keySet()))
-                && new HashSet<>(oldRoles.keySet()).equals(new HashSet<>(newRoles.keySet()))) {
+        // Precedence is the relative order of the roles both versions have (first match
+        // wins), so it is recorded even when the same edit adds or removes a role.
+        List<String> keptBefore = new ArrayList<>(oldRoles.keySet());
+        keptBefore.retainAll(newRoles.keySet());
+        List<String> keptAfter = new ArrayList<>(newRoles.keySet());
+        keptAfter.retainAll(oldRoles.keySet());
+        if (!keptBefore.equals(keptAfter)) {
             changes.add("order");
         }
         Map<String, RolePolicy> oldPolicies = before == null || before.getRolePolicies() == null ? Map.of() : before.getRolePolicies();

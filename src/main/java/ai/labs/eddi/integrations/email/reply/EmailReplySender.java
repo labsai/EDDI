@@ -21,6 +21,8 @@ import ai.labs.eddi.engine.mail.PlainTextMailRenderer.RenderedMail;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.integrations.email.EmailApprovalNotes;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.EmailMetrics;
@@ -60,6 +62,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -107,6 +111,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class EmailReplySender {
 
     private static final Logger LOGGER = Logger.getLogger(EmailReplySender.class);
+
+    /**
+     * An RFC 3463 enhanced status code ({@code class.subject.detail}), the only
+     * part of a delivery report's {@code Status} field that is kept.
+     */
+    private static final Pattern ENHANCED_STATUS = Pattern.compile("([245]\\.\\d{1,3}\\.\\d{1,3})(?![\\d.])");
 
     /** How long a claim holds a row: covers connect and submission timeouts. */
     static final Duration LEASE = Duration.ofMinutes(5);
@@ -177,6 +187,10 @@ public class EmailReplySender {
     private final Executor executor;
     private final Duration retention;
     private final LedgerRetry retry;
+    /**
+     * How long a reply held for its S/MIME signature waits before it is given up.
+     */
+    private final Duration smimeMaxHold;
 
     /**
      * What this node's group replies were built from, by row id, so a retry can
@@ -194,9 +208,19 @@ public class EmailReplySender {
             Instance<AuditLedgerService> auditLedger, GdprPseudonymizer pseudonymizer, MeterRegistry meterRegistry, ManagedExecutor executor,
             @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d") Duration retention,
             @ConfigProperty(name = "eddi.email.outbound.max-attempts", defaultValue = "6") int maxAttempts,
-            @ConfigProperty(name = "eddi.email.outbound.retry-backoff", defaultValue = "1m") Duration retryBackoff) {
+            @ConfigProperty(name = "eddi.email.outbound.retry-backoff", defaultValue = "1m") Duration retryBackoff,
+            @ConfigProperty(name = "eddi.email.smime.max-hold", defaultValue = "72h") Duration smimeMaxHold) {
         this(ledger, suppressions, directory, conversationService, (MailTransport) transport, composer, ownerNotifier, auditLedger, pseudonymizer,
-                meterRegistry, (Executor) executor, retention, maxAttempts, retryBackoff);
+                meterRegistry, (Executor) executor, retention, maxAttempts, retryBackoff, smimeMaxHold);
+    }
+
+    /** For tests: as below, with the default {@link #DEFAULT_SMIME_MAX_HOLD}. */
+    public EmailReplySender(IEmailMessageLedger ledger, IEmailSuppressionStore suppressions, EmailIntegrationDirectory directory,
+            IConversationService conversationService, MailTransport transport, EmailReplyComposer composer, EmailOwnerNotifier ownerNotifier,
+            Instance<AuditLedgerService> auditLedger, GdprPseudonymizer pseudonymizer, MeterRegistry meterRegistry, Executor executor,
+            Duration retention, int maxAttempts, Duration retryBackoff) {
+        this(ledger, suppressions, directory, conversationService, transport, composer, ownerNotifier, auditLedger, pseudonymizer, meterRegistry,
+                executor, retention, maxAttempts, retryBackoff, DEFAULT_SMIME_MAX_HOLD);
     }
 
     /**
@@ -206,7 +230,7 @@ public class EmailReplySender {
     public EmailReplySender(IEmailMessageLedger ledger, IEmailSuppressionStore suppressions, EmailIntegrationDirectory directory,
             IConversationService conversationService, MailTransport transport, EmailReplyComposer composer, EmailOwnerNotifier ownerNotifier,
             Instance<AuditLedgerService> auditLedger, GdprPseudonymizer pseudonymizer, MeterRegistry meterRegistry, Executor executor,
-            Duration retention, int maxAttempts, Duration retryBackoff) {
+            Duration retention, int maxAttempts, Duration retryBackoff, Duration smimeMaxHold) {
         this.ledger = ledger;
         this.suppressions = suppressions;
         this.directory = directory;
@@ -218,12 +242,15 @@ public class EmailReplySender {
         this.pseudonymizer = pseudonymizer;
         this.metrics = new EmailMetrics(meterRegistry);
         this.executor = executor;
-        this.retention = retention == null || retention.isZero() || retention.isNegative() ? Duration.ofDays(30) : retention;
+        this.retention = retention == null || retention.isZero() || retention.isNegative()
+                ? Duration.ofDays(30)
+                : retention.compareTo(MIN_RETENTION) < 0 ? MIN_RETENTION : retention;
         this.retry = new LedgerRetry(ledger, maxAttempts, retryBackoff);
+        this.smimeMaxHold = saneMaxHold(smimeMaxHold, this.retention);
         // Every attempt can hold its lease and then wait the longest backoff. The
         // direct executor runs eviction on the writing thread, not some time later.
         this.groupReplies = Caffeine.newBuilder().maximumSize(MAX_CACHED_GROUP_REPLIES)
-                .expireAfterWrite(LEASE.plus(LedgerRetry.MAX_BACKOFF).multipliedBy(retry.maxAttempts())).executor(Runnable::run).build();
+                .expireAfterWrite(groupReplyLifetime(retry.maxAttempts(), this.smimeMaxHold)).executor(Runnable::run).build();
     }
 
     // --- Entry points --------------------------------------------------------
@@ -303,6 +330,14 @@ public class EmailReplySender {
      * approvers are staff, the sender is outside.
      */
     public Optional<LedgerEntry> onResumeCompleted(String conversationId, HitlVerdict verdict, Instant now) {
+        // The email approval gate held this mail before its new conversation started
+        // (email plan v3 §8.1): settled here in either mode — trigger mode too, which
+        // sends nothing but must still hand an approved mail back to the poll.
+        Optional<LedgerEntry> held = heldStartOf(conversationId);
+        if (held.isPresent()) {
+            SimpleConversationMemorySnapshot snapshot = readFull(conversationId);
+            return snapshot == null ? Optional.empty() : settleHeldStart(held.get(), snapshot, verdict, now).reply();
+        }
         Optional<Located> located = locate(conversationId);
         if (located.isEmpty()) {
             return Optional.empty();
@@ -311,7 +346,234 @@ public class EmailReplySender {
         if (snapshot == null) {
             return Optional.empty();
         }
+        LedgerEntry inbound = located.get().inbound();
+        if (rejectedBeforeRun(snapshot.getConversationOutputs(), inbound.messageId())) {
+            ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
+        } else if (verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
+                && (AWAITING_HUMAN_NOTE.equals(inbound.lastError()) || RECOVERED_AWAITING_HUMAN_NOTE.equals(inbound.lastError()))) {
+            // The turn ran after all: the mail is an answered contact now (firstContact).
+            ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, null, false, now);
+        }
         return resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name()).flatMap(request -> enqueue(request, now));
+    }
+
+    /** The note the inbound processor closes a paused mail's row with. */
+    static final String AWAITING_HUMAN_NOTE = "awaiting_human";
+
+    /**
+     * The same note, as the sweeper writes it when it closes a paused mail whose
+     * completion callback was lost.
+     */
+    static final String RECOVERED_AWAITING_HUMAN_NOTE = "recovered:awaiting_human";
+
+    /** The latest mail of {@code conversationId} when the email gate holds it. */
+    private Optional<LedgerEntry> heldStartOf(String conversationId) {
+        if (conversationId == null) {
+            return Optional.empty();
+        }
+        try {
+            return ledger.findInboundTurn(conversationId, true).filter(row -> EmailApprovalNotes.AWAITING_START.equals(row.approvalState()));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Ledger rows of conversation %s could not be read: %s", sanitize(conversationId), e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * How a held start was settled ({@link #settleHeldStart}).
+     *
+     * @param outcome
+     *            the row's new {@code approvalState}, or null when nothing changed
+     *            (still waiting, or settled by someone else)
+     * @param reply
+     *            the notice queued to the sender, if any
+     */
+    public record HeldStartOutcome(String outcome, Optional<LedgerEntry> reply) {
+        static HeldStartOutcome unchanged() {
+            return new HeldStartOutcome(null, Optional.empty());
+        }
+    }
+
+    /**
+     * Settles a mail the email approval gate held before its conversation started
+     * ({@link EmailApprovalNotes#AWAITING_START}), from what its conversation shows
+     * — called by the resume observer and by the stranded sweep, which catches what
+     * the observer missed (a node that died, an event that never came). Once: the
+     * {@code approvalState} change is conditional, and only its winner acts.
+     * <ul>
+     * <li>still paused or running: nothing changes;</li>
+     * <li>approved, and the start did not fail:
+     * {@link EmailApprovalNotes#START_APPROVED}, the row back to {@code RECEIVED}
+     * for the next poll;</li>
+     * <li>rejected: {@link EmailApprovalNotes#REJECTED}, and in conversation mode
+     * the target's {@code rejectedReply};</li>
+     * <li>approved but the start ended in ERROR:
+     * {@link EmailApprovalNotes#START_FAILED};</li>
+     * <li>no verdict (the pause was cancelled):
+     * {@link EmailApprovalNotes#START_CANCELLED}.</li>
+     * </ul>
+     * The last three tell the sender, in conversation mode, as a resume would (the
+     * same reply key, so an observer and a sweep send it once).
+     *
+     * @param verdictHint
+     *            the verdict of the resume event, used only when the step records
+     *            none; may be null
+     */
+    public HeldStartOutcome settleHeldStart(LedgerEntry row, SimpleConversationMemorySnapshot snapshot, HitlVerdict verdictHint, Instant now) {
+        if (row == null || snapshot == null || !EmailApprovalNotes.AWAITING_START.equals(row.approvalState())) {
+            return HeldStartOutcome.unchanged();
+        }
+        ConversationState state = snapshot.getConversationState();
+        if (state == ConversationState.AWAITING_HUMAN || state == ConversationState.IN_PROGRESS) {
+            return HeldStartOutcome.unchanged();
+        }
+        var outputs = snapshot.getConversationOutputs();
+        int step = outputs == null ? -1 : EmailReplyThread.mailStep(outputs, row.messageId());
+        Object recorded = step >= 0 ? outputs.get(step).get(HITL_DECISION_OUTPUT) : null;
+        // The decision on the held mail is the pre-run one, which the step records
+        // under its own key. hitlDecision is the step's LAST decision: an approved
+        // start whose turn then paused on a tool call carries that call's verdict
+        // there, and a rejected tool call is not a rejected mail. Only a step from
+        // before that key was written falls back to hitlDecision and the event.
+        boolean rejectedBeforeRun = outputs != null && rejectedBeforeRun(outputs, row.messageId());
+        boolean approvedBeforeRun = step >= 0
+                && EmailApprovalGate.APPROVED_OUTPUT_VALUE.equals(outputs.get(step).get(EmailApprovalGate.REJECTED_OUTPUT_KEY));
+        String verdict = rejectedBeforeRun
+                ? HitlVerdict.REJECTED.name()
+                : approvedBeforeRun
+                        ? HitlVerdict.APPROVED.name()
+                        : recorded != null ? String.valueOf(recorded) : verdictHint != null ? verdictHint.name() : null;
+        String outcome;
+        if (HitlVerdict.REJECTED.name().equals(verdict)) {
+            outcome = EmailApprovalNotes.REJECTED;
+        } else if (state == ConversationState.ERROR) {
+            outcome = EmailApprovalNotes.START_FAILED;
+        } else if (state == ConversationState.EXECUTION_INTERRUPTED) {
+            // An operator cancelled the start's own tool approval after the mail was
+            // approved: cancelling a turn is terminal for it, so the held mail must not
+            // go back to the poll and run again.
+            outcome = EmailApprovalNotes.START_CANCELLED;
+        } else if (HitlVerdict.APPROVED.name().equals(verdict)) {
+            outcome = EmailApprovalNotes.START_APPROVED;
+        } else {
+            outcome = EmailApprovalNotes.START_CANCELLED;
+        }
+        boolean approved = EmailApprovalNotes.START_APPROVED.equals(outcome);
+        // An approval is recorded as "being reopened" first: it stays recoverable until
+        // the row is back on the poll, whatever stops this node in between, or finds
+        // the
+        // row not closed yet (the hold and the close of a row are two writes).
+        if (!ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START,
+                approved ? EmailApprovalNotes.START_REOPENING : outcome, null, now)) {
+            return HeldStartOutcome.unchanged();
+        }
+        if (approved) {
+            // CONVERSATION_START has run; the mail itself goes back to the poll — its
+            // turn answers it, so nothing is sent here.
+            try {
+                completeApprovedStart(row.id(), now);
+            } catch (RuntimeException e) {
+                // The approval stays recorded; the sweep finishes the reopening.
+                LOGGER.warnf("Mail %s was approved but could not be handed back to the poll yet: %s", row.id(), e.getMessage());
+            }
+            return new HeldStartOutcome(outcome, Optional.empty());
+        }
+        try {
+            ledger.transition(row.id(), State.DONE, State.DONE, null, null, outcome, false, now);
+            LOGGER.infof("Mail %s held before its conversation started was settled: %s", row.id(), outcome);
+            Optional<EmailIntegration> integration = directory.find(row.integrationId());
+            if (integration.isEmpty() || !integration.get().settings().replies()) {
+                return new HeldStartOutcome(outcome, Optional.empty());
+            }
+            Located located = new Located(row, integration.get().settings());
+            return new HeldStartOutcome(outcome,
+                    resumeRequest(located, snapshot, verdict == null ? "NONE" : verdict).flatMap(request -> enqueue(request, now)));
+        } catch (RuntimeException e) {
+            // The notice was not queued: keep the row on the held-start sweep, which
+            // tries again (the reply key makes a second queueing a no-op).
+            reopenHeldStart(row, outcome, now);
+            throw e;
+        }
+    }
+
+    /**
+     * Puts a held start back on {@code AWAITING_START} after its settlement failed
+     * part-way.
+     */
+    private void reopenHeldStart(LedgerEntry row, String settledAs, Instant now) {
+        try {
+            ledger.transitionApproval(row.id(), settledAs, EmailApprovalNotes.AWAITING_START, null, now);
+        } catch (RuntimeException again) {
+            LOGGER.warnf("Held mail %s was settled as %s but could not be put back for a retry: %s", row.id(), settledAs, again.getMessage());
+        }
+    }
+
+    /**
+     * Hands an approved held start ({@link EmailApprovalNotes#START_REOPENING})
+     * back to the poll: its row goes {@code DONE} to {@code RECEIVED}, then the
+     * approval is recorded as {@link EmailApprovalNotes#START_APPROVED}. Safe to
+     * repeat — the stranded sweep calls it for every approval the node that made it
+     * did not finish. A row not closed yet (the hold and the close of a row are two
+     * writes) is left for a later call; a row that already ran, or was already
+     * reopened, is not reopened again.
+     *
+     * @return whether the approval is complete
+     */
+    public boolean completeApprovedStart(String rowId, Instant now) {
+        LedgerEntry current = ledger.findById(rowId).orElse(null);
+        if (current == null || !EmailApprovalNotes.START_REOPENING.equals(current.approvalState())) {
+            return false;
+        }
+        switch (current.state()) {
+            case DONE -> {
+                // Closed by the hold (or by the stranded sweep) and not reopened yet. A mail
+                // that ran was promoted to START_APPROVED when the poll claimed it, so a
+                // DONE row still being reopened has not run.
+                if (!ledger.transition(rowId, State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now)) {
+                    return false;
+                }
+                LOGGER.infof("Mail %s was approved; its turn runs at the next poll of integration %s", rowId, sanitize(current.integrationId()));
+            }
+            case RECEIVED, CLAIMED -> {
+                // Reopened already (or being processed as an approved mail).
+            }
+            case TURN_SUBMITTED -> {
+                return false; // not closed yet
+            }
+            default -> {
+                // The row ended some other way (refused, failed): there is nothing to reopen.
+                ledger.transitionApproval(rowId, EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.CONVERSATION_GONE, null, now);
+                return false;
+            }
+        }
+        return ledger.transitionApproval(rowId, EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.START_APPROVED, null, now);
+    }
+
+    /**
+     * The conversation output a resume records its verdict in
+     * ({@code Conversation#resume}).
+     */
+    static final String HITL_DECISION_OUTPUT = "hitlDecision";
+
+    /**
+     * The conversation of a held start is gone: the row ends
+     * {@link EmailApprovalNotes#CONVERSATION_GONE}, nothing is sent.
+     */
+    public boolean settleHeldStartGone(LedgerEntry row, Instant now) {
+        if (row == null || !ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START, EmailApprovalNotes.CONVERSATION_GONE, null, now)) {
+            return false;
+        }
+        ledger.transition(row.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.CONVERSATION_GONE, false, now);
+        return true;
+    }
+
+    /**
+     * Whether the mail's step is one the email approval gate's rejection answered
+     * before the agent ran ({@code Conversation#rejectBeforeRun}).
+     */
+    static boolean rejectedBeforeRun(List<? extends Map<String, Object>> outputs, String messageId) {
+        int step = EmailReplyThread.mailStep(outputs, messageId);
+        return step >= 0 && EmailApprovalGate.REJECTED_OUTPUT_VALUE.equals(outputs.get(step).get(EmailApprovalGate.REJECTED_OUTPUT_KEY));
     }
 
     /**
@@ -389,7 +651,17 @@ public class EmailReplySender {
         if (step < 0) {
             return Optional.empty();
         }
-        String text = resumeText(verdict, snapshot.getConversationState(), EmailReplyThread.lastText(outputs));
+        String text;
+        if (rejectedBeforeRun(outputs, inbound.messageId())) {
+            // The target's rejectedReply, as the rejection wrote it; none configured
+            // (trigger mode) means nothing is sent.
+            text = EmailReplyThread.textOf(outputs.get(step));
+            if (text.isBlank()) {
+                return Optional.empty();
+            }
+        } else {
+            text = resumeText(verdict, snapshot.getConversationState(), EmailReplyThread.lastText(outputs));
+        }
         String discriminator = verdict + "." + sha256(text).substring(0, 16);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.RESUME, discriminator, text));
@@ -518,7 +790,7 @@ public class EmailReplySender {
             groupReplies.put(row.id(), request);
         }
         try {
-            executor.execute(() -> attempt(row, prepared));
+            executor.execute(() -> attempt(row, prepared, now));
         } catch (RejectedExecutionException e) {
             // The lease runs out and the sweep makes the attempt.
             LOGGER.debugf("Reply %s queued for the sweep: %s", row.id(), e.getMessage());
@@ -526,9 +798,11 @@ public class EmailReplySender {
         return Optional.of(row);
     }
 
-    /** One attempt of a claimed row. Never throws. */
-    void attempt(LedgerEntry row, Prepared prepared) {
-        Instant now = Instant.now();
+    /**
+     * One attempt of a claimed row, at {@code now} (the sweep's time, or the time
+     * the row was written for its first attempt). Never throws.
+     */
+    void attempt(LedgerEntry row, Prepared prepared, Instant now) {
         try {
             if (suppressions.isSuppressed(row.integrationId(), row.recipient())) {
                 if (ledger.complete(row.id(), row.claimToken(), State.SUPPRESSED, null, SUPPRESSED_RECIPIENT, now)) {
@@ -537,16 +811,22 @@ public class EmailReplySender {
                 }
                 return;
             }
-            String provider = transport.send(row.integrationId(), prepared.settings(), prepared.mail().mime(), row.recipient());
-            if (ledger.complete(row.id(), row.claimToken(), State.SENT, provider, null, now)) {
-                metrics.reply("sent");
-                metrics.replyLatency(Duration.between(row.createdAt(), now));
+            MailTransport.Sent sent = transport.sendMail(row.integrationId(), prepared.settings(), prepared.mail().mime(), row.recipient());
+            String provider = sent.providerResponse();
+            if (ledger.complete(row.id(), row.claimToken(), State.SENT, provider, null, sent.signed(), now)) {
+                metrics.reply("sent", sent.signed());
+                // Wall clock: the first attempt runs with the time the row was written.
+                metrics.replyLatency(Duration.between(row.createdAt(), Instant.now()));
                 audit(row, "sent", provider, null);
                 groupReplies.invalidate(row.id());
                 LOGGER.infof("Email integration %s: reply %s for conversation %s sent", sanitize(row.integrationId()), row.id(),
                         sanitize(row.conversationId()));
             }
         } catch (MailSendException e) {
+            if (e.getCategory() == MailSendException.Category.SIGNING) {
+                hold(row, prepared.settings(), e, now);
+                return;
+            }
             String error = e.getCategory() + ": " + truncate(e.getMessage());
             retry.deferOrFail(row, error, e.isPermanent(), now, () -> fail(row, prepared.settings(), error, now), () -> {
                 metrics.reply("retry");
@@ -557,6 +837,102 @@ public class EmailReplySender {
             LOGGER.warnf(e, "Email integration %s: reply %s failed unexpectedly", sanitize(row.integrationId()), row.id());
             String error = "OTHER: " + e.getClass().getSimpleName();
             retry.deferOrFail(row, error, false, now, () -> fail(row, prepared.settings(), error, now), () -> metrics.reply("retry"));
+        }
+    }
+
+    /**
+     * How long a reply held for its S/MIME certificate waits before it is tried
+     * again.
+     */
+    static final Duration SMIME_HOLD = Duration.ofHours(1);
+
+    /**
+     * The shortest ledger retention the sender runs with: two holds' worth of slack
+     * plus one hold, so a held row always reaches its give-up step before the
+     * ledger removes it. A smaller {@code eddi.email.ledger-retention} is raised.
+     */
+    static final Duration MIN_RETENTION = SMIME_HOLD.multipliedBy(3);
+
+    /**
+     * How long a group reply's content stays retrievable: every retry attempt can
+     * hold its lease and wait the longest backoff, and a reply held for its S/MIME
+     * certificate must still be there when the hold ends.
+     */
+    static Duration groupReplyLifetime(int maxAttempts, Duration maxHold) {
+        return LEASE.plus(LedgerRetry.MAX_BACKOFF).multipliedBy(maxAttempts).plus(maxHold);
+    }
+
+    /** The default of {@code eddi.email.smime.max-hold}. */
+    public static final Duration DEFAULT_SMIME_MAX_HOLD = Duration.ofHours(72);
+
+    /** The {@code lastError} of a reply given up after its hold. */
+    public static final String SMIME_HOLD_EXPIRED = "smime_unavailable:expired";
+
+    /**
+     * The configured maximum hold, made sane: the default when unset or not
+     * positive, at least one {@link #SMIME_HOLD}, and short enough that the ledger
+     * retention never removes a held row before it is given up — which would end it
+     * with no FAILED row, no audit entry and no notice.
+     */
+    static Duration saneMaxHold(Duration configured, Duration retention) {
+        Duration hold = configured == null || configured.isZero() || configured.isNegative() ? DEFAULT_SMIME_MAX_HOLD : configured;
+        if (hold.compareTo(SMIME_HOLD) < 0) {
+            hold = SMIME_HOLD;
+        }
+        Duration ceiling = retention.minus(SMIME_HOLD.multipliedBy(2));
+        if (ceiling.compareTo(SMIME_HOLD) < 0) {
+            ceiling = SMIME_HOLD; // a retention below MIN_RETENTION; the constructor raises it, this keeps the
+                                  // method total
+        }
+        if (hold.compareTo(ceiling) > 0) {
+            LOGGER.warnf("eddi.email.smime.max-hold (%s) is not shorter than eddi.email.ledger-retention (%s); held replies are given up "
+                    + "after %s instead, before retention removes them.", hold, retention, ceiling);
+            hold = ceiling;
+        }
+        return hold;
+    }
+
+    /**
+     * {@code sign: required} and the reply cannot be signed: it is never sent
+     * unsigned. The row waits (without spending an attempt) and is tried again
+     * hourly, so it leaves as soon as the certificate is fixed; the owners hear
+     * about it once a day. A reply still unsigned {@code eddi.email.smime.max-hold}
+     * (72h by default) after it was written is given up: FAILED with
+     * {@value #SMIME_HOLD_EXPIRED}, audited, and the owners get a final notice. The
+     * signature is always tried first, so a certificate fixed in time still sends
+     * the reply, however late.
+     */
+    private void hold(LedgerEntry row, EmailChannelSettings settings, MailSendException e, Instant now) {
+        String reason = truncate(e.getMessage() != null && e.getMessage().startsWith("smime_unavailable")
+                ? e.getMessage()
+                : "smime_unavailable: " + e.getMessage());
+        Instant giveUpAt = row.createdAt().plus(smimeMaxHold);
+        if (!now.isBefore(giveUpAt)) {
+            expireHold(row, settings, reason, now);
+            return;
+        }
+        Instant next = now.plus(SMIME_HOLD);
+        if (next.isAfter(giveUpAt)) {
+            next = giveUpAt;
+        }
+        if (ledger.hold(row.id(), row.claimToken(), next, reason, now)) {
+            metrics.reply("held");
+            LOGGER.warnf("Email integration %s: reply %s held, it cannot be S/MIME-signed and signing is required: %s",
+                    sanitize(row.integrationId()), row.id(), reason);
+            notifyOwners(row.integrationId(), settings, EmailOwnerNotifier.Reason.SMIME_UNAVAILABLE, now);
+        }
+    }
+
+    /** The end of a hold: FAILED, audited, the owners told. */
+    private void expireHold(LedgerEntry row, EmailChannelSettings settings, String reason, Instant now) {
+        String error = truncate(SMIME_HOLD_EXPIRED + " (held " + smimeMaxHold.toHours() + "h; " + reason + ")");
+        if (ledger.complete(row.id(), row.claimToken(), State.FAILED, null, error, now)) {
+            metrics.reply("failed");
+            audit(row, "failed", null, error);
+            groupReplies.invalidate(row.id());
+            LOGGER.warnf("Email integration %s: reply %s for conversation %s given up after %s held for its S/MIME signature: %s",
+                    sanitize(row.integrationId()), row.id(), sanitize(row.conversationId()), smimeMaxHold, reason);
+            notifyOwners(row.integrationId(), settings, EmailOwnerNotifier.Reason.SMIME_HOLD_EXPIRED, now);
         }
     }
 
@@ -636,7 +1012,7 @@ public class EmailReplySender {
                 failTerminal(row, settings, "RENDER: " + truncate(e.getMessage()), now);
                 return;
             }
-            attempt(row, new Prepared(settings, rendered));
+            attempt(row, new Prepared(settings, rendered), now);
             return;
         }
         Optional<LedgerEntry> inbound = ledger.findById(ref[0]);
@@ -675,7 +1051,7 @@ public class EmailReplySender {
             failTerminal(row, settings, "RENDER: " + truncate(e.getMessage()), now);
             return;
         }
-        attempt(row, new Prepared(settings, mail));
+        attempt(row, new Prepared(settings, mail), now);
     }
 
     private Optional<Request> replyRequest(Located located, SimpleConversationMemorySnapshot snapshot, String stepText) {
@@ -722,12 +1098,8 @@ public class EmailReplySender {
      * @return whether the report applied to a reply
      */
     public boolean applyDeliveryReport(String integrationId, DeliveryReport report, Instant now) {
-        if (report == null || report.originalMessageId() == null) {
-            return false;
-        }
-        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
-        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
-        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
             return false;
         }
         LedgerEntry row = sent.get();
@@ -737,7 +1109,7 @@ public class EmailReplySender {
             if (address == null || !address.equals(row.recipient())) {
                 continue;
             }
-            String status = block.status() == null ? "?" : block.status().strip();
+            String status = statusCode(block.status());
             if (block.isPermanentFailure()) {
                 if (ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now)) {
                     metrics.reply("bounced");
@@ -755,6 +1127,54 @@ public class EmailReplySender {
             }
         }
         return applied;
+    }
+
+    /**
+     * Whether {@link #applyDeliveryReport} would look at this report at all: it
+     * names a reply this integration sent, and that reply's recipient. Reads only.
+     */
+    public boolean namesSentReply(String integrationId, DeliveryReport report) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
+            return false;
+        }
+        for (DeliveryReport.Recipient block : report.recipients()) {
+            String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
+            if (address != null && address.equals(sent.get().recipient())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The reply row {@code report} is about, if it is one this integration sent.
+     */
+    private Optional<LedgerEntry> reportedReply(String integrationId, DeliveryReport report) {
+        if (report == null || report.originalMessageId() == null) {
+            return Optional.empty();
+        }
+        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
+        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
+        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+            return Optional.empty();
+        }
+        return sent;
+    }
+
+    /**
+     * The leading enhanced status code of a report's {@code Status} field, or
+     * {@code ?}. A reply's recipient can mail EDDI a delivery report of its own
+     * making, so the field is untrusted text, and what is kept here is shown to
+     * every editor of the integration and to the Platform Operator (the mail log's
+     * {@code reason}): a code, never the sender's words.
+     */
+    static String statusCode(String status) {
+        if (status == null) {
+            return "?";
+        }
+        Matcher matcher = ENHANCED_STATUS.matcher(status.strip());
+        return matcher.lookingAt() ? matcher.group(1) : "?";
     }
 
     // --- Reading the conversation --------------------------------------------
@@ -883,7 +1303,9 @@ public class EmailReplySender {
      * address by hashing a list of candidates, as an unkeyed hash beside its domain
      * would allow — unless the deployment has neither a key nor a salt, where the
      * pseudonymizer falls back to an unsalted hash. The same token HITL
-     * notifications and GDPR erasure write for that address.
+     * notifications and refused-mail audits write for that address — but not the
+     * one GDPR erasure writes, which pseudonymises the user id (for a per-sender
+     * identity {@code email:<integrationId>:<address>}), not the bare address.
      */
     private String recipientPseudonym(String recipient) {
         return pseudonymizer.pseudonymFor(recipient.toLowerCase(Locale.ROOT));
@@ -908,5 +1330,13 @@ public class EmailReplySender {
     /** Package-private for tests: whether a group reply is cached for retries. */
     boolean holdsGroupReply(String rowId) {
         return groupReplies.getIfPresent(rowId) != null;
+    }
+
+    /**
+     * Runs the group-reply cache's pending maintenance (eviction included) now, so
+     * a test can count what the bound left.
+     */
+    void cleanUpGroupReplies() {
+        groupReplies.cleanUp();
     }
 }

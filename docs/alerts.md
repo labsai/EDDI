@@ -138,6 +138,21 @@ A save is validated and the error (`INVALID_RULE`) names every field that is wro
 | `RATING` | a rating is created or changed | `maxNormalizedScore` (0..1, fire at or below), `onComment` (any comment), `tags` (any of these reason tags). OR-ed; at least one |
 | `CONVERSATION_ERROR` | a turn ends badly | `errorKinds`, one or more of the table below |
 | `OUTPUT_MATCH` | a turn completes and a value in its result matches | `path`, `op`, `value`, `includeValue` — see [Matching a turn's result](#matching-a-turns-result) |
+| `HEALTH` | an agent's [health](agent-health.md#health-alerts) changes for the worse — evaluated after each health rollup pass, never in a turn | `healthTriggers`, one or more of `STATUS_CHANGE`, `BURN_RATE`, `CRITICAL_TREND`; `healthStatuses` (`WATCH`, `NEEDS_ATTENTION`; both when absent) narrows `STATUS_CHANGE` |
+
+`HEALTH` conditions fire when they **start**, not again while they last: the 7-day
+status entering one of `healthStatuses` (a rule that has not seen the agent yet
+reports its current status once), agent-caused failures burning the SLO's error
+budget at 2× or more over the last 3 days and today with the profile's volume
+floor (`slo.minTurnsForBurnAlert`, 50) in both windows, or a critical measure
+getting significantly worse. Their dedupe key carries the condition (`status:…`,
+`burn`, `trend:<measure>`) instead of a conversation, so two conditions of one
+agent in one window are two alerts. A `HEALTH` alert has no conversation and no
+agent version; its `match` adds `healthStatus`, `previousHealthStatus` and
+`measureId`. Health only alerts — it never acts on an agent. A rule that sets
+fields of another source is refused, and so is a `RATING`, `CONVERSATION_ERROR` or
+`OUTPUT_MATCH` rule with `healthTriggers`. Alerting off (`eddi.alerts.enabled=false`)
+switches the evaluation off too; health collection is unaffected.
 
 | Error kind | The turn… |
 | --- | --- |
@@ -146,6 +161,9 @@ A save is validated and the error (`INVALID_RULE`) names every field that is wro
 | `TURN_DEADLINE` | ran past the agent timeout and was abandoned by the watchdog |
 | `COST_CEILING` | had a model call refused by the agent's `maxCostPerConversationUsd` |
 | `TENANT_BUDGET` | had a model call refused by the tenant's monthly budget (or because its accounting could not answer) |
+
+Turns of [agent-test](agent-testing.md) conversations (user id `agent-test:…`) are never
+reported to `CONVERSATION_ERROR` or `OUTPUT_MATCH` rules: a test case that expects a failure must not page anyone.
 
 Both the regular turn path and the HITL resume path report outcomes. A tool loop
 stopped mid-way by the cost ceiling is not reported on that turn (the loop ends
@@ -371,16 +389,46 @@ internal id with it), and forgets an administrator or editor as the acknowledger
 events and the author of rules.
 
 Alert work waits in a queue, so content captured before an erasure can reach the
-store after it. The erasure's first step therefore puts up a short-lived **fence**
-for the user on every node (through the same cluster stop broadcast the conversation
-service uses). An `OUTPUT_MATCH` value captured before the erasure started is not
-stored — that alert still fires, without the value. A rating alert for a rating
-given before the erasure started is dropped altogether: no event is written or
-sent. A queued rating alert also reads the rating again and is dropped when the
-rating is gone or has changed. An event written while the fence went up has its
-value or excerpt blanked before it is delivered. A fence lasts 15 minutes, far longer than the queue takes to
-drain; it only ever holds back content captured *before* the erasure, so a later
+store after it. Alerting therefore takes part in the
+[erasure guarantee for asynchronously written data](gdpr-compliance.md#the-erasure-guarantee-for-asynchronously-written-data):
+the erasure first writes durable tombstones of the user and of their conversations,
+then waits, on every node, until the alert work queued before them has been
+written (the alert worker's queue is the drain barrier). Only the write is waited
+for: the first delivery of a fresh alert runs on a separate delivery stage
+(`eddi-alerts-delivery-*` threads), which checks the guard again right before the
+send, so a slow Slack or webhook call does not occupy the drain barrier. It can still
+delay the erasure's redaction step, which waits for a send that already claimed the
+event to finish or for its claim to expire (bounded, see below). When that stage's
+queue is full the send is left to the maintenance pass (the event was stored with
+its retry time a claim lease ahead), counted as
+`eddi_alerts_dropped_total{reason="delivery_queue_full"}`. An `OUTPUT_MATCH` value of an erased
+conversation, or captured before the user's erasure, is not stored — that alert
+still fires, without the value. A rating alert of an erased user or conversation is
+dropped altogether: no event is written or sent. A queued rating alert also reads
+the rating again and is dropped when the rating is gone or has changed. An event
+written while the tombstones went up has its value or excerpt removed before it is
+delivered; if that removal fails, a durable pending removal keeps the erasure's
+`alerts` step failed until it is retried successfully. The tombstones last
+`eddi.gdpr.tombstone-retention` (400 days), longer than any event can wait in the
+queue, and hold back only content captured *before* the erasure, so a later
 conversation of a reused id is not affected.
+
+A rating alert that stores a comment excerpt also stores the rater as an internal,
+keyed subject (`k1:` and an HMAC under the tombstone key — never the user id), so the
+rater's erasure finds, blanks and verifies those excerpts directly, even when the
+ratings themselves are already gone. When the key is unavailable the alert is stored
+without the excerpt.
+
+A **permanent conversation delete** — one conversation, or the retention sweep's
+batch — blanks every `OUTPUT_MATCH` value stored from that conversation **and every
+rating comment excerpt** of an alert about it, with the rater subject either
+carries, with the same guarantee: tombstone, drain on every node, blank, verify —
+and the delete fails (and deletes nothing else) when any of it fails. The alert
+itself stays, with its rule, agent, score, tags and time. The excerpt is
+conversation content: the write side already refuses it for a deleted
+conversation, so the delete removes it too, although the rating it was copied from
+may outlive the conversation. A user erasure does the same for every conversation
+of the user.
 
 **No send starts with erased content once an erasure has completed.** Every send —
 the first delivery and each retry, on any node — first takes a short claim on the
@@ -449,3 +497,8 @@ most 10,000 of each, without naming anybody else.
   resolves; a rule cannot pick an integration by name.
 - `OUTPUT_MATCH` matches one value per rule; combine conditions by writing several
   rules.
+- `HEALTH` burn windows are whole UTC days (the rollup keeps daily rows), so a
+  burst of failures within one hour is diluted by the rest of the day and may not
+  reach 2×; `CONVERSATION_ERROR` rules are the tool for single bad turns.
+  The Manager's rule editor does not offer the `HEALTH` source yet; create such
+  rules over REST (`POST /alerts/rules`).

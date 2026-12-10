@@ -46,6 +46,7 @@ class McpEmailRoleToolsTest {
 
     private IRestChannelIntegrationStore store;
     private IJsonSerialization json;
+    private StrictConfigurationParser configParser;
     private McpAdminTools tools;
 
     @BeforeEach
@@ -58,7 +59,8 @@ class McpEmailRoleToolsTest {
         var identity = mock(SecurityIdentity.class);
         when(identity.isAnonymous()).thenReturn(true);
         var admin = mock(IRestAgentAdministration.class);
-        tools = new McpAdminTools(factory, admin, json, mock(StrictConfigurationParser.class), mock(IRestScheduleStore.class), identity, false,
+        configParser = mock(StrictConfigurationParser.class);
+        tools = new McpAdminTools(factory, admin, json, configParser, mock(IRestScheduleStore.class), identity, false,
                 new AgentCascadeService(factory, admin));
     }
 
@@ -82,10 +84,10 @@ class McpEmailRoleToolsTest {
     void update() throws Exception {
         var control = new EmailControl(List.of(new SenderRole("customer", List.of("*@c.com"))),
                 Map.of("customer", new RolePolicy(List.of("support"), List.of("kb_search"), null, null, null)));
-        when(json.deserialize(anyString(), eq(EmailControl.class))).thenReturn(control);
+        when(configParser.parse(anyString(), eq(EmailControl.class))).thenReturn(control);
         when(store.updateEmailRoles(eq(ID), any())).thenReturn(Response.ok("ok").build());
 
-        String result = tools.updateEmailRoles(ID, 3, "{...}", "customers to support only");
+        String result = tools.updateEmailRoles(ID, 3, "{\"senderRoles\": []}", "customers to support only");
 
         var request = ArgumentCaptor.forClass(EmailSenderRoles.UpdateRequest.class);
         verify(store).updateEmailRoles(eq(ID), request.capture());
@@ -99,12 +101,30 @@ class McpEmailRoleToolsTest {
     @Test
     @DisplayName("a stale version is a CONFLICT; without a version or roles nothing is sent")
     void conflictAndRequired() throws Exception {
-        when(json.deserialize(anyString(), eq(EmailControl.class))).thenReturn(new EmailControl());
+        when(configParser.parse(anyString(), eq(EmailControl.class))).thenReturn(new EmailControl());
         when(store.updateEmailRoles(eq(ID), any())).thenReturn(Response.status(409).entity("current").build());
         assertTrue(tools.updateEmailRoles(ID, 3, "{}", null).contains("CONFLICT"));
 
         assertTrue(tools.updateEmailRoles(ID, null, "{}", null).contains("expectedVersion"));
         assertTrue(tools.updateEmailRoles(ID, 3, " ", null).contains("roles is required"));
-        verify(store, never()).updateEmailRoles(eq("other"), any());
+        verify(store, never()).updateEmailRoles(eq(ID), any());
+    }
+
+    @Test
+    @DisplayName("a body the strict parser refuses (a misspelt field) sends nothing: it is not an empty replacement")
+    void misspeltFieldIsNotAnEmptyReplacement() throws Exception {
+        when(configParser.parse(anyString(), eq(EmailControl.class))).thenThrow(new IllegalArgumentException("Unrecognized field \"rolePolices\""));
+
+        String result = tools.updateEmailRoles(ID, 3, "{\"rolePolices\": {}}", null);
+
+        assertTrue(result.contains("rolePolices"), result);
+        verify(store, never()).updateEmailRoles(any(), any());
+    }
+
+    @Test
+    @DisplayName("only a JSON object replaces the roles; {} is the explicit removal")
+    void onlyAnObjectIsAReplacement() throws Exception {
+        assertTrue(tools.updateEmailRoles(ID, 3, "[]", null).contains("JSON object"));
+        verify(store, never()).updateEmailRoles(any(), any());
     }
 }

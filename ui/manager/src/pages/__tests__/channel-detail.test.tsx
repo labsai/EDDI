@@ -1,9 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Toaster } from "sonner";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ThemeProvider } from "@eddi/ui";
 import { server } from "@eddi/app-kit/test/mocks/server";
-import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
+import { createTestQueryClient, renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
+import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigation-guard-dialog";
+import { Link, Route, RouterProvider, Routes, createMemoryRouter, useNavigate } from "react-router-dom";
 import { ChannelDetailPage } from "@/pages/channel-detail";
 
 const guard = vi.hoisted(() => ({ allowNextNavigation: vi.fn() }));
@@ -32,6 +36,36 @@ function renderChannelDetail(id = "ch1", version = 1, withToaster = false) {
     "/manage/channels/:id",
   );
 }
+
+describe("ChannelDetailPage — a bare link whose version lookup fails", () => {
+  it("shows the retry state instead of opening a version cached from an earlier visit", async () => {
+    // An earlier visit left version 2 in the cache; the lookup on this visit fails.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    queryClient.setQueryData(["channels", "ch1", "currentVersion"], 2);
+    let lookups = 0;
+    const versionsRead: (string | null)[] = [];
+    server.use(
+      http.get("*/channelstore/channels/:id/currentversion", () => {
+        lookups += 1;
+        return lookups === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json(3);
+      }),
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        versionsRead.push(new URL(request.url).searchParams.get("version"));
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage("/manage/channels/ch1", <ChannelDetailPage />, "/manage/channels/:id", queryClient);
+
+    const error = await screen.findByTestId("channel-version-error");
+    expect(versionsRead).toEqual([]);
+
+    await user.click(within(error).getByTestId("error-state-retry"));
+    await screen.findByTestId("save-channel-btn");
+    expect(versionsRead).toContain("3");
+    expect(versionsRead).not.toContain("2");
+  });
+});
 
 describe("ChannelDetailPage", () => {
   it("renders loading skeleton initially", () => {
@@ -316,11 +350,11 @@ describe("ChannelDetailPage", () => {
 
     // Click the header to collapse
     // A real button now, so it is reachable from the keyboard and announces its state.
-    const header = within(targetCard).getAllByText("default")[0]!.closest("button");
-    expect(header).toBeTruthy();
+    const header = within(targetCard).getByTestId("target-header-0");
+    expect(header.tagName).toBe("BUTTON");
     expect(header).toHaveAttribute("aria-expanded", "true");
 
-    await user.click(header!);
+    await user.click(header);
     expect(header).toHaveAttribute("aria-expanded", "false");
     // After collapsing, the name input should not be visible
     await waitFor(() => {
@@ -398,11 +432,40 @@ describe("ChannelDetailPage", () => {
     server.use(
       http.delete("*/channelstore/channels/:id", () => new HttpResponse(null, { status: 204 })),
     );
-    renderChannelDetail("ch1", 1);
+    // A data router, so the blocker is really there (a MemoryRouter has none).
+    const router = createMemoryRouter(
+      [
+        {
+          path: "*",
+          element: (
+            <>
+              <NavigationGuardDialog />
+              <Routes>
+                <Route path="/manage/channels/:id" element={<ChannelDetailPage />} />
+                <Route path="/manage/channels" element={<div data-testid="channel-list" />} />
+              </Routes>
+            </>
+          ),
+        },
+      ],
+      { initialEntries: ["/manage/channels/ch1?version=1"] },
+    );
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test">
+          <RouterProvider router={router} />
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
     const user = userEvent.setup();
-    await user.click(await screen.findByTestId("delete-channel-btn"));
+    // A dirty draft: without the bypass, leaving would ask to discard it.
+    const nameInput = await screen.findByTestId("channel-name-input");
+    await user.type(nameInput, " edited");
+    await user.click(screen.getByTestId("delete-channel-btn"));
     await user.click(await screen.findByTestId("alert-dialog-confirm"));
-    await waitFor(() => expect(guard.allowNextNavigation).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("channel-list")).toBeInTheDocument();
+    expect(screen.queryByTestId("unsaved-confirm")).not.toBeInTheDocument();
+    expect(guard.allowNextNavigation).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -511,6 +574,244 @@ describe("ChannelDetailPage — email integration", () => {
     await waitFor(() => expect(saved).toBeDefined());
     expect(saved?.platformConfig?.host).toBe("stored-host.example.com");
     expect(saved?.platformConfig?.senderAllowlist).toBe("alice@partner.com");
+  });
+
+  it("guards leaving the page while sender entries are added but not applied", async () => {
+    useEmailChannel();
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    const leaveIsHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    expect(leaveIsHeld()).toBe(false);
+
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    expect(leaveIsHeld()).toBe(true);
+    // The editor holding the edits stays usable: they are not a dirty page draft.
+    expect(screen.getByTestId("email-senders-apply")).toBeEnabled();
+
+    await user.click(screen.getByTestId("email-senders-discard"));
+    expect(leaveIsHeld()).toBe(false);
+  });
+
+  it("keeps unapplied sender entries across a page save, which unmounts their editor", async () => {
+    useEmailChannel();
+    server.use(
+      http.put("*/channelstore/channels/:id", () =>
+        new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } }),
+      ),
+    );
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.type(screen.getByTestId("email-host"), ".example");
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    await waitFor(() => expect(screen.queryByTestId("email-sender-lists")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("email-senders-apply")).toBeInTheDocument());
+    expect(screen.getByText("alice@partner.com")).toBeInTheDocument();
+  });
+
+  it("unblocks Save when a version newer than the sender change loads", async () => {
+    let failedVersionReads = 0;
+    server.use(
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          failedVersionReads += 1;
+          return HttpResponse.json({ error: "down" }, { status: 500 });
+        }
+        return HttpResponse.json(emailChannel);
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail1?version=3">newer version</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(failedVersionReads).toBeGreaterThan(0));
+
+    await user.click(screen.getByRole("link", { name: "newer version" }));
+    await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
+  });
+
+  it("leaves another channel's pending entries alone when an earlier Apply finishes", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let answered = false;
+    server.use(
+      http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
+      http.post("*/channelstore/channels/:id/email-senders", async () => {
+        await held;
+        answered = true;
+        return HttpResponse.json({
+          previousVersion: 1, version: 2, changed: true, allow: ["alice@partner.com"], block: [],
+          added: ["allow:alice@partner.com"], removed: [], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "dave@partner.com{Enter}");
+    release();
+
+    await waitFor(() => expect(answered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.getByText("dave@partner.com")).toBeInTheDocument();
+  });
+
+  it("drops the applied entries even when the page had moved to another channel", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let answered = false;
+    server.use(
+      http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
+      http.post("*/channelstore/channels/:id/email-senders", async () => {
+        await held;
+        answered = true;
+        return HttpResponse.json({
+          previousVersion: 1, version: 2, changed: true, allow: ["alice@partner.com"], block: [],
+          added: ["allow:alice@partner.com"], removed: [], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <Link to="/manage/channels/mail1?version=1">first channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    release();
+    await waitFor(() => expect(answered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    await user.click(screen.getByRole("link", { name: "first channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    expect(screen.queryByTestId("email-senders-apply")).toBeNull();
+  });
+
+  it("drops a channel's unapplied sender entries when the page moves to another channel", async () => {
+    // Leaving past the guard discards them: coming back must not offer them again.
+    useEmailChannel();
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <Link to="/manage/channels/mail1?version=1">first channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    expect(screen.getByTestId("email-senders-apply")).toBeEnabled();
+
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.click(screen.getByRole("link", { name: "first channel" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+
+    expect(screen.queryByText("alice@partner.com")).toBeNull();
+    expect(screen.queryByTestId("email-senders-apply")).toBeNull();
+  });
+
+  it("ignores a late Apply after a trip to another version and back", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let answered = false;
+    const versions: string[] = [];
+    server.use(
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        versions.push(new URL(request.url).searchParams.get("version") ?? "");
+        return HttpResponse.json(emailChannel);
+      }),
+      http.post("*/channelstore/channels/:id/email-senders", async () => {
+        await held;
+        answered = true;
+        return HttpResponse.json({
+          previousVersion: 2, version: 3, changed: true, allow: ["alice@partner.com"], block: [],
+          added: ["allow:alice@partner.com"], removed: [], unchanged: [], warnings: [],
+        });
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail1?version=2">second version</Link>
+        <Link to="/manage/channels/mail1?version=1">first version</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await user.click(screen.getByRole("link", { name: "second version" }));
+    await waitFor(() => expect(versions).toContain("2"));
+    await user.click(screen.getByRole("link", { name: "first version" }));
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled());
+    release();
+
+    await waitFor(() => expect(answered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(versions).not.toContain("3");
+  });
+
+  it("does not keep Save blocked on another channel when a sender change's version failed to load", async () => {
+    let failedVersionReads = 0;
+    server.use(
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "2") {
+          failedVersionReads += 1;
+          return HttpResponse.json({ error: "down" }, { status: 500 });
+        }
+        return HttpResponse.json(emailChannel);
+      }),
+    );
+    renderPage(
+      "/manage/channels/mail1?version=1",
+      <>
+        <Link to="/manage/channels/mail2?version=1">other channel</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    const user = userEvent.setup();
+    await waitFor(() => expect(screen.getByTestId("email-senders-allow-input")).toBeInTheDocument());
+    await user.type(screen.getByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(failedVersionReads).toBeGreaterThan(0));
+
+    await user.click(screen.getByRole("link", { name: "other channel" }));
+    await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
   });
 
   it("shows the email form and setup notes instead of a webhook URL", async () => {
@@ -633,5 +934,157 @@ describe("ChannelDetailPage — switching the channel type", () => {
     await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
     expect(raw().platformConfig).toEqual({});
     expect(screen.getByTestId("webhook-signing-secret")).toBeInTheDocument();
+  });
+});
+
+describe("ChannelDetailPage — a link without ?version (the owner digest's)", () => {
+  function BackButton() {
+    const navigate = useNavigate();
+    return <button type="button" data-testid="go-back" onClick={() => void navigate(-1)}>back</button>;
+  }
+
+  function renderWithLinks(path: string) {
+    return renderPage(
+      path,
+      <>
+        <Link to="/manage/channels/ch-email#mail-log" data-testid="go-email">email</Link>
+        <Link to="/manage/channels/ch1" data-testid="go-ch1">ch1</Link>
+        <Link to="/manage/channels/ch4?version=1" data-testid="go-ch4">ch4</Link>
+        <BackButton />
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+  }
+
+  it("opens the current version, not version 1", async () => {
+    const requested: string[] = [];
+    server.use(
+      http.get("*/channelstore/channels/ch1/currentversion", () => HttpResponse.json(3)),
+      http.get("*/channelstore/channels/ch1", ({ request }) => {
+        requested.push(new URL(request.url).searchParams.get("version") ?? "");
+        return HttpResponse.json({ name: "Engineering Slack v3", channelType: "slack", platformConfig: {}, targets: [] });
+      }),
+    );
+    renderWithLinks("/manage/channels/ch1");
+
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack v3");
+    expect(requested).toContain("3");
+    expect(requested).not.toContain("1"); // never version 1
+  });
+
+  it("shows a retryable error when the version cannot be resolved, and never loads version 1", async () => {
+    let fail = true;
+    const requested: string[] = [];
+    server.use(
+      http.get("*/channelstore/channels/ch1/currentversion", () =>
+        fail ? HttpResponse.json({ error: "unavailable" }, { status: 503 }) : HttpResponse.json(2),
+      ),
+      http.get("*/channelstore/channels/ch1", ({ request }) => {
+        requested.push(new URL(request.url).searchParams.get("version") ?? "");
+        return HttpResponse.json({ name: "Engineering Slack v2", channelType: "slack", platformConfig: {}, targets: [] });
+      }),
+    );
+    renderWithLinks("/manage/channels/ch1");
+
+    expect(await screen.findByTestId("channel-version-error")).toBeInTheDocument();
+    expect(requested).toEqual([]);
+
+    fail = false;
+    await userEvent.click(within(screen.getByTestId("channel-version-error")).getByTestId("error-state-retry"));
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack v2");
+    expect(requested).toEqual(["2"]);
+  });
+
+  it("never shows the previous channel's draft under the next channel while its version resolves", async () => {
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("*/channelstore/channels/ch-email/currentversion", async () => {
+        await pending;
+        return HttpResponse.json(1);
+      }),
+    );
+    renderWithLinks("/manage/channels/ch1?version=1");
+    expect(await screen.findByText("Engineering Slack")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("go-email"));
+
+    expect(await screen.findByTestId("channel-detail-loading")).toBeInTheDocument();
+    expect(screen.queryByTestId("channel-name-input")).not.toBeInTheDocument(); // no editor for A under B
+    expect(screen.queryByTestId("save-channel-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("delete-channel-btn")).not.toBeInTheDocument();
+
+    release();
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Invoice intake");
+  });
+
+  it("keeps an unsaved edit of the current version when a versionless link to the same channel resolves", async () => {
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("*/channelstore/channels/ch1/currentversion", async () => {
+        await pending;
+        return HttpResponse.json(2);
+      }),
+      http.get("*/channelstore/channels/ch1", ({ request }) => {
+        const v = new URL(request.url).searchParams.get("version") ?? "";
+        return HttpResponse.json({ name: `Engineering Slack v${v}`, channelType: "slack", platformConfig: {}, targets: [] });
+      }),
+    );
+    renderPage(
+      "/manage/channels/ch1?version=1", // puts version 1 in the cache
+      <>
+        <Link to="/manage/channels/ch1?version=2" data-testid="go-v2">v2</Link>
+        <Link to="/manage/channels/ch1" data-testid="go-ch1">ch1</Link>
+        <ChannelDetailPage />
+      </>,
+      "/manage/channels/:id",
+    );
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Engineering Slack v1");
+    await userEvent.click(screen.getByTestId("go-v2"));
+    await waitFor(() => expect(screen.getByTestId("channel-name-input")).toHaveValue("Engineering Slack v2"));
+    const input = screen.getByTestId("channel-name-input");
+    await userEvent.clear(input);
+    await userEvent.type(input, "Unsaved edit");
+
+    // A bare link during the same visit returns to the version already pinned
+    // (useResolvedVersion): nothing reloads, and the cached version 1 never
+    // reseeds the draft over the edit.
+    await userEvent.click(screen.getByTestId("go-ch1"));
+    release();
+
+    await waitFor(() => expect(screen.getByTestId("channel-name-input")).toHaveValue("Unsaved edit"));
+    expect(screen.queryByTestId("channel-detail-loading")).not.toBeInTheDocument();
+  });
+
+  it("shows no mail log on an older email version when the integration is no longer email", async () => {
+    server.use(
+      http.get("*/channelstore/channels/ch-email/currentversion", () => HttpResponse.json(2)),
+      http.get("*/channelstore/channels/ch-email", ({ request }) =>
+        new URL(request.url).searchParams.get("version") === "2"
+          ? HttpResponse.json({ name: "Now Slack", channelType: "slack", platformConfig: {}, targets: [] })
+          : HttpResponse.json({ name: "Invoice intake", channelType: "EMAIL", platformConfig: { mode: "trigger", transport: "imap" }, targets: [] }),
+      ),
+    );
+    const { queryClient } = renderWithLinks("/manage/channels/ch-email?version=1");
+    expect(await screen.findByTestId("channel-name-input")).toHaveValue("Invoice intake");
+    // Settled: the current version's type is known, so the absence is a decision.
+    await waitFor(() => expect(queryClient.getQueryState(["channels", "ch-email", 2])?.status).toBe("success"));
+    expect(screen.queryByTestId("email-mail-log-section")).not.toBeInTheDocument();
+  });
+
+  it("shows the mail log for a saved type of EMAIL (case-insensitive, as the server)", async () => {
+    server.use(
+      http.get("*/channelstore/channels/ch-email", () =>
+        HttpResponse.json({ name: "Invoice intake", channelType: "EMAIL", platformConfig: { mode: "trigger", transport: "imap" }, targets: [] }),
+      ),
+    );
+    renderWithLinks("/manage/channels/ch-email?version=1");
+    expect(await screen.findByTestId("email-mail-log-section")).toBeInTheDocument();
   });
 });

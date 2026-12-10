@@ -42,6 +42,10 @@ export function EmailSenderRolesEditor({
   const { data, isLoading, isError, error, refetch } = useEmailRoles(integrationId);
   const mutation = useUpdateEmailRoles();
   const [text, setText] = useState<string | null>(null);
+  // The version the draft was started from. A refresh that loads a newer version must not
+  // move it: the draft would then be sent as if it had been made against that newer one,
+  // and another admin's change would be overwritten instead of answered with a 409.
+  const [baseVersion, setBaseVersion] = useState<number | null>(null);
   const [reason, setReason] = useState("");
 
   if (isError && !data) {
@@ -77,9 +81,10 @@ export function EmailSenderRolesEditor({
     try {
       const result = await mutation.mutateAsync({
         id: integrationId,
-        change: { expectedVersion: data.version, ...parsed, reason: reason.trim() || undefined },
+        change: { expectedVersion: baseVersion ?? data.version, ...parsed, reason: reason.trim() || undefined },
       });
       setText(null);
+      setBaseVersion(null);
       setReason("");
       if (result.changed) {
         toast.success(t("emailRoles.saved", { version: result.version, defaultValue: "Sender roles saved as version {{version}}." }));
@@ -92,6 +97,7 @@ export function EmailSenderRolesEditor({
       if (isApiError(err) && err.status === 409) {
         toast.error(t("emailRoles.conflict", "Someone changed this integration meanwhile. The roles were reloaded; check them and apply again."));
         setText(null);
+        setBaseVersion(null);
         await refetch();
         return;
       }
@@ -162,7 +168,10 @@ export function EmailSenderRolesEditor({
         value={current}
         disabled={disabled}
         spellCheck={false}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          if (text === null) setBaseVersion(data.version);
+          setText(e.target.value);
+        }}
       />
       <p className="text-[10px] text-muted-foreground">
         {t(
@@ -194,7 +203,7 @@ export function EmailSenderRolesEditor({
             <Button type="button" size="sm" data-testid="email-roles-apply" disabled={disabled || mutation.isPending || !parsed} onClick={apply}>
               {t("emailRoles.apply", "Apply role changes")}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setText(null)} data-testid="email-roles-discard">
+            <Button type="button" size="sm" variant="ghost" onClick={() => { setText(null); setBaseVersion(null); }} data-testid="email-roles-discard">
               {t("emailRoles.discard", "Discard")}
             </Button>
           </div>

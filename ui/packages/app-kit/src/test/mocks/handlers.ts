@@ -137,7 +137,7 @@ const WORKFLOWS_MOCK = [
 
 /**
  * Renames and pins (`PATCH /conversationstore/conversations/{id}`) layered over
- * `CONVERSATIONS_MOCK`, so the fixture itself never changes; `src/test/setup.ts`
+ * `conversationsMock()`, so the fixture itself never changes; `src/test/setup.ts`
  * clears them after every test.
  */
 const CONVERSATION_PATCHES = new Map<string, Record<string, unknown>>();
@@ -148,7 +148,17 @@ export function resetConversationPatches(): void {
   CONVERSATION_PATCHES.clear();
 }
 
-const CONVERSATIONS_MOCK = [
+/**
+ * The conversation descriptors, dated relative to the moment of the request.
+ *
+ * A function, not a constant: built once when this module loaded, the
+ * timestamps came from the real clock even in a test that pins it with
+ * `vi.setSystemTime`. The Workforce sidebar groups chats by calendar day, and
+ * conv3's `lastModifiedOn` (ten minutes ago) fell on the previous day whenever
+ * the suite ran in the first ten minutes after midnight. Built per request,
+ * the descriptors follow a faked clock just as the component reading them does.
+ */
+const conversationsMock = () => [
   {
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv1",
     name: "", description: "",
@@ -181,7 +191,10 @@ const CONVERSATIONS_MOCK = [
     resource: "eddi://ai.labs.conversation/conversationstore/conversations/conv3",
     name: "", description: "",
     createdOn: Date.now() - 7200000,
-    lastModifiedOn: Date.now() - 600000,
+    // Ten minutes ago, but never before local midnight: the Workforce session list
+    // groups this chat under "Today", which a plain "10 minutes ago" breaks for the
+    // first ten minutes of every day.
+    lastModifiedOn: Math.max(Date.now() - 600000, new Date().setHours(0, 0, 0, 0)),
     agentId: "agent1", agentVersion: 3,
     conversationState: "IN_PROGRESS",
     viewState: "UNSEEN",
@@ -591,6 +604,31 @@ const RESOURCE_SCHEMAS: Record<string, object> = {
             enableToolCaching: { type: "boolean" },
             enableRateLimiting: { type: "boolean" },
             defaultRateLimit: { type: "integer", description: "Default rate limit per minute" },
+            toolContext: {
+              type: "object",
+              description: "Cross-turn tool context: a digest of this task's tool calls in earlier turns, added to the system message (absent = off)",
+              properties: {
+                enabled: { type: "boolean" },
+                maxTurns: { type: "integer" },
+                maxTokens: { type: "integer" },
+                exclude: { type: "array", items: { type: "string" } },
+                argumentsOnly: { type: "array", items: { type: "string" } },
+                pin: { type: "array", items: { type: "string" } },
+                maxPinned: { type: "integer" },
+                includeFailed: { type: "boolean" },
+                result: {
+                  type: "object",
+                  properties: {
+                    maxChars: { type: "integer" },
+                    maxArrayItems: { type: "integer" },
+                    maxStringChars: { type: "integer" },
+                    maxDepth: { type: "integer" },
+                    itemFields: { type: "array", items: { type: "string" } },
+                    dropFields: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -813,6 +851,56 @@ export const MOCK_OUTPUT_IMAGE = { type: "image", uri: "/eddi-icon.svg", alt: "E
 export const MOCK_TASK_ERROR_TEXT = "Task 'eddi://ai.labs.llm' failed: `temperature` is deprecated for this model.";
 
 /** What the mocked ingestion status says for a `replace=true` ingestion. */
+/** The mock email integration, the only channel with a mail log. */
+export const MOCK_EMAIL_CHANNEL_ID = "ch-email";
+
+/** Rows of `GET /channelstore/channels/{id}/email-log`, shaped like the backend's `EmailLogView`. */
+export const MOCK_EMAIL_LOG = [
+  {
+    id: "log-1",
+    kind: "TRIGGER",
+    direction: "IN",
+    messageId: "<CAF0001@mail.supplier-a.example>",
+    state: "REFUSED",
+    reason: "blocked:not_allowlisted",
+    reasonCategory: "blocked",
+    conversationId: null,
+    counterpart: "billing@unknown.example",
+    attempts: 0,
+    createdAt: "2026-11-17T10:00:00Z",
+    updatedAt: "2026-11-17T10:00:01Z",
+  },
+  {
+    id: "log-2",
+    kind: "TRIGGER",
+    direction: "IN",
+    messageId: "<CAF0002@mail.supplier-a.example>",
+    state: "DONE",
+    reason: null,
+    reasonCategory: null,
+    conversationId: "6a1b2c3d4e5f60718293a4b5",
+    counterpart: "invoices@supplier-a.example",
+    attempts: 0,
+    createdAt: "2026-11-17T09:00:00Z",
+    updatedAt: "2026-11-17T09:00:30Z",
+  },
+  {
+    id: "log-3",
+    kind: "REPLY",
+    direction: "OUT",
+    // EDDI mints its own Message-ID for a reply; the conversation links the two.
+    messageId: "<eddi.3f2c9a1e-5b7d-4c11-9e0a-2d4b6f8a1c33@contoso.example>",
+    state: "SENT",
+    reason: null,
+    reasonCategory: null,
+    conversationId: "6a1b2c3d4e5f60718293a4b5",
+    counterpart: "invoices@supplier-a.example",
+    attempts: 1,
+    createdAt: "2026-11-17T09:00:31Z",
+    updatedAt: "2026-11-17T09:00:32Z",
+  },
+] as const;
+
 export const MOCK_REPLACE_WARNING = "The new version is stored, but the previous version is still retrievable (mock).";
 
 function readSeed<T>(key: string): T | null {
@@ -1650,7 +1738,7 @@ export const handlers = [
     const conversationId = url.searchParams.get("conversationId");
     const conversationState = url.searchParams.get("conversationState");
     // What the owner renamed or pinned (PATCH below) since the last reset.
-    let result = CONVERSATIONS_MOCK.flatMap((c) => {
+    let result = conversationsMock().flatMap((c) => {
       const patch = CONVERSATION_PATCHES.get(c.resource.slice(c.resource.lastIndexOf("/") + 1));
       if (patch?.[DELETED]) return [];
       return [{ ...c, ...patch }];
@@ -1682,7 +1770,7 @@ export const handlers = [
     const q = (url.searchParams.get("q") ?? "").replace(/\s+/g, " ").trim();
     if (!q || q.length > 100) return HttpResponse.json({ error: "Invalid q" }, { status: 400 });
     const needle = q.toLowerCase();
-    const result = CONVERSATIONS_MOCK.flatMap((c) => {
+    const result = conversationsMock().flatMap((c) => {
       const patch = CONVERSATION_PATCHES.get(c.resource.slice(c.resource.lastIndexOf("/") + 1));
       if (patch?.[DELETED]) return [];
       const entry = { ...c, ...patch } as typeof c & { title?: string };
@@ -1787,7 +1875,7 @@ export const handlers = [
       return HttpResponse.json({ error: "Invalid title" }, { status: 400 });
     }
     const id = String(params.id);
-    const entry = CONVERSATIONS_MOCK.find((c) => c.resource.endsWith(`/${id}`));
+    const entry = conversationsMock().find((c) => c.resource.endsWith(`/${id}`));
     if (!entry) return HttpResponse.json({ error: "Not found" }, { status: 404 });
     const patch = { ...CONVERSATION_PATCHES.get(id) };
     if (title !== undefined) {
@@ -2462,6 +2550,12 @@ export const handlers = [
           enableToolCaching: true,
           enableRateLimiting: true,
           defaultRateLimit: 100,
+          toolContext: {
+            maxTurns: 6,
+            maxTokens: 1500,
+            exclude: ["discover_tools"],
+            pin: ["http.post:*", "http.put:*", "http.patch:*", "http.delete:*"],
+          },
           a2aAgents: [
             {
               url: "https://remote.example.com/a2a/agents/support",
@@ -5702,6 +5796,42 @@ export const backupSyncHandlers = [
     ]);
   }),
 
+  // An email integration's mail log (`EmailLogView` rows): no subject or body,
+  // the reason in `reason` and its part before the first ':' in `reasonCategory`;
+  // the `reason` filter names a whole category, as on the backend.
+  // Only the email fixture has a mail log (any other channel is a 404, as on the
+  // backend). Newest first, ties by id descending; `limit` and the `after` cursor
+  // page like the backend's keyset (the mock's cursor is the last row's id).
+  http.get("*/channelstore/channels/:id/email-log", ({ request, params }) => {
+    if (params.id !== MOCK_EMAIL_CHANNEL_ID) return HttpResponse.json({ error: "not an email integration" }, { status: 404 });
+    const url = new URL(request.url);
+    const sorted = MOCK_EMAIL_LOG.filter(
+      (row) =>
+        (!url.searchParams.get("direction") || row.direction === url.searchParams.get("direction")) &&
+        (!url.searchParams.get("kind") || row.kind === url.searchParams.get("kind")) &&
+        (!url.searchParams.get("state") || row.state === url.searchParams.get("state")) &&
+        (!url.searchParams.get("reason") || row.reasonCategory === url.searchParams.get("reason")) &&
+        (!url.searchParams.get("since") || Date.parse(row.createdAt) >= Date.parse(url.searchParams.get("since") ?? "")) &&
+        (!url.searchParams.get("until") || Date.parse(row.createdAt) < Date.parse(url.searchParams.get("until") ?? "")),
+    ).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const after = url.searchParams.get("after");
+    const start = after ? sorted.findIndex((row) => row.id === after) + 1 : 0;
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "50") || 50, 1), 200);
+    const rows = sorted.slice(start, start + limit);
+    const nextCursor = start + limit < sorted.length ? (rows[rows.length - 1]?.id ?? null) : null;
+    return HttpResponse.json({ rows, nextCursor });
+  }),
+
+  http.post("*/channelstore/channels/:id/email-log/lookup", async ({ request, params }) => {
+    if (params.id !== MOCK_EMAIL_CHANNEL_ID) return HttpResponse.json({ error: "not an email integration" }, { status: 404 });
+    const body = (await request.json()) as { messageId?: string };
+    // The backend's key: trimmed, the first `<…>` id, or a bare id bracketed.
+    const raw = (body.messageId ?? "").trim();
+    const key = /<([^<>\s]+)>/.exec(raw)?.[1] ?? raw;
+    const rows = MOCK_EMAIL_LOG.filter((row) => row.messageId === `<${key}>`);
+    return rows.length > 0 ? HttpResponse.json(rows) : HttpResponse.json({ error: "not found" }, { status: 404 });
+  }),
+
   // The targeted sender-list edit of an email integration (email plan v3 §5.1):
   // the lists of the version the page loaded, and an apply that writes the next one.
   http.get("*/channelstore/channels/:id/email-senders", () =>
@@ -5786,6 +5916,33 @@ export const backupSyncHandlers = [
           },
         ],
         defaultTargetName: "default",
+      },
+      // Reachable by URL only (not in the descriptor list), so the channel
+      // list's counts stay as they are; its page shows the Mail log.
+      "ch-email": {
+        name: "Invoice intake",
+        channelType: "email",
+        platformConfig: {
+          mode: "trigger",
+          transport: "imap",
+          connection: "exo-invoices-mailbox",
+          host: "outlook.office365.com",
+          address: "invoices@contoso.example",
+          senderAllowlist: "*@supplier-a.example",
+          ownerNotifyAddresses: "ops@contoso.example",
+          ownerDigest: "daily",
+        },
+        targets: [
+          {
+            name: "intake",
+            type: "AGENT",
+            targetId: "agent1",
+            triggers: [],
+            observeMode: false,
+            observeConfig: null,
+          },
+        ],
+        defaultTargetName: "intake",
       },
       ch1: {
         name: "Engineering Slack",
@@ -6005,8 +6162,11 @@ export const backupSyncHandlers = [
     });
   }),
 
-  http.post("*/groups/:groupId/conversations/:gcId/cancel", () => {
-    return new HttpResponse(null, { status: 200 });
+  // 200 + the final document: a discussion that was not running is cancelled at
+  // once. (A running one answers 202 with the still-running document; tests
+  // that need that override this handler.)
+  http.post("*/groups/:groupId/conversations/:gcId/cancel", ({ params }) => {
+    return HttpResponse.json({ id: params.gcId, state: "CANCELLED", outcome: null, outcomeReason: null });
   }),
 
   http.get("*/groups/:groupId/conversations/:gcId/approval-status", () => {
@@ -6486,3 +6646,10 @@ export const agentTestHandlers = [
     return HttpResponse.json(run, { status: 202 });
   }),
 ];
+
+/**
+ * The Agent Health mocks for the operations the backend exposes (H2b, H3). They are re-exported
+ * here so the OpenAPI contract test, which grades every handler array this module exports against
+ * `openapi-operations.json`, checks their paths and methods. See `health-handlers.ts`.
+ */
+export { healthHandlers } from "./health-handlers";

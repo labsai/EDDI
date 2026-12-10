@@ -4,8 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.oversight.samples.SampledAuditRecorder;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.hitl.tools.AllowedToolCallObserver;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -20,8 +24,11 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
@@ -62,6 +69,7 @@ import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import org.jboss.logging.Logger;
 
@@ -281,8 +289,39 @@ class AgentOrchestrator implements IAgentOrchestrator {
     @Inject
     volatile IDeploymentStore deploymentStore;
 
+    /**
+     * For the teardown tool's permanent delete, which flags the agent's descriptor.
+     */
+    @Inject
+    volatile IDocumentDescriptorStore documentDescriptorStore;
+
+    /** Attributes a sub-agent's configuration writes to the verified caller. */
+    @Inject
+    volatile ConfigChangeContext configChangeContext;
+
     @Inject
     volatile AttachmentTextExtractor attachmentTextExtractor;
+
+    /**
+     * File sharing through {@code converseWithAgent} (the agent's
+     * {@code documents.sharing.*}). Field-injected for the same reason as the
+     * stores above; null under direct construction, which means the three-argument
+     * tool and no sharing.
+     */
+    @Inject
+    volatile AttachmentShareService attachmentShareService;
+
+    @Inject
+    volatile DocumentSettings documentSettings;
+
+    /**
+     * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
+     * so a share is capped at it; non-positive means no cap, as for the turn. The
+     * initializer is the built-in default for direct construction, where nothing
+     * injects the property.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
+    int maxAttachmentsPerTurn = AttachmentContextExtractor.DEFAULT_MAX_ATTACHMENTS_PER_TURN;
 
     /**
      * I5's two dependencies, field-injected rather than constructor-injected for
@@ -345,6 +384,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile CallerIdentityContext callerIdentityContext;
 
     /**
+     * The per-user cap on sub-agents created outside a group discussion.
+     * Field-injected for the same reason as the fields above; null under direct
+     * construction, where no cap applies.
+     */
+    @Inject
+    volatile StandaloneDynamicAgents standaloneDynamicAgents;
+
+    /**
      * Re-applies a task's input guardrails to the earlier turns the recall tool
      * returns ({@link ContextualToolsProvider}). Field-injected for the same reason
      * as the fields above; null under direct construction, where recalled turns are
@@ -352,6 +399,24 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile GuardrailService guardrailService;
+
+    /**
+     * Agent Health's {@code report_conversation_outcome}, handed to
+     * {@link BuiltinToolsProvider} through a supplier. Field-injected for the same
+     * reason as the fields above; null under direct construction, where the tool is
+     * never offered.
+     */
+    @Inject
+    volatile ReportConversationOutcomeTool reportConversationOutcomeTool;
+
+    /**
+     * Puts an agent's suspended earned-autonomy categories on the gate of a
+     * <em>resumed</em> tool loop, as {@code LlmTask} does on the live one.
+     * Field-injected for the same reason as the fields above; null under direct
+     * construction, where no suspension is overlaid.
+     */
+    @Inject
+    volatile AutonomyOverlayService autonomyOverlay;
 
     /**
      * Hands the {@code toolCallGuardrails} engine to the tool loop, which is not a
@@ -501,7 +566,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         this.toolLoopResumer = new ToolLoopResumer(this, toolLoopRunner, gateSupport, chatTranscriptCodec, journalStore);
         this.builtinToolsProvider = new BuiltinToolsProvider(calculatorTool, dateTimeTool, webSearchTool,
                 dataFormatterTool, webScraperTool, textSummarizerTool, pdfReaderTool, weatherTool,
-                fetchToolResponsePageTool);
+                fetchToolResponsePageTool, () -> reportConversationOutcomeTool);
     }
 
     /**
@@ -648,8 +713,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
             return null;
         }
 
-        return executeWithTools(chatModel, systemMessage, chatMessages, setup, task, memory, effectiveToolApprovals, llmTaskIndex,
-                transcriptMaxBytes, jsonPolicy, exchangeRecorder);
+        // The trace records where each call went, for a later turn's tool context.
+        return ToolTraceAddresses.enrich(executeWithTools(chatModel, systemMessage, chatMessages, setup, task, memory, effectiveToolApprovals,
+                llmTaskIndex, transcriptMaxBytes, jsonPolicy, exchangeRecorder), setup);
     }
 
     /**
@@ -679,10 +745,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
         if (!specs.isEmpty()) {
             requestBuilder.toolSpecifications(specs);
         }
+        // Gemini under a forced call: this request carries every tool of the task
+        // (a LAZY catalog included), so it is the likeliest to be too large.
+        var toolChoiceGuard = GeminiToolChoiceGuard.forRun(task, jsonPolicy != null ? jsonPolicy.provider() : null);
         if (answerToolName != null) {
             // answerMode "tool": the re-ask is answered through the reply tool too, so
             // no response format; the forced call where the provider has one.
-            var toolChoice = AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null);
+            var toolChoice = toolChoiceGuard.choose(AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null), specs);
             if (toolChoice != null) {
                 requestBuilder.toolChoice(toolChoice);
             }
@@ -696,7 +765,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
             requestBuilder.maxOutputTokens(maxOutputTokens);
         }
         ChatRequest request = requestBuilder.build();
-        ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> chatModel.chat(request), task, "Agent final-answer re-ask");
+        ChatResponse response = AgentExecutionHelper.executeWithRetry(() -> toolChoiceGuard.chat(chatModel, request), task,
+                "Agent final-answer re-ask");
         // A tool request is never executed here (that is the point): an answer that
         // asks for one is simply an unusable reply.
         AiMessage answer = response.aiMessage();
@@ -765,8 +835,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // construction, so resolving it there would bypass a spy/override of this
         // method — and the toolRequestResolvers map it produces is what enforces
         // request pinning on resume.
-        return toolLoopResumer.resumeToolLoop(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy,
-                buildToolSetup(task, memory));
+        ToolSetup setup = buildToolSetup(task, memory);
+        return ToolTraceAddresses.enrich(toolLoopResumer.resumeToolLoop(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy,
+                setup), setup);
     }
 
     /** Journal-stored result cap (bytes) — matches the journal store's own cap. */
@@ -813,11 +884,37 @@ class AgentOrchestrator implements IAgentOrchestrator {
      *            the terminal reply tool of {@code answerMode: "tool"} (also
      *            present in {@code toolSpecs}, with no executor), or null when the
      *            task answers in text
+     * @param mandatoryApprovalRules
+     *            the mandatory, argument-aware approval rules the tool sources
+     *            attached this turn
+     *            ({@code ToolSourceProvider#mandatoryApprovals}); a call one
+     *            matches is gated whatever the agent's approval patterns say. Never
+     *            null
      */
     record ToolSetup(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> toolExecutors,
             Map<String, String> toolSources, List<ToolSpecification> builtInSpecs,
             Map<String, String> toolCanonicalNames, Map<String, String> toolEndpoints,
-            Map<String, ToolRequestResolver> toolRequestResolvers, ToolSpecification answerTool) {
+            Map<String, ToolRequestResolver> toolRequestResolvers, ToolSpecification answerTool,
+            List<MandatoryApprovalRule> mandatoryApprovalRules) {
+
+        ToolSetup {
+            mandatoryApprovalRules = mandatoryApprovalRules == null ? List.of() : List.copyOf(mandatoryApprovalRules);
+        }
+
+        /** A setup without mandatory-approval rules. */
+        ToolSetup(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> toolExecutors,
+                Map<String, String> toolSources, List<ToolSpecification> builtInSpecs,
+                Map<String, String> toolCanonicalNames, Map<String, String> toolEndpoints,
+                Map<String, ToolRequestResolver> toolRequestResolvers, ToolSpecification answerTool) {
+            this(toolSpecs, toolExecutors, toolSources, builtInSpecs, toolCanonicalNames, toolEndpoints, toolRequestResolvers, answerTool,
+                    List.of());
+        }
+
+        /** This setup with {@code rules} as its mandatory-approval rules. */
+        ToolSetup withMandatoryApprovalRules(List<MandatoryApprovalRule> rules) {
+            return new ToolSetup(toolSpecs, toolExecutors, toolSources, builtInSpecs, toolCanonicalNames, toolEndpoints, toolRequestResolvers,
+                    answerTool, rules);
+        }
 
         /** A setup without a reply tool. */
         ToolSetup(List<ToolSpecification> toolSpecs, Map<String, ToolExecutor> toolExecutors,
@@ -904,13 +1001,20 @@ class AgentOrchestrator implements IAgentOrchestrator {
         merger.addAll(List.of(httpCallToolsProvider, mcpToolsProvider, a2aToolsProvider()), ctx);
 
         var assembled = merger.build();
+        // The mandatory, argument-aware approval rules the providers attached to their
+        // tools this turn. Carried on the setup through the LAZY completion and the
+        // reply tool alike, so the live loop and the resume classify with the same
+        // rules.
+        var mandatoryRules = merger.mandatoryApprovalRules();
         Set<String> ceiling = TurnToolCeiling.current();
         if (externalLazy) {
-            return withAnswerTool(withinToolCeiling(LazyToolCatalog.complete(assembled, phaseOneNames, lazyBuiltins, task), ceiling), task);
+            return withAnswerTool(withinToolCeiling(
+                    LazyToolCatalog.complete(assembled, phaseOneNames, lazyBuiltins, task).withMandatoryApprovalRules(mandatoryRules), ceiling),
+                    task);
         }
         var setup = new ToolSetup(new ArrayList<>(assembled.specs()), new HashMap<>(assembled.executors()),
                 new HashMap<>(assembled.toolSources()), builtInSpecs, assembled.toolCanonicalNames(),
-                assembled.toolEndpoints(), assembled.toolRequestResolvers());
+                assembled.toolEndpoints(), assembled.toolRequestResolvers(), null, mandatoryRules);
         return withAnswerTool(withinToolCeiling(setup, ceiling), task);
     }
 
@@ -945,7 +1049,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         endpoints.keySet().retainAll(kept);
         Map<String, ToolRequestResolver> resolvers = copyOf(setup.toolRequestResolvers());
         resolvers.keySet().retainAll(kept);
-        return new ToolSetup(specs, executors, sources, List.of(), canonicalNames, endpoints, resolvers, setup.answerTool());
+        return new ToolSetup(specs, executors, sources, List.of(), canonicalNames, endpoints, resolvers, setup.answerTool(),
+                setup.mandatoryApprovalRules());
     }
 
     /**
@@ -994,7 +1099,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         if (onlyTool) {
             AnswerTool.noteOnlyTool(task);
         }
-        return new ToolSetup(specs, executors, sources, builtIns, canonicalNames, endpoints, resolvers, answerTool);
+        return new ToolSetup(specs, executors, sources, builtIns, canonicalNames, endpoints, resolvers, answerTool,
+                setup.mandatoryApprovalRules());
     }
 
     private static <V> Map<String, V> copyOf(Map<String, V> map) {
@@ -1223,7 +1329,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // honouring "all"); this method's job is only to stop skipping it.
         // Constructed per call since deploymentStore is field-injected (see that
         // class's Javadoc).
-        dynamicAgentToolsProvider().addDynamicAgentTools(tools, whitelist, memory);
+        dynamicAgentToolsProvider().addDynamicAgentTools(tools, whitelist, memory, null, null, task.getDocuments());
 
         // Outside the whitelist branch on purpose: readAttachment is part of
         // attachment support, not a capability the built-in tools config governs.
@@ -1332,12 +1438,17 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // run on another executor. Admin-ness is only ever taken from the principal's
         // own identity — isAdminActingAs compares the user id too.
         CallerIdentity caller = identityContext != null ? identityContext.current() : null;
-        return new DynamicAgentToolsProvider(agentSetupService, capabilityRegistryService, conversationService,
+        var provider = new DynamicAgentToolsProvider(agentSetupService, capabilityRegistryService, conversationService,
                 agentFactory, agentStore, deploymentStore, liveDiscussionRegistry, agentGroupStore,
                 guard != null
                         ? (agentId, principal) -> guard.principalMayUse(agentId, principal,
                                 caller != null && caller.isAdminActingAs(principal))
-                        : null);
+                        : null,
+                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
+                .withDescriptorStore(documentDescriptorStore)
+                .withChangeContext(configChangeContext);
+        provider.standaloneAgents = standaloneDynamicAgents;
+        return provider;
     }
 
     // Kept as declared delegators (not inlined) since tests reference them by
