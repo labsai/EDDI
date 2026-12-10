@@ -95,7 +95,7 @@ public class SemanticFallback {
     private volatile long retryNotBefore;
 
     public SemanticFallback(Supplier<EmbeddingModel> model, List<Example> examples, double minScore) {
-        this(_ -> model.get(), examples, minScore, System::nanoTime);
+        this(model, examples, minScore, System::nanoTime);
     }
 
     SemanticFallback(Supplier<EmbeddingModel> model, List<Example> examples, double minScore, LongSupplier clock) {

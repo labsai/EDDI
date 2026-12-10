@@ -31,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -93,7 +94,7 @@ class IngestionPipelineVectorSpaceTest {
         // the matcher's null.
         doAnswer(invocation -> {
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(_ -> Embedding.from(new float[dimension])).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[dimension])));
         }).when(embeddingModel).embedAll(any());
     }
 
@@ -207,7 +208,7 @@ class IngestionPipelineVectorSpaceTest {
         doAnswer(invocation -> {
             embedded.set(true);
             List<TextSegment> segments = invocation.getArgument(0);
-            return Response.from(segments.stream().map(_ -> Embedding.from(new float[2])).toList());
+            return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[2])));
         }).when(embeddingModel).embedAll(any());
         // Refused from the moment the provider has answered: the first check after the
         // embedding call is the one that fails.

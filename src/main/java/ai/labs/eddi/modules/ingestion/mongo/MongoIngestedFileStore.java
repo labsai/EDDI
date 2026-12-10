@@ -61,7 +61,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     private static final String META_CONTENT_HASH = "contentHash";
     /**
      * Store-assigned, strictly increasing position of a copy among all copies,
-     * taken from a counter in the database when the upload has completed. It —
+     * taken from a counter in the database right after the copy is published. It —
      * never the writing instance's {@code uploadDate} — decides which copy is
      * newer.
      */
@@ -69,14 +69,25 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     private static final String SEQ_FIELD = "metadata." + META_SEQ;
     private static final String COUNTER_ID = "ingestedFileSeq";
     /**
-     * Set on a copy from the moment its bytes are written until its sequence is
-     * committed. A staged copy is invisible to every read, listing and count, so an
-     * upload the caller is later told failed can never have been ingested. A copy
+     * Set on a copy from the moment its bytes are written until it is published. A
+     * staged copy is invisible to every read, listing and count. Publication is
+     * followed at once by the number from the counter; should that fail, the copy
+     * is deleted and the caller told, but it was listable for that moment. A copy
      * written before this marker existed has none and is visible.
      */
     private static final String META_STAGED = "staged";
     private static final String STAGED_FIELD = "metadata." + META_STAGED;
     private static final Bson NOT_STAGED = Filters.ne(STAGED_FIELD, true);
+    /**
+     * How long a copy may stay staged, or published without its sequence, before it
+     * is taken for abandoned by a process that stopped between the two writes. The
+     * writes follow each other within milliseconds; a day is far beyond any pause
+     * and any clock skew between instances.
+     */
+    private static final long ABANDONED_AFTER_MILLIS = 86_400_000L;
+    /** Steps reported to {@link #afterStep}. */
+    protected static final String STEP_UPLOADED = "uploaded";
+    protected static final String STEP_PUBLISHED = "published";
     private static final String VERSION_SEPARATOR = ":";
     private static final Bson ORDER = Sorts.ascending(SEQ_FIELD, "uploadDate", "_id");
 
@@ -113,14 +124,15 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             // leaving the source with a document row and no bytes behind it; deleting
             // a snapshot rather than "everything that is not mine" means two uploads
             // of the same name racing leave a spare copy instead of leaving none.
+            reclaimAbandoned(sourceKey, fileId);
             Set<ObjectId> previous = objectIdsOf(visibleByFileId(sourceKey, fileId));
             ObjectId copy = bucket.uploadFromStream(fileName, new ByteArrayInputStream(content),
                     new GridFSUploadOptions().metadata(metadata));
             long seq;
             try {
-                seq = commitSequence(copy);
+                seq = publish(copy);
             } catch (RuntimeException e) {
-                // Not committed means not stored: leave no copy the caller was told does not
+                // Not published means not stored: leave no copy the caller was told does not
                 // exist.
                 deleteIfPresent(copy);
                 throw e;
@@ -200,17 +212,17 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
      * then {@code listed} itself.
      *
      * <p>
-     * The sequence is taken from a counter in the database as an upload completes,
-     * so a copy that completed after {@code listed} was read always has a higher
-     * one, whatever clock the instance that wrote it runs on; ordering by
+     * The sequence is taken from a counter in the database just after a copy is
+     * published, so a copy published after {@code listed} was read always has a
+     * higher one, whatever clock the instance that wrote it runs on; ordering by
      * {@code uploadDate} could not promise that across instances.
      * </p>
      * <p>
-     * A copy with no sequence that is not staged was written before sequences
-     * existed. Every sequenced copy is newer than it, so deleting a sequenced
-     * version takes those too, and deleting a legacy version takes the legacy
-     * copies sorting before it. A copy still being uploaded is staged, hence never
-     * taken for a legacy one.
+     * A copy with no sequence that is not staged and was not published a moment ago
+     * was written before sequences existed. Every sequenced copy is newer than it,
+     * so deleting a sequenced version takes those too, and deleting a legacy
+     * version takes the legacy copies sorting before it. A copy still being
+     * uploaded is staged, hence never taken for a legacy one.
      */
     @Override
     public boolean deleteVersion(String sourceKey, StoredFile listed) {
@@ -238,7 +250,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             if (targetFile == null) {
                 return false;
             }
-            Bson noSeq = Filters.exists(SEQ_FIELD, false);
+            Bson noSeq = settledWithoutSequence();
             if (listedSeq != null) {
                 // The store's own number proves the copies below it superseded; a copy
                 // without one predates sequences and is older than every sequenced copy.
@@ -274,12 +286,27 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     }
 
     /**
-     * Gives a completed copy its place in the order: the next number of a counter
-     * the database owns, written onto the copy. A counter document is incremented
-     * atomically, so two instances can never take the same number and the order
-     * does not depend on any instance's clock.
+     * Makes a completed copy visible and then gives it its place in the order.
+     *
+     * <p>
+     * The two writes are one decision, taken in this order on purpose. The copy
+     * becomes visible first; only then is the next number of a counter the database
+     * owns taken and written onto it. A copy that became visible after a listing
+     * was read therefore always takes a number above every number that listing
+     * could show, so {@link #deleteVersion} can never mistake it for a superseded
+     * spare. Taking the number first and publishing later would let an upload that
+     * holds a low number publish after a higher one was listed, and be deleted as a
+     * spare after it reported success. Between the two writes the copy has no
+     * sequence and is not staged; {@link #deleteVersion} leaves such a copy alone
+     * until {@link #ABANDONED_AFTER_MILLIS} have passed.
+     * </p>
      */
-    private long commitSequence(ObjectId copy) {
+    private long publish(ObjectId copy) {
+        afterStep(STEP_UPLOADED, copy);
+        if (files.updateOne(Filters.eq("_id", copy), Updates.set(STAGED_FIELD, false)).getMatchedCount() == 0) {
+            throw new IllegalStateException("The uploaded copy vanished before it was published");
+        }
+        afterStep(STEP_PUBLISHED, copy);
         Document counter = counters.findOneAndUpdate(Filters.eq("_id", COUNTER_ID),
                 new Document("$inc", new Document("value", 1L)),
                 new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER));
@@ -287,11 +314,43 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             throw new IllegalStateException("The sequence counter did not answer");
         }
         long seq = ((Number) counter.get("value")).longValue();
-        if (files.updateOne(Filters.eq("_id", copy), Updates.combine(Updates.set(SEQ_FIELD, seq), Updates.unset(STAGED_FIELD)))
-                .getMatchedCount() == 0) {
-            throw new IllegalStateException("The uploaded copy vanished before it was sequenced");
-        }
+        // No match: a delete removed the published copy in between. The upload was
+        // stored and then removed, which is a valid order of two requests.
+        files.updateOne(Filters.eq("_id", copy), Updates.set(SEQ_FIELD, seq));
         return seq;
+    }
+
+    /** Seam for tests to interleave another request; does nothing. */
+    protected void afterStep(String step, ObjectId copy) {
+    }
+
+    /**
+     * Deletes the staged copies of one file that an interrupted upload left behind,
+     * staged for longer than {@link #ABANDONED_AFTER_MILLIS}. They are invisible,
+     * so dropping them takes nothing a reader sees; a younger one may still be
+     * committing and is left. A copy published without its number is not touched
+     * here: it is visible, so it goes with the other earlier copies once a
+     * replacement has been written.
+     */
+    private void reclaimAbandoned(String sourceKey, String fileId) {
+        deleteCopies(bucket.find(Filters.and(byFileId(sourceKey, fileId), Filters.eq(STAGED_FIELD, true),
+                abandonedBefore()))
+                .into(new ArrayList<>()));
+    }
+
+    private static Bson abandonedBefore() {
+        return Filters.lt("uploadDate", new Date(System.currentTimeMillis() - ABANDONED_AFTER_MILLIS));
+    }
+
+    /**
+     * A copy that is visible without a sequence and so is older than every
+     * sequenced one: written before sequences existed, or abandoned between its
+     * publication and its sequence. One published a moment ago is not: it is not
+     * yet ordered, so it is never taken for a superseded spare.
+     */
+    private static Bson settledWithoutSequence() {
+        return Filters.and(Filters.exists(SEQ_FIELD, false),
+                Filters.or(Filters.exists(STAGED_FIELD, false), abandonedBefore()));
     }
 
     private static String versionOf(ObjectId copy, Long seq) {

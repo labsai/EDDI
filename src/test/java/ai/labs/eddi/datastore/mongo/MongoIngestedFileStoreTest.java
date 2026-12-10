@@ -21,6 +21,9 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -118,8 +121,11 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
     void deletingASequencedVersionTakesLegacyCopiesButNotStagedOnes() {
         String fileId = IngestedFileIds.forFileName("handbook.pdf");
         uploadRaw(fileId, "legacy", null, new Date(1_000L), false);
-        store.store(SOURCE, "handbook.pdf", "application/pdf", "now".getBytes(StandardCharsets.UTF_8));
+        // Written raw: store() would itself delete the legacy copy as a previous one.
+        uploadRaw(fileId, "now", 1L, null);
         uploadRaw(fileId, "inflight", null, null, true);
+        var files = getDatabase().getCollection("rag_ingested_files.files");
+        assertEquals(2, files.countDocuments(Filters.ne("metadata.staged", true)), "both visible copies exist");
 
         assertTrue(store.deleteVersion(SOURCE, store.list(SOURCE).get(0)));
 
@@ -128,11 +134,114 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
                 .countDocuments(Filters.eq("metadata.staged", true)), "the upload in flight must survive");
     }
 
+    @Test
+    @DisplayName("a copy published after the listing but not yet sequenced survives the removal")
+    void aPublishedUnsequencedCopySurvivesTheRemoval() {
+        var first = store.store(SOURCE, "handbook.pdf", "application/pdf", "one".getBytes(StandardCharsets.UTF_8));
+        var listed = store.list(SOURCE).get(0);
+        // A same-name upload became visible after the listing and has not taken its
+        // number yet.
+        uploadRaw(first.fileId(), "two", null, null, false, true);
+
+        assertTrue(store.deleteVersion(SOURCE, listed));
+
+        assertEquals("two".length(), store.find(SOURCE, first.fileId()).orElseThrow().sizeBytes());
+    }
+
+    @Test
+    @DisplayName("a copy published long ago and never sequenced is deleted with the version that superseded it")
+    void anAbandonedUnsequencedCopyIsDeletedAsASpare() {
+        String fileId = IngestedFileIds.forFileName("handbook.pdf");
+        uploadRaw(fileId, "stuck", null, new Date(1_000L), false, true);
+        uploadRaw(fileId, "now", 1L, null);
+
+        assertTrue(store.deleteVersion(SOURCE, store.list(SOURCE).get(0)));
+
+        assertTrue(store.find(SOURCE, fileId).isEmpty(), "the abandoned copy must not resurface");
+    }
+
+    @Test
+    @DisplayName("an upload interrupted before it was published is reclaimed by the next upload of that file, a fresh one is not")
+    void anAbandonedStagedCopyIsReclaimed() {
+        String fileId = IngestedFileIds.forFileName("handbook.pdf");
+        uploadRaw(fileId, "abandoned", null, new Date(1_000L), true);
+        uploadRaw(fileId, "inflight", null, null, true);
+        var files = getDatabase().getCollection("rag_ingested_files.files");
+
+        store.store(SOURCE, "handbook.pdf", "application/pdf", "next".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(1, files.countDocuments(Filters.eq("metadata.staged", true)), "only the fresh one is left");
+        assertEquals(2, files.countDocuments(), "the abandoned copy is gone");
+        assertEquals(2, getDatabase().getCollection("rag_ingested_files.chunks").countDocuments(),
+                "and so are its chunks");
+    }
+
+    @Test
+    @DisplayName("an upload that started before a listing survives the removal of the listed version, whichever side of it it publishes")
+    void aSlowUploadSurvivesTheRemovalInBothPublicationOrders() throws Exception {
+        for (boolean publishesBeforeRemoval : new boolean[]{true, false}) {
+            dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq");
+            var slowGate = new CountDownLatch(1);
+            var publishedGate = new CountDownLatch(1);
+            var uploadedSeen = new CountDownLatch(1);
+            var publishedSeen = new CountDownLatch(1);
+            var gated = new MongoIngestedFileStore(getDatabase()) {
+                @Override
+                protected void afterStep(String step, ObjectId copy) {
+                    if (!"slow".equals(Thread.currentThread().getName())) {
+                        return;
+                    }
+                    try {
+                        if (STEP_UPLOADED.equals(step)) {
+                            uploadedSeen.countDown();
+                            slowGate.await();
+                        } else if (STEP_PUBLISHED.equals(step)) {
+                            publishedSeen.countDown();
+                            publishedGate.await();
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            };
+            var slow = new AtomicReference<IIngestedFileStore.StoredFile>();
+            Thread slowUpload = new Thread(() -> slow.set(gated.store(SOURCE, "handbook.pdf", "application/pdf",
+                    "slow".getBytes(StandardCharsets.UTF_8))), "slow");
+            slowUpload.start();
+            assertTrue(uploadedSeen.await(30, TimeUnit.SECONDS));
+            // The slow upload has written its bytes and waits; another finishes and is
+            // listed.
+            gated.store(SOURCE, "handbook.pdf", "application/pdf", "fast".getBytes(StandardCharsets.UTF_8));
+            var listed = gated.list(SOURCE).get(0);
+
+            slowGate.countDown();
+            if (publishesBeforeRemoval) {
+                publishedGate.countDown();
+                slowUpload.join();
+                assertTrue(gated.deleteVersion(SOURCE, listed));
+            } else {
+                // Visible, but still without its number, when the removal runs.
+                assertTrue(publishedSeen.await(30, TimeUnit.SECONDS));
+                assertTrue(gated.deleteVersion(SOURCE, listed));
+                publishedGate.countDown();
+                slowUpload.join();
+            }
+
+            assertEquals("slow".length(), gated.find(SOURCE, slow.get().fileId()).orElseThrow().sizeBytes(),
+                    "the upload that reported success must still be there (publishes before removal: " + publishesBeforeRemoval + ")");
+        }
+    }
+
     private void uploadRaw(String fileId, String content, long seq, Date uploadDate) {
         uploadRaw(fileId, content, seq, uploadDate, false);
     }
 
     private void uploadRaw(String fileId, String content, Long seq, Date uploadDate, boolean staged) {
+        uploadRaw(fileId, content, seq, uploadDate, staged, false);
+    }
+
+    private void uploadRaw(String fileId, String content, Long seq, Date uploadDate, boolean staged,
+                           boolean published) {
         Document metadata = new Document("sourceKey", SOURCE).append("fileId", fileId)
                 .append("mimeType", "application/pdf").append("contentHash", "h");
         if (seq != null) {
@@ -140,6 +249,8 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
         }
         if (staged) {
             metadata.append("staged", true);
+        } else if (published) {
+            metadata.append("staged", false);
         }
         ObjectId id = GridFSBuckets.create(getDatabase(), "rag_ingested_files").uploadFromStream("handbook.pdf",
                 new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8)),
