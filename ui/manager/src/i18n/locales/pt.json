@@ -6092,6 +6092,9 @@
       "honorReplyTo": "Salvo, mas as respostas vão para o endereço Reply-To, que o DMARC não autentica: quem puder enviar e-mail autenticado de um domínio permitido decide para onde vai a resposta.",
       "allowlistEmptied": "Salvo, mas a lista de permitidos agora está vazia: qualquer remetente pode fazer o agente agir, limitado apenas pela autenticação do remetente, e só se esta estiver ativada.",
       "allowlistBroad": "Salvo, mas uma entrada da lista de permitidos admite todo um sufixo público (como *@*.co.uk) ou o próprio domínio desta integração. Prefira endereços exatos.",
+      "approvalPolicyNone": "Guardado, mas um destino cujo agente pode agir não tem política de aprovação: o e-mail usa as suas ferramentas apenas sob as aprovações próprias do agente. Considere «Aprovar cada ação».",
+      "ruleCallsRefused": "Guardado. Um destino com política de aprovação tem chamadas HTTP ou MCP guiadas por regras: um turno de e-mail recusa-as, a menos que Ferramentas somente leitura as nomeie.",
+      "readOnlyEverything": "Guardado, mas um padrão de Ferramentas somente leitura de um destino com política de aprovação corresponde a todas as ferramentas (como *): nenhuma chamada de ferramenta de um turno de e-mail aguarda a aprovação do portão de e-mail. Nomeie antes as ferramentas somente leitura. As aprovações de ferramentas do próprio agente continuam a valer.",
       "mailboxNotLinked": "Salvo, mas a caixa ainda não está vinculada à sua conexão de caixa dedicada, então não pode ser lida. Um administrador a vincula em Conexões → Concessões de caixa de correio.",
       "smimeNoCertificate": "Salvo, mas os e-mails saem sem assinatura: a assinatura S/MIME está ativada e nenhuma conexão SMIME_SIGNING foi indicada. Adicione uma em Assinatura S/MIME ou desative a assinatura.",
       "smimeCertificateUnusable": "Salvo, mas o certificado S/MIME não pode assinar os e-mails desta caixa (endereço errado, uso de chave ausente, expirado ou cadeia incompleta), então os e-mails saem sem assinatura.",
@@ -6147,6 +6150,26 @@
     "targetAddressesHint": "E-mail para um destes em Para ou Cc vem para cá primeiro. Cada um deve ser um alias da integração ou um endereço com + da sua caixa (invoices+finance@…).",
     "targetAllowedSenders": "Remetentes permitidos para este destino",
     "targetAllowedSendersHint": "Quando definido, apenas remetentes autenticados que correspondam a um destes chegam a este destino, seja qual for o encaminhamento. Os outros são recusados, nunca enviados ao destino padrão em seu lugar.",
+    "approval": {
+      "policyLabel": "Aprovação antes de agir",
+      "policy": {
+        "none": "Sem aprovação (apenas as aprovações de ferramentas do agente)",
+        "actions": "Aprovar cada ação",
+        "firstContact": "Aprovar ações e o primeiro e-mail de um remetente",
+        "everyTurn": "Aprovar cada e-mail antes de o agente agir"
+      },
+      "hint": {
+        "none": "O e-mail usa as ferramentas do agente apenas sob as aprovações de ferramentas do próprio agente.",
+        "actions": "O agente lê e responde; cada chamada de ferramenta não listada como somente leitura aguarda um aprovador.",
+        "firstContact": "Como «Aprovar cada ação», e o primeiro e-mail de um remetente para este destino aguarda antes de o agente agir.",
+        "everyTurn": "Cada e-mail aguarda um aprovador antes de o agente agir; o e-mail rejeitado recebe a resposta abaixo."
+      },
+      "readOnlyLabel": "Ferramentas somente leitura",
+      "readOnlyHint": "Padrões de aprovação de ferramentas que um e-mail pode usar sem a aprovação do portão de e-mail, como http.get:* ou lookup_order. O {{productName}} não sabe o que altera algo: liste apenas ferramentas que não alteram nada. As aprovações de ferramentas do próprio agente continuam a valer.",
+      "rejectedReplyLabel": "Resposta quando rejeitado",
+      "rejectedReplyPlaceholder": "O seu pedido não foi aprovado.",
+      "rejectedReplyHint": "Enviada apenas no modo conversa; o modo gatilho nunca responde."
+    },
     "mailboxLinked": "Esta caixa está vinculada à conexão.",
     "mailboxNotLinked": "Esta caixa ainda não está vinculada à conexão, então não pode ser lida. Vincule-a em Conexões → Concessões de caixa de correio.",
     "selfTest": {

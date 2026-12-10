@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpoint;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointLeaf;
 import ai.labs.eddi.engine.audit.checkpoint.model.AuditCheckpointVerification;
 import ai.labs.eddi.engine.exception.ErrorResponses;
+import ai.labs.eddi.engine.org.PlatformPlane;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
@@ -37,6 +38,7 @@ import java.util.Optional;
  * @since 6.8.0
  */
 @ApplicationScoped
+@PlatformPlane("audit checkpoints sign the one ledger that spans every org (plan §8.9)")
 public class RestAuditCheckpoints implements IRestAuditCheckpoints {
 
     static final int DEFAULT_LIST_LIMIT = 50;

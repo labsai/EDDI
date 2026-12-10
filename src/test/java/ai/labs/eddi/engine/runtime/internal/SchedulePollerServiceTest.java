@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.HashMap;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -761,6 +762,35 @@ class SchedulePollerServiceTest {
         verify(scheduleStore, never()).markFailed(any(), any(), any());
         verify(scheduleStore, never()).markDeadLettered(any(), any());
         verify(scheduleStore, never()).markCompleted(any(), any(), any());
+    }
+
+    @Test
+    void poll_checkBackWaitingForItsStartupApproval_isReArmedShortly_neverRetried() throws Exception {
+        // A check-back that carries the booking mail turn's email gate starts its own
+        // conversation, whose CONVERSATION_START may pause on a held tool call: the
+        // scheduled message is then skipped, and the retry ladder would dead-letter the
+        // one delivery before the approval comes.
+        var schedule = makeCronSchedule("checkback-1", null, null);
+        schedule.setCronExpression(null);
+        schedule.setConversationStrategy("new");
+        schedule.setOneTimeAt(Instant.now().minusSeconds(5).toString());
+        schedule.setNextFire(Instant.now().minusSeconds(5));
+        schedule.setMetadata(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "actions")));
+        schedule.setFailCount(4); // would dead-letter on the retry path
+        when(scheduleStore.findDueSchedules(any(), any(), anyInt())).thenReturn(due(schedule));
+        when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
+        when(fireExecutor.fire(any(), any(), anyInt())).thenReturn(makeFireLog("checkback-1", FireStatus.SKIPPED.name()));
+        when(scheduleStore.readSchedule("checkback-1")).thenAnswer(inv -> claimedCopy(schedule));
+        when(scheduleStore.skipIfTimingUnchanged(any(), any(), any(), any())).thenReturn(true);
+
+        Instant before = Instant.now();
+        poller.pollAndAwait();
+
+        var retryAt = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).skipIfTimingUnchanged(eq("checkback-1"), any(), retryAt.capture(), any());
+        assertFalse(retryAt.getValue().isBefore(before.plus(ConversationContinuations.DEFER_INTERVAL)), "re-armed at the defer interval");
+        verify(scheduleStore, never()).markFailed(any(), any(), any());
+        verify(scheduleStore, never()).markDeadLettered(any(), any());
     }
 
     /**
