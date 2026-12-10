@@ -148,7 +148,7 @@ public class DocumentSettings {
      * {@link #none}) return the default.
      */
     public long imagesMaxPixels() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_IMAGES_MAX_PIXELS;
         }
         try {

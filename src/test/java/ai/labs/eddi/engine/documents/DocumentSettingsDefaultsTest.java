@@ -129,6 +129,9 @@ class DocumentSettingsDefaultsTest {
         try {
             System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "1000000");
             assertEquals(1_000_000L, cdi.imagesMaxPixels());
+            // explicit settings never read the deployment, even with null bounds
+            assertEquals(40_000_000L, DocumentSettings.of(Map.of(), null).imagesMaxPixels());
+            assertEquals(40_000_000L, DocumentSettings.none().imagesMaxPixels());
             System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "0");
             assertEquals(40_000_000L, cdi.imagesMaxPixels());
             System.setProperty(DocumentSettings.IMAGES_MAX_PIXELS, "lots");

@@ -113,6 +113,12 @@ class ImageNormalizerTest {
             var cases = new LinkedHashMap<String, byte[]>();
             cases.put("DeviceN of three", PdfFixtures.singleImage(size + "/ColorSpace [/DeviceN [/a /b /c] /DeviceRGB null]",
                     photo, "/DCTDecode"));
+            // PDFBox calibrates it on decode; the JPEG that would be passed on carries none
+            cases.put("CalRGB", PdfFixtures.singleImage(size + "/ColorSpace [/CalRGB <</WhitePoint [1 1 1] /Gamma [1 2 3]>>]",
+                    photo, "/DCTDecode"));
+            cases.put("abbreviated colour space and bit depth on an XObject",
+                    PdfFixtures.singleImage("/Width 64 /Height 48 /BPC 8 /CS [/CalRGB <</WhitePoint [1 1 1] /Gamma [1 2 3]>>]",
+                            photo, "/DCTDecode"));
             cases.put("Lab", PdfFixtures.singleImage(size + "/ColorSpace [/Lab <<>>]", photo, "/DCTDecode"));
             cases.put("decode parameters", PdfFixtures.singleImage(size + "/ColorSpace /DeviceRGB"
                     + " /DecodeParms <</ColorTransform 0>>", photo, "/DCTDecode"));

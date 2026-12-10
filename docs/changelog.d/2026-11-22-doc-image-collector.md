@@ -18,7 +18,7 @@
   - Inline images keep at most 1 MiB each and 16 MiB per collection.
   - Past the operator or draw cap the collection stops and says it was cut. Past the deadline the document is refused.
 - **`ImageDecodeGuard`** checks what an image declares before PDFBox builds a raster or decode buffer for it. This is the gap the two existing bounds leave: `PdfStreamBudget` skips image streams, and `PdfDecodeBudget` counts what a filter writes, not the raster PDFBox sizes from the dictionary.
-  - **Read as PDFBox reads it:** an inline image's abbreviated keys first (`/W` before `/Width`, `/F` before `/Filter`), and an XObject's full keys only. Decode parameters `/DP` before `/DecodeParms` and by the filter's shape, as `Filter.getDecodeParams` finds them. A named colour space is followed through the resources up to 8 names deep, and a loop or missing name is refused. A device colour space counts as the resources' `/Default*` space that replaces it.
+  - **Read as PDFBox reads it:** an inline image's abbreviated keys first (`/W` before `/Width`, `/F` before `/Filter`), and an XObject's full keys only (`/BitsPerComponent` and `/ColorSpace` fall back to `/BPC` and `/CS`). Decode parameters `/DP` before `/DecodeParms` and by the filter's shape, as `Filter.getDecodeParams` finds them. A named colour space is followed through the resources up to 8 names deep, and a loop or missing name is refused. A device colour space counts as the resources' `/Default*` space that replaces it.
   - **Pixels:** `eddi.documents.images.max-pixels` (40 MP) caps each of these:
     - the image;
     - every mask it carries (`/SMask`, a stream `/Mask`);
@@ -35,6 +35,16 @@
   - Everything else is decoded subsampled to near `maxEdgePx` (1,568), scaled to fit, and encoded as JPEG if it was one, else PNG. An image over the byte cap is shrunk up to three times and otherwise refused.
   - A bad image is a `Refused` result, so it costs that figure, not the document. The decode budget and the deadline still refuse the whole document, as for every PDF read.
   - It decodes only under an armed budget on the calling thread.
+- **Review follow-ups (CodeRabbit on #1521):**
+  - `/BitsPerComponent` and `/ColorSpace` of an XObject are read with PDFBox's fallback to `/BPC` and `/CS` when the full key is absent. The dimensions keep the full key only.
+  - An Indexed colour space's base and a Separation or DeviceN alternate are followed under the same 8-name budget, so a base that names its own space is refused as `BAD_COLOUR_SPACE` instead of recursing inside PDFBox.
+  - A `/SMask` or `/Mask` stream is charged like the image: a CCITT mask's `/Columns` and `/Rows` count against the pixel cap and the budget, and a JPEG mask's frame header must agree with its dictionary and pass the guard.
+  - JPEG pass-through is limited to plain `DeviceGray` and `DeviceRGB`. Calibrated and ICC spaces change the colours PDFBox shows, and the profile is in the PDF, not in the JPEG, so they are decoded.
+  - A Flate stream that is a member of a `/Contents` array is charged to the decode budget up front, as a lone one is.
+  - The collector no longer returns a collection that finished after the deadline.
+  - `DocumentSettings.imagesMaxPixels()` honours the explicit-settings flag, so `DocumentSettings.of(...)` returns the built-in 40 MP even when the deployment sets a property.
+  - The looping-colour-space test now has a real looping resource and a resolving control.
+  - Not changed: PDFBox's operator loop has no `finally` around its parser, so an early `Stop` leaves the parser unclosed. The JDK's cleaner releases its inflater; draining the rest of the page to close it would parse what the cap exists to avoid.
 - **`PdfDecodeBudget`** gains the package-private `remaining()` and `requireNotExceeded()`.
 - **`DocumentSettings.imagesMaxPixels()`** reads `eddi.documents.images.max-pixels`. It is in `application.properties`, commented, and in the configuration reference.
 - **Tests** run against small PDFs generated in `PdfFixtures`: `withImages`, `imageBomb*`, `formCycle`, `formChain`, `formFanOut`, `nestedSaves`, `inline*`, `operandFlood`, `formAfterSaves`, `malformedForm` and `patchFrame`. They cover:

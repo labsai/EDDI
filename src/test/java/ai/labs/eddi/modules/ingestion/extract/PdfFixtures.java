@@ -918,6 +918,37 @@ public final class PdfFixtures {
     }
 
     /**
+     * As {@link #singleImage}, with a {@code /ColorSpace} resource dictionary on
+     * the page: {@code colourSpaces} is the text between its {@code <<} and
+     * {@code >>}, for example {@code /CS0 /DeviceGray}.
+     */
+    public static byte[] singleImageWithColourSpaces(String colourSpaces, String entries, byte[] data, String filter) {
+        String dictionary = "/Type /XObject /Subtype /Image " + entries + (filter == null ? "" : " /Filter " + filter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>"
+                        + "/ColorSpace<<" + colourSpaces + ">>>>/Contents 4 0 R>>"),
+                stream("", content), stream(" " + dictionary, data)));
+    }
+
+    /**
+     * One page drawing a 10 × 10 gray image whose {@code /SMask} is a stream with
+     * exactly these dictionary entries, data and filter.
+     */
+    public static byte[] imageWithMaskStream(String maskEntries, byte[] maskData, String maskFilter) {
+        String mask = "/Type /XObject /Subtype /Image " + maskEntries
+                + (maskFilter == null ? "" : " /Filter " + maskFilter);
+        byte[] content = ascii("q 100 0 0 100 0 0 cm /Im1 Do Q");
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 5 0 R>>>>"
+                        + "/Contents 4 0 R>>"),
+                stream("", content),
+                stream(" /Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8"
+                        + " /ColorSpace /DeviceGray /SMask 6 0 R /Filter /FlateDecode", zlib(new byte[100])),
+                stream(" " + mask, maskData)));
+    }
+
+    /**
      * One page drawing form A, where A draws a 2 × 2 image and form B, B draws A
      * again, and form C — drawn by B too — draws itself.
      */
@@ -1100,6 +1131,17 @@ public final class PdfFixtures {
             image.setItem(COSName.SMASK, mask);
             addImagePage(document, image);
         });
+    }
+
+    /**
+     * As {@link #operandFlood}, with the Flate stream the one member of a
+     * {@code /Contents} array.
+     */
+    public static byte[] operandFloodInContentsArray(long inflatedBytes) {
+        byte[] content = zlibRepeated("1 ".getBytes(StandardCharsets.US_ASCII), inflatedBytes);
+        return rawPdf(List.of(ascii("<</Type/Catalog/Pages 2 0 R>>"), ascii("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                ascii("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents [4 0 R]>>"),
+                stream(" /Filter /FlateDecode", content)));
     }
 
     /**

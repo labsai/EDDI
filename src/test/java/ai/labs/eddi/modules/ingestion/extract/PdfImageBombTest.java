@@ -455,13 +455,121 @@ class PdfImageBombTest {
         @DisplayName("an image in a colour space that loops is refused before PDFBox recurses into it")
         void loopingColourSpaceImage() throws IOException {
             Decoder decoder = mock(Decoder.class);
-            byte[] pdf = PdfFixtures.singleImage("/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /Loop",
-                    PdfFixtures.deflate(new byte[100]), "/FlateDecode");
+            when(decoder.decode(any(), anyInt())).thenReturn(new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
+            String colourSpaces = "/Loop /Loop /Gray /DeviceGray";
 
-            Result result = normalizeFirst(pdf, decoder, null, BUDGET);
+            // The resource really exists and really loops
+            byte[] looping = PdfFixtures.singleImageWithColourSpaces(colourSpaces,
+                    "/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /Loop", PdfFixtures.deflate(new byte[100]),
+                    "/FlateDecode");
+            Result result = normalizeFirst(looping, decoder, null, BUDGET);
 
             assertEquals(Reason.BAD_COLOUR_SPACE, assertInstanceOf(Refused.class, result).reason());
             verify(decoder, never()).decode(any(), anyInt());
+
+            // The control resolves through the same resources and is decoded
+            byte[] resolving = PdfFixtures.singleImageWithColourSpaces(colourSpaces,
+                    "/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /Gray", PdfFixtures.deflate(new byte[100]),
+                    "/FlateDecode");
+            assertInstanceOf(ImageNormalizer.Encoded.class, normalizeFirst(resolving, decoder, null, BUDGET));
+            verify(decoder).decode(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("an Indexed colour space whose base names the space itself is refused before PDFBox resolves it; a real base decodes")
+        void indexedBaseThatLoops() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            when(decoder.decode(any(), anyInt())).thenReturn(new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
+
+            byte[] looping = PdfFixtures.singleImageWithColourSpaces("/Idx [/Indexed /Idx 1 (ab)]",
+                    "/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /Idx", PdfFixtures.deflate(new byte[100]),
+                    "/FlateDecode");
+            Result result = normalizeFirst(looping, decoder, null, BUDGET);
+
+            assertEquals(Reason.BAD_COLOUR_SPACE, assertInstanceOf(Refused.class, result).reason());
+            verify(decoder, never()).decode(any(), anyInt());
+
+            byte[] real = PdfFixtures.singleImageWithColourSpaces("/Idx [/Indexed /DeviceRGB 1 (abcdef)]",
+                    "/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /Idx", PdfFixtures.deflate(new byte[100]),
+                    "/FlateDecode");
+            assertInstanceOf(ImageNormalizer.Encoded.class, normalizeFirst(real, decoder, null, BUDGET));
+        }
+
+        @Test
+        @DisplayName("a mask stream's CCITT /Columns is charged like the image's own: a 64 × 48 mask asking for 20 million columns is refused")
+        void maskCcittColumns() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            byte[] pdf = PdfFixtures.imageWithMaskStream(
+                    "/Width 64 /Height 48 /BitsPerComponent 1 /ColorSpace /DeviceGray"
+                            + " /DecodeParms <</K -1 /Columns 20000000 /Rows 48>>",
+                    new byte[100], "/CCITTFaxDecode");
+
+            Result result = normalizeFirst(pdf, decoder, null, BUDGET);
+
+            assertEquals(Reason.TOO_MANY_PIXELS, assertInstanceOf(Refused.class, result).reason());
+            verify(decoder, never()).decode(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a mask stream's CCITT buffer is counted against the budget, not only against the pixel cap")
+        void maskCcittBufferIsCosted() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            // 800,000 columns × 48 rows is under the pixel cap but a 4.8 MB buffer
+            byte[] pdf = PdfFixtures.imageWithMaskStream(
+                    "/Width 64 /Height 48 /BitsPerComponent 1 /ColorSpace /DeviceGray"
+                            + " /DecodeParms <</K -1 /Columns 800000 /Rows 48>>",
+                    new byte[100], "/CCITTFaxDecode");
+
+            Result result = normalizeFirst(pdf, decoder, null, 1L << 20);
+
+            assertEquals(Reason.OVER_BUDGET, assertInstanceOf(Refused.class, result).reason());
+            verify(decoder, never()).decode(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a JPEG mask whose frame header is larger than its dictionary is refused")
+        void maskJpegFrameDisagrees() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            byte[] lying = PdfFixtures.patchFrame(PdfFixtures.photoJpeg(), 0xC0, 8, 20_000, 20_000);
+            byte[] pdf = PdfFixtures.imageWithMaskStream("/Width 64 /Height 48 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+                    lying, "/DCTDecode");
+
+            Result result = normalizeFirst(pdf, decoder, null, BUDGET);
+
+            assertEquals(Reason.BAD_DIMENSIONS, assertInstanceOf(Refused.class, result).reason());
+            verify(decoder, never()).decode(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("an XObject's /BPC and /CS count when the full keys are absent, as PDFBox falls back to them")
+        void xObjectAbbreviatedDepthAndColourSpace() throws IOException {
+            Decoder decoder = mock(Decoder.class);
+            // 100 × 100 gray at 16 bits is 20,000 + 50,000 bytes; read as 8 bits it would
+            // be
+            // 60,000 and fit the 65,000 the budget allows
+            byte[] sixteen = PdfFixtures.singleImage("/Width 100 /Height 100 /BPC 16 /CS /DeviceGray",
+                    PdfFixtures.deflate(new byte[100]), "/FlateDecode");
+            String names = String.join(" ", IntStream.range(0, 100).mapToObj(i -> "/c" + i).toList());
+            byte[] colourants = PdfFixtures.singleImage("/Width 10 /Height 10 /BitsPerComponent 8 /CS [/DeviceN [" + names
+                    + "] /DeviceGray null]", PdfFixtures.deflate(new byte[100]), "/FlateDecode");
+
+            assertEquals(Reason.OVER_BUDGET,
+                    assertInstanceOf(Refused.class, normalizeFirst(sixteen, decoder, null, 65_000)).reason());
+            assertEquals(Reason.TOO_MANY_COMPONENTS,
+                    assertInstanceOf(Refused.class, normalizeFirst(colourants, decoder, null, BUDGET)).reason());
+            verify(decoder, never()).decode(any(), anyInt());
+        }
+
+        @Test
+        @DisplayName("a Flate stream that is the member of a /Contents array is charged before it is parsed, like a lone one")
+        void contentsArrayMemberIsCharged() throws IOException {
+            byte[] pdf = PdfFixtures.operandFloodInContentsArray(64L << 20);
+
+            try (PDDocument document = Loader.loadPDF(pdf); var budget = PdfDecodeBudget.open(16L << 20)) {
+                assertTimeout(Duration.ofSeconds(60), () -> assertThrows(PdfDecodeBudget.BudgetExceeded.class,
+                        () -> PdfImageCollector.collect(document, 1, 1, null, Instant.now().plusSeconds(60))));
+                assertTrue(budget.exceeded());
+            }
         }
 
         @Test

@@ -271,6 +271,9 @@ public final class PdfImageCollector {
             }
         }
         PdfDecodeBudget.requireNotExceeded();
+        // The last page may have ended (or been cut by a cap) after the deadline: a
+        // collection that came late is not returned
+        requireBefore(deadline);
         return new Collection(engine.images, engine.truncated);
     }
 
@@ -326,6 +329,10 @@ public final class PdfImageCollector {
                 processPage(page);
                 return true;
             } catch (Stop stop) {
+                // PDFBox's operator loop has no finally around its parser, so the parser is
+                // not closed on this early exit; its inflater is released by the JDK's
+                // cleaner, and draining the rest of the page to close it would parse
+                // exactly what the cap exists to avoid
                 truncated = true;
                 return false;
             }

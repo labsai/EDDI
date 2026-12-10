@@ -199,6 +199,10 @@ public final class ImageNormalizer {
         }
         try {
             JpegHeader header = null;
+            Reason maskRefusal = checkJpegMasks(placement, bounds);
+            if (maskRefusal != null) {
+                return new Refused(maskRefusal);
+            }
             if (filters.contains("DCTDecode")) {
                 // The JPEG decoder sizes its raster from the frame header, not the
                 // dictionary: the two must agree, and the header must pass the guard too —
@@ -285,11 +289,11 @@ public final class ImageNormalizer {
     /**
      * The embedded JPEG unchanged, when it can be sent as it is and look the same:
      * the stream is nothing but a baseline or progressive 8-bit JPEG of one or
-     * three components; its colour space is plain gray or RGB (a device, calibrated
-     * or one- or three-component ICC space, with no default colour space in the
-     * resources replacing it); it has no masks, no {@code /Decode} array, no decode
-     * parameters and is no stencil; its frame header agrees with the dictionary;
-     * and it fits the size limits. Else null, and the image is decoded.
+     * three components; its colour space is a plain device gray or RGB (with no
+     * default colour space in the resources replacing it); it has no masks, no
+     * {@code /Decode} array, no decode parameters and is no stencil; its frame
+     * header agrees with the dictionary; and it fits the size limits. Else null,
+     * and the image is decoded.
      */
     private static Encoded passThrough(Placement placement, List<String> filters, ImageDecodeGuard.Declared declared,
                                        JpegHeader header, ImageLimits limits)
@@ -318,8 +322,11 @@ public final class ImageNormalizer {
      * are.
      */
     private static boolean plainGrayOrRgb(COSDictionary dictionary, boolean inline, PDResources resources) {
-        COSBase colorSpace = ImageDecodeGuard.entry(dictionary, inline, COSName.COLORSPACE, COSName.CS);
+        COSBase colorSpace = ImageDecodeGuard.eitherSpelling(dictionary, inline, COSName.COLORSPACE, COSName.CS);
         COSDictionary named = resources == null ? null : resources.getCOSObject().getCOSDictionary(COSName.COLORSPACE);
+        // Only the device spaces: a calibrated or ICC space changes the colours PDFBox
+        // shows, and the profile or calibration lives in the PDF, not in the JPEG
+        // that would be passed on, so those images are decoded instead
         if (colorSpace instanceof COSName name) {
             return switch (name.getName()) {
                 case "DeviceGray", "G" -> named == null || named.getDictionaryObject(COSName.DEFAULT_GRAY) == null;
@@ -327,15 +334,51 @@ public final class ImageNormalizer {
                 default -> false;
             };
         }
-        if (colorSpace instanceof COSArray array && array.size() > 1 && array.getObject(0) instanceof COSName family) {
-            return switch (family.getName()) {
-                case "CalGray", "CalRGB" -> true;
-                case "ICCBased" -> array.getObject(1) instanceof COSStream profile
-                        && (profile.getInt(COSName.N) == 1 || profile.getInt(COSName.N) == 3);
-                default -> false;
-            };
-        }
         return false;
+    }
+
+    /**
+     * A {@code /SMask} or {@code /Mask} stream that is a JPEG is decoded by the
+     * same JPEG decoder, which sizes its raster from the frame header, not the
+     * mask's dictionary: the header must agree with the dictionary and pass the
+     * guard too. Null when every mask passes (or there is none).
+     */
+    private static Reason checkJpegMasks(Placement placement, ImageLimits limits) throws IOException {
+        if (placement.inline()) {
+            return null;
+        }
+        for (COSName key : new COSName[]{COSName.SMASK, COSName.MASK}) {
+            if (!(placement.dictionary().getDictionaryObject(key) instanceof COSStream mask)) {
+                continue;
+            }
+            List<String> maskFilters = filters(mask, false);
+            if (!maskFilters.contains("DCTDecode")) {
+                continue;
+            }
+            if (maskFilters.size() != 1) {
+                return Reason.UNSUPPORTED_FORMAT;
+            }
+            var maskDeclared = ImageDecodeGuard.declared(mask, false, null);
+            if (maskDeclared.isEmpty()) {
+                return Reason.BAD_DIMENSIONS;
+            }
+            JpegHeader header;
+            try (InputStream in = mask.createRawInputStream()) {
+                header = JpegHeader.read(in.readNBytes(MAX_JPEG_HEADER_BYTES));
+            }
+            if (header == null || header.components() < 1 || header.components() > 4) {
+                return Reason.UNDECODABLE;
+            }
+            if (header.width() != maskDeclared.get().width() || header.height() != maskDeclared.get().height()) {
+                return Reason.BAD_DIMENSIONS;
+            }
+            var frame = new ImageDecodeGuard.Declared(header.width(), header.height(), header.components(), 8);
+            var refusal = ImageDecodeGuard.check(frame, limits.maxPixels(), PdfDecodeBudget.remaining(), 1);
+            if (refusal.isPresent()) {
+                return reason(refusal.get());
+            }
+        }
+        return null;
     }
 
     /**

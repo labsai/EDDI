@@ -157,6 +157,16 @@ final class ImageDecodeGuard {
     }
 
     /**
+     * {@code /BitsPerComponent} and {@code /ColorSpace}, which PDFBox reads from
+     * either spelling for an XObject too: the full key first, the abbreviation when
+     * it is absent (an inline image: the abbreviation first). The dimensions have
+     * no such fallback for an XObject, see {@link #entry}.
+     */
+    static COSBase eitherSpelling(COSDictionary dictionary, boolean inline, COSName key, COSName abbreviation) {
+        return inline ? dictionary.getDictionaryObject(abbreviation, key) : dictionary.getDictionaryObject(key, abbreviation);
+    }
+
+    /**
      * @param image
      *            the image dictionary, or an inline image's parameters
      * @param inline
@@ -188,25 +198,11 @@ final class ImageDecodeGuard {
         }
         try {
             long cost = Math.addExact(main.decodedBytes(), main.rasterBytes(sampling));
-            int ccitt = filters.indexOf("CCITTFaxDecode");
-            if (ccitt >= 0) {
-                // PDFBox sizes this buffer from /Columns, whatever /Width says
-                long columns = ccittColumns(image, ccitt);
-                if (columns <= 0) {
-                    return Optional.of(Refusal.BAD_DIMENSIONS);
-                }
-                // Its rows as CCITTFaxFilter reads them: /Height (long name first) when it and
-                // /Rows are both positive, else the larger of the two; never fewer than the
-                // image itself declares
-                long ccittHeight = image.getInt(COSName.HEIGHT, COSName.H, 0);
-                long ccittRows = decodeParams(image, ccitt).getInt(COSName.ROWS, 0);
-                long rows = Math.max(main.height(),
-                        ccittRows > 0 && ccittHeight > 0 ? ccittHeight : Math.max(ccittRows, ccittHeight));
-                if (Math.multiplyExact(columns, rows) > maxPixels) {
-                    return Optional.of(Refusal.TOO_MANY_PIXELS);
-                }
-                cost = Math.addExact(cost, Math.multiplyExact((columns + 7) / 8, rows));
+            long ccittCost = ccittCost(image, filters, main.height(), maxPixels);
+            if (ccittCost < 0) {
+                return Optional.of(ccittCost == CCITT_TOO_MANY_PIXELS ? Refusal.TOO_MANY_PIXELS : Refusal.BAD_DIMENSIONS);
             }
+            cost = Math.addExact(cost, ccittCost);
             if (!inline) {
                 for (COSName key : new COSName[]{COSName.SMASK, COSName.MASK}) {
                     COSBase mask = image.getDictionaryObject(key);
@@ -230,6 +226,13 @@ final class ImageDecodeGuard {
                     if (masked.pixels() > maxPixels) {
                         return Optional.of(Refusal.TOO_MANY_PIXELS);
                     }
+                    // A mask is decoded through the same filters as an image: a CCITT one sizes
+                    // its buffer from its own /Columns and /Rows, whatever the mask declares
+                    long maskCcitt = ccittCost(maskStream, ImageNormalizer.filters(maskStream, false), masked.height(), maxPixels);
+                    if (maskCcitt < 0) {
+                        return Optional.of(maskCcitt == CCITT_TOO_MANY_PIXELS ? Refusal.TOO_MANY_PIXELS : Refusal.BAD_DIMENSIONS);
+                    }
+                    cost = Math.addExact(cost, maskCcitt);
                     // PDFBox applies the mask at the larger width and the larger height of the
                     // two: a 1,568 × 1 image with a 1 × 1,000,000 mask is masked at 1,568 ×
                     // 1,000,000
@@ -247,6 +250,36 @@ final class ImageDecodeGuard {
         } catch (ArithmeticException overflow) {
             return Optional.of(Refusal.OVER_BUDGET);
         }
+    }
+
+    /** {@link #ccittCost} for a buffer of more pixels than allowed. */
+    private static final long CCITT_TOO_MANY_PIXELS = -2;
+
+    /**
+     * Bytes of the buffer a CCITT filter in the chain allocates, 0 when there is
+     * none, -1 for unusable {@code /Columns}, {@link #CCITT_TOO_MANY_PIXELS} past
+     * {@code maxPixels}. PDFBox sizes it from {@code /Columns} and its rows, not
+     * from the width and height declared.
+     */
+    private static long ccittCost(COSDictionary image, List<String> filters, long declaredHeight, long maxPixels) {
+        int ccitt = filters.indexOf("CCITTFaxDecode");
+        if (ccitt < 0) {
+            return 0;
+        }
+        long columns = ccittColumns(image, ccitt);
+        if (columns <= 0) {
+            return -1;
+        }
+        // Its rows as CCITTFaxFilter reads them: /Height (long name first) when it and
+        // /Rows are both positive, else the larger of the two; never fewer than the
+        // image itself declares
+        long ccittHeight = image.getInt(COSName.HEIGHT, COSName.H, 0);
+        long ccittRows = decodeParams(image, ccitt).getInt(COSName.ROWS, 0);
+        long rows = Math.max(declaredHeight, ccittRows > 0 && ccittHeight > 0 ? ccittHeight : Math.max(ccittRows, ccittHeight));
+        if (Math.multiplyExact(columns, rows) > maxPixels) {
+            return CCITT_TOO_MANY_PIXELS;
+        }
+        return Math.multiplyExact((columns + 7) / 8, rows);
     }
 
     /**
@@ -283,7 +316,7 @@ final class ImageDecodeGuard {
         if (isStencil(image, inline)) {
             return Optional.of(new Declared(width, height, 1, 1));
         }
-        COSBase bits = entry(image, inline, COSName.BITS_PER_COMPONENT, COSName.BPC);
+        COSBase bits = eitherSpelling(image, inline, COSName.BITS_PER_COMPONENT, COSName.BPC);
         int bitsPerComponent = 8;
         if (bits != null) {
             long value = positiveWhole(bits);
@@ -292,7 +325,7 @@ final class ImageDecodeGuard {
             }
             bitsPerComponent = (int) value;
         }
-        int components = components(entry(image, inline, COSName.COLORSPACE, COSName.CS), resources);
+        int components = components(eitherSpelling(image, inline, COSName.COLORSPACE, COSName.CS), resources);
         return Optional.of(new Declared(width, height, components, bitsPerComponent));
     }
 
@@ -347,13 +380,38 @@ final class ImageDecodeGuard {
             case "ICCBased" -> array.size() > 1 && array.getObject(1) instanceof COSStream profile
                     ? bounded(profile.getInt(COSName.N, UNKNOWN_COMPONENTS))
                     : UNKNOWN_COMPONENTS;
-            case "Indexed", "I", "Separation", "CalGray" -> 1;
+            // PDFBox resolves the base of an Indexed space and the alternate of a
+            // Separation or DeviceN one before it decodes a sample: followed here under
+            // the same name budget, so a base that names its own space ends as
+            // UNRESOLVED instead of recursing in PDFBox. The sample count stays that of
+            // the space itself
+            case "Indexed", "I" -> nested(array, 1, 1, named, depth);
+            case "Separation" -> nested(array, 2, 1, named, depth);
+            case "CalGray" -> 1;
             case "CalRGB", "Lab" -> 3;
-            case "DeviceN" -> array.size() > 1 && array.getObject(1) instanceof COSArray names
-                    ? bounded(names.size())
-                    : TOO_MANY;
+            case "DeviceN" -> {
+                if (!(array.size() > 1 && array.getObject(1) instanceof COSArray names)) {
+                    yield TOO_MANY;
+                }
+                int own = bounded(names.size());
+                yield own < 0 ? own : nested(array, 2, own, named, depth);
+            }
             default -> UNKNOWN_COMPONENTS;
         };
+    }
+
+    /**
+     * The sample count {@code own} of a colour space, unless the space nested at
+     * {@code index} (its base or alternate) cannot be followed: a name with no
+     * entry, a chain deeper than {@value #MAX_COLOUR_SPACE_NAMES} or a cycle is
+     * {@link #UNRESOLVED}.
+     */
+    private static int nested(COSArray array, int index, int own, COSDictionary named, int depth) {
+        if (array.size() <= index) {
+            return own;
+        }
+        int inner = resolve(array.getObject(index), named, depth + 1, false);
+        return inner == UNRESOLVED ? UNRESOLVED : own;
     }
 
     private static COSName defaultFor(String device) {
