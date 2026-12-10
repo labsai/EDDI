@@ -432,6 +432,58 @@ class HealthAlertEvaluatorTest {
             assertTrue(evaluator.evaluateRules(passStarted).isEmpty());
         }
 
+        private HealthTurnAggregate timedDay(long apdexTMs) {
+            List<Long> buckets = new ArrayList<>();
+            for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+                buckets.add(0L);
+            }
+            return new HealthTurnAggregate("a", 1, "api", TODAY, 10, 10, 10, 0, Map.of(), 0, 0, Map.of(), 0, 0.0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0,
+                    buckets, apdexTMs, 5, 5);
+        }
+
+        @Test
+        @DisplayName("an agent whose rows were counted under another Apdex T than its profile's is not judged until they are recounted")
+        void rowsCountedUnderTheOldThreshold() {
+            AlertRule health = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            when(ruleStore.findEnabled()).thenReturn(List.of(health));
+            when(stateStore.read(eq("r1"), any())).thenReturn(Map.of());
+            HealthProfile twoSeconds = new HealthProfile("a", null, null, null, null, new Slo(null, 2000L, null), null, null, null, null);
+            EffectiveHealthProfile profile = EffectiveHealthProfile.of(twoSeconds, "support", TODAY);
+
+            // A uniform set counted under the previous T (4 s): the mixed-threshold
+            // detection cannot see it, the profile comparison does.
+            when(portfolio.assess(any(), any())).thenReturn(Map.of("a", assessment("WATCH", List.of(), List.of(timedDay(4000)), profile)));
+            assertTrue(evaluator.evaluateRules().isEmpty());
+            verify(stateStore, never()).write(any());
+
+            // Recounted under the profile's T: judged.
+            when(portfolio.assess(any(), any())).thenReturn(Map.of("a", assessment("WATCH", List.of(), List.of(timedDay(2000)), profile)));
+            assertEquals(1, evaluator.evaluateRules().size());
+        }
+
+        @Test
+        @DisplayName("a profile without its own T is compared with the default T")
+        @SuppressWarnings("unchecked")
+        void defaultThreshold() {
+            AlertRule health = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            when(ruleStore.findEnabled()).thenReturn(List.of(health));
+            when(stateStore.read(eq("r1"), any())).thenReturn(Map.of());
+            HealthProfiles stored = mock(HealthProfiles.class);
+            when(stored.apdexTMs("a")).thenReturn(4000L);
+            Instance<HealthProfiles> profiles = mock(Instance.class);
+            when(profiles.isResolvable()).thenReturn(true);
+            when(profiles.get()).thenReturn(stored);
+            evaluator.profiles = profiles;
+
+            when(portfolio.assess(any(), any())).thenReturn(Map.of("a", assessment("WATCH", List.of(), List.of(timedDay(2000)),
+                    EffectiveHealthProfile.ofPreset("support"))));
+            assertTrue(evaluator.evaluateRules().isEmpty(), "rows still under a removed 2 s T wait for the recount");
+
+            when(portfolio.assess(any(), any())).thenReturn(Map.of("a", assessment("WATCH", List.of(), List.of(timedDay(4000)),
+                    EffectiveHealthProfile.ofPreset("support"))));
+            assertEquals(1, evaluator.evaluateRules().size());
+        }
+
         @Test
         @DisplayName("a failing store never escapes evaluate()")
         void neverThrows() {

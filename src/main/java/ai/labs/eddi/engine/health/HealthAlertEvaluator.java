@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -105,6 +106,13 @@ public class HealthAlertEvaluator {
     private final IDocumentDescriptorStore descriptorStore;
     private final IHealthDirtyDayStore dirtyStore;
     private final Clock clock;
+
+    /**
+     * The health profiles — the Apdex T an agent's rows must be counted under.
+     * Field-injected and null-checked: tests build this class by hand.
+     */
+    @Inject
+    Instance<HealthProfiles> profiles;
 
     @Inject
     public HealthAlertEvaluator(IAlertRuleStore ruleStore, Instance<AlertEngine> engine, AlertSettings alertSettings,
@@ -177,7 +185,9 @@ public class HealthAlertEvaluator {
         if (agentIds.isEmpty()) {
             return fired;
         }
-        Map<String, Assessment> assessed = portfolio.assess(agentIds.stream().map(id -> new AgentRef(id, null)).toList(), window);
+        Map<String, Assessment> assessed = new LinkedHashMap<>(
+                portfolio.assess(agentIds.stream().map(id -> new AgentRef(id, null)).toList(), window));
+        assessed.values().removeIf(a -> !countedUnderProfile(a));
         Instant now = clock.instant();
         for (AlertRule rule : rules) {
             List<String> covered = rule.scope().allAgents()
@@ -227,6 +237,38 @@ public class HealthAlertEvaluator {
             LOGGER.debugf("Could not read the pending rollup days of agent %s: %s", sanitize(agentId), e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether every timed row of the assessment was counted under the Apdex
+     * threshold T of the profile it was judged by. A profile change marks the days
+     * for a recount under the new T, but a change late in a pass can land after the
+     * pending check: the pass would then judge the new profile against rows still
+     * counted under the old T — a uniform set the mixed-threshold detection does
+     * not reject, and an alert already sent cannot be recalled. Such an agent waits
+     * for the recount, as one with a pending day does. Without a way to know the
+     * effective T the rows are taken as they are.
+     */
+    boolean countedUnderProfile(Assessment a) {
+        Long t = a.profile() == null ? null : a.profile().apdexTMs();
+        if (t == null && profiles != null && profiles.isResolvable()) {
+            try {
+                t = profiles.get().apdexTMs(a.agent().agentId());
+            } catch (RuntimeException e) {
+                return true;
+            }
+        }
+        if (t == null || a.rows() == null) {
+            return true;
+        }
+        for (HealthTurnAggregate row : a.rows()) {
+            if (row.durationCount() > 0 && row.apdexTMs() != t) {
+                LOGGER.debugf("HEALTH alerts of agent %s wait for the recount of its rows under the Apdex threshold %d ms",
+                        sanitize(a.agent().agentId()), t);
+                return false;
+            }
+        }
+        return true;
     }
 
     /** One rule, one agent: fires what started and answers the new state. */
