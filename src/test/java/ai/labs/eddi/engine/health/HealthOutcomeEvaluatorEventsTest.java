@@ -79,7 +79,7 @@ class HealthOutcomeEvaluatorEventsTest {
         when(events.findMatchedByConversation("c1")).thenReturn(List.of(matched(0)));
         evaluator.evaluate("c1", null);
         ArgumentCaptor<Collection<HealthOutcome>> rows = ArgumentCaptor.forClass(Collection.class);
-        verify(outcomes).upsert(rows.capture());
+        verify(outcomes).upsert(rows.capture(), any());
         HealthOutcome s = rows.getValue().iterator().next();
         assertEquals(HealthOutcomes.FAILED, s.outcome());
         assertEquals(HealthOutcomes.EVIDENCE_EXTERNAL_EVENT, s.evidence());

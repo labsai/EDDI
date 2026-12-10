@@ -507,7 +507,7 @@ public interface HealthOutcomeStoreContract {
         HealthOutcome b = withRefs(closed("c2", 0, T0.plusSeconds(3_600), "RESOLVED", "agent_action"), List.of("orderId#ff", "ticketId=9"));
         HealthOutcome other = withRefs(session("c3", 0, "other", "user", T0, "api", true, "RESOLVED", "agent_action", false, null),
                 List.of("orderId=A-1"));
-        store().upsert(List.of(a, b, other, closed("c4", 0, T0, "RESOLVED", "agent_action")));
+        upsert(List.of(a, b, other, closed("c4", 0, T0, "RESOLVED", "agent_action")));
         assertEquals(List.of("orderId=A-1"), store().findByConversation("c1").get(0).refs(), "round-trips");
         assertTrue(store().findByConversation("c4").get(0).refs().isEmpty());
         assertEquals(List.of("c2", "c1"),
@@ -517,7 +517,7 @@ public interface HealthOutcomeStoreContract {
         assertTrue(store().findByRefs("agent", List.of("orderId=nope"), null, 10).isEmpty());
         assertTrue(store().findByRefs("agent", List.of(), null, 10).isEmpty());
         // A re-evaluation without refs removes them.
-        store().upsert(List.of(closed("c1", 0, T0, "RESOLVED", "agent_action")));
+        upsert(List.of(closed("c1", 0, T0, "RESOLVED", "agent_action")));
         assertTrue(store().findByRefs("agent", List.of("orderId=A-1"), null, 10).isEmpty());
     }
 
@@ -530,7 +530,7 @@ public interface HealthOutcomeStoreContract {
             rows.add(withRefs(closed("c1", i * 10, T0.plusSeconds(i * 3_600L), "RESOLVED", "agent_action"), List.of("orderId=A-1")));
         }
         rows.add(withRefs(closed("c2", 0, T0.plusSeconds(1_800), "RESOLVED", "agent_action"), List.of("orderId=A-1")));
-        store().upsert(rows);
+        upsert(rows);
         List<HealthOutcome> found = store().findByRefs("agent", List.of("orderId=A-1"), null, 2);
         assertEquals(List.of("c2:0", "c1:0"), found.stream().map(o -> o.conversationId() + ":" + o.sessionNo()).toList(),
                 "one row per conversation, its first carrying session, newest start first");
