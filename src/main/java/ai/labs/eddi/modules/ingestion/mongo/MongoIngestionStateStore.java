@@ -29,6 +29,7 @@ import org.bson.conversions.Bson;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
@@ -457,37 +458,46 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public boolean notePendingCleanupAttempt(PendingCleanup cleanup, Instant at) {
-        // No upsert: a record another retry cleared stays cleared. $inc, so two retries
-        // noting at once both count; and never vectorsRemoved, which only goes to true.
-        return translating("note an attempt at a pending cleanup", () -> {
-            boolean matched = pendingCleanups.updateOne(sameRecord(cleanup),
-                    Updates.combine(
-                            Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
-                            Updates.set(FIELD_SOURCE, cleanup.source()),
-                            Updates.inc(FIELD_ATTEMPTS, 1),
-                            Updates.set(FIELD_LAST_ATTEMPT_AT, Date.from(at))))
-                    .getMatchedCount() > 0;
-            pinDestination(cleanup);
-            return matched;
-        });
+        // No upsert: a record another retry cleared stays cleared. One statement, so
+        // the
+        // attempt and the pin land together or not at all. attempts is added to rather
+        // than set, so two retries noting at once both count; and never vectorsRemoved,
+        // which only goes to true.
+        return translating("note an attempt at a pending cleanup", () -> pendingCleanups.updateOne(sameRecord(cleanup), List.of(
+                new Document("$set", new Document(FIELD_KNOWLEDGE_BASE, literal(cleanup.knowledgeBase()))
+                        .append(FIELD_SOURCE, literal(cleanup.source()))
+                        .append(FIELD_ATTEMPTS,
+                                new Document("$add", List.of(new Document("$ifNull", Arrays.asList("$" + FIELD_ATTEMPTS, 0)), 1)))
+                        .append(FIELD_LAST_ATTEMPT_AT, literal(Date.from(at)))
+                        .append(FIELD_DESTINATION, pinned(cleanup)))))
+                .getMatchedCount() > 0);
     }
 
     @Override
     public boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
-        return translating("acknowledge a pending cleanup's vectors", () -> {
-            boolean matched = pendingCleanups.updateOne(sameRecord(cleanup), Updates.set(FIELD_VECTORS_REMOVED, true))
-                    .getMatchedCount() > 0;
-            pinDestination(cleanup);
-            return matched;
-        });
+        // One conditional statement: the acknowledgment and the pin commit together,
+        // and
+        // a record pinned to another destination than the one its vectors were removed
+        // at
+        // is not acknowledged (it stays owed, for the destination it names).
+        return translating("acknowledge a pending cleanup's vectors", () -> pendingCleanups.updateOne(
+                Filters.and(sameRecord(cleanup),
+                        Filters.or(Filters.eq(FIELD_DESTINATION, null), Filters.eq(FIELD_DESTINATION, cleanup.destination()))),
+                List.of(new Document("$set", new Document(FIELD_VECTORS_REMOVED, true).append(FIELD_DESTINATION, pinned(cleanup)))))
+                .getMatchedCount() > 0);
     }
 
-    /** Pins the destination of a record that has none — never over a pinned one. */
-    private void pinDestination(PendingCleanup cleanup) {
-        if (cleanup.destination() != null) {
-            pendingCleanups.updateOne(Filters.and(sameRecord(cleanup), Filters.eq(FIELD_DESTINATION, null)),
-                    Updates.set(FIELD_DESTINATION, cleanup.destination()));
-        }
+    /**
+     * The record's own destination when it has one, else {@code cleanup}'s: a pin
+     * is set once, never over a pinned one.
+     */
+    private static Document pinned(PendingCleanup cleanup) {
+        return new Document("$ifNull", Arrays.asList("$" + FIELD_DESTINATION, literal(cleanup.destination())));
+    }
+
+    /** A value an update pipeline stores as it is, never reads as a field path. */
+    private static Document literal(Object value) {
+        return new Document("$literal", value);
     }
 
     @Override

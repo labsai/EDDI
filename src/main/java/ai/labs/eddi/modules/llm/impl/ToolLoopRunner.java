@@ -1963,9 +1963,11 @@ class ToolLoopRunner {
         // the grant lookup can take time, and a call whose turn expired during it must
         // neither be answered from the cache nor run (#1179). Null when the grant no
         // longer admits the agent: the cache is bypassed and the executor refuses.
-        // A turn that is already over does not wait for the lookup at all; the check
-        // below refuses the call either way.
-        boolean turnOver = memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired();
+        // A turn that is already over (its deadline passed, or it was cancelled) does
+        // not wait for the lookup at all; the checks below refuse the call either way.
+        // Cancellation and expiry are separate conditions, and each is checked again
+        // after the lookup for a turn that ends while it runs.
+        boolean turnOver = memory != null && ((memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) || memory.isCancelled());
         CredentialCheck credentialCheck = mayCacheCall && !turnOver ? credentialCheck(executor, toolRequest.name()) : null;
         String credentialPartition = credentialCheck == null ? null : credentialCheck.partition();
         // The binding the grant was just checked for, handed to the call itself: it
@@ -2371,6 +2373,13 @@ class ToolLoopRunner {
         }
         if (binding == null || binding.isEmpty()) {
             return new CredentialCheck(NO_CREDENTIAL, null);
+        }
+        if (!gated.cacheable(binding)) {
+            // The credential is the caller's own, supplied with each request: a result
+            // obtained with it must not be served to a later call in the same scope
+            // that presents none, so the cache is bypassed on both the read and the
+            // write side. The call still runs live, bound to the binding just checked.
+            return new CredentialCheck(null, binding);
         }
         try {
             return new CredentialCheck(

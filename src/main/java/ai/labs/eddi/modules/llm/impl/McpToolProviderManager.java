@@ -2043,6 +2043,13 @@ public class McpToolProviderManager {
         }
 
         @Override
+        public boolean cacheable(String checkedBinding) {
+            // A caller-supplied credential comes with each request and is no part of the
+            // binding: a cached result could be served to a call that presents none.
+            return !ConnectionResolver.isCallerSuppliedFingerprint(checkedFingerprint(config.getApiKey(), checkedBinding));
+        }
+
+        @Override
         public String execute(ToolExecutionRequest request, Object memoryId) {
             return run(request, memoryId, null);
         }

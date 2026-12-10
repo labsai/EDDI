@@ -157,6 +157,13 @@ class ToolLoopRunnerCachePolicyTest {
          */
         String reboundAfterCheck;
         final AtomicReference<String> checkedBindingSeen = new AtomicReference<>();
+        /** As an MCP executor over a CALLER_SUPPLIED connection says no. */
+        boolean cacheable = true;
+
+        @Override
+        public boolean cacheable(String checkedBinding) {
+            return cacheable;
+        }
 
         @Override
         public String requireGrant() {
@@ -243,6 +250,19 @@ class ToolLoopRunnerCachePolicyTest {
             assertTrue(afterRebind.contains("result 2 with ${vault:key-b}"), source + ": served the old credential's result: " + afterRebind);
             assertEquals(2, tool.ran.get());
         }
+    }
+
+    @Test
+    @DisplayName("a tool whose credential the caller supplies per request is neither answered from nor stored in the cache")
+    void callerSuppliedCredentialBypassesTheCache() {
+        task.setToolCacheScopes(Map.of("lookup_mcp", "user"));
+        var tool = new RevocableTool();
+        tool.cacheable = false;
+
+        assertTrue(call("lookup_mcp", "mcp", tool).contains("result 1"));
+        assertTrue(call("lookup_mcp", "mcp", tool).contains("result 2"), "the second call must run live, not replay the first");
+        assertEquals(2, tool.ran.get());
+        assertEquals("${vault:key-a}", tool.checkedBindingSeen.get(), "the live call is still bound to the binding the grant was checked for");
     }
 
     @Test

@@ -580,6 +580,26 @@ class McpConnectionCredentialTest {
         }
 
         @Test
+        @DisplayName("the real executor of a CALLER_SUPPLIED connection says its results are not cacheable; a SERVICE one's are")
+        void callerSuppliedConnectionIsNotCacheable() {
+            ToolExecutor inner = (request, memoryId) -> "ok";
+            var access = SecretAccess.agent(GRANTED);
+
+            var service = serviceConnection();
+            register(service);
+            var gatedService = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
+                    .get("lookup");
+            assertTrue(gatedService.cacheable(gatedService.requireGrant()), "a stable service credential keeps caching");
+
+            var supplied = serviceConnection();
+            supplied.setBinding(Binding.CALLER_SUPPLIED);
+            register(supplied);
+            var gatedSupplied = (GrantCheckedToolExecutor) manager().grantChecked(Map.of("lookup", inner), config("${connection:crm}"), access)
+                    .get("lookup");
+            assertFalse(gatedSupplied.cacheable(gatedSupplied.requireGrant()), "the caller's own credential must not be replayed from a cache");
+        }
+
+        @Test
         @DisplayName("grantChecked hands the shared executor the agent it checked")
         void grantCheckedCarriesTheAgent() {
             register(serviceConnection());

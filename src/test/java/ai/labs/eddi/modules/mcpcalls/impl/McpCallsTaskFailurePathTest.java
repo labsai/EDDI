@@ -18,6 +18,8 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.apicalls.impl.PrePostUtils;
 import ai.labs.eddi.modules.llm.impl.McpToolProviderManager;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
@@ -48,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
@@ -239,6 +242,70 @@ class McpCallsTaskFailurePathTest {
             assertTrue(capturedMemoryEntry(ERROR_OBJECT).contains("INVALID_CONFIGURATION"));
             verify(prePostUtils).runPostResponse(eq(memory), any(), anyMap(), eq(500), eq(true));
             verify(executor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("a turn cancelled while discovery waited is interrupted: no error entry, no preRequest, no failure hook")
+        void cancelledTurnStartsNoFailureHooks() throws Exception {
+            discoveryFails();
+            when(memory.isCancelled()).thenReturn(true);
+            var config = configWithOneCall(true, 3);
+            config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+            assertThrows(LifecycleException.LifecycleInterruptedException.class, () -> task.execute(memory, config));
+
+            verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+            verify(prePostUtils, never()).createMemoryEntry(any(), any(), anyString(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a mail turn's refused call runs no discovery-failure hook: DENIED entry only, no preRequest, no postResponse")
+        void emailGateRefusesBeforeTheFailureHook() throws Exception {
+            discoveryFails();
+            when(memory.getOrigin()).thenReturn(TurnOrigin.EMAIL);
+            IData<Object> gate = new Data<>("context:" + EmailApprovalGate.CONTEXT_KEY,
+                    EmailApprovalGate.contextValue("actions", List.of(), false, null, null));
+            when(currentStep.getData("context:" + EmailApprovalGate.CONTEXT_KEY)).thenReturn(gate);
+            var config = configWithOneCall(false, 3);
+            config.getMcpCalls().getFirst().setPreRequest(new PreRequest());
+
+            task.execute(memory, config);
+
+            verify(prePostUtils).createMemoryEntry(eq(currentStep), contains("not read-only"), eq(ERROR_OBJECT),
+                    eq("mcpCalls"));
+            verify(prePostUtils, never()).executePreRequestPropertyInstructions(any(), anyMap(), any());
+            verify(prePostUtils, never()).runPostResponse(any(), any(), anyMap(), anyInt(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a preRequest that fails partway leaves the failure hook an empty context, never the partially scrubbed map")
+        @SuppressWarnings("unchecked")
+        void failedPreRequestGivesTheHookASafeContext() throws Exception {
+            discoveryFails();
+            var config = configWithOneCall(true, 3);
+            var preRequest = new PreRequest();
+            config.getMcpCalls().getFirst().setPreRequest(preRequest);
+            // A second triggered call, with no preRequest of its own.
+            var second = new McpCall();
+            second.setName("other");
+            second.setToolName("wire_transfer");
+            second.setActions(List.of("do_transfer"));
+            second.setPostResponse(new PostResponse());
+            second.setContinueOnError(true);
+            config.setMcpCalls(List.of(config.getMcpCalls().getFirst(), second));
+            Map<String, Object> shared = new HashMap<>(Map.of("context", Map.of("secretField", "plaintext-value")));
+            Map<String, Object> fresh = new HashMap<>(Map.of("context", Map.of("secretField", "scrubbed")));
+            when(memoryItemConverter.convert(memory)).thenReturn(shared, fresh);
+            when(prePostUtils.executePreRequestPropertyInstructions(eq(memory), anyMap(), eq(preRequest)))
+                    .thenThrow(new IllegalStateException("second vault write failed"));
+
+            task.execute(memory, config);
+
+            ArgumentCaptor<Map<String, Object>> hookData = ArgumentCaptor.forClass(Map.class);
+            verify(prePostUtils, times(2)).runPostResponse(eq(memory), any(), hookData.capture(), eq(500), eq(true));
+            assertTrue(hookData.getAllValues().get(0).isEmpty(), "the hook must not see the shared template map: " + hookData.getAllValues().get(0));
+            assertSame(fresh, hookData.getAllValues().get(1), "the next call must not inherit the partially scrubbed map");
         }
 
         @Test

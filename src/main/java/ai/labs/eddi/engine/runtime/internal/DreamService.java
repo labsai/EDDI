@@ -1093,7 +1093,28 @@ public class DreamService {
     static boolean isGrantRefusal(Throwable throwable) {
         Throwable current = throwable;
         for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
-            if (current instanceof SecretResolver.SecretNotGrantedException) {
+            // A secret that is changing (a rotation or a grant edit settling) is a
+            // temporary invalidation conflict, though it extends the refusal type: not a
+            // refusal. See isSecretChanging.
+            if (current instanceof SecretResolver.SecretNotGrantedException && !(current instanceof SecretResolver.SecretChangingException)) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a secret that was being rotated, or whose grant was being edited, is
+     * anywhere in {@code throwable}'s cause chain: the conflict is temporary, and
+     * the next attempt reads the settled secret.
+     */
+    static boolean isSecretChanging(Throwable throwable) {
+        Throwable current = throwable;
+        for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
+            if (current instanceof SecretResolver.SecretChangingException) {
                 return true;
             }
             if (current.getCause() == current) {
@@ -1127,6 +1148,11 @@ public class DreamService {
             // secret's name, quoted by a wrapping exception's message, contains "429"
             // or "timeout". So the whole chain is checked before any message (#1179).
             return false;
+        }
+        if (isSecretChanging(throwable)) {
+            // Settled by the next cycle, before any message is matched: the name
+            // quoted in its message must not decide either way.
+            return true;
         }
         Throwable current = throwable;
         // Bounded walk — a self-referential cause chain must not spin forever.

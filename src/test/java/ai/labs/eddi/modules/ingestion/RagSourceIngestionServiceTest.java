@@ -1373,6 +1373,26 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a file listing that fails while the vectors' removal is unconfirmed still records the removal, vectors owed")
+        void aFailedListingWithUnconfirmedVectorsRecordsTheRemoval() throws Exception {
+            var source = uploadSource("src-files");
+            fileStore = new InMemoryIngestedFileStore() {
+                @Override
+                public synchronized List<StoredFile> list(String sourceKey) {
+                    throw new IllegalStateException("file store unwell");
+                }
+            };
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(false);
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "nothing would ever retry the files otherwise");
+            assertFalse(owed().vectorsRemoved(), "an unconfirmed removal is never recorded as done");
+        }
+
+        @Test
         @DisplayName("a file listing that fails does not hold back the vectors' removal; the files stay owed on their own (#1179)")
         void aFailedFileListingDoesNotBlockTheVectors() throws Exception {
             var source = uploadSource("src-files");

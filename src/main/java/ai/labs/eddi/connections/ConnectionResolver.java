@@ -151,6 +151,21 @@ public class ConnectionResolver {
     }
 
     /**
+     * Whether {@code fingerprint}, as {@link #bindingFingerprint} or
+     * {@link #requireGrantedBinding} returns it, was taken of a
+     * {@link Binding#CALLER_SUPPLIED} connection. Read off the fingerprint itself
+     * ({@code authType|binding|…}), so the answer belongs to the very document the
+     * fingerprint was computed from and cannot disagree with it after a rebind.
+     */
+    public static boolean isCallerSuppliedFingerprint(String fingerprint) {
+        if (fingerprint == null) {
+            return false;
+        }
+        String[] parts = fingerprint.split("\\|", 3);
+        return parts.length >= 2 && Binding.CALLER_SUPPLIED.name().equals(parts[1]);
+    }
+
+    /**
      * {@link #bindingFingerprint} of a connection already loaded, so a caller that
      * checked or resolves that document fingerprints the same one; {@code ""} for
      * none.
@@ -173,12 +188,21 @@ public class ConnectionResolver {
         // old secret is not reused for an agent checked against the new one.
         StringBuilder fingerprint = new StringBuilder().append(connection.getAuthType()).append('|').append(connection.getBinding());
         StaticAuth staticAuth = connection.getStaticAuth();
+        AuthType type = connection.getAuthType();
         if (staticAuth != null) {
-            fingerprint.append('|').append(expansion.of(staticAuth.getValueTemplate())).append('|')
-                    .append(expansion.of(staticAuth.getUsername())).append('|')
-                    .append(expansion.of(staticAuth.getPasswordRef()));
+            // Only the fields the auth type sends, as the grant check reads them
+            // (requireCredentialsGranted): a passwordRef retained on a STATIC connection
+            // is never resolved, so a consumer that reads the vault revisions of the
+            // references named here must not be failed by a secret nothing uses. An unset
+            // type fingerprints every field, as it checks every field. The slots stay
+            // empty, so one document's fingerprint keeps one shape.
+            boolean sendsCredential = type == null || type == AuthType.STATIC;
+            boolean sendsLogin = type == null || type == AuthType.BASIC;
+            fingerprint.append('|').append(sendsCredential ? expansion.of(staticAuth.getValueTemplate()) : "").append('|')
+                    .append(sendsLogin ? expansion.of(staticAuth.getUsername()) : "").append('|')
+                    .append(sendsLogin ? expansion.of(staticAuth.getPasswordRef()) : "");
         }
-        if (connection.getOauth() != null) {
+        if (mintsTokens(connection)) {
             fingerprint.append('|').append(expansion.of(connection.getOauth().clientCredentialReference(connection.getAuthType())));
             // The identity the token is issued for: narrowing the scopes, or changing the
             // audience or token endpoint, under the same client secret deletes the old

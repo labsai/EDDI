@@ -1177,11 +1177,20 @@ public class RagSourceIngestionService {
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
-        if ((listingFailed || !deleteFiles(ragConfigId, source, listed)) && removed) {
-            // The vectors are gone and the files are not. Recorded with the vectors
-            // acknowledged, so a retry deletes the files — the file store used to fail
-            // into a log line, leaving files nothing would ever ask for again.
-            recordPendingCleanup(ragConfigId, knowledgeBase, source, true, null);
+        if (listingFailed || !deleteFiles(ragConfigId, source, listed)) {
+            if (removed) {
+                // The vectors are gone and the files are not. Recorded with the vectors
+                // acknowledged, so a retry deletes the files — the file store used to fail
+                // into a log line, leaving files nothing would ever ask for again.
+                recordPendingCleanup(ragConfigId, knowledgeBase, source, true, null);
+            } else {
+                // The files are unfinished and the removal of the vectors is not confirmed:
+                // the saved configuration no longer lists the source, so without a record
+                // nothing would ever ask for either again. Recorded with the vectors still
+                // owed (never acknowledged unconfirmed); the retry removes them, then
+                // deletes the files it lists itself, each in the version listed.
+                recordPendingCleanup(ragConfigId, knowledgeBase, source, false, null);
+            }
         }
     }
 
@@ -1818,9 +1827,10 @@ public class RagSourceIngestionService {
         }
         if (!conflictingRemovals(ragConfigId, knowledgeBase, source).isEmpty()) {
             throw new SourceCleanupPendingException("Source '" + source.getName() + "' cannot run yet: the content of an "
-                    + "earlier " + (source.isUpload() ? "crawl" : "upload") + " source with the same id is still owed a removal, "
-                    + "which the vault grant of the knowledge base's vector store key refuses. Once the grant allows "
-                    + "knowledge-base work, the removal runs and so can this source; or give this source another id.");
+                    + "earlier " + (source.isUpload() ? "crawl" : "upload") + " source with the same id is still owed a removal "
+                    + "that has not finished. It is retried on every update and run; common causes are a vault grant that does "
+                    + "not yet allow knowledge-base work on the vector store key, or another run still holding the source. Once "
+                    + "the removal has run, so can this source; or give this source another id.");
         }
     }
 

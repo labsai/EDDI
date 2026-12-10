@@ -1150,6 +1150,28 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("an acknowledgment pins an unpinned record in the same write, and is refused for a record pinned elsewhere")
+    default void anAcknowledgmentNeverCrossesAPin() {
+        // Unpinned: the acknowledgment and the pin commit together.
+        store().recordPendingCleanup(new PendingCleanup("kb-1:a@d", "kb-1", "{}", "{}", Instant.now(), null, 0, null, false, "record-1", null));
+        PendingCleanup unpinned = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertTrue(store().markPendingCleanupVectorsRemoved(unpinned.rewritten("{}", "{}", "sha256:A").withVectorsRemoved()));
+        PendingCleanup acknowledged = store().pendingCleanup("kb-1:a@d").orElseThrow();
+        assertTrue(acknowledged.vectorsRemoved());
+        assertEquals("sha256:A", acknowledged.destination());
+
+        // Pinned to B meanwhile: a retry that removed the vectors at A leaves it owed.
+        store().recordPendingCleanup(new PendingCleanup("kb-1:b@d", "kb-1", "{}", "{}", Instant.now(), null, 0, null, false, "record-2", null));
+        PendingCleanup other = store().pendingCleanup("kb-1:b@d").orElseThrow();
+        assertTrue(store().notePendingCleanupAttempt(other.rewritten("{}", "{}", "sha256:B"), Instant.now()));
+        assertFalse(store().markPendingCleanupVectorsRemoved(other.rewritten("{}", "{}", "sha256:A").withVectorsRemoved()));
+        PendingCleanup stillOwed = store().pendingCleanup("kb-1:b@d").orElseThrow();
+        assertFalse(stillOwed.vectorsRemoved(), "vectors removed at A are not B's removal");
+        assertEquals("sha256:B", stillOwed.destination());
+        assertEquals(1, stillOwed.attempts());
+    }
+
+    @Test
     @DisplayName("overlapping retries: an attempt noted from a stale read never takes back a vector removal another retry acknowledged")
     default void aStaleAttemptKeepsTheVectorAcknowledgment() {
         store().recordPendingCleanup(identified("kb-1:a@d", "record-1", "gen-1"));

@@ -42,6 +42,7 @@ import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -188,6 +189,45 @@ class ConnectionResolverGrantTest {
         connection.setAuthType(AuthType.OAUTH2_CLIENT_CREDENTIALS);
         var e = assertThrows(ConnectionException.class, () -> resolver.resolve("${connection:crm}", GRAPH, null, SecretAccess.agent(AGENT_A)));
         assertEquals(ConnectionException.Reason.SECRET_NOT_GRANTED, e.getReason(), "an OAuth type mints with it, so its grant applies");
+    }
+
+    @Test
+    @DisplayName("the binding fingerprint names only the credential fields the auth type sends, not a retained passwordRef or OAuth block")
+    void fingerprintIgnoresRetainedUnusedFields() {
+        var connection = staticHeader();
+        connection.getStaticAuth().setPasswordRef("${vault:retained-password}");
+        connection.getStaticAuth().setUsername("svc");
+        var oauth = new OAuthConfig();
+        oauth.setTokenUrl("https://login.microsoftonline.com/tenant/oauth2/v2.0/token");
+        oauth.setClientId("client");
+        oauth.setClientSecret("${vault:retained-client-secret}");
+        connection.setOauth(oauth);
+        register(connection);
+
+        String fingerprint = resolver.bindingFingerprint("${connection:crm}");
+
+        assertTrue(fingerprint.contains("${vault:token}"), fingerprint);
+        assertFalse(fingerprint.contains("retained-password"), "a vault revision read over this must not fail on an unused secret: " + fingerprint);
+        assertFalse(fingerprint.contains("retained-client-secret"), fingerprint);
+
+        connection.setAuthType(AuthType.BASIC);
+        String basic = resolver.bindingFingerprint("${connection:crm}");
+        assertTrue(basic.contains("retained-password"), "BASIC sends the password: " + basic);
+        assertFalse(basic.contains("${vault:token}"), "BASIC does not send the header value: " + basic);
+    }
+
+    @Test
+    @DisplayName("a fingerprint of a CALLER_SUPPLIED connection says so; any other does not")
+    void callerSuppliedFingerprintIsRecognised() {
+        var connection = staticHeader();
+        connection.setBinding(Binding.CALLER_SUPPLIED);
+        register(connection);
+        assertTrue(ConnectionResolver.isCallerSuppliedFingerprint(resolver.bindingFingerprint("${connection:crm}")));
+
+        connection.setBinding(Binding.SERVICE);
+        assertFalse(ConnectionResolver.isCallerSuppliedFingerprint(resolver.bindingFingerprint("${connection:crm}")));
+        assertFalse(ConnectionResolver.isCallerSuppliedFingerprint(null));
+        assertFalse(ConnectionResolver.isCallerSuppliedFingerprint(""));
     }
 
     @Test

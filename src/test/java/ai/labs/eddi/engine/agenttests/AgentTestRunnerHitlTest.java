@@ -40,6 +40,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
@@ -308,6 +309,10 @@ class AgentTestRunnerHitlTest {
         assertTrue(engine.contexts.stream().allMatch(c -> PLAINTEXT.equals(c.get("userToken").getValue())));
         assertEquals(PLAINTEXT, engine.decisions.getFirst().getContext().get("userToken").getValue());
         verify(resolver, atLeast(3)).resolveValue(VAULT_REF, SecretAccess.agent(AGENT_ID));
+        // Every lookup, the resume's included, is made as the tested agent: one made
+        // under
+        // any other access would pass the count above.
+        verify(resolver, never()).resolveValue(eq(VAULT_REF), argThat(access -> !SecretAccess.agent(AGENT_ID).equals(access)));
         String record = new ObjectMapper().writeValueAsString(run);
         assertFalse(record.contains(PLAINTEXT), "the run record never holds the resolved value");
     }

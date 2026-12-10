@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -281,20 +284,20 @@ public final class KnowledgeBaseStorage {
         if (physical == null) {
             return null;
         }
-        return serverOf(config) + '|' + spaceLocationName(config.getStoreType(), physical);
+        return serverOf(config, false) + '|' + spaceLocationName(config.getStoreType(), physical);
     }
 
     /**
      * The store type and its server parameters, as {@link #vectorSpaceLocation}
      * writes them.
      */
-    private static String serverOf(RagConfiguration config) {
+    private static String serverOf(RagConfiguration config, boolean forAddress) {
         Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
         StringBuilder location = new StringBuilder(config.getStoreType());
         new TreeMap<>(SERVER_PARAMETERS.getOrDefault(config.getStoreType(), Map.of())).forEach((key, fallback) -> {
             String value = given.get(key);
             location.append('|').append(key).append('=')
-                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim()));
+                    .append(normalizedServerValue(key, value == null || value.isBlank() ? fallback : value.trim(), forAddress));
         });
         return location.toString();
     }
@@ -374,7 +377,7 @@ public final class KnowledgeBaseStorage {
      */
     private static String serverAddressOf(RagConfiguration config) {
         if (!"mongodb-atlas".equals(config.getStoreType())) {
-            return serverOf(config);
+            return serverOf(config, true);
         }
         Map<String, String> given = config.getStoreParameters() == null ? Map.of() : config.getStoreParameters();
         StringBuilder location = new StringBuilder(config.getStoreType());
@@ -409,7 +412,10 @@ public final class KnowledgeBaseStorage {
         String authority = rest.substring(0, end);
         int userInfo = authority.lastIndexOf('@');
         String hosts = userInfo >= 0 ? authority.substring(userInfo + 1) : authority;
-        return connectionString.substring(0, scheme).toLowerCase(Locale.ROOT) + "://" + hosts.toLowerCase(Locale.ROOT);
+        // The seed list is a set: the same replica-set members in another order address
+        // the same cluster, so the order is not part of the identity.
+        String sorted = String.join(",", Arrays.stream(hosts.toLowerCase(Locale.ROOT).split(",")).map(String::trim).sorted().toList());
+        return connectionString.substring(0, scheme).toLowerCase(Locale.ROOT) + "://" + sorted;
     }
 
     /**
@@ -431,8 +437,14 @@ public final class KnowledgeBaseStorage {
      * so {@code 5432} and {@code 05432}, which open the same server, are one
      * location. Anything else is kept as written; a port that does not parse is
      * left alone, and the factory refuses it when the store is built.
+     *
+     * @param forAddress
+     *            for {@link #vectorSpaceAddress}, which only compares destinations:
+     *            the host's trailing dot and the spelling of a server URL are then
+     *            normalized too. {@link #vectorSpaceLocation} keys stored size
+     *            records and keeps those as written, so no stored key changes.
      */
-    private static String normalizedServerValue(String key, String value) {
+    private static String normalizedServerValue(String key, String value, boolean forAddress) {
         if ("port".equals(key)) {
             try {
                 return Integer.toString(Integer.parseInt(value));
@@ -443,10 +455,54 @@ public final class KnowledgeBaseStorage {
         if ("host".equals(key)) {
             // A DNS name is not case-sensitive: DB.example.test and db.example.test are
             // one server, and compared as two a removal owed at one would run while a
-            // source of the other spelling wrote to the same table (#1179).
-            return value.toLowerCase(Locale.ROOT);
+            // source of the other spelling wrote to the same table (#1179). A trailing
+            // dot (the root label) names the same host too.
+            String lower = value.toLowerCase(Locale.ROOT);
+            return forAddress ? withoutTrailingDots(lower) : lower;
+        }
+        if (forAddress && ("serverUrl".equals(key) || "baseUrl".equals(key))) {
+            return normalizedUrl(value);
         }
         return value;
+    }
+
+    private static String withoutTrailingDots(String host) {
+        int end = host.length();
+        while (end > 0 && host.charAt(end - 1) == '.') {
+            end--;
+        }
+        return host.substring(0, end);
+    }
+
+    /**
+     * A server URL as one string per server: scheme and host lower-cased, the
+     * host's trailing dot dropped, the scheme's default port made explicit, user
+     * information and query dropped (they choose who logs in and how the client
+     * talks, not which server it is) and a trailing {@code /} of the path removed.
+     * {@code http://ES:9200} and {@code http://es:9200/} are then one server. A
+     * port the URL leaves out is not guessed beyond the scheme's own default:
+     * {@code http://es} is port 80, not the store's usual 9200. A value that does
+     * not parse as an absolute URL with a host is kept as written.
+     */
+    static String normalizedUrl(String value) {
+        try {
+            URI uri = new URI(value.trim());
+            if (uri.getScheme() == null || uri.getHost() == null) {
+                return value;
+            }
+            String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+            int port = uri.getPort();
+            if (port < 0) {
+                port = "https".equals(scheme) ? 443 : "http".equals(scheme) ? 80 : -1;
+            }
+            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+            while (path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            return scheme + "://" + withoutTrailingDots(uri.getHost().toLowerCase(Locale.ROOT)) + (port >= 0 ? ":" + port : "") + path;
+        } catch (URISyntaxException e) {
+            return value;
+        }
     }
 
     private static String physicalNameOrNull(String ragConfigId, RagConfiguration config) {

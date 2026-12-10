@@ -722,6 +722,20 @@ class CascadingModelExecutor {
                 ChatModel chatModel = registry.getOrCreate(modelType,
                         streamingModel != null ? mergedParams : clampModelTimeout(mergedParams, stepTimeout, stepTrace),
                         LlmTask.secretAccessOf(memory));
+                // The two grant lookups above can wait on a metadata read: a turn that was
+                // cancelled, or whose deadline passed, meanwhile starts no provider request
+                // (the stream's own cancellation check runs only after it has dispatched).
+                // Separate conditions, each checked here; nothing has streamed yet.
+                if (memory != null && memory.isCancelled()) {
+                    throw new LifecycleException.LifecycleInterruptedException("Model cascade cancelled while the model grants were checked");
+                }
+                // Only for the live stream, whose own bound floors an expired budget at one
+                // second instead of refusing the request; a buffered step is refused by its
+                // own deadline-bounded call.
+                if (streamingModel != null && turnDeadline != null && turnDeadline.isExpired()) {
+                    increment("eddi.llm.turn.deadline.exceeded", "stage", "cascade");
+                    throw new LifecycleException.LifecycleInterruptedException("The turn deadline passed while the model grants were checked");
+                }
                 // Only once both models are in hand: a lookup refused between the two
                 // (a grant narrowed meanwhile, #1179) has streamed nothing yet, and the
                 // reply carried forward must still be emitted.

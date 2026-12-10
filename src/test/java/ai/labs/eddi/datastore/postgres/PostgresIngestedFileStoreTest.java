@@ -64,6 +64,23 @@ class PostgresIngestedFileStoreTest extends PostgresTestBase implements Ingested
         assertTrue(store.find(SOURCE, listed.fileId()).isEmpty());
     }
 
+    @Test
+    @DisplayName("a row a previous-release node overwrote keeps its version but not its bytes: it is not deleted by the old listing")
+    void doesNotDeleteARowAnOldNodeOverwroteInPlace() throws Exception {
+        store.store(SOURCE, "mine.txt", "text/plain", "first".getBytes(StandardCharsets.UTF_8));
+        var listed = store.list(SOURCE).get(0);
+        assertTrue(listed.version() != null);
+
+        // The old release's upsert replaces the content and its hash and never touches
+        // the version column.
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE rag_ingested_files SET content_hash = 'replaced-by-an-old-node', content = '\\x00'::bytea");
+        }
+
+        assertFalse(store.deleteVersion(SOURCE, listed));
+        assertTrue(store.find(SOURCE, listed.fileId()).isPresent());
+    }
+
     private static void clearVersions() throws Exception {
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
             statement.executeUpdate("UPDATE rag_ingested_files SET version = NULL");

@@ -76,11 +76,14 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
     /**
      * One statement, so the version check and the delete cannot be told apart by a
      * concurrent upsert: either the row still holds the listed version and goes, or
-     * a replacement holds another and nothing is deleted.
+     * a replacement holds another and nothing is deleted. The content hash is
+     * matched too: during a rolling upgrade a node of the previous release replaces
+     * a row with an upsert that does not write {@code version}, so the replacement
+     * keeps the listed version and differs only by its bytes.
      */
     private static final String DELETE_VERSION = """
             DELETE FROM rag_ingested_files
-             WHERE source_key = ? AND file_id = ? AND version = ?
+             WHERE source_key = ? AND file_id = ? AND version = ? AND content_hash IS NOT DISTINCT FROM ?
             """;
 
     /**
@@ -228,7 +231,12 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
                 PreparedStatement statement = connection.prepareStatement(versioned ? DELETE_VERSION : DELETE_UNVERSIONED)) {
             statement.setString(1, sourceKey);
             statement.setString(2, listed.fileId());
-            statement.setString(3, versioned ? listed.version() : listed.contentHash());
+            if (versioned) {
+                statement.setString(3, listed.version());
+                statement.setString(4, listed.contentHash());
+            } else {
+                statement.setString(3, listed.contentHash());
+            }
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);

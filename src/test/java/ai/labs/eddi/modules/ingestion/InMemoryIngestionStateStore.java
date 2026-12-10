@@ -359,6 +359,11 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         if (!cleanup.sameRecord(existing)) {
             return false;
         }
+        // A record pinned to another destination than the one the vectors were removed
+        // at is not acknowledged: it stays owed for the destination it names.
+        if (existing.destination() != null && !existing.destination().equals(cleanup.destination())) {
+            return false;
+        }
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 existing.knowledgeBase(), existing.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts(),
@@ -489,6 +494,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         runs.put(runId, new IngestionRun(run.runId(), run.sourceId(), run.status(), startedAt, run.finishedAt(),
                 run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(), run.documentsFailed(),
                 run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
+    }
+
+    /**
+     * Lets every RUNNING run of {@code sourceId} that was claimed with a deadline
+     * pass it, without reaping it: a claim whose lease ran out and that nobody has
+     * reaped yet, the one state in which a renewal has something to write.
+     */
+    public synchronized void expireClaimDeadlines(String sourceId) {
+        for (IngestionRun run : runs.values()) {
+            if (run.sourceId().equals(sourceId) && run.status() == IngestionRun.Status.RUNNING && staleAfters.containsKey(run.runId())) {
+                staleAfters.put(run.runId(), Instant.now().minusSeconds(60));
+            }
+        }
     }
 
     @Override

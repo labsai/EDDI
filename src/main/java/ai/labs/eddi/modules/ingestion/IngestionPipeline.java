@@ -569,7 +569,7 @@ public class IngestionPipeline {
     private boolean owedElsewhere(String ragConfigId, String sourceKey, String destination) {
         String prefix = sourceKey + "@";
         for (PendingCleanup cleanup : stateStore.pendingCleanups(ragConfigId)) {
-            if (cleanup.cleanupKey() == null || !cleanup.cleanupKey().startsWith(prefix)) {
+            if (!isCleanupOf(cleanup.cleanupKey(), prefix)) {
                 continue;
             }
             if (cleanup.vectorsRemoved() || compareDestinations(cleanup.destination(), destination) != DestinationMatch.SAME) {
@@ -577,6 +577,29 @@ public class IngestionPipeline {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether {@code cleanupKey} ({@code <sourceKey>@<destination>}) is a removal
+     * owed for the source whose state key plus {@code @} is {@code prefix}, and not
+     * for a source whose id merely extends it: a cleanup of {@code docs@archive}
+     * also starts with the prefix of {@code docs}. A pinned destination is a
+     * {@code sha256:} digest that holds no {@code @}: what follows the prefix is
+     * then the digest alone, and a digest that is preceded by more of an id
+     * ({@code archive@sha256:…}) belongs to the longer source. An unpinned record
+     * names its location instead, which cannot be told apart this way; it is
+     * matched by prefix, the safe direction here, since a match only has the source
+     * embedded again.
+     */
+    static boolean isCleanupOf(String cleanupKey, String prefix) {
+        if (cleanupKey == null || !cleanupKey.startsWith(prefix)) {
+            return false;
+        }
+        String rest = cleanupKey.substring(prefix.length());
+        if (rest.startsWith(DESTINATION_PREFIX)) {
+            return rest.indexOf('@') < 0;
+        }
+        return !rest.contains("@" + DESTINATION_PREFIX);
     }
 
     /**

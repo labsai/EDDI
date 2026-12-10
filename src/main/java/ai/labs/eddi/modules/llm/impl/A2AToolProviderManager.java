@@ -999,7 +999,34 @@ public class A2AToolProviderManager {
         var tagged = new CachedAgentInfo(card.agentCard(), card.timestamp(), generation, card.revisions());
         CachedAgentInfo stored = agentCache.compute(cacheKey,
                 (key, previous) -> cardInvalidations.get() == generation ? tagged : previous);
+        if (stored == tagged && agentCache.size() > MAX_CACHED_CARDS) {
+            trimCards();
+        }
         return stored == tagged;
+    }
+
+    /**
+     * Cards kept at most: each distinct credential value of a peer keys its own.
+     */
+    static final int MAX_CACHED_CARDS = 256;
+    /** How long a card is served, and so how long a stored one is worth keeping. */
+    private static final long CARD_TTL_MS = 300_000;
+
+    /**
+     * Bounds the card cache. A card is keyed by the credential it was fetched with
+     * (a literal one held in a global variable included), and a rotated variable
+     * keys a new entry without evicting the old: an expired entry is rejected on
+     * lookup but would never be removed. Expired cards go first, then the oldest
+     * until the cache is back under its bound.
+     */
+    private void trimCards() {
+        long now = System.currentTimeMillis();
+        agentCache.values().removeIf(card -> now - card.timestamp() >= CARD_TTL_MS);
+        int excess = agentCache.size() - MAX_CACHED_CARDS;
+        if (excess > 0) {
+            agentCache.entrySet().stream().sorted(Comparator.comparingLong(entry -> entry.getValue().timestamp())).limit(excess)
+                    .map(Map.Entry::getKey).toList().forEach(agentCache::remove);
+        }
     }
 
     /**

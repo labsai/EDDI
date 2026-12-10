@@ -37,6 +37,21 @@ interface GrantCheckedToolExecutor extends ToolExecutor {
     String requireGrant();
 
     /**
+     * Whether a result of a call carrying {@code checkedBinding} may be stored in,
+     * or served from, the tool-result cache. A credential the caller supplies with
+     * each request ({@code CALLER_SUPPLIED}) is not part of the binding the cache
+     * partitions by, so a result fetched with it must never answer a later call
+     * that presents none: such an executor says no, decided from the same
+     * connection snapshot as the binding itself.
+     *
+     * @param checkedBinding
+     *            what {@link #requireGrant()} returned, never null
+     */
+    default boolean cacheable(String checkedBinding) {
+        return true;
+    }
+
+    /**
      * Runs the call with the credential binding {@link #requireGrant()} returned
      * for it just before, which the result cache partitioned the call by: an
      * executor whose credential can be rebound between the check and the call

@@ -1161,6 +1161,18 @@ class DreamServiceTest {
                 new SecretResolver.SecretNotGrantedException("timeout-key is not granted"))));
     }
 
+    @Test
+    void aChangingSecretIsTransientNotAGrantRefusal() {
+        var changing = new SecretResolver.SecretChangingException("the secret kept changing while its grant was checked");
+        assertFalse(DreamService.isGrantRefusal(changing), "a rotation conflict is not a refusal");
+        assertTrue(DreamService.isTransientLlmFailure(changing));
+        // Wrapped, with a message that matches nothing transient
+        assertTrue(DreamService.isTransientLlmFailure(new RuntimeException("llm call failed", changing)));
+        // A real denial stays permanent, wrapped or not
+        assertTrue(DreamService.isGrantRefusal(new RuntimeException("x", new SecretResolver.SecretNotGrantedException("denied"))));
+        assertFalse(DreamService.isTransientLlmFailure(new SecretResolver.SecretNotGrantedException("denied")));
+    }
+
     /**
      * A hostname that does not resolve is a WRONG ENDPOINT — the very example the
      * classifier's own javadoc gives for "permanent". Classifying it as transient

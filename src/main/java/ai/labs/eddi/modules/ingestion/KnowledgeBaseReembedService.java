@@ -259,6 +259,13 @@ public class KnowledgeBaseReembedService {
     }
 
     private Result reembedClaimed(String ragConfigId, RagConfiguration knowledgeBase, String knowledgeBaseClaim) {
+        // The grant of the store credential, before anything below opens a connection
+        // with it: the sharer scan, the size probe and the store search all read the
+        // store (its layout, vector size and other rows) and answer with a conflict
+        // that says what they found there, so a credential withheld from knowledge-base
+        // work (#1179) must refuse here, not after such an answer. Asked again before
+        // anything is marked or removed.
+        embeddingStoreFactory.requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
         List<KnowledgeBaseStorageGuard.Sharer> sharers = storageGuard == null
                 ? List.of()
                 : storageGuard.sharersOf(ragConfigId, knowledgeBase, vectorSpaceGuard::locationOf);

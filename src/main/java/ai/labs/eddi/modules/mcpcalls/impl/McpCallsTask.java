@@ -335,7 +335,7 @@ public class McpCallsTask implements ILifecycleTask {
         // included, or text the server sent back.
         LOGGER.warnf("Tool discovery failed for MCP server '%s' (%s) — the calls it triggers fail", forLog(config.getMcpServerUrl()),
                 failure.kind());
-        Map<String, Object> templateDataObjects = null;
+        Map<String, Object> baseTemplateData = null;
         // An agent test conversation whose suite also lets unmocked calls run live
         // discovered for those: a call the suite mocks is still answered by its mock,
         // as it would be had discovery not been needed, and only the others fail.
@@ -344,9 +344,17 @@ public class McpCallsTask implements ILifecycleTask {
             if (!isTriggered(mcpCall, actions)) {
                 continue;
             }
-            if (templateDataObjects == null) {
-                templateDataObjects = memoryItemConverter.convert(memory);
+            // The turn may have been cancelled while discovery waited: that is an
+            // interruption, not a failed call, and nothing the failure path does (a
+            // preRequest's vault write included) may start for a stopped turn.
+            if (memory.isCancelled()) {
+                throw new LifecycleException.LifecycleInterruptedException(
+                        "MCP call '" + sanitize(String.valueOf(mcpCall.getName())) + "' cancelled after tool discovery");
             }
+            if (baseTemplateData == null) {
+                baseTemplateData = memoryItemConverter.convert(memory);
+            }
+            Map<String, Object> templateDataObjects = baseTemplateData;
             // Stored in the call's error entry, and with continueOnError in the
             // conversation's output: a label and the failure kind, never the URL (it
             // may carry userinfo or a token) or the provider's diagnostics.
@@ -355,6 +363,12 @@ public class McpCallsTask implements ILifecycleTask {
             if (testConversation) {
                 executeMcpCall(memory, currentStep, config, mcpCall, null, null, templateDataObjects, discoveryFailed);
             } else {
+                // The email approval gate applies here exactly as it does to a call that
+                // runs: a rule-driven call a mail turn's policy refuses runs none of its
+                // hooks (its preRequest and its postResponse included), failed or not.
+                if (refusedByEmailGate(memory, currentStep, mcpCall)) {
+                    continue;
+                }
                 // The failure hook sees what a tool failure's would: the properties the
                 // call's preRequest sets. The preRequest only prepares template data, so
                 // it runs ahead of the hook without sending anything, and one that fails
@@ -369,11 +383,39 @@ public class McpCallsTask implements ILifecycleTask {
                     } catch (Exception e) {
                         LOGGER.warnf("The preRequest of MCP call '%s' failed while handling a discovery failure: %s",
                                 sanitize(String.valueOf(mcpCall.getName())), sanitize(e.getMessage()));
+                        // The preRequest vaults a secret it finds in the template data and
+                        // scrubs that data afterwards; it stopped partway, so the map may
+                        // still hold a plaintext value that was already captured elsewhere.
+                        // The failure hook therefore renders against an empty context, never
+                        // against that map.
+                        templateDataObjects = new HashMap<>();
+                        // The shared map is dropped too, so a later triggered call converts
+                        // memory afresh instead of rendering from the partially scrubbed one.
+                        baseTemplateData = null;
                     }
                 }
                 handleCallFailure(memory, currentStep, mcpCall, templateDataObjects, discoveryFailed);
             }
         }
+    }
+
+    /**
+     * The email approval gate (email plan v3 §8.1): whether this mail turn's target
+     * refuses {@code mcpCall}, in which case the {@code DENIED} entry is stored and
+     * the caller must run none of the call (not its preRequest, not a failure
+     * hook).
+     */
+    private boolean refusedByEmailGate(IConversationMemory memory, IWritableConversationStep currentStep, McpCall mcpCall) {
+        if (!EmailApprovalGate.refusesRuleCall(memory, EmailApprovalGate.mcpCallAddresses(mcpCall.getName(), mcpCall.getToolName()))) {
+            return false;
+        }
+        String callName = mcpCall.getName() != null ? mcpCall.getName() : mcpCall.getToolName();
+        LOGGER.warnf("MCP call '%s' → tool '%s' not executed: this turn was started by a mail and its target's approvalPolicy "
+                + "refuses rule-driven calls that readOnlyTools does not name", callName, mcpCall.getToolName());
+        String deniedObjName = (mcpCall.getResponseObjectName() != null ? mcpCall.getResponseObjectName() : callName + "Response") + "Error";
+        prePostUtils.createMemoryEntry(currentStep, "DENIED: tool '" + mcpCall.getToolName() + "' is not read-only for mail turns", deniedObjName,
+                KEY_MCP_CALLS);
+        return true;
     }
 
     private void executeMcpCall(IConversationMemory memory, IWritableConversationStep currentStep, McpCallsConfiguration config, McpCall mcpCall,
@@ -387,14 +429,7 @@ public class McpCallsTask implements ILifecycleTask {
             // an approval policy cannot pause a rule-driven call, so one readOnlyTools
             // does not name is refused before anything of it runs (its preRequest
             // included) — whatever the agent's own toolApprovals say.
-            if (EmailApprovalGate.refusesRuleCall(memory, EmailApprovalGate.mcpCallAddresses(mcpCall.getName(), mcpCall.getToolName()))) {
-                LOGGER.warnf("MCP call '%s' → tool '%s' not executed: this turn was started by a mail and its target's approvalPolicy "
-                        + "refuses rule-driven calls that readOnlyTools does not name", callName, mcpCall.getToolName());
-                String deniedObjName = (mcpCall.getResponseObjectName() != null
-                        ? mcpCall.getResponseObjectName()
-                        : callName + "Response") + "Error";
-                prePostUtils.createMemoryEntry(currentStep, "DENIED: tool '" + mcpCall.getToolName() + "' is not read-only for mail turns",
-                        deniedObjName, KEY_MCP_CALLS);
+            if (refusedByEmailGate(memory, currentStep, mcpCall)) {
                 return;
             }
             LOGGER.infof("Executing MCP call '%s' → tool '%s'", callName, mcpCall.getToolName());

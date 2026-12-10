@@ -18,12 +18,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -177,19 +174,14 @@ class A2ADescriptionGovernanceTest {
      * Puts a card straight into the manager's agent cache, which
      * {@code fetchAgentCard} consults before any network call.
      */
-    private void plantAgentCard(Map<String, Object> card) throws Exception {
+    private void plantAgentCard(Map<String, Object> card) {
         plantAgentCard(AGENT_URL, card);
     }
 
-    @SuppressWarnings("unchecked")
-    private void plantAgentCard(String url, Map<String, Object> card) throws Exception {
-        Field cacheField = A2AToolProviderManager.class.getDeclaredField("agentCache");
-        cacheField.setAccessible(true);
-        var cache = (ConcurrentHashMap<String, Object>) cacheField.get(manager);
-
-        Class<?> cachedType = Class.forName("ai.labs.eddi.modules.llm.impl.A2AToolProviderManager$CachedAgentInfo");
-        Constructor<?> constructor = cachedType.getDeclaredConstructor(Map.class, long.class);
-        constructor.setAccessible(true);
-        cache.put(url, constructor.newInstance(card, System.currentTimeMillis()));
+    private void plantAgentCard(String url, Map<String, Object> card) {
+        // Through the manager's own publish path, so the fixture does not depend on the
+        // cache's representation, and a rejected insertion fails here, not later.
+        var planted = new A2AToolProviderManager.CachedAgentInfo(card, System.currentTimeMillis());
+        assertTrue(manager.publishCard(url, planted, manager.cardGeneration()), "the planted card was not accepted into the cache");
     }
 }

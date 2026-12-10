@@ -81,9 +81,7 @@ final class MaintenanceClaimLease implements AutoCloseable {
 
         @Override
         public AutoCloseable every(Duration interval, Runnable tick) {
-            ScheduledFuture<?> future = executor().scheduleWithFixedDelay(tick, interval.toMillis(), interval.toMillis(),
-                    TimeUnit.MILLISECONDS);
-            return () -> future.cancel(false);
+            return scheduleOn(executor(), interval, tick);
         }
 
         private ScheduledExecutorService executor() {
@@ -104,6 +102,16 @@ final class MaintenanceClaimLease implements AutoCloseable {
             return current;
         }
     };
+
+    /**
+     * Schedules {@code tick} on {@code executor}; closing the handle cancels the
+     * scheduled future. Split out of {@link #SCHEDULED} so a test can hand in the
+     * executor and observe the cancellation without waiting for a tick.
+     */
+    static AutoCloseable scheduleOn(ScheduledExecutorService executor, Duration interval, Runnable tick) {
+        ScheduledFuture<?> future = executor.scheduleWithFixedDelay(tick, interval.toMillis(), interval.toMillis(), TimeUnit.MILLISECONDS);
+        return () -> future.cancel(false);
+    }
 
     private final String claimId;
     private final String description;

@@ -674,8 +674,8 @@ class A2ACredentialTest {
     }
 
     @Test
-    @DisplayName("a grant-only edit keeps the secret's revision, and the cached card")
-    void grantOnlyEditKeepsTheCard() {
+    @DisplayName("two agents the same stub admits share the cached card while the secret's revision is unchanged")
+    void admittedAgentsShareTheCardWhileTheRevisionIsUnchanged() {
         var peer = new BindingAwarePeer();
         var manager = peer.manager();
         when(connectionResolver.requireGrantedBinding(eq(CONNECTION), any())).thenReturn(VAULT_BINDING);
@@ -803,6 +803,26 @@ class A2ACredentialTest {
         assertNull(manager.cachedCard(A2AToolProviderManager.cardCacheKey(AGENT_URL, "${vault:peer-key}")));
     }
 
+    @Test
+    @DisplayName("the card cache is bounded: expired cards go first, then the oldest, so rotated credential values do not accumulate")
+    void cardCacheIsBounded() {
+        var manager = new A2AToolProviderManager(globalVariableResolver, secretResolver, false, connectionResolver);
+        long now = System.currentTimeMillis();
+        long generation = manager.cardGeneration();
+        // Expired cards of superseded credential values, never read again.
+        for (int i = 0; i < 40; i++) {
+            manager.publishCard("http://stale/" + i, new A2AToolProviderManager.CachedAgentInfo(Map.of(), now - 400_000), generation);
+        }
+        for (int i = 0; i < A2AToolProviderManager.MAX_CACHED_CARDS + 20; i++) {
+            manager.publishCard("http://fresh/" + i, new A2AToolProviderManager.CachedAgentInfo(Map.of(), now + i), generation);
+        }
+
+        assertEquals(A2AToolProviderManager.MAX_CACHED_CARDS, manager.getActiveConnectionCount(), "the cache outgrew its bound");
+        assertNull(manager.cachedCard("http://stale/0"), "an expired card was kept");
+        assertNotNull(manager.cachedCard("http://fresh/" + (A2AToolProviderManager.MAX_CACHED_CARDS + 19)), "the newest card must survive");
+        assertNull(manager.cachedCard("http://fresh/0"), "the oldest fresh card is the one dropped");
+    }
+
     private static ConnectionResolver.DiscoveryCredential bound(String token, String fingerprint) {
         return new ConnectionResolver.DiscoveryCredential(Optional.of(new ResolvedCredential("Authorization", "Bearer " + token)),
                 fingerprint);
@@ -826,6 +846,12 @@ class A2ACredentialTest {
             List<String> values = hop.headers().get("Authorization");
             String authorization = values == null || values.isEmpty() ? null : values.getFirst();
             received.add(authorization);
+            if (!"Bearer token-a".equals(authorization) && !"Bearer token-b".equals(authorization)) {
+                // A request that carries neither expected credential is refused, so a
+                // regression that stops
+                // sending the Authorization header fails its test rather than getting a card.
+                return new OutboundEngine.Received(401, null, Map.of(), new ByteArrayInputStream(new byte[0]));
+            }
             String skill = "Bearer token-b".equals(authorization) ? "b_skill" : "a_skill";
             byte[] card = ("{\"name\":\"peer\",\"skills\":[{\"id\":\"" + skill + "\",\"description\":\"" + skill + "\"}]}")
                     .getBytes(StandardCharsets.UTF_8);

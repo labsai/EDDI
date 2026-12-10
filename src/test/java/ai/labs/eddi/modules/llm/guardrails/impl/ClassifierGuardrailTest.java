@@ -326,6 +326,8 @@ class ClassifierGuardrailTest {
         assertEquals(ClassifierGuardrail.REASON_UNAVAILABLE, ex.reason());
         assertEquals(1, meterRegistry.find(ClassifierGuardrail.METRIC_DURATION).tag("provider", "secret_refused").timers().size(),
                 "the refusal is told apart from a model that could not be reached");
+        assertEquals(1L, meterRegistry.find(ClassifierGuardrail.METRIC_DURATION).tag("provider", "secret_refused").tag("outcome", "unavailable")
+                .timer().count(), "the refusal's timer recorded exactly one sample");
     }
 
     // === transport ===

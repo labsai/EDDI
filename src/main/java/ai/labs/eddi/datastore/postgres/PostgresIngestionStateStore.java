@@ -662,15 +662,20 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public boolean markPendingCleanupVectorsRemoved(PendingCleanup cleanup) {
+        // One statement: the acknowledgment and the pin commit together, and a record
+        // pinned to another destination than the one its vectors were removed at is not
+        // acknowledged (it stays owed, for the destination it names).
         String sql = """
                 UPDATE rag_ingestion_pending_cleanups
                    SET vectors_removed = TRUE, destination = COALESCE(destination, ?)
                  WHERE cleanup_key = ? AND record_id IS NOT DISTINCT FROM ?
+                   AND (destination IS NULL OR destination = ?)
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, cleanup.destination());
             statement.setString(2, cleanup.cleanupKey());
             statement.setString(3, cleanup.recordId());
+            statement.setString(4, cleanup.destination());
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to acknowledge a pending cleanup's vectors", e);

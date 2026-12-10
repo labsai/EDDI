@@ -49,6 +49,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -507,6 +508,20 @@ class KnowledgeBaseReembedServiceTest {
         verify(guard, never()).markRebuilding(anyString(), any());
         verify(stateStore, never()).invalidateContent(anyString());
         verify(storeFactory, never()).removeKnowledgeBaseVectors(anyString(), any());
+        // Refused first: no store read (sharer scan, size probe) and no claim was
+        // taken.
+        verify(pipeline, never()).claimForMaintenance(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("the maintenance grant is asked again before anything is marked: a refusal there releases the source claims")
+    void grantRefusedAfterTheClaimsReleasesThem() {
+        var refusal = storeRefused();
+        doNothing().doThrow(refusal).when(storeFactory).requireGranted(knowledgeBase, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+
+        assertSame(refusal, assertThrows(SecretResolver.SecretNotGrantedException.class, () -> service.reembed(ID, knowledgeBase)));
+
+        verify(guard, never()).markRebuilding(anyString(), any());
         verify(pipeline).releaseClaim(ID, web, "claim");
         verify(pipeline).releaseClaim(ID, upload, "claim");
     }

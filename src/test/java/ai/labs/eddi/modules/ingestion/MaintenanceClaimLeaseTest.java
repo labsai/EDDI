@@ -15,12 +15,23 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * {@link MaintenanceClaimLease} — when the holder of a maintenance claim may
@@ -178,6 +189,24 @@ class MaintenanceClaimLeaseTest {
     @Test
     @DisplayName("the scheduled heartbeat ticks are cancelled by closing the lease")
     void theScheduledHeartbeatIsCancelled() throws Exception {
+        var executor = mock(ScheduledExecutorService.class);
+        ScheduledFuture<?> future = mock(ScheduledFuture.class);
+        doReturn(future).when(executor).scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(), any(TimeUnit.class));
+
+        var handle = MaintenanceClaimLease.scheduleOn(executor, Duration.ofHours(1), () -> {
+        });
+        verify(executor).scheduleWithFixedDelay(any(Runnable.class), eq(3_600_000L), eq(3_600_000L), eq(TimeUnit.MILLISECONDS));
+        verify(future, never()).cancel(anyBoolean());
+
+        handle.close();
+
+        // Without it the heartbeat would keep renewing a claim nobody holds any more.
+        verify(future).cancel(false);
+    }
+
+    @Test
+    @DisplayName("the process-wide scheduled heartbeat hands back a handle that closes without error")
+    void theSharedHeartbeatHandleCloses() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         var handle = MaintenanceClaimLease.SCHEDULED.every(Duration.ofHours(1), calls::incrementAndGet);
 

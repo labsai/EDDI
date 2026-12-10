@@ -1193,12 +1193,15 @@ class IngestionPipelineTest {
             var source = uploadSource();
             String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
             String claim = pipeline.claimForMaintenance(KB_RESOURCE_ID, source).orElseThrow();
+            // The lease ran out and nobody reaped the claim yet: only a renewal that really
+            // writes the new deadline keeps it from being reaped below.
+            stateStore.expireClaimDeadlines(sourceKey);
             Instant before = Instant.now();
 
             Instant renewed = pipeline.renewClaim(KB_RESOURCE_ID, source, claim).orElseThrow();
 
             assertFalse(renewed.isBefore(before.plus(pipeline.claimLease(source))), "a full lease ahead");
-            assertEquals(0, stateStore.reapStaleRuns(sourceKey, Instant.now().plusSeconds(3600)));
+            assertEquals(0, stateStore.reapStaleRuns(sourceKey, Instant.now().plusSeconds(3600)), "the renewed deadline was not stored");
 
             pipeline.releaseClaim(KB_RESOURCE_ID, source, claim);
             assertTrue(pipeline.renewClaim(KB_RESOURCE_ID, source, claim).isEmpty(), "a released claim is not revived");
@@ -2572,6 +2575,22 @@ class IngestionPipelineTest {
             assertTrue(report.message().contains("replaced or removed"), report.message());
             assertEquals(0, segmentsIn(storeFactory));
         }
+    }
+
+    @Test
+    @DisplayName("a cleanup is matched by its exact source id: one owed for docs@archive is not one owed for docs")
+    void cleanupIsMatchedByExactSourceId() {
+        String digest = "sha256:" + "a".repeat(64) + ":" + "b".repeat(64) + ":q";
+        String docsPrefix = IngestionPipeline.stateKeyForSourceId("kb", "docs") + "@";
+
+        assertTrue(IngestionPipeline.isCleanupOf("kb:docs@" + digest, docsPrefix));
+        assertFalse(IngestionPipeline.isCleanupOf("kb:docs@archive@" + digest, docsPrefix), "another source whose id extends this one's");
+        assertTrue(IngestionPipeline.isCleanupOf("kb:docs@archive@" + digest, IngestionPipeline.stateKeyForSourceId("kb", "docs@archive") + "@"));
+        assertFalse(IngestionPipeline.isCleanupOf("kb:other@" + digest, docsPrefix));
+        assertFalse(IngestionPipeline.isCleanupOf(null, docsPrefix));
+        // An unpinned record names its location: matched by prefix (the safe
+        // direction).
+        assertTrue(IngestionPipeline.isCleanupOf("kb:docs@mongodb-atlas|id|coll", docsPrefix));
     }
 
     private static IngestionSource.IngestionSettings tombstoneAfter(int runs) {
