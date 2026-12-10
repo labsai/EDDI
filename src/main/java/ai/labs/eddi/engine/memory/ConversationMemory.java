@@ -85,6 +85,8 @@ public class ConversationMemory implements IConversationMemory {
     private ResolutionPrincipal.Provenance resolutionProvenance;
     /** The origin taint (TurnOrigin), sticky once set. */
     private String origin;
+    /** The email approval gate of the latest mail turn, sticky once set. */
+    private Map<String, Object> emailApprovalGate;
     /** Raised by compare-and-set, so the listeners run exactly once. */
     private final transient AtomicBoolean cancelled = new AtomicBoolean();
     /**
@@ -556,6 +558,18 @@ public class ConversationMemory implements IConversationMemory {
     public void setOrigin(String origin) {
         if (origin != null) {
             this.origin = origin;
+        }
+    }
+
+    @Override
+    public Map<String, Object> getEmailApprovalGate() {
+        return this.emailApprovalGate;
+    }
+
+    @Override
+    public void setEmailApprovalGate(Map<String, Object> gate) {
+        if (gate != null) {
+            this.emailApprovalGate = new LinkedHashMap<>(gate);
         }
     }
 
