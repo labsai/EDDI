@@ -465,4 +465,12 @@ class EmailInboundProcessorHeldMailTest {
         processor.notifyHeld(ctx, Instant.now());
         verify(notifier).notifyHeld(eq(INTEGRATION), eq("Invoices"), any(), eq(1), any(Instant.class), any());
     }
+
+    @Test
+    @DisplayName("the review expiry the notice reports is the one the hold uses: clamped by the ledger retention")
+    void effectiveReviewExpiryIsShared() {
+        java.time.Duration seven = java.time.Duration.ofDays(7);
+        assertEquals(java.time.Duration.ofDays(1), EmailInboundProcessor.effectiveReviewExpiry(seven, java.time.Duration.ofDays(2)));
+        assertEquals(seven, EmailInboundProcessor.effectiveReviewExpiry(seven, java.time.Duration.ofDays(30)));
+    }
 }

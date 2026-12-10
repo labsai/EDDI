@@ -346,6 +346,24 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("an incomplete search is not proof the mail is gone: the row is not refused, the poll goes on without backing off")
+    void incompleteSearchKeepsTheRow() {
+        initialise(0);
+        Instant now = Instant.now();
+        var row = new LedgerEntry("row-inc", ID, Kind.TRIGGER, Direction.IN, "<inc@x.com>", "conv-1", "imap:INBOX:1:1", "in:inc", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "resubmit", now, now, now.plus(Duration.ofDays(30)));
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(row));
+        transport.byMessageId.put("<inc@x.com>", new MailboxException(MailboxException.Category.INCOMPLETE, "budget", null));
+
+        var report = poller.poll(ID);
+
+        assertFalse(report.failed(), report.message());
+        assertEquals(0, state.read(ID).orElseThrow().failures(), "no back-off");
+        verify(processor, never()).resubmissionLost(any(), eq(row), any());
+        verify(processor, never()).process(any(), argThat(m -> m != null && "<inc@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
     @DisplayName("an approved held mail is fetched again by what was approved: its hash, then where it was first seen")
     void resubmissionAsksForTheApprovedMail() {
         initialise(0);

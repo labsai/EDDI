@@ -105,6 +105,7 @@ class RestChannelIntegrationStoreHeldMailTest {
         when(identities.isResolvable()).thenReturn(true);
         when(identities.get()).thenReturn(identity);
         sut.securityIdentity = identities;
+        when(identity.hasRole("eddi-editor")).thenReturn(true);
         when(channelStore.getCurrentResourceId(ID)).thenReturn(resourceId(3));
         when(channelStore.read(ID, 3)).thenReturn(email(null));
         when(channelStore.update(eq(ID), eq(3), any())).thenReturn(4);
@@ -297,6 +298,23 @@ class RestChannelIntegrationStoreHeldMailTest {
                 "an approver without EDIT cannot run and allow");
         when(guard.hasAccess(ID, AccessLevel.EDIT)).thenReturn(true);
         assertTrue(sut.readHeldEmail(ID, 50).items().stream().allMatch(EmailHeldMailView.Item::runAndAllowOffered));
+    }
+
+    @Test
+    @DisplayName("workspaces off: the guard grants EDIT to everyone, but an approver who is no listed reviewer is still a 403")
+    void unrelatedApproverIsNotAnEditorWhenWorkspacesAreOff() throws Exception {
+        when(identity.hasRole("eddi-editor")).thenReturn(false);
+        when(identity.hasRole("eddi-approver")).thenReturn(true);
+        when(channelStore.read(ID, 3)).thenReturn(email(List.of("dave")));
+        LedgerEntry row = held(ID, "aligned-pass");
+
+        assertThrows(ForbiddenException.class, () -> sut.readHeldEmail(ID, 50));
+        assertThrows(ForbiddenException.class, () -> sut.decideHeldEmail(ID, row.id(), decision("runOnce")));
+        assertEquals(State.HELD, ledger.findById(row.id()).orElseThrow().state());
+
+        when(identity.hasRole("eddi-approver")).thenReturn(false);
+        when(identity.getPrincipal()).thenReturn((Principal) () -> "dave");
+        assertEquals(1, sut.readHeldEmail(ID, 50).items().size(), "a configured reviewer keeps access");
     }
 
     @Test

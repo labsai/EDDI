@@ -523,7 +523,7 @@ public class EmailInboundProcessor {
             if (recorded == ConversationState.IN_PROGRESS || recorded == ConversationState.AWAITING_HUMAN) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
-            if (recorded != null && recorded != ConversationState.ENDED) {
+            if (recorded != null && recorded != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)) {
                 existingConversation = row.conversationId();
             }
         }
@@ -567,7 +567,7 @@ public class EmailInboundProcessor {
             if (state == ConversationState.IN_PROGRESS || state == ConversationState.AWAITING_HUMAN) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "conversation_busy", EmailMetrics.DEFERRED, now);
             }
-            if (state != null && state != ConversationState.ENDED) {
+            if (state != null && state != ConversationState.ENDED && sameIdentityClass(row.conversationId(), userId)) {
                 existingConversation = row.conversationId();
             }
         }
@@ -879,7 +879,11 @@ public class EmailInboundProcessor {
      * day, so the row outlives its review.
      */
     Duration reviewExpiry(EmailChannelSettings settings) {
-        Duration expiry = settings.reviewExpiry();
+        return effectiveReviewExpiry(settings.reviewExpiry(), retention);
+    }
+
+    /** The one clamp the hold and the owner notice share. */
+    static Duration effectiveReviewExpiry(Duration expiry, Duration retention) {
         Duration max = retention.minusDays(1);
         return max.isNegative() || max.isZero() ? Duration.ofHours(1) : expiry.compareTo(max) > 0 ? max : expiry;
     }
@@ -1507,6 +1511,26 @@ public class EmailInboundProcessor {
      * its absence.
      */
     record Owner(String agentId, double cost, boolean unreadable) {
+    }
+
+    /**
+     * A retry that now runs anonymously (live authentication failed after an
+     * identified attempt had started the conversation) must not reuse that
+     * conversation: it belongs to the identified user, whose recalled properties it
+     * would load. Only an anonymous conversation is reused for an anonymous turn;
+     * an unreadable one counts as not matching, so a fresh one starts.
+     */
+    private boolean sameIdentityClass(String conversationId, String userId) {
+        if (userId == null || !userId.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX)) {
+            return true;
+        }
+        try {
+            var snapshot = conversationService.readConversation(conversationId, false, true, List.of());
+            String owner = snapshot == null ? null : snapshot.getUserId();
+            return owner != null && owner.startsWith(EmailUserIdentity.ANONYMOUS_PREFIX);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private Owner ownerOf(String conversationId) {

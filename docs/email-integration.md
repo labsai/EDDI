@@ -908,7 +908,7 @@ names a sender or a subject. The reviewer principals' own addresses are not used
 | `GET /channelstore/channels/{id}/email-held` | The queue: `rowId`, sender, `authVerdict`, `heldFor`, `heldAt`, `expiresAt`, `runAndAllowOffered`, `runsAnonymously` |
 | `GET /channelstore/channels/{id}/email-held/{rowId}` | A **live** preview: the mail is re-read from the mailbox by its Message-ID (polled, move and Held folders) and shown only when it hashes as the mail that was held. Sender, verdict, subject, the first 4,000 characters of the text (quoted history stripped), attachment names. Never stored or cached |
 | `POST /channelstore/channels/{id}/email-held/{rowId}/decision` | `{"decision": "discard" \| "runOnce" \| "runAndAllow", "note": "..."}` |
-| MCP `list_held_email`, `decide_held_email` | The same, for an agent or the Platform Operator |
+| MCP `list_held_email`, `decide_held_email` | The same, for an MCP client. The Platform Operator can only list the queue; a person previews and decides held mail on the Approvals page |
 
 - `discard` drops the mail (`REFUSED`, `review_discarded`).
 - `runOnce` puts the row back to `RECEIVED`, due now; the next poll finds the mail by its Message-ID and runs it. On

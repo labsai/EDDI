@@ -552,26 +552,33 @@ public class ImapMailTransport implements MailTransport {
             try {
                 MailboxException[] oversized = new MailboxException[1];
                 Predicate<FoundMessage> stopAt = stopAt(preferredSourceRef, expectedSha256);
-                List<FoundMessage> candidates = new ArrayList<>(search(folder, messageId, maxBytes, stopAt, oversized));
-                boolean settled = expectedSha256 != null
-                        ? candidates.stream().anyMatch(c -> expectedSha256.equalsIgnoreCase(c.sha256()))
-                        : !candidates.isEmpty() && (preferredSourceRef == null
-                                || candidates.stream().anyMatch(c -> preferredSourceRef.equals(c.sourceRef())));
-                if (!settled && settings.movesProcessed()) {
+                boolean[] truncated = new boolean[1];
+                List<FoundMessage> candidates = new ArrayList<>(search(folder, messageId, maxBytes, stopAt, oversized, truncated));
+                if (!isSettled(candidates, preferredSourceRef, expectedSha256) && settings.movesProcessed()) {
                     // The mail may have been moved since: B in the polled folder must not
                     // shadow the approved A in the move folder — or, for held mail, in the
-                    // Held folder (v3 plan §7.3).
+                    // Held folder (v3 plan §7.3). Once the copy asked for is in hand the
+                    // later folders are not opened at all.
                     for (String name : new LinkedHashSet<>(List.of(settings.moveToFolder(), settings.heldFolder()))) {
                         Folder moved = store.getFolder(name);
                         if (moved.exists()) {
                             moved.open(Folder.READ_ONLY);
                             try {
-                                candidates.addAll(search((IMAPFolder) moved, messageId, maxBytes, stopAt, oversized));
+                                candidates.addAll(search((IMAPFolder) moved, messageId, maxBytes, stopAt, oversized, truncated));
                             } finally {
                                 moved.close(false);
                             }
                         }
+                        if (isSettled(candidates, preferredSourceRef, expectedSha256)) {
+                            break;
+                        }
                     }
+                }
+                if (truncated[0] && !isSettled(candidates, preferredSourceRef, expectedSha256)) {
+                    // The fetch budget ran out before the copy asked for was seen: that says
+                    // nothing about whether it exists, so it is not reported as absent.
+                    throw new MailboxException(MailboxException.Category.INCOMPLETE,
+                            "The search for the message stopped at " + MAX_EXACT_HITS_FETCHED + " copies of its Message-ID.", null);
                 }
                 Optional<FoundMessage> chosen = FoundMessage.choose(candidates, preferredSourceRef, expectedSha256);
                 if (chosen.isEmpty() && oversized[0] != null) {
@@ -593,7 +600,7 @@ public class ImapMailTransport implements MailTransport {
          * can sit in a mailbox, and each fetched one is a raw array in memory.
          */
         private static List<FoundMessage> search(IMAPFolder in, String messageId, long maxBytes, Predicate<FoundMessage> stopAt,
-                                                 MailboxException[] oversized)
+                                                 MailboxException[] oversized, boolean[] truncated)
                 throws MessagingException, MailboxException {
             List<FoundMessage> found = new ArrayList<>();
             int fetched = 0;
@@ -601,6 +608,11 @@ public class ImapMailTransport implements MailTransport {
                 String[] ids = candidate.getHeader("Message-ID");
                 if (ids == null || Arrays.stream(ids).noneMatch(id -> id != null && id.strip().equalsIgnoreCase(messageId))) {
                     continue;
+                }
+                if (fetched >= MAX_EXACT_HITS_FETCHED) {
+                    // Checked before each fetch, so an oversized copy spends budget too.
+                    truncated[0] = true;
+                    break;
                 }
                 ImapMessage message = new ImapMessage((IMAPMessage) candidate, in.getUID(candidate), in.getUIDValidity(), in.getFullName());
                 try {
@@ -616,11 +628,19 @@ public class ImapMailTransport implements MailTransport {
                     }
                     continue;
                 }
-                if (stopAt.test(found.get(found.size() - 1)) || fetched >= MAX_EXACT_HITS_FETCHED) {
+                if (stopAt.test(found.get(found.size() - 1))) {
                     break;
                 }
             }
             return found;
+        }
+
+        /** Whether the copy the caller asked for is among the candidates. */
+        private static boolean isSettled(List<FoundMessage> candidates, String preferredSourceRef, String expectedSha256) {
+            return expectedSha256 != null
+                    ? candidates.stream().anyMatch(c -> expectedSha256.equalsIgnoreCase(c.sha256()))
+                    : !candidates.isEmpty()
+                            && (preferredSourceRef == null || candidates.stream().anyMatch(c -> preferredSourceRef.equals(c.sourceRef())));
         }
 
         /** Most exact Message-ID matches one search fetches. */

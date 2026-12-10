@@ -105,3 +105,4 @@ cluster, upgrade every node before setting any `emailControl.onRefused` value to
   object (`{items: [...]}`), which the operator's deploy-time compatibility check read as a template that does not
   parse; the keys are now quoted like the other email operations, and a unit test guards the interface descriptions.
   The always-true bound assertion on the IMAP copy cap was dropped from `FoundMessageChoiceTest`.
+- Review round: an `eddi-approver` who is not a listed reviewer no longer counts as an editor when workspaces are disabled (EDIT now needs the editor or admin role); an anonymous retry of a mail whose conversation an identified attempt started begins a fresh conversation; the owner notice reports the clamped review expiry the hold uses; the IMAP Message-ID search spends its fetch budget on oversized copies too, stops once the requested copy is found, and reports an exhausted budget as `INCOMPLETE` (the row stays due) rather than as an absent mail.

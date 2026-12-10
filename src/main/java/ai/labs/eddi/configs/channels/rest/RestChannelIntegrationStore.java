@@ -232,7 +232,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         List<EmailHeldMailView.Queue> queues = new ArrayList<>();
         for (EmailIntegrationDirectory.EmailIntegration integration : emailDirectory.get().scan()) {
-            boolean editor = resourceAccessGuard == null || resourceAccessGuard.hasAccess(integration.id(), AccessLevel.EDIT);
+            boolean editor = callerEdits(integration.id());
             if (!editor && !mayReview(integration.settings().reviewers())) {
                 continue;
             }
@@ -386,7 +386,21 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * Whether the caller holds EDIT on the integration (authorization off: yes).
      */
     private boolean callerEdits(String id) {
-        return resourceAccessGuard == null || resourceAccessGuard.hasAccess(id, AccessLevel.EDIT);
+        return resourceAccessGuard == null || (hasEditorRole() && resourceAccessGuard.hasAccess(id, AccessLevel.EDIT));
+    }
+
+    /**
+     * With workspaces disabled the resource guard grants EDIT to every caller, so
+     * an {@code eddi-approver} who is no listed reviewer would pass it: EDIT counts
+     * only together with an editor or admin role. An unauthenticated caller
+     * (authorization off) is unchanged.
+     */
+    private boolean hasEditorRole() {
+        SecurityIdentity identity = securityIdentity == null || !securityIdentity.isResolvable() ? null : securityIdentity.get();
+        if (identity == null || identity.isAnonymous()) {
+            return true;
+        }
+        return identity.hasRole("eddi-admin") || identity.hasRole("eddi-editor");
     }
 
     /**

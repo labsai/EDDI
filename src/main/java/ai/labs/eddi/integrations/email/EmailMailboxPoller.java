@@ -291,6 +291,11 @@ public class EmailMailboxPoller {
                 // hash first, then where it was seen (EmailApprovalNotes).
                 found = session.findByMessageId(row.messageId(), settings, settings.maxMessageBytes(), row.sourceRef(), row.contentHash());
             } catch (MailboxException e) {
+                if (e.getCategory() == MailboxException.Category.INCOMPLETE) {
+                    // Not proof that the mail is gone: the row stays due and is looked
+                    // for again on the next poll; the poll goes on with the next row.
+                    continue;
+                }
                 if (e.getCategory() != MailboxException.Category.TOO_LARGE) {
                     throw e;
                 }
