@@ -232,6 +232,12 @@ public class HealthAlertEvaluator {
     /** One rule, one agent: fires what started and answers the new state. */
     HealthAlertState evaluate(AlertRule rule, Assessment a, HealthAlertState before, LocalDate today, Instant now, List<Fired> fired) {
         String agentId = a.agent().agentId();
+        // A state older than the retention window is as good as swept, whether or not
+        // a cleanup ran (a rule disabled for longer never reaches it): it is first
+        // sight, never a stale status or a stale transition identity.
+        if (before != null && before.evaluatedAt() != null && before.evaluatedAt().isBefore(now.minus(STATE_RETENTION))) {
+            before = null;
+        }
         List<HealthTrigger> triggers = rule.condition().healthTriggers();
         String status = a.verdict().status();
         List<String> active = new ArrayList<>();

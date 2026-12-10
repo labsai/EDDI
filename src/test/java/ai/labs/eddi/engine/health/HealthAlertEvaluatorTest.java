@@ -358,6 +358,19 @@ class HealthAlertEvaluatorTest {
         }
 
         @Test
+        @DisplayName("a stored state older than the retention window is first sight, even when no cleanup removed it")
+        void staleStateIsFirstSight() {
+            AlertRule rule = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            Instant old = NOW.minus(HealthAlertEvaluator.STATE_RETENTION).minusSeconds(60);
+            HealthAlertState stale = new HealthAlertState("r1", "a", "NEEDS_ATTENTION", List.of("burn"), old);
+            List<Fired> fired = run(rule, assessment("NEEDS_ATTENTION"), stale);
+            assertEquals(1, fired.size(), "the stale status is not used: the agent counts as seen for the first time");
+            String day = String.valueOf(TODAY.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli());
+            verify(engine).fireHealth(eq(rule), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq(day));
+            assertEquals(NOW, lastState.evaluatedAt());
+        }
+
+        @Test
         @DisplayName("a fire that failed after the insert keeps the transition identity: the retry recomputes the same one")
         void failedFireKeepsIdentity() {
             AlertRule rule = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
