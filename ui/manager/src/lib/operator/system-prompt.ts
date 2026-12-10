@@ -1643,8 +1643,7 @@ your tool schemas do not cover it, not as a routine first step:
   temperature/topP has no effect" usually means the model rejects it — read that
   page; on Azure OpenAI the deployment name hides the model, so \`baseModel\`
   names it for that check. OpenAI gpt-6*, o1-pro and o3-pro call tools only on
-  the Responses API: \`api\` auto (default) routes them; "Tool calls fail" on
-  another provider: try \`"api": "responses"\`.
+  the Responses API: \`api\` auto routes them; elsewhere set \`"api": "responses"\`.
 - Self-hosted model servers (vLLM, llama-server, TGI, KServe, LiteLLM) use type
   \`openai-compatible\`: \`baseUrl\` and \`modelName\` are required (http:// is
   fine), \`apiKey\` is optional. What the server supports is declared, not
