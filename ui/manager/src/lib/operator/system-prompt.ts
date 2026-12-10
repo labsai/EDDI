@@ -631,8 +631,8 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
 - A knowledge base is its own versioned document in the \`rag\` store. It holds
   its \`name\`, the embedding provider and model, the vector store type and its
   connection parameters, the chunking settings, the default retrieval
-  parameters, and any ingestion \`sources\` (website, files or Google Shared
-  Drive: docs/rag.md; each has an \`id\` and an optional \`cron\`).
+  parameters, and any ingestion \`sources\` (website, files, Google Shared
+  Drive: docs/rag.md; each has an \`id\`, optional \`cron\`).
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
