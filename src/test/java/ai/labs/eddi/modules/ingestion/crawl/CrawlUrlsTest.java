@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -191,6 +192,84 @@ class CrawlUrlsTest {
             assertEquals("/", CrawlUrls.path("https://example.com"));
             assertEquals("/docs/guide", CrawlUrls.path("https://example.com/docs/guide"));
             assertEquals("/", CrawlUrls.path("nonsense"));
+        }
+
+        @Test
+        @DisplayName("encoded dot segments are resolved as the server resolves them")
+        void encodedDotSegmentsResolved() {
+            assertEquals("/users/evil", CrawlUrls.path("https://example.com/docs/%2e%2e/users/evil"));
+            assertEquals("/users/evil", CrawlUrls.path("https://example.com/docs/%2E./users/evil"));
+            // "..;" is a dot segment to Tomcat (parameters dropped), an ordinary segment to
+            // nginx
+            assertEquals("/users/evil", CrawlUrls.pathWithoutParameters("https://example.com/docs/..;/users/evil"));
+            assertEquals("/docs/..;/users/evil", CrawlUrls.path("https://example.com/docs/..;/users/evil"));
+            assertEquals("/private/..;/docs/a", CrawlUrls.path("https://example.com/private/..;/docs/a"));
+            assertEquals("/docs/a", CrawlUrls.pathWithoutParameters("https://example.com/private/..;/docs/a"));
+            // a segment that is only a parameter is empty once the parameter is dropped
+            assertEquals("/private", CrawlUrls.pathWithoutParameters("https://example.com/docs/;x=1/../private"));
+            // an ambiguous path keeps its raw form through canonicalization and stays out
+            // of scope
+            String ambiguous = CrawlUrls.canonicalize("https://example.com/docs/a%2f../../safe");
+            assertNull(CrawlUrls.path(ambiguous), ambiguous);
+            assertEquals("/docs/a", CrawlUrls.path("https://example.com/docs/%2e/a"));
+            // an empty segment does not absorb the "..": the server merges the slashes
+            assertEquals("/private/x", CrawlUrls.path("https://example.com/docs//%2e%2e/private/x"));
+            assertEquals("/private/x", CrawlUrls.pathAndQuery("https://example.com/docs//%2e%2e/private/x"));
+            assertEquals("/docs/a/", CrawlUrls.path("https://example.com/docs//a/"));
+            // an encoded dot before a literal "..": the server decodes the dot first
+            assertEquals("/private", CrawlUrls.path("https://example.com/docs/%2e/../private"));
+            assertEquals("https://example.com/private", CrawlUrls.canonicalize("https://example.com/docs/%2e/../private"),
+                    "the identity is the served path too, not URI.normalize()'s /docs/private");
+        }
+
+        @Test
+        @DisplayName("path parameters: both the written and the parameter-free reading are available")
+        void pathParameters() {
+            assertEquals("/private;x=1/secret", CrawlUrls.path("https://example.com/private;x=1/secret"));
+            assertEquals("/private/secret", CrawlUrls.pathWithoutParameters("https://example.com/private;x=1/secret"));
+            assertEquals("/private/secret?a=1", CrawlUrls.pathAndQueryWithoutParameters("https://example.com/private;x=1/secret?a=1"));
+            assertEquals("/docs/a", CrawlUrls.pathWithoutParameters("https://example.com/docs/a"));
+            assertEquals("/", CrawlUrls.path("https://example.com/%2e%2e/%2e%2e/"));
+            assertEquals("/café/", CrawlUrls.path("https://example.com/caf%C3%A9/"), "other encodings still decode");
+            assertEquals("/users/evil?x=1", CrawlUrls.pathAndQuery("https://example.com/docs/%2e%2e/users/evil?x=1"));
+            assertEquals("/caf%C3%A9/", CrawlUrls.pathAndQuery("https://example.com/caf%C3%A9/"), "robots keeps the wire encoding");
+        }
+
+        @Test
+        @DisplayName("an encoded slash or backslash makes the path ambiguous, so it has none")
+        void encodedSeparatorsAreAmbiguous() {
+            assertNull(CrawlUrls.path("https://example.com/docs/..%2fusers/evil"));
+            assertNull(CrawlUrls.path("https://example.com/docs/..%5Cusers/evil"));
+            assertNull(CrawlUrls.canonicalRawPath("/a%2Fb"));
+        }
+
+        @Test
+        @DisplayName("scheme and port must match the seed, except an http seed upgraded to https")
+        void schemeAndPort() {
+            assertTrue(CrawlUrls.isSameSchemeAndPort("https://example.com/a", "https://example.com:443/"));
+            assertFalse(CrawlUrls.isSameSchemeAndPort("http://example.com/a", "https://example.com/"));
+            assertFalse(CrawlUrls.isSameSchemeAndPort("https://example.com:8443/a", "https://example.com/"));
+            assertTrue(CrawlUrls.isSameSchemeAndPort("https://example.com/a", "http://example.com/"));
+            assertFalse(CrawlUrls.isSameSchemeAndPort("https://example.com:8443/a", "http://example.com/"));
+            assertTrue(CrawlUrls.isSameSchemeAndPort("http://example.com:8080/a", "http://example.com:8080/"));
+        }
+
+        @Test
+        @DisplayName("an https seed reads a plain-http link on the default port as https; anything else is unchanged")
+        void upgradeToSeedScheme() {
+            assertEquals("https://example.com/a?q=1#f", CrawlUrls.upgradeToSeedScheme("http://example.com/a?q=1#f", "https://example.com/"));
+            assertEquals("https://example.com/a", CrawlUrls.upgradeToSeedScheme("HTTP://example.com:80/a", "https://example.com:443/"));
+            assertEquals("https://u@example.com/a", CrawlUrls.upgradeToSeedScheme("http://u@example.com/a", "https://example.com/"));
+            // The whole port goes, leading zeros included: cutting a fixed ":80" left ":0".
+            assertEquals("https://example.com/a", CrawlUrls.upgradeToSeedScheme("http://example.com:0080/a", "https://example.com/"));
+            assertEquals("https://u:p@example.com/a?b=:80",
+                    CrawlUrls.upgradeToSeedScheme("http://u:p@example.com:0080/a?b=:80", "https://example.com/"));
+            assertEquals("https://[::1]/a", CrawlUrls.upgradeToSeedScheme("http://[::1]:80/a", "https://[::1]/"));
+            assertEquals("http://example.com:8080/a", CrawlUrls.upgradeToSeedScheme("http://example.com:8080/a", "https://example.com/"));
+            assertEquals("http://example.com/a", CrawlUrls.upgradeToSeedScheme("http://example.com/a", "http://example.com/"));
+            assertEquals("http://example.com/a", CrawlUrls.upgradeToSeedScheme("http://example.com/a", "https://example.com:8443/"));
+            assertEquals("ftp://example.com/a", CrawlUrls.upgradeToSeedScheme("ftp://example.com/a", "https://example.com/"));
+            assertNull(CrawlUrls.upgradeToSeedScheme(null, "https://example.com/"));
         }
     }
 

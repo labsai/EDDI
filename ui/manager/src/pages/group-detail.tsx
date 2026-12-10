@@ -54,7 +54,7 @@ import {
   type GroupConversation,
   type GroupConversationState,
 } from "@eddi/app-kit/lib/api/groups";
-import { getGroupApprovalStatus, type HitlDecision, type HitlVerdict } from "@eddi/app-kit/lib/api/hitl";
+import { getGroupApprovalStatus, groupCancelResult, type HitlDecision, type HitlVerdict } from "@eddi/app-kit/lib/api/hitl";
 import {
   bindDecisionToPause,
   currentGroupPauseOf,
@@ -63,6 +63,7 @@ import {
 } from "@eddi/app-kit/lib/hitl-pause-binding";
 import { STYLE_THEME } from "@/components/groups/discussion-style-theme";
 import { safeFormatDate } from "@eddi/conversation/team";
+import { isUnansweredOutcome } from "@eddi/core/groups";
 
 /** Discussions fetched per page of the history list. */
 const CONVERSATION_PAGE = 20;
@@ -354,16 +355,21 @@ export function GroupDetailPage() {
   }, [conversations, selectedConvId, streamState.isStreaming, streamState.conversationId, setSelectedConvId]);
 
   // ─── Context-aware input mode ─────────────────────────────────
+  // A group with nobody in it cannot hold a discussion: the composer used to be
+  // live, and the question went to a discussion no one would answer.
+  const groupHasNoMembers = !!groupConfig && (groupConfig.members ?? []).length === 0;
   const inputMode = useMemo((): "new" | "continue" | "disabled" => {
+    if (groupHasNoMembers) return "disabled";
     if (streamState.isStreaming) return "disabled";
     if (!selectedConvId) return "new";
     if (!selectedConversation) return "disabled"; // still loading
     const actions = selectedConversation.availableActions ?? [];
     if (actions.includes("continue")) return composerIntent;
     return "disabled";
-  }, [streamState.isStreaming, selectedConvId, selectedConversation, composerIntent]);
+  }, [groupHasNoMembers, streamState.isStreaming, selectedConvId, selectedConversation, composerIntent]);
 
   const disabledMessage = useMemo(() => {
+    if (groupHasNoMembers) return t("groups.inputDisabledNoMembers", "Add at least one member to this group to start a discussion");
     if (streamState.isStreaming) return t("groups.inputDisabledInProgress", "Discussion in progress…");
     if (!selectedConvId) return undefined;
     if (!selectedConversation) return t("common.loading", "Loading…");
@@ -374,9 +380,13 @@ export function GroupDetailPage() {
     if (state === "AWAITING_APPROVAL") return t("groups.inputDisabledApproval", "Awaiting approval…");
     if (state === "AWAITING_HUMAN_INPUT") return t("groups.inputDisabledHumanTurn", "Awaiting a member's turn…");
     if (state === "IN_PROGRESS" || state === "SYNTHESIZING") return t("groups.inputDisabledInProgress", "Discussion in progress…");
-    if (state === "COMPLETED") return t("groups.inputDisabledCompleted", "Discussion completed");
+    if (state === "COMPLETED") {
+      return isUnansweredOutcome(selectedConversation.outcome)
+        ? t("groups.inputDisabledNoAnswer", "Discussion ended without an answer")
+        : t("groups.inputDisabledCompleted", "Discussion completed");
+    }
     return undefined;
-  }, [streamState.isStreaming, selectedConvId, selectedConversation, t]);
+  }, [groupHasNoMembers, streamState.isStreaming, selectedConvId, selectedConversation, t]);
 
   const handleInputSubmit = useCallback((question: string, attachments?: GroupAttachmentRef[]) => {
     if (!groupId) return;
@@ -542,8 +552,17 @@ export function GroupDetailPage() {
       cancelDiscussionMutation.mutate(
         { groupId, gcId },
         {
-          onSuccess: () => {
-            toast.success(t("hitl.discussionCancelled", "Discussion cancelled"));
+          onSuccess: (answer) => {
+            // 202 is "stopping", not "cancelled"; a 200 names the state it ended
+            // in, which is not CANCELLED when it finished first.
+            const result = groupCancelResult(answer);
+            if (result === "stopping") {
+              toast.info(t("hitl.discussionStopping", "Stopping the discussion — it ends once the current turn is done"));
+            } else if (result === "ended") {
+              toast.info(t("hitl.discussionAlreadyEnded", "The discussion had already finished"));
+            } else {
+              toast.success(t("hitl.discussionCancelled", "Discussion cancelled"));
+            }
             queryClient.invalidateQueries({ queryKey: ["groupConversations", groupId] });
           },
           onError: (err) => {
@@ -657,6 +676,9 @@ export function GroupDetailPage() {
     if (live) {
       if (streamingThis) abortStream();
       try {
+        // Not waited for beyond the answer: a 202 means the run is only stopping
+        // (it ends once its current turn is done), and the delete goes ahead regardless —
+        // the run's next write finds the document gone and stops there.
         await cancelDiscussionMutation.mutateAsync({ groupId, gcId: convId });
       } catch {
         // It may have ended in the meantime — the delete below is what matters.
@@ -843,23 +865,28 @@ export function GroupDetailPage() {
               </p>
               <div className="flex items-center gap-1.5 mt-1">
                 {(() => {
-                  const cfg = STATE_CONFIG[conv.state] ?? DEFAULT_STATE;
+                  // A COMPLETED discussion whose latest round did not answer is
+                  // not shown as a green "Completed".
+                  const unanswered = conv.state === "COMPLETED" && isUnansweredOutcome(conv.outcome);
+                  const cfg = unanswered
+                    ? conv.outcome === "FAILED"
+                      ? { ...STATE_CONFIG.FAILED!, label: t("groups.stateRoundFailed", "Round failed") }
+                      : { ...STATE_CONFIG.REJECTED!, label: t("groups.stateNoAnswer", "No answer") }
+                    : (STATE_CONFIG[conv.state] ?? DEFAULT_STATE);
+                  const stateText = unanswered ? cfg.label : t(`groups.state.${conv.state}`, cfg.label);
                   const isLive = streamState.isStreaming && conv.id === streamState.conversationId;
                   return (
                     <span
                       className={cn("text-[10px] font-medium flex items-center gap-1", cfg.color)}
                       aria-live={isLive ? "polite" : undefined}
-                      aria-label={isLive ? t("groups.liveDiscussion", "Live") : t(`groups.state.${conv.state}`, cfg.label)}
+                      aria-label={isLive ? t("groups.liveDiscussion", "Live") : stateText}
                       data-testid={isLive ? "discussion-live-badge" : `discussion-state-${conv.id}`}
                     >
                       <span
                         className={cn("h-1.5 w-1.5 rounded-full shrink-0", isLive ? "bg-current animate-pulse" : cfg.dot)}
                         data-testid={`state-dot-${conv.id}`}
                       />
-                      {isLive
-                        ? t("groups.liveDiscussion", "Live")
-                        : t(`groups.state.${conv.state}`, cfg.label)
-                      }
+                      {isLive ? t("groups.liveDiscussion", "Live") : stateText}
                     </span>
                   );
                 })()}
@@ -899,6 +926,7 @@ export function GroupDetailPage() {
                     title={t("hitl.cancelDiscussion", "Cancel discussion")}
                     aria-label={t("hitl.cancelDiscussion", "Cancel discussion")}
                     disabled={cancelDiscussionMutation.isPending}
+                    data-testid={`cancel-discussion-${conv.id}`}
                   >
                     <X />
                   </Button>

@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.runtime.client.factory;
 
+import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.configs.changes.ChangeContextCodec;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -60,14 +63,25 @@ public class LoopbackCallerAuthFilter implements ClientRequestFilter {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final CallerIdentityContext callerIdentityContext;
+    private final ConfigChangeContext changeContext;
+    private final ChangeContextCodec changeContextCodec;
 
     @Inject
-    public LoopbackCallerAuthFilter(CallerIdentityContext callerIdentityContext) {
+    public LoopbackCallerAuthFilter(CallerIdentityContext callerIdentityContext, ConfigChangeContext changeContext,
+            ChangeContextCodec changeContextCodec) {
         this.callerIdentityContext = callerIdentityContext;
+        this.changeContext = changeContext;
+        this.changeContextCodec = changeContextCodec;
+    }
+
+    /** Without change-context forwarding, for tests of the credential alone. */
+    public LoopbackCallerAuthFilter(CallerIdentityContext callerIdentityContext) {
+        this(callerIdentityContext, null, null);
     }
 
     @Override
     public void filter(ClientRequestContext requestContext) {
+        forwardChangeContext(requestContext);
         // The origin taint (email plan v3 §5.3) re-enters with the request, so the
         // inner request is refused or tainted exactly as the outer one would be. It
         // needs no credential: it only restricts.
@@ -89,6 +103,28 @@ public class LoopbackCallerAuthFilter implements ClientRequestFilter {
         String token = currentToken();
         if (token != null) {
             requestContext.getHeaders().putSingle(HttpHeaders.AUTHORIZATION, BEARER_PREFIX + token);
+        }
+    }
+
+    /**
+     * Forwards the change context of the outer call, signed, so the inner request
+     * records the outer origin and actor (an MCP tool, the cascade, an import)
+     * rather than an anonymous API write. Only this process can verify the
+     * signature, and this filter is only registered on clients that address this
+     * process.
+     */
+    private void forwardChangeContext(ClientRequestContext requestContext) {
+        if (changeContext == null || changeContextCodec == null) {
+            return;
+        }
+        try {
+            ChangeContext current = changeContext.current();
+            if (current != null) {
+                requestContext.getHeaders().putSingle(ChangeContextCodec.HEADER, changeContextCodec.encode(current));
+            }
+        } catch (RuntimeException e) {
+            // Never fail the inner call over this: it is then recorded as an API write.
+            LOGGER.debugf("Could not forward the change context to the loopback call: %s", e.getMessage());
         }
     }
 

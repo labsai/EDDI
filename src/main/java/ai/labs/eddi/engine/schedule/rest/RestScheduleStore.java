@@ -5,9 +5,11 @@
 package ai.labs.eddi.engine.schedule.rest;
 
 import ai.labs.eddi.engine.alerts.AlertSchedules;
+import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.schedule.IRestScheduleStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.ScheduleOwnerScope;
@@ -15,6 +17,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.runtime.internal.CronDescriber;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
@@ -25,11 +28,13 @@ import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
 import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -63,6 +68,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * @since 6.0.0
  */
 @ApplicationScoped
+@OrgBound
 public class RestScheduleStore implements IRestScheduleStore {
 
     private static final Logger LOGGER = Logger.getLogger(RestScheduleStore.class);
@@ -113,6 +119,25 @@ public class RestScheduleStore implements IRestScheduleStore {
 
     @ConfigProperty(name = "eddi.schedule.min-interval-seconds", defaultValue = "60")
     long minIntervalSeconds;
+
+    /**
+     * Most enabled schedules one creator may have; {@code <= 0} for no limit.
+     */
+    @ConfigProperty(name = "eddi.schedule.max-per-owner", defaultValue = "200")
+    int maxSchedulesPerOwner;
+
+    /**
+     * Most enabled schedules created through the API in the whole deployment;
+     * {@code <= 0} for no limit.
+     */
+    @ConfigProperty(name = "eddi.schedule.max-total", defaultValue = "10000")
+    int maxSchedulesTotal;
+
+    /**
+     * Read only to warn on create when a persistent conversation never rolls over.
+     */
+    @ConfigProperty(name = "eddi.schedule.persistent-conversation-max-steps", defaultValue = "0")
+    int persistentConversationMaxSteps;
 
     @Override
     public List<ScheduleConfiguration> readAllSchedules(String agentId, int limit, int offset) {
@@ -270,6 +295,12 @@ public class RestScheduleStore implements IRestScheduleStore {
             // single-field write — never on create. Mirrors the import path, which
             // nulls it for the same reason.
             schedule.setPersistentConversationId(null);
+            // Nor may it declare the schedule an agent check-back: those markers tell
+            // delete and reset that the conversation is the user's and must be left
+            // alone, so only the booking (FollowUpTools, straight to the store) writes
+            // them. Dropped rather than refused, so an archive that carries a
+            // check-back still imports — as the plain schedule it otherwise is.
+            FollowUpTools.stripCheckBackMarkers(schedule);
 
             // The origin taint (email plan v3 §5.3): a schedule a mail-started turn
             // creates — over httpcalls, MCP or the loopback — fires tainted. Added to
@@ -279,9 +310,19 @@ public class RestScheduleStore implements IRestScheduleStore {
             // Compute initial nextFire
             computeInitialNextFire(schedule);
 
+            // Counted AFTER the schedule is fully formed and BEFORE it is written: a
+            // refused create leaves nothing behind.
+            if (schedule.isEnabled()) {
+                Response capGuard = requireWithinScheduleCaps(schedule.getCreatedBy());
+                if (capGuard != null) {
+                    return capGuard;
+                }
+            }
+
             String id = scheduleStore.createSchedule(schedule);
             schedule.setId(id);
             enrichCronDescription(schedule);
+            schedule.setWarnings(creationWarnings(schedule));
 
             return Response.created(URI.create("/schedulestore/schedules/" + id)).entity(schedule).build();
         } catch (IllegalArgumentException e) {
@@ -446,8 +487,17 @@ public class RestScheduleStore implements IRestScheduleStore {
             // an untainted conversation start.
             schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(),
                     TurnOrigin.combine(TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null), TurnOrigin.current())));
+            // The email gate a check-back carries is as sticky as the origin it travels
+            // with.
+            schedule.setMetadata(EmailApprovalGate.keepStoredGate(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
 
-            // Recompute nextFire
+            // Recompute nextFire from the edited timing, and hand it to the store as it
+            // is. A row on an unresolved run keeps the due time that names that run
+            // (FireStatus.holdsUnresolvedRun) - but the store decides that, in the same
+            // atomic write, against the status the row has when the write lands. Putting
+            // the due time read above into the body instead wrote an occurrence that had
+            // completed in the meantime back onto the now PENDING row, and the next poll
+            // fired it a second time.
             computeInitialNextFire(schedule);
 
             scheduleStore.updateSchedule(scheduleId, schedule);
@@ -479,7 +529,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (guard != null) {
                 return guard;
             }
+            ScheduleConfiguration stored = readOrNull(scheduleId);
             scheduleStore.deleteSchedule(scheduleId);
+            if (stored != null) {
+                // The schedule is gone for good, so nothing will ever fire into its
+                // persistent conversation again; leaving it READY kept it open (and,
+                // for a heartbeat, a long document) with no owner to end it.
+                fireExecutor.endPersistentConversation(stored);
+            }
             return Response.noContent().build();
         } catch (ForbiddenException | WebApplicationException e) {
             // Keep a downstream 403/404 (or any other mapped status) as-is instead of
@@ -615,6 +672,14 @@ public class RestScheduleStore implements IRestScheduleStore {
             ScheduleFireLog fireLog = null;
             boolean abandoned = false;
             try {
+                // A manual fire from a tainted turn taints the schedule itself (email plan
+                // v3 §5.3), as its retry or enable would: the fire below binds the
+                // request's taint on this attempt, but a retry of the same occurrence after
+                // a failure or an expired lease runs on the poller, which knows only what
+                // is stored. Once claimed, so a refused fire changes nothing; before the
+                // fire, so a stamp that fails stops it (the claim is released below). The
+                // stamp writes metadata.turnOrigin alone and leaves the claim as it is.
+                stampTurnOrigin(scheduleId);
                 // Bounded like a polled fire: unbounded, a long run outlived its claim's
                 // lease and the poller started the same schedule a second time.
                 String instanceId = pollerService.getInstanceId();
@@ -770,8 +835,17 @@ public class RestScheduleStore implements IRestScheduleStore {
                 return guard;
             }
             // The retry fires later, on the poller: a tainted turn's retry taints the
-            // schedule itself (email plan v3 §5.3), as an edit from it would.
-            stampTurnOrigin(scheduleId);
+            // schedule itself (email plan v3 §5.3), as an edit from it would — once the
+            // retry is known to be possible, so a refused retry changes nothing. The
+            // requeue stays conditional on DEAD_LETTERED for a state that moves in
+            // between.
+            if (TurnOrigin.current() != null) {
+                ScheduleConfiguration deadLettered = scheduleStore.readSchedule(scheduleId);
+                if (deadLettered == null || deadLettered.getFireStatus() != FireStatus.DEAD_LETTERED) {
+                    throw new IResourceStore.ResourceNotFoundException("Schedule not dead-lettered: " + scheduleId);
+                }
+                stampTurnOrigin(scheduleId);
+            }
             scheduleStore.requeueDeadLetter(scheduleId);
             return Response.ok().build();
         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -823,23 +897,30 @@ public class RestScheduleStore implements IRestScheduleStore {
             if (guard != null) {
                 return guard;
             }
-            ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
-            if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
-                return notDeadLettered(schedule.getFireStatus());
+            // The next fire is computed from the timing stored when the write lands: an
+            // edit made while the run was dead-lettered kept the run's due time and
+            // stored its new timing, which is what the dismissal must re-arm from. The
+            // write is conditional on the timing that was read; when an edit lands in
+            // between, it matches nothing and the row is read again. Every attempt is
+            // conditional: a deadline computed from a timing that is no longer stored
+            // is never written, and a timing still changing when the attempts run out
+            // is a 409 the caller can repeat.
+            for (int attempt = 1; attempt <= RESOLVE_ATTEMPTS; attempt++) {
+                ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
+                if (schedule.getFireStatus() != FireStatus.DEAD_LETTERED) {
+                    return notDeadLettered(attempt == 1 ? schedule.getFireStatus() : null);
+                }
+                // A dismissed schedule fires again at its next regular time: a tainted
+                // turn's dismissal taints it (email plan v3 §5.3), as its retry would.
+                // The taint travels INTO the conditional write, so a written dismissal
+                // is tainted in that same write and a 409 leaves the stored origin as
+                // it was: no window in which the re-armed schedule is untainted.
+                if (scheduleStore.dismissDeadLetterIfTimingUnchanged(scheduleId, computeNextFireForSchedule(schedule),
+                        ScheduleTiming.of(schedule), TurnOrigin.current())) {
+                    return Response.ok().build();
+                }
             }
-            // A dismissed schedule fires again at its next regular time: a tainted
-            // turn's dismissal taints it first, as its retry would.
-            stampTurnOrigin(scheduleId);
-            Instant nextFire = computeNextFireForSchedule(schedule);
-            try {
-                scheduleStore.dismissDeadLetter(scheduleId, nextFire);
-            } catch (IResourceStore.ResourceNotFoundException raced) {
-                // It was DEAD_LETTERED when read and is not any more (requeued, deleted
-                // or re-claimed in between): the write matched nothing, which is the
-                // point of the condition.
-                return notDeadLettered(null);
-            }
-            return Response.ok().build();
+            return timingKeptChanging("dismissed");
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (Exception e) {
@@ -849,6 +930,24 @@ public class RestScheduleStore implements IRestScheduleStore {
     }
 
     // --- Helpers ---
+
+    /**
+     * How often {@code /enable} and {@code /dismiss} read the row again when an
+     * edit changed its timing between their read and their write. Every attempt is
+     * conditional; when the timing changed on each of them, the request is a 409
+     * ({@link #timingKeptChanging}).
+     */
+    private static final int RESOLVE_ATTEMPTS = 3;
+
+    /**
+     * The timing was edited between every read and write of a resolution: nothing
+     * was written, and repeating the request re-arms from the timing stored then.
+     */
+    private static Response timingKeptChanging(String action) {
+        return Response.status(Response.Status.CONFLICT)
+                .entity("The schedule's timing was changed while it was being " + action + "; nothing was written. Repeat the request.")
+                .build();
+    }
 
     private static Response notDeadLettered(FireStatus current) {
         return Response.status(Response.Status.CONFLICT)
@@ -940,8 +1039,11 @@ public class RestScheduleStore implements IRestScheduleStore {
      * schedule into a plain chat schedule that messaged the agent instead of
      * crawling or consolidating. A body that names the field still sets it —
      * {@code "metadata": null} and {@code {}} both clear it — and only absence
-     * means "keep". {@code tenantId} has no such marker: null (or absent) keeps the
-     * stored tenant, because a PUT is not how a schedule changes tenant.
+     * means "keep" — except for an agent check-back, whose markers (its origin
+     * taint included) always come from the stored row
+     * ({@code FollowUpTools.carryCheckBackMarkers}). {@code tenantId} has no such
+     * marker: null (or absent) keeps the stored tenant, because a PUT is not how a
+     * schedule changes tenant.
      * <p>
      * {@code stored} is null only when the schedule is genuinely absent, in which
      * case there is nothing to carry over and the store's own update is about to
@@ -969,6 +1071,7 @@ public class RestScheduleStore implements IRestScheduleStore {
         if (!schedule.hasMetadata()) {
             schedule.setMetadata(stored.getMetadata());
         }
+        FollowUpTools.carryCheckBackMarkers(stored, schedule);
         if (schedule.getTenantId() == null) {
             schedule.setTenantId(stored.getTenantId());
         }
@@ -1129,7 +1232,7 @@ public class RestScheduleStore implements IRestScheduleStore {
      */
     private Response rejectAlertBody(ScheduleConfiguration schedule, String operation) {
         if (schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())
-                || HitlAutonomySchedules.claims(schedule))) {
+                || HitlAutonomySchedules.claims(schedule) || HealthSchedules.claims(schedule))) {
             LOGGER.warnf("Refused %s of a schedule whose body declares %s — alert schedules are minted internally only", operation,
                     AlertSchedules.METADATA_TYPE_KEY);
             return Response.status(Response.Status.BAD_REQUEST)
@@ -1193,7 +1296,7 @@ public class RestScheduleStore implements IRestScheduleStore {
     public static boolean isSystemSchedule(ScheduleConfiguration schedule) {
         return schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata())
                 || AlertSchedules.SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
-                || HitlAutonomySchedules.isSystem(schedule));
+                || HitlAutonomySchedules.isSystem(schedule) || HealthSchedules.isSystem(schedule));
     }
 
     /**
@@ -1208,12 +1311,12 @@ public class RestScheduleStore implements IRestScheduleStore {
      *         HITL timeout schedule; {@code null} when the operation may proceed
      */
     private Response rejectHitlTimeoutBody(ScheduleConfiguration schedule, String operation) {
-        if (isHitlSchedule(schedule)) {
-            LOGGER.warnf("Refused %s of a schedule whose body declares hitlType=%s — "
+        if (isHitlSchedule(schedule) || (schedule != null && HitlSchedules.isReservedTimeoutName(schedule.getName()))) {
+            LOGGER.warnf("Refused %s of a schedule whose body declares hitlType=%s or a reserved hitl-timeout-* name — "
                     + "HITL timeout schedules are minted internally only", operation, HITL_TYPE_TIMEOUT);
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity("Schedules marked as human-in-the-loop approval timeouts (metadata hitlType="
-                            + HITL_TYPE_TIMEOUT + ") cannot be created or updated via this API. "
+                            + HITL_TYPE_TIMEOUT + ", or a name starting with hitl-timeout-) cannot be created or updated via this API. "
                             + "They are managed automatically by the HITL framework. "
                             + "Resolve a pending approval via POST /agents/{conversationId}/resume or .../cancel.")
                     .build();
@@ -1569,21 +1672,187 @@ public class RestScheduleStore implements IRestScheduleStore {
         return null;
     }
 
+    @Override
+    public Response resetPersistentConversation(String scheduleId) {
+        try {
+            Response guard = requireMutableSchedule(scheduleId, "reset the conversation of");
+            if (guard != null) {
+                return guard;
+            }
+            ScheduleConfiguration stored = scheduleStore.readSchedule(scheduleId);
+            if (stored.getPersistentConversationId() == null || stored.getPersistentConversationId().isBlank()) {
+                return Response.ok().build();
+            }
+            // A check-back booked into a conversation continues the user's own chat: it
+            // has no conversation of its own to reset, and detaching it would send the
+            // check-back into a fresh conversation the user never sees. The one exception
+            // is the recovery the reset exists for, below: a failed run — retrying
+            // (FAILED) or out of retries (DEAD_LETTERED) — whose turn cannot reach that
+            // chat any more.
+            boolean usersConversation = FollowUpTools.continuesBookersConversation(stored);
+            // Not while an occurrence may still land in the old conversation: a fire in
+            // flight, or a pending retry whose turn is running there or already stored
+            // there. Its retry would go to a new conversation, where the occurrence's
+            // key cannot find that turn, and run the input a second time. A retry whose
+            // turn never reached the conversation (the conversation outgrew the document
+            // limit, say) may be reset: that is what the reset is for.
+            ScheduleConfiguration.FireStatus status = stored.getFireStatus();
+            if (status == ScheduleConfiguration.FireStatus.CLAIMED
+                    || (status == ScheduleConfiguration.FireStatus.FAILED && fireExecutor.occurrenceMayStillLandIn(stored))) {
+                return resetRefused();
+            }
+            if (usersConversation) {
+                boolean failedRun = status == ScheduleConfiguration.FireStatus.FAILED
+                        || status == ScheduleConfiguration.FireStatus.DEAD_LETTERED;
+                if (!failedRun) {
+                    return Response.status(Response.Status.CONFLICT)
+                            .entity("This schedule is an agent check-back that continues the conversation it was booked in; that "
+                                    + "conversation is not the schedule's to reset. It can be detached only after a run failed "
+                                    + "(or was dead-lettered) without reaching it; otherwise delete the check-back instead.")
+                            .build();
+                }
+                // A dead-lettered run gets the same check as a retrying one: its requeue
+                // would follow the detached pointer, so a turn still running in the chat,
+                // or one already stored there, must keep it.
+                // Its own refusal: the run is already over, so "reset it once that run has
+                // completed or failed for good" sends the operator to wait for a state the
+                // row is in. A stored turn never clears; a running one clears only if it stops
+                // without storing the run.
+                if (status == ScheduleConfiguration.FireStatus.DEAD_LETTERED && fireExecutor.occurrenceMayStillLandIn(stored)) {
+                    return Response.status(Response.Status.CONFLICT)
+                            .entity("This check-back's last run was dead-lettered, but its turn is running or already stored in "
+                                    + "the conversation it was booked in, so it cannot be detached from it. Delete the "
+                                    + "check-back instead (or, if its turn is still running, try again once it has stopped).")
+                            .build();
+                }
+            }
+            // Detach first: the next fire must not meet the old conversation whatever
+            // happens to it. Conditional on what was just read and judged, so a fire that
+            // claimed the row or recorded another conversation since is not cut off.
+            if (!scheduleStore.clearPersistentConversation(scheduleId, stored.getPersistentConversationId(), status, stored.getFireId())) {
+                return resetRefused();
+            }
+            // A detached check-back leaves the user's chat as it is: only the pointer goes.
+            if (!usersConversation) {
+                fireExecutor.endPersistentConversation(stored);
+            }
+            return Response.ok().build();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new NotFoundException("Schedule not found: " + scheduleId);
+        } catch (ForbiddenException | WebApplicationException e) {
+            throw e;
+        } catch (Exception e) {
+            LOGGER.error("Failed to reset the persistent conversation of schedule " + sanitize(scheduleId), e);
+            throw new InternalServerErrorException("Failed to reset the persistent conversation");
+        }
+    }
+
+    private static Response resetRefused() {
+        return Response.status(Response.Status.CONFLICT)
+                .entity("This schedule is firing, or a retry of its current run may still land in its conversation. "
+                        + "Reset it once that run has completed or failed for good.")
+                .build();
+    }
+
+    /** The stored schedule, or {@code null} when it is absent or unreadable. */
+    private ScheduleConfiguration readOrNull(String scheduleId) {
+        try {
+            return scheduleStore.readSchedule(scheduleId);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Refuses (429) a new or re-enabled schedule that would exceed the per-creator
+     * or the overall cap on enabled schedules, or {@code null} when it fits. A
+     * limit {@code <= 0} is off. A count the store could not answer is not a reason
+     * to refuse.
+     */
+    private Response requireWithinScheduleCaps(String createdBy) {
+        try {
+            // With authorization off every caller is the one placeholder principal, so a
+            // per-owner limit would be a second deployment-wide bucket: only the total
+            // applies.
+            if (maxSchedulesPerOwner > 0 && createdBy != null && !SCHEDULER_USER_ID.equals(createdBy)
+                    && scheduleStore.countEnabledSchedulesCreatedBy(createdBy) >= maxSchedulesPerOwner) {
+                LOGGER.warnf("Refused a schedule for %s: it already has %d enabled schedules (eddi.schedule.max-per-owner)", sanitize(createdBy),
+                        maxSchedulesPerOwner);
+                return scheduleLimit("You already have " + maxSchedulesPerOwner
+                        + " enabled schedules, the limit per user. Disable or delete one first, or ask an administrator to raise "
+                        + "eddi.schedule.max-per-owner.");
+            }
+            if (maxSchedulesTotal > 0 && scheduleStore.countEnabledSchedulesCreatedBy(null) >= maxSchedulesTotal) {
+                LOGGER.warnf("Refused a schedule: the deployment already has %d enabled schedules (eddi.schedule.max-total)", maxSchedulesTotal);
+                return scheduleLimit("This deployment already has " + maxSchedulesTotal
+                        + " enabled schedules, its limit. Disable or delete one first, or ask an administrator to raise "
+                        + "eddi.schedule.max-total.");
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Could not count the enabled schedules: %s", e.getMessage());
+        }
+        return null;
+    }
+
+    private static Response scheduleLimit(String message) {
+        return Response.status(Response.Status.TOO_MANY_REQUESTS).type(MediaType.APPLICATION_JSON)
+                .entity(ErrorResponses.body(SCHEDULE_LIMIT, message)).build();
+    }
+
+    /** Error code of a create or enable refused by a schedule cap. */
+    public static final String SCHEDULE_LIMIT = "SCHEDULE_LIMIT";
+
+    /**
+     * What the creator should know about a recurring schedule that cannot stop
+     * itself: no {@code maxCostPerFire}, and (for a persistent conversation) no
+     * rollover. Advice only — nothing here refuses the schedule.
+     */
+    List<String> creationWarnings(ScheduleConfiguration schedule) {
+        boolean recurring = schedule.getOneTimeAt() == null || schedule.getOneTimeAt().isBlank();
+        if (!recurring) {
+            return null;
+        }
+        List<String> warnings = new ArrayList<>();
+        if (schedule.getMaxCostPerFire() <= 0) {
+            warnings.add("No maxCostPerFire is set, so every fire may spend without limit. Set maxCostPerFire to cap what one fire may cost.");
+        }
+        if ("persistent".equals(schedule.getConversationStrategy()) && persistentConversationMaxSteps <= 0) {
+            warnings.add("Every fire adds to one persistent conversation that never rolls over; once its document exceeds the store's size "
+                    + "limit every fire fails. Ask an administrator to set eddi.schedule.persistent-conversation-max-steps, or use "
+                    + "POST /schedulestore/schedules/{id}/reset-conversation to start over.");
+        }
+        return warnings.isEmpty() ? null : warnings;
+    }
+
     // Fix #3: Atomic enable/disable instead of read-then-write race
     private Response setEnabled(String scheduleId, boolean enabled) {
         try {
-            Instant nextFire = null;
-            if (enabled) {
-                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
-                // (email plan v3 §5.3), as its edit or retry would — before the switch, so
-                // a stamp that fails leaves the schedule disabled.
-                stampTurnOrigin(scheduleId);
-                // Need to read schedule to compute nextFire
-                ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
-                nextFire = computeRearmNextFire(schedule);
+            if (!enabled) {
+                scheduleStore.setScheduleEnabled(scheduleId, false, null);
+                return Response.ok().build();
             }
-            scheduleStore.setScheduleEnabled(scheduleId, enabled, nextFire);
-            return Response.ok().build();
+            // Enabling resolves a failed or dead-lettered run and re-arms from the
+            // timing stored when the write lands - an edit made while the run was
+            // unresolved kept its due time and stored the new timing. Every attempt is
+            // conditional on the timing that was read, as in dismissDeadLetter.
+            for (int attempt = 1; attempt <= RESOLVE_ATTEMPTS; attempt++) {
+                ScheduleConfiguration schedule = scheduleStore.readSchedule(scheduleId);
+                if (!schedule.isEnabled() && schedule.getCreatedBy() != null) {
+                    Response capGuard = requireWithinScheduleCaps(schedule.getCreatedBy());
+                    if (capGuard != null) {
+                        return capGuard;
+                    }
+                }
+                Instant nextFire = computeRearmNextFire(schedule);
+                // Enabling re-arms the schedule's fires: a tainted turn's enable taints it
+                // (email plan v3 §5.3), as its edit or retry would. The taint travels INTO
+                // the conditional write, so an enable that is written is tainted in that
+                // same write and a 409 leaves the stored origin as it was.
+                if (scheduleStore.enableIfTimingUnchanged(scheduleId, nextFire, ScheduleTiming.of(schedule), TurnOrigin.current())) {
+                    return Response.ok().build();
+                }
+            }
+            return timingKeptChanging("enabled");
         } catch (IResourceStore.ResourceNotFoundException e) {
             throw new NotFoundException("Schedule not found: " + scheduleId);
         } catch (Exception e) {
@@ -1681,7 +1950,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             return CronParser.computeNextFire(schedule.getCronExpression(), Instant.now(), zoneOf(schedule));
         } catch (IllegalStateException e) {
             throw new IllegalArgumentException(
-                    "cronExpression '" + schedule.getCronExpression() + "' has no matching fire time within the next two years", e);
+                    "cronExpression '" + schedule.getCronExpression() + "' has no matching fire time: it can never fire", e);
         }
     }
 
@@ -1691,7 +1960,7 @@ public class RestScheduleStore implements IRestScheduleStore {
             return CronParser.computeMinIntervalSeconds(schedule.getCronExpression(), zoneOf(schedule));
         } catch (IllegalStateException e) {
             throw new IllegalArgumentException(
-                    "cronExpression '" + schedule.getCronExpression() + "' has no matching fire time within the next two years", e);
+                    "cronExpression '" + schedule.getCronExpression() + "' has no matching fire time: it can never fire", e);
         }
     }
 

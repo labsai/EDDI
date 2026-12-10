@@ -160,6 +160,48 @@ class EmailReplySenderApprovalGateTest {
         assertEquals(EmailApprovalNotes.START_APPROVED, stored().approvalState());
     }
 
+    private void storeApproved(State state, String note) {
+        LedgerEntry base = EmailReplyTestSupport.inbound(State.DONE);
+        ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
+                base.sourceRef(), base.idempotencyKey(), base.recipient(), state, base.attempts(), null, null, null, note, base.createdAt(),
+                base.updatedAt(), base.expiresAt(), EmailApprovalNotes.START_REOPENING, "ab".repeat(32)));
+    }
+
+    @Test
+    @DisplayName("an approval the settling node did not finish is completed later: the closed row goes back to the poll")
+    void unfinishedApprovalIsCompleted() {
+        storeApproved(State.DONE, EmailApprovalNotes.AWAITING_START);
+
+        assertTrue(sender.completeApprovedStart("in-1", NOW));
+
+        assertEquals(State.RECEIVED, stored().state());
+        assertEquals(EmailApprovalNotes.START_APPROVED, stored().approvalState());
+    }
+
+    @Test
+    @DisplayName("an approval that lands before its row is closed is kept, and completed once the row is closed")
+    void approvalBeforeTheCloseIsKept() {
+        storeApproved(State.TURN_SUBMITTED, null);
+
+        assertFalse(sender.completeApprovedStart("in-1", NOW), "still submitted: nothing to reopen yet");
+        assertEquals(EmailApprovalNotes.START_REOPENING, stored().approvalState(), "the approval is not lost");
+
+        ledger.transition("in-1", State.TURN_SUBMITTED, State.DONE, null, null, EmailApprovalNotes.AWAITING_START, false, NOW);
+        assertTrue(sender.completeApprovedStart("in-1", NOW));
+        assertEquals(State.RECEIVED, stored().state());
+    }
+
+    @Test
+    @DisplayName("an approval already handed back is only recorded, not reopened again")
+    void reopenedRowIsNotReopenedAgain() {
+        storeApproved(State.RECEIVED, EmailApprovalNotes.START_APPROVED);
+
+        assertTrue(sender.completeApprovedStart("in-1", NOW));
+
+        assertEquals(State.RECEIVED, stored().state());
+        assertEquals(EmailApprovalNotes.START_APPROVED, stored().approvalState());
+    }
+
     @Test
     @DisplayName("settled once: a second settle of the same hold (observer and sweep) changes nothing")
     void settledOnce() throws Exception {
@@ -170,6 +212,27 @@ class EmailReplySenderApprovalGateTest {
 
         assertEquals(EmailApprovalNotes.START_APPROVED, sender.settleHeldStart(held, snapshot, null, NOW).outcome());
         assertNull(sender.settleHeldStart(held, snapshot, null, NOW).outcome(), "the approval state is no longer AWAITING_START");
+    }
+
+    /**
+     * The approved start turn paused again on a tool call, which the approver
+     * rejected: the step's hitlDecision now reads REJECTED, and so does the resume
+     * event. The mail itself was approved and must run.
+     */
+    @Test
+    @DisplayName("a tool call rejected inside the approved start is not a rejection of the held mail")
+    void laterToolRejectionIsNotAMailRejection() throws Exception {
+        storeInbound(EmailApprovalNotes.AWAITING_START);
+        ConversationOutput step = decidedStep("Hello. I could not do that step.", HitlVerdict.REJECTED);
+        step.put(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.APPROVED_OUTPUT_VALUE);
+        conversation(ConversationState.READY, step);
+
+        var outcome = sender.settleHeldStart(stored(), conversations.readConversation(CONVERSATION, true, false, List.of()),
+                HitlVerdict.REJECTED, NOW);
+
+        assertEquals(EmailApprovalNotes.START_APPROVED, outcome.outcome());
+        assertEquals(State.RECEIVED, stored().state(), "the mail goes back to the poll and runs");
+        assertTrue(transport.recipients.isEmpty(), "no 'a reviewer declined' notice");
     }
 
     @Test
@@ -207,6 +270,19 @@ class EmailReplySenderApprovalGateTest {
         assertEquals(EmailApprovalNotes.START_CANCELLED, outcome.outcome());
         assertEquals(EmailApprovalNotes.START_CANCELLED, stored().lastError());
         assertEquals(State.DONE, stored().state());
+    }
+
+    @Test
+    @DisplayName("approved, then the start's own tool approval was cancelled: start_cancelled, the mail is not reopened")
+    void approvedThenCancelledStartIsTerminal() throws Exception {
+        storeInbound(EmailApprovalNotes.AWAITING_START);
+        conversation(ConversationState.EXECUTION_INTERRUPTED, decidedStep("", HitlVerdict.APPROVED));
+
+        var outcome = sender.settleHeldStart(stored(), conversations.readConversation(CONVERSATION, true, false, List.of()), null, NOW);
+
+        assertEquals(EmailApprovalNotes.START_CANCELLED, outcome.outcome());
+        assertEquals(State.DONE, stored().state());
+        assertEquals(EmailApprovalNotes.START_CANCELLED, stored().lastError());
     }
 
     @Test
@@ -266,6 +342,16 @@ class EmailReplySenderApprovalGateTest {
     @DisplayName("an approved paused turn becomes an answered contact")
     void approvedPauseClearsAwaitingNote() throws Exception {
         storeInbound("awaiting_human");
+        conversation(ConversationState.READY, output("Refund issued.", mail()));
+
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+        assertNull(stored().lastError());
+    }
+
+    @Test
+    @DisplayName("an approved resume also clears the sweeper's recovered pause note")
+    void approvedPauseClearsRecoveredAwaitingNote() throws Exception {
+        storeInbound("recovered:awaiting_human");
         conversation(ConversationState.READY, output("Refund issued.", mail()));
 
         assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.descriptors;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -215,7 +216,7 @@ public class ResourceUtilities {
         duplicate.setLastModifiedOn(currentTime);
 
         documentDescriptorStore.createDescriptor(newResourceId.getId(), newResourceId.getVersion(),
-                resourceAccessGuard.stampNewDescriptor(duplicate));
+                resourceAccessGuard.stampNewDescriptor(duplicate), ChangeKind.CREATE);
 
     }
 

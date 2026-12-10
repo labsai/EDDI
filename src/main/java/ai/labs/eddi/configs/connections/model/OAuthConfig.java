@@ -4,8 +4,13 @@
  */
 package ai.labs.eddi.configs.connections.model;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The OAuth half of a connection.
@@ -41,6 +46,18 @@ public class OAuthConfig {
      * this one.
      */
     public static final String THUMBPRINT_X5T = "x5t";
+
+    /**
+     * {@link #accountCheck} for a Google Workspace mailbox: the Gmail API's
+     * {@code users.getProfile}
+     * ({@code GET https://gmail.googleapis.com/gmail/v1/users/me/profile}) names
+     * the account a token belongs to, and its {@code emailAddress} must be the
+     * linked mailbox's address.
+     */
+    public static final String ACCOUNT_CHECK_GOOGLE_GMAIL_PROFILE = "google-gmail-profile";
+
+    /** Every {@link #accountCheck} value this build knows. */
+    public static final List<String> ACCOUNT_CHECKS = List.of(ACCOUNT_CHECK_GOOGLE_GMAIL_PROFILE);
 
     /** Null for {@link AuthType#OAUTH2_CLIENT_CREDENTIALS}. */
     private String authorizationUrl;
@@ -123,6 +140,23 @@ public class OAuthConfig {
      * SHA-1 thumbprint in {@code x5t#S256} is refused at save time.
      */
     private String certificateThumbprintHeader = THUMBPRINT_X5T_S256;
+
+    /**
+     * How a {@link Binding#MAILBOX} grant's provider account is proven to be the
+     * mailbox it is linked for — required for that binding and refused on every
+     * other one. One of {@link #ACCOUNT_CHECKS}; a named check rather than a URL,
+     * so a connection document cannot point the token it just obtained at a host of
+     * its choosing to "verify" it.
+     */
+    private String accountCheck;
+
+    public String getAccountCheck() {
+        return accountCheck;
+    }
+
+    public void setAccountCheck(String accountCheck) {
+        this.accountCheck = accountCheck;
+    }
 
     public String getAuthorizationUrl() {
         return authorizationUrl;
@@ -270,5 +304,57 @@ public class OAuthConfig {
      */
     public String clientCredentialDescription(AuthType authType) {
         return signsWithPrivateKey(authType) ? "private key" : "client secret";
+    }
+
+    /**
+     * Whether two configurations name the same OAuth identity: the same client (id,
+     * or for a JWT-bearer service account its key and key id), token endpoint,
+     * scopes and audience. A token minted under one is not valid for the other.
+     */
+    public static boolean sameIdentity(OAuthConfig a, OAuthConfig b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return Objects.equals(a.getClientId(), b.getClientId()) && Objects.equals(a.getTokenUrl(), b.getTokenUrl())
+                && Objects.equals(a.getScopes(), b.getScopes()) && Objects.equals(a.getAudience(), b.getAudience())
+                // A JWT-bearer service account is named by its key, not by a client id.
+                && Objects.equals(a.getPrivateKey(), b.getPrivateKey()) && Objects.equals(a.getPrivateKeyId(), b.getPrivateKeyId());
+    }
+
+    /**
+     * A digest of the fields {@link #sameIdentity} compares: equal for the same
+     * identity, different (barring a SHA-256 collision) for another. For in-memory
+     * keys that must never be shared across identities; it holds none of the values
+     * themselves.
+     */
+    public static String identityFingerprint(OAuthConfig config) {
+        if (config == null) {
+            return "none";
+        }
+        // Every value length-prefixed (each scope too), so no choice of values can
+        // make two different field lists encode the same.
+        StringBuilder identity = new StringBuilder();
+        appendField(identity, config.getClientId());
+        appendField(identity, config.getTokenUrl());
+        if (config.getScopes() == null) {
+            identity.append("-|");
+        } else {
+            identity.append(config.getScopes().size()).append('[');
+            config.getScopes().forEach(scope -> appendField(identity, scope));
+            identity.append("]|");
+        }
+        appendField(identity, config.getAudience());
+        appendField(identity, config.getPrivateKey());
+        appendField(identity, config.getPrivateKeyId());
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static void appendField(StringBuilder identity, String value) {
+        identity.append(value == null ? "-" : value.length() + ":" + value).append('|');
     }
 }

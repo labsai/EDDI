@@ -35,6 +35,13 @@ public final class EmailApprovalNotes {
     public static final String AWAITING_START = "email_gate:awaiting_start";
     /** The paused start was approved: submit the mail, do not hold it again. */
     public static final String START_APPROVED = "email_gate:start_approved";
+    /**
+     * The paused start was approved and the mail is being handed back to the poll:
+     * the approval is recorded, the row not yet reopened ({@code DONE} to
+     * {@code RECEIVED}). A mail in this state is approved, and the sweep finishes
+     * the reopening if the node that recorded it stopped first.
+     */
+    public static final String START_REOPENING = "email_gate:start_reopening";
     /** An approver rejected the mail before its agent ran. */
     public static final String REJECTED = "email_gate:rejected";
     /** The start was approved, but {@code CONVERSATION_START} ended in an error. */
@@ -49,7 +56,7 @@ public final class EmailApprovalNotes {
      * they are no earlier contact for {@code firstContact}.
      */
     public static final Set<String> NOT_A_CONTACT = Set.of(AWAITING_START, REJECTED, START_FAILED, START_CANCELLED, CONVERSATION_GONE,
-            "awaiting_human", "turn_skipped", "turn_failed");
+            "awaiting_human", "turn_skipped", "turn_failed", "recovered:failed", "recovered:awaiting_human");
 
     private EmailApprovalNotes() {
     }

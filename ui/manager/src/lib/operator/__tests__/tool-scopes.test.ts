@@ -15,6 +15,8 @@ import {
   grantsIngestionStatusReads,
   grantsIngestionRunReads,
   grantsIngestionFileReads,
+  grantsVectorSpaceReads,
+  grantsReembed,
   grantsKnowledgeBaseAuthoring,
   grantsKnowledgeBaseBinding,
   grantsRatingReads,
@@ -116,7 +118,16 @@ describe("tool-scopes", () => {
       expect(grantsIngestionFileReads(["GET /ragstore/rags/{id}"])).toBe(false);
     });
 
-    it("never grants a source's run, preview, upload, file delete or purge", () => {
+    it("can compare a knowledge base's stored and configured embedding space, in both scopes", () => {
+      expect(READ_ENDPOINTS).toContain("GET /ragstore/rags/{id}/vector-space");
+      expect(grantsVectorSpaceReads(endpointsForScope("read_only"))).toBe(true);
+      expect(grantsVectorSpaceReads(endpointsForScope("read_write"))).toBe(true);
+      expect(grantsReembed(endpointsForScope("read_write"))).toBe(false);
+      expect(grantsVectorSpaceReads(["GET /ragstore/rags/{id}"])).toBe(false);
+      expect(grantsKnowledgeBaseAuthoring(["POST /ragstore/rags/{id}/reembed"])).toBe(true);
+    });
+
+    it("never grants a source's run, preview, upload, file delete, purge or a re-embed", () => {
       // Each of those rewrites what every agent using the knowledge base
       // retrieves (or spends embedding money) — ingestion stays reads only.
       const all = endpointsForScope("read_write");
@@ -126,6 +137,7 @@ describe("tool-scopes", () => {
         "POST /ragstore/rags/{id}/sources/{sourceId}/files",
         "DELETE /ragstore/rags/{id}/sources/{sourceId}/files/{fileId}",
         "DELETE /ragstore/rags/{id}/sources/{sourceId}/documents",
+        "POST /ragstore/rags/{id}/reembed",
       ]) {
         expect(all, verb).not.toContain(verb);
       }
@@ -249,6 +261,9 @@ describe("tool-scopes", () => {
         "PATCH /llmstore/llms/{id}",
         "PATCH /apicallstore/apicalls/{id}",
         "PATCH /mcpcallsstore/mcpcalls/{id}",
+        // Agent Health profile (H4): a re-banding, undone by putting back the
+        // profile read before. Never its DELETE, never a report-link write.
+        "PUT /agents/{agentId}/health/profile",
         // The one channelstore write: an email integration's sender lists, with
         // expectedVersion, confirmOpen and an audit entry (email plan v3 §5.4).
         "POST /channelstore/channels/{id}/email-senders",
@@ -261,6 +276,14 @@ describe("tool-scopes", () => {
       expect(READ_ENDPOINTS).toContain("GET /channelstore/channels/{id}/email-senders");
       // The whole document, read by an admin, holds any plaintext credential as stored.
       expect(READ_ENDPOINTS).not.toContain("GET /channelstore/channels/{id}");
+    });
+
+    it("never creates or revokes an owner report link, and never deletes a health profile", () => {
+      expect(WRITE_ENDPOINTS).not.toContain("POST /agents/{agentId}/health/reports");
+      expect(WRITE_ENDPOINTS).not.toContain("DELETE /agents/{agentId}/health/reports/{id}");
+      expect(WRITE_ENDPOINTS).not.toContain("DELETE /agents/{agentId}/health/profile");
+      expect(READ_ENDPOINTS).toContain("GET /agents/{agentId}/health/reports");
+      expect(READ_ENDPOINTS).not.toContain("GET /health/reports/{token}");
     });
 
     it("can create a group but never update, duplicate or delete one", () => {

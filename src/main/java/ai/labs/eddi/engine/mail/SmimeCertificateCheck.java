@@ -290,7 +290,7 @@ public final class SmimeCertificateCheck {
     }
 
     /** Whether {@code certificate} carries the public half of {@code key}. */
-    static boolean matches(PrivateKey key, X509Certificate certificate) {
+    static boolean matches(X509Certificate certificate, PrivateKey key) {
         PublicKey publicKey = certificate.getPublicKey();
         if (key instanceof RSAPrivateCrtKey rsa && publicKey instanceof RSAPublicKey rsaPublic) {
             return rsa.getModulus().equals(rsaPublic.getModulus()) && rsa.getPublicExponent().equals(rsaPublic.getPublicExponent());

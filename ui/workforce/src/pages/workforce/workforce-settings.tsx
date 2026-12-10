@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { describeGroupDeleteError } from "@eddi/app-kit/lib/group-delete-errors";
+import { offerEndMemberConversations } from "@eddi/app-kit/hooks/use-end-member-conversations";
 import { cn } from "@eddi/app-kit/lib/utils";
 import {
   useGroup,
@@ -544,22 +545,28 @@ function WorkforceSettings() {
     if (!boardId || !config || resolvedVersion === undefined) return;
 
     if (deleteMode === "all") {
+      const onDeleted = () => {
+        toast.success(
+          t(
+            "Workforce.settings.deleteAllSuccess",
+            "Task force and all agents deleted"
+          )
+        );
+        // The group is gone: its edits are moot, and `isDirty` has not
+        // re-rendered yet, so the navigation guard would still block this.
+        allowNextNavigation();
+        navigate("/workforce");
+      };
       deleteWithMembersMutation.mutate(
         { groupId: boardId, version, config, permanent: deletePermanently },
         {
-          onSuccess: () => {
-            toast.success(
-              t(
-                "Workforce.settings.deleteAllSuccess",
-                "Task force and all agents deleted"
-              )
-            );
-            // The group is gone: its edits are moot, and `isDirty` has not
-            // re-rendered yet, so the navigation guard would still block this.
-            allowNextNavigation();
-            navigate("/workforce");
-          },
+          onSuccess: onDeleted,
           onError: (err) => {
+            // Members refused for active conversations: ask before ending them.
+            if (offerEndMemberConversations(err, { groupId: boardId, version, config, onDeleted })) {
+              setShowDeleteDialog(false);
+              return;
+            }
             toast.error(
               t("Workforce.settings.deleteError", "Failed to delete task force"),
               { description: describeGroupDeleteError(err, t) }

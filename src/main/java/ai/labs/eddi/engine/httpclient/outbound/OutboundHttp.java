@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -188,6 +189,24 @@ public class OutboundHttp {
                     + "answers, which is what a DNS-rebinding attack relies on. Leave %s unset (30s) or set it above 0.",
                     DNS_CACHE_TTL_PROPERTY, DNS_CACHE_TTL_PROPERTY);
         }
+        if (proxyResolvesTargets(settings, ssrfProtectionEnabled)) {
+            LOGGER.warnf("Outbound requests go through the forward proxy %s:%d (eddi.http.outbound.proxy.*) while "
+                    + "eddi.security.ssrf-protection.enabled=true. EDDI's SSRF checks resolve the target host locally, but the proxy "
+                    + "resolves it again on its own and connects wherever its answer points, so a name that resolves differently "
+                    + "there (split-horizon DNS, rebinding) is not covered. The proxy must enforce the egress deny list itself: "
+                    + "loopback, private (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10), link-local (169.254/16, fe80::/10), "
+                    + "unique-local (fc00::/7) and the cloud metadata addresses (169.254.169.254, fd00:ec2::254, 100.100.100.200, "
+                    + "168.63.129.16, 192.0.0.192).", settings.proxy().host(), settings.proxy().port());
+        }
+    }
+
+    /**
+     * Whether a forward proxy is configured while SSRF protection is on — the
+     * proxy, not EDDI, then makes the DNS lookup that decides where a request
+     * connects, so EDDI's checks rest on an answer the proxy may not share.
+     */
+    static boolean proxyResolvesTargets(OutboundSettings settings, boolean ssrfProtectionEnabled) {
+        return ssrfProtectionEnabled && settings.proxy() != null && settings.proxy().enabled();
     }
 
     OutboundHttp(OutboundSettings settings, OutboundEngine engine, boolean ssrfProtectionEnabled, MeterRegistry meterRegistry) {
@@ -431,10 +450,12 @@ public class OutboundHttp {
                 throw new IOException("Redirect " + status + " with an unparsable Location header from: " + withoutQuery(uri));
             }
             // Prevents SSRF via 302 → internal.
-            check = hopCheck(ssrf, request.hopValidator());
+            check = hopCheck(ssrf, request.hopValidator(), request.additionalHopCheck());
             validate(check, target);
             // A caller's own hop validator decides what a hop may reach, at the address
-            // level too: the peer check follows the policy only when none was given.
+            // level too: the peer check follows the policy only when none was given. An
+            // additional hop check only narrows the policy, so the policy's peer check
+            // still runs with it.
             peerCheck = request.hopValidator() != null ? null : ConnectedPeers.forPolicy(ssrf, true);
             // Both URIs come from the server (Location): sanitized so a crafted header
             // cannot forge log lines.
@@ -464,15 +485,26 @@ public class OutboundHttp {
         };
     }
 
-    /** The check a redirect hop gets, or {@code null} for none. */
-    private TargetValidator hopCheck(SsrfPolicy policy, TargetValidator override) {
-        if (override != null) {
-            return override;
-        }
-        return switch (policy) {
+    /**
+     * The check a redirect hop gets, or {@code null} for none: the caller's
+     * replacement validator when one was given, else the policy's — and then the
+     * caller's additional check, which only narrows what a hop may reach.
+     */
+    private TargetValidator hopCheck(SsrfPolicy policy, TargetValidator override, TargetValidator additional) {
+        TargetValidator policyCheck = override != null ? override : switch (policy) {
             case STRICT, HOPS_ONLY -> strictCheck;
             case METADATA_ONLY -> metadataCheck;
             case NONE, FOLLOW_GLOBAL_FLAG -> null;
+        };
+        if (additional == null) {
+            return policyCheck;
+        }
+        if (policyCheck == null) {
+            return additional;
+        }
+        return url -> {
+            policyCheck.validate(url);
+            additional.validate(url);
         };
     }
 
@@ -855,6 +887,8 @@ public class OutboundHttp {
         };
     }
 
+    private static final SecretAccess PROXY_CREDENTIALS = SecretAccess.outsideAgentGrants("outbound HTTP proxy credentials");
+
     private static VertxOutboundEngine.TlsOptions vertxTlsOptions(Instance<TlsConfigurationRegistry> registry) {
         if (!registry.isResolvable()) {
             return VertxOutboundEngine.TlsOptions.NONE;
@@ -865,7 +899,9 @@ public class OutboundHttp {
     }
 
     private static UnaryOperator<String> secrets(Instance<SecretResolver> resolver) {
-        return value -> resolver.isResolvable() ? resolver.get().resolveValue(value) : value;
+        // Proxy credentials come from the deployment's own configuration
+        // (eddi.http.outbound.*), not from any agent: the agent grant does not apply.
+        return value -> resolver.isResolvable() ? resolver.get().resolveValue(value, PROXY_CREDENTIALS) : value;
     }
 
     /** More redirects than the policy allows. An {@link IOException}, as ever. */

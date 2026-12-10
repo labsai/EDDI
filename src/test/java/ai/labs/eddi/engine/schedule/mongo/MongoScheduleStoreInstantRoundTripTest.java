@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -75,6 +76,10 @@ class MongoScheduleStoreInstantRoundTripTest {
         MongoCollection<Document> fireLogCollection = mock(MongoCollection.class);
         when(database.getCollection("eddi_schedules")).thenReturn(scheduleCollection);
         when(database.getCollection("eddi_schedule_fire_logs")).thenReturn(fireLogCollection);
+        // The store keeps a primary-read view of the collection (readSchedule reads
+        // it); a real driver never answers null, so the mock hands back the same
+        // collection.
+        when(scheduleCollection.withReadPreference(any(ReadPreference.class))).thenReturn(scheduleCollection);
 
         store = new MongoScheduleStore(database, jsonSerialization, documentBuilder, 100);
     }

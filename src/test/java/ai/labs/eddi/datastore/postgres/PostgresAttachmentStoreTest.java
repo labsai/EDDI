@@ -4,20 +4,25 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import javax.sql.DataSource;
 import java.lang.reflect.Field;
 import java.sql.*;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
 
 /**
@@ -185,6 +190,7 @@ class PostgresAttachmentStoreTest {
         var ex = assertThrows(AttachmentStoreException.class,
                 () -> sut.load("ref-1", "conv-other"));
         assertTrue(ex.getMessage().contains("Cross-conversation access denied"));
+        assertFalse(ex.getMessage().contains("conv-owner"), "the denial must not name the owning conversation: " + ex.getMessage());
     }
 
     @Test
@@ -200,17 +206,111 @@ class PostgresAttachmentStoreTest {
 
     // ─── deleteByConversation() ─────────────────────────────────
 
+    /**
+     * The erasure takes the conversation's advisory lock first: give it a statement
+     * and result of its own, so the shared result set answers only the statements a
+     * test is about.
+     */
+    private void givenTheAdvisoryLockHasItsOwnStatement() throws Exception {
+        PreparedStatement lock = mock(PreparedStatement.class);
+        ResultSet locked = mock(ResultSet.class);
+        when(locked.next()).thenReturn(true);
+        when(lock.executeQuery()).thenReturn(locked);
+        when(connection.prepareStatement(contains("pg_advisory_xact_lock"))).thenReturn(lock);
+    }
+
     @Test
-    void deleteByConversation_returnsCount() throws Exception {
-        // given
-        when(preparedStatement.executeUpdate()).thenReturn(3);
+    void deleteByConversation_takesTheConversationLockBeforeItDeletesTheReservations() throws Exception {
+        PreparedStatement lock = mock(PreparedStatement.class);
+        ResultSet locked = mock(ResultSet.class);
+        when(locked.next()).thenReturn(true);
+        when(lock.executeQuery()).thenReturn(locked);
+        PreparedStatement reservations = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("pg_advisory_xact_lock"))).thenReturn(lock);
+        when(connection.prepareStatement(contains("DELETE FROM attachment_reservations WHERE conversation_id = ?"))).thenReturn(reservations);
+        when(resultSet.next()).thenReturn(false);
+
+        sut.deleteByConversation("conv-1");
+
+        InOrder order = inOrder(lock, locked, reservations);
+        order.verify(lock).setString(1, "eddi-attachments-quota:conversation:conv-1");
+        order.verify(lock).executeQuery();
+        order.verify(locked).close();
+        order.verify(lock).close();
+        order.verify(reservations).executeUpdate();
+    }
+
+    @Test
+    void deleteByConversation_returnsTheBlobCountNotTheGrantRows() throws Exception {
+        givenTheAdvisoryLockHasItsOwnStatement();
+        // given — three blobs come back from DELETE ... RETURNING; the grant deletes
+        // report rows of their own, which are not blobs
+        when(resultSet.next()).thenReturn(true, true, true, false);
+        when(resultSet.getString(1)).thenReturn("ref-1", "ref-2", "ref-3");
+        when(preparedStatement.executeUpdate()).thenReturn(7);
 
         // when
         long deleted = sut.deleteByConversation("conv-1");
 
         // then
         assertEquals(3, deleted);
-        verify(preparedStatement).setString(1, "conv-1");
+        verify(preparedStatement, atLeastOnce()).setString(1, "conv-1");
+        verify(connection).commit();
+    }
+
+    @Test
+    void deleteByConversation_locksTheRootsBeforeTheBulkDeleteTouchesAView() throws Exception {
+        givenTheAdvisoryLockHasItsOwnStatement();
+        // Statements of their own, so the order checked is the order they ran in, not
+        // the order they were prepared in.
+        PreparedStatement lock = mock(PreparedStatement.class);
+        PreparedStatement bulkDelete = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("root_ref IS NULL ORDER BY storage_ref FOR UPDATE"))).thenReturn(lock);
+        when(connection.prepareStatement(contains("DELETE FROM attachments WHERE conversation_id = ?"))).thenReturn(bulkDelete);
+        List<String> executed = new ArrayList<>();
+        when(lock.execute()).thenAnswer(invocation -> {
+            executed.add("lock");
+            return true;
+        });
+        when(bulkDelete.executeQuery()).thenAnswer(invocation -> {
+            executed.add("bulkDelete");
+            return resultSet;
+        });
+        when(resultSet.next()).thenReturn(false);
+
+        sut.deleteByConversation("conv-1");
+
+        assertEquals(List.of("lock", "bulkDelete"), executed);
+        // the cursor of the bulk delete is released, not left to the connection
+        verify(resultSet).close();
+    }
+
+    @Test
+    void deleteByConversation_announcesTheDeletedRootsEvenWhenTheLegacyPruneFails() throws Exception {
+        givenTheAdvisoryLockHasItsOwnStatement();
+        // The roots are gone once the deletion committed; a retry would find nothing
+        // to announce, so a failing prune after it must not swallow the events.
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString(1)).thenReturn("root-1");
+        when(connection.prepareStatement(contains("array_remove"))).thenThrow(new SQLException("prune failed"));
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        Field eventField = PostgresAttachmentStore.class.getDeclaredField("rootDeletedEvent");
+        eventField.setAccessible(true);
+        eventField.set(sut, events);
+
+        assertThrows(RuntimeException.class, () -> sut.deleteByConversation("conv-1"));
+        verify(connection).commit();
+        assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
+    }
+
+    @Test
+    void deleteByConversation_prunesTheGrantsTheConversationHeldInBothShapes() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+
+        sut.deleteByConversation("conv-grantee");
+
+        verify(connection).prepareStatement(contains("DELETE FROM attachment_grants WHERE conversation_id = ?"));
+        verify(connection).prepareStatement(contains("array_remove(grants, ?)"));
     }
 
     @Test
@@ -228,11 +328,12 @@ class PostgresAttachmentStoreTest {
     @Test
     void deleteByConversation_sqlException_throwsRuntimeException() throws Exception {
         // given
-        when(preparedStatement.executeUpdate()).thenThrow(new SQLException("DB error"));
+        when(preparedStatement.executeQuery()).thenThrow(new SQLException("DB error"));
 
         // when/then
         assertThrows(RuntimeException.class,
                 () -> sut.deleteByConversation("conv"));
+        verify(connection).rollback();
     }
 
     // ─── listByConversation() ───────────────────────────────────
@@ -316,9 +417,52 @@ class PostgresAttachmentStoreTest {
     }
     @Test
     void grantAccess_unknownBlob_throwsNotFound_likeTheMongoStore() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(0);
+        when(resultSet.next()).thenReturn(false);
 
         assertThrows(IAttachmentStore.AttachmentNotFoundException.class, () -> sut.grantAccess("missing-ref", "conv-2"));
+    }
+
+    @Test
+    void grantAccess_throughADerivedRef_insertsTheGrantOnTheRootTheUpdateLocked() throws Exception {
+        // The legacy UPDATE returns the root it locked; the grant row goes on that ref,
+        // not on the derived ref resolved again (a view deleted in between would
+        // leave the root with a legacy grant and no grant row).
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getString(1)).thenReturn("root-ref");
+        PreparedStatement insertGrant = mock(PreparedStatement.class);
+        when(connection.prepareStatement(contains("INSERT INTO attachment_grants"))).thenReturn(insertGrant);
+        when(insertGrant.executeUpdate()).thenReturn(1);
+
+        sut.grantAccess("derived-ref", "conv-2");
+
+        InOrder order = inOrder(insertGrant, connection);
+        order.verify(insertGrant).setString(1, "root-ref");
+        order.verify(insertGrant).setString(2, "conv-2");
+        order.verify(insertGrant).executeUpdate();
+        order.verify(connection).commit();
+    }
+
+    @Test
+    void delete_root_announcesItEvenWhenTheConnectionFailsToCloseAfterTheCommit() throws Exception {
+        // The root is gone once the transaction committed; a retry would find nothing
+        // to announce, so a failing close must not swallow the event.
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("conversation_id")).thenReturn("conv-1");
+        when(resultSet.getString("root_ref")).thenReturn(null);
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+        // The schema is already there: only the delete's own connection fails to close.
+        Field schema = PostgresAttachmentStore.class.getDeclaredField("schemaInitialized");
+        schema.setAccessible(true);
+        schema.setBoolean(sut, true);
+        doThrow(new SQLException("close failed")).when(connection).close();
+        RecordingEvent<AttachmentRootDeleted> events = new RecordingEvent<>();
+        Field eventField = PostgresAttachmentStore.class.getDeclaredField("rootDeletedEvent");
+        eventField.setAccessible(true);
+        eventField.set(sut, events);
+
+        assertThrows(AttachmentStoreException.class, () -> sut.delete("root-1", "conv-1"));
+        verify(connection).commit();
+        assertEquals(List.of("root-1"), events.fired().stream().map(AttachmentRootDeleted::rootRef).toList());
     }
     @Test
     void delete_rowWithNoOwner_isAllowed() throws Exception {
@@ -328,7 +472,9 @@ class PostgresAttachmentStoreTest {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         assertTrue(sut.delete("legacy-ref", "conv-1"));
-        verify(preparedStatement).executeUpdate();
+        // the row, then the grants on it — one transaction
+        verify(preparedStatement, times(2)).executeUpdate();
+        verify(connection).commit();
     }
 
     @Test
@@ -347,5 +493,43 @@ class PostgresAttachmentStoreTest {
 
         assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class, () -> sut.delete("ref", "conv-other"));
         verify(preparedStatement, never()).executeUpdate();
+    }
+
+    // ─── requesters that carry a character PostgreSQL cannot hold ──
+    // The sanitizing data source stores "c\0x" as "c\uFFFDx"; the Java owner and
+    // grant comparisons must use the same text or the owner is refused its own row.
+
+    @Test
+    void load_requesterWithNul_matchesStoredOwner() throws Exception {
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("conversation_id")).thenReturn("c\uFFFDx");
+        when(resultSet.getBytes("data")).thenReturn("data".getBytes());
+
+        assertArrayEquals("data".getBytes(), sut.load("ref", "c" + (char) 0 + "x"));
+    }
+
+    @Test
+    void getMetadata_requesterWithNul_matchesStoredOwner() throws Exception {
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("conversation_id")).thenReturn("c\uFFFDx");
+
+        assertNotNull(sut.getMetadata("ref", "c" + (char) 0 + "x"));
+    }
+
+    @Test
+    void delete_requesterWithNul_matchesStoredOwner() throws Exception {
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("conversation_id")).thenReturn("c\uFFFDx");
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(sut.delete("ref", "c" + (char) 0 + "x"));
+    }
+
+    @Test
+    void load_unrelatedRequester_stillRefused() throws Exception {
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString("conversation_id")).thenReturn("c\uFFFDx");
+
+        assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class, () -> sut.load("ref", "other"));
     }
 }

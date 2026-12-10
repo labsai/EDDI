@@ -970,6 +970,22 @@ class AgentOrchestratorTest {
     }
 
     @Test
+    @DisplayName("'/', '?' and '#' inside a template expression belong to the expression, not to the URL")
+    void normalizeEndpointPath_templateExpressionsAreNotUrlSyntax() {
+        // The elvis operator's '?' in the host must not end the authority (the key
+        // collapsed to "/", which no requireApproval pattern for the endpoint matches).
+        assertEquals("/v1/orders", AgentOrchestrator.normalizeEndpointPath("https://{context.tenant ?: 'default'}.api.example.com/v1/orders"));
+        assertEquals("/v1/orders", AgentOrchestrator.normalizeEndpointPath("https://{vars.hosts['a/b']}/v1/orders?x=1"));
+        // Nor does one in the path cut the path short.
+        assertEquals("/v1/{context.kind ?: 'orders'}/list",
+                AgentOrchestrator.normalizeEndpointPath("https://{host}/v1/{context.kind ?: 'orders'}/list#top"));
+        assertEquals("/", AgentOrchestrator.normalizeEndpointPath("https://{context.tenant ?: 'default'}.api.example.com"));
+        // An expression that never closes: where the authority ends is unknown, so
+        // the configured string stays the key instead of collapsing to "/".
+        assertEquals("https://{host/v1/orders", AgentOrchestrator.normalizeEndpointPath("https://{host/v1/orders"));
+    }
+
+    @Test
     @DisplayName("a value that merely begins \"http\" is not parsed as a URL")
     void normalizeEndpointPath_doesNotMistakeANonUrlForAUrl() {
         // The case that actually distinguishes the two implementations: a value

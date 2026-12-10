@@ -84,3 +84,9 @@ Fixes from the independent review of the C3 commits.
 
 **Rolling out:** older nodes cannot read `HELD` rows (an unknown state fails their row mapping). In a mixed-version
 cluster, upgrade every node before setting any `emailControl.onRefused` value to `review`.
+
+- **After the approval gate (#1519) merged to `main`.** The branch now sits on `main` instead of the gate's branch:
+  the held-mail tools are listed in `McpToolTiers` (tier `HELD_MAIL`) and read it, the new ledger fields extend the
+  thread-aware `LedgerEntry` and the late-index lists of both stores, a released mail's temporary-verdict grace and
+  read-only-only gate sit beside the loop guard and the gate target of `main`, and the operator prompt keeps a
+  four-line pointer to the docs (operator revision 104).
