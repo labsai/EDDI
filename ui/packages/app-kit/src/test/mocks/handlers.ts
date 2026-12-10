@@ -1035,6 +1035,21 @@ function nextWeekday9amUtc(from: number = Date.now()): number {
   return t;
 }
 
+// Sender roles per email integration, kept across a save so a re-read returns what was written.
+const emailRolesByIntegration = new Map<string, { version: number; senderRoles: { role: string; senders: string[] }[]; rolePolicies: Record<string, unknown> }>();
+function emailRolesState(id: string) {
+  let state = emailRolesByIntegration.get(id);
+  if (!state) {
+    state = {
+      version: 1,
+      senderRoles: [{ role: "customer", senders: ["*@customer-a.com"] }],
+      rolePolicies: { customer: { targets: ["intake"], tools: ["kb_search"] } },
+    };
+    emailRolesByIntegration.set(id, state);
+  }
+  return state;
+}
+
 export const handlers = [
   // The server-side update-check switch: on by default, like the real backend.
   http.get("*/administration/update-check", () =>
@@ -5861,23 +5876,24 @@ export const backupSyncHandlers = [
 
   // The sender roles of an email integration (email plan v3 §9): read, and a
   // replace that writes the next version.
-  http.get("*/channelstore/channels/:id/email-roles", () =>
-    HttpResponse.json({
-      version: 1,
-      senderRoles: [{ role: "customer", senders: ["*@customer-a.com"] }],
-      rolePolicies: { customer: { targets: ["intake"], tools: ["kb_search"] } },
-    }),
-  ),
+  http.get("*/channelstore/channels/:id/email-roles", ({ params }) => {
+    const state = emailRolesState(params.id as string);
+    return HttpResponse.json({ version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies });
+  }),
 
-  http.put("*/channelstore/channels/:id/email-roles", async ({ request }) => {
+  http.put("*/channelstore/channels/:id/email-roles", async ({ request, params }) => {
     const change = (await request.json()) as {
       expectedVersion: number;
       senderRoles: { role: string; senders: string[] }[];
       rolePolicies: Record<string, unknown>;
     };
+    const state = emailRolesState(params.id as string);
+    state.version = change.expectedVersion + 1;
+    state.senderRoles = change.senderRoles;
+    state.rolePolicies = change.rolePolicies;
     return HttpResponse.json({
       previousVersion: change.expectedVersion,
-      version: change.expectedVersion + 1,
+      version: state.version,
       changed: true,
       senderRoles: change.senderRoles,
       rolePolicies: change.rolePolicies,

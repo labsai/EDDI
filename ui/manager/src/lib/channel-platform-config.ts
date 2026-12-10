@@ -117,8 +117,12 @@ export function adoptStoredVersion<
   // stored ones, or the next ordinary save would write the old policy back.
   const storedControl = (stored as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
   const mergedControl = next.emailControl as Record<string, unknown> | undefined;
-  if (mergedControl && mergedControl !== storedControl) {
-    const merged: Record<string, unknown> = { ...mergedControl };
+  // A null merged control is the S/MIME reset while Apply was pending (withSmime -> null):
+  // it is treated as empty, so the stored roles are still restored and the next save does
+  // not drop them (ROLES_DROPPED).
+  const storedHasRoles = !!storedControl && ["senderRoles", "rolePolicies"].some((key) => key in storedControl);
+  if ((mergedControl && mergedControl !== storedControl) || (!mergedControl && storedHasRoles)) {
+    const merged: Record<string, unknown> = { ...(mergedControl ?? {}) };
     for (const key of ["senderRoles", "rolePolicies"]) {
       if (storedControl && key in storedControl) merged[key] = storedControl[key];
       else delete merged[key];

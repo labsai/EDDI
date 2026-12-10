@@ -113,6 +113,14 @@ describe("adoptStoredVersion emailControl", () => {
     const merged = adoptStoredVersion(draft, base, stored);
     expect(merged.emailControl).toEqual({ smime: { connection: "b" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
   });
+  it("restores the stored sender roles when the S/MIME reset left the draft control null", () => {
+    type Nullable = { emailControl?: Record<string, unknown> | null; platformConfig: Record<string, string> };
+    const base: Nullable = { emailControl: { smime: { connection: "a" } }, platformConfig: {} };
+    const draft: Nullable = { emailControl: null, platformConfig: {} };
+    const stored: Nullable = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } }, platformConfig: {} };
+    const merged = adoptStoredVersion(draft, base, stored);
+    expect(merged.emailControl).toEqual({ senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
+  });
 });
 
 describe("adoptStoredVersion routing", () => {

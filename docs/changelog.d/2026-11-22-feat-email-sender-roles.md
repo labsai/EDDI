@@ -133,3 +133,5 @@ gate semantics; sender roles sit on top. `emailControl` now carries both `smime`
 Not changed here, because the code is not this branch's: the sender-list audit and descriptor behaviour, the Postgres
 ledger index, the group `origin` schema version and the `SenderAuthenticator` retry handling belong to the work that
 #1519 and its predecessors already merged.
+
+The sender-role adoption now restores the stored roles even when the S/MIME reset leaves the draft control null, and the email-roles test mock keeps roles and version per integration across a save.
