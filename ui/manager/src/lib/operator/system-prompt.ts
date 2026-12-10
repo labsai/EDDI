@@ -24,6 +24,7 @@ import {
   grantsTeamBudgetReads,
   grantsOversightReads,
   grantsHealthReads,
+  grantsHealthWrites,
   type OperatorScope,
 } from "./tool-scopes";
 import { escapeQuteLiterals } from "./qute-literal";
@@ -801,17 +802,34 @@ const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
   is the admin's call on the Feedback page in the manager (/manage/feedback).`;
 
 /**
- * Agent Health — gated on {@link grantsHealthReads}: it names all five health
+ * Agent Health — gated on {@link grantsHealthReads}: it names all ten health
  * reads, so the section is absent rather than wrong when they are not granted.
- * Kept short for the cost budget; the diagnosis routine is in the docs page.
+ * Kept short for the cost budget; the diagnosis routine, the status rules and
+ * the profile fields are in the docs page.
  * Self-contained on purpose (many changes touch this file).
  */
-const BODY_HEALTH = `Agent Health (docs page "agent-health", section "Diagnosing a worse agent"):
+const BODY_HEALTH = `Agent Health (docs page "agent-health"):
 - \`GET /agents/{agentId}/health\`, its \`/series\` (with change markers) and
-  \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\`.
-- GREY = informational (no thresholds) or too little data. Null \`status\` and
-  effectiveness are expected.
-- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.`;
+  \`/compare\`, \`/usage\`; portfolio \`GET /health/agents\` (7-day \`status\`).
+- GREY = informational or too little data.
+- \`platformFailureRate\` up, not \`agentFailureRate\`: provider or platform, not the agent.
+- Outcomes: \`resolutionRate.breakdown\` mostly \`silence\`/\`selfReported\`
+  = assumptions; say so. Null rates: suggest a \`healthConfig.outcomes\` mapping
+  from \`GET /agents/{agentId}/health/outcome-suggestions\`, never unasked.
+  \`GET /agents/{agentId}/health/sessions\` needs EDIT and review (403
+  \`reason\`: explain, no retry).
+- \`GET /agents/{agentId}/health/profile\`, \`GET /health/presets\`;
+  \`GET .../health/reports\` lists owner report links, never tokens.`;
+
+/**
+ * Agent Health write — gated on {@link grantsHealthWrites}.
+ */
+const BODY_HEALTH_WRITES = `Agent Health change (asks approval):
+- \`PUT /agents/{agentId}/health/profile\` (EDIT) replaces the stored profile:
+  read it, drop its \`defaulted\` fields, then apply the change (even to a
+  dropped field), send that. A \`stored: false\` profile is undone only by the
+  admin's \`DELETE\`: say so first. Never loosen thresholds to look
+  healthy.`;
 
 /**
  * Alerts — gated on {@link grantsAlertReads}: every line names one of the alert
@@ -828,7 +846,8 @@ const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
   JSON — or actions; \`op\` is exists, eq, neq, in, gt, gte, lt, lte or
   contains; no expressions). An OUTPUT_MATCH alert names the path, op and
   constant; it carries the runtime value only when the rule sets
-  \`includeValue\` AND the agent version has conversation review on. Every alert
+  \`includeValue\` AND the agent version has conversation review on. Or
+  HEALTH (\`healthTriggers\`, docs "HEALTH alerts"). Every alert
   lands in the Manager's Alerts inbox; a rule can also deliver to a Slack
   channel (through a Slack channel integration) and to an HMAC-signed webhook,
   which must be an https URL (a plain http URL is refused when the rule is
@@ -867,7 +886,7 @@ const BODY_ALERTS = `Alerts (rules that tell people when something needs them):
   the full pool, or raise the property.
 - You cannot acknowledge alerts, retry a delivery, send a test alert or change
   a rule: the admin does that on the Alerts page in the manager
-  (/manage/alerts).`;
+  (/manage/alerts); a HEALTH rule only over REST.`;
 
 /**
  * Cost and model prices — gated on {@link grantsModelPriceReads}: the section
@@ -2249,6 +2268,7 @@ export function buildOperatorPromptBody(endpoints: readonly string[]): string {
     ...(grantsTeamBudgetReads(endpoints) ? [BODY_TEAM_BUDGETS] : []),
     ...(grantsOversightReads(endpoints) ? [BODY_OVERSIGHT] : []),
     ...(grantsHealthReads(endpoints) ? [BODY_HEALTH] : []),
+    ...(grantsHealthWrites(endpoints) ? [BODY_HEALTH_WRITES] : []),
     BODY_APP_CONTEXT,
     buildModelCatalogueSection(),
     BODY_STYLE,

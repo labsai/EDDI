@@ -59,6 +59,16 @@ public interface IHealthDirtyDayStore {
      */
     Optional<LocalDate> earliestPending(String agentId, Instant markedBefore);
 
+    /**
+     * The earliest day of the agent, on or after {@code from}, that is waiting for
+     * the rollup and was either marked before {@code markedBefore} or has failed a
+     * rollup at least once — a failed day is {@link #defer deferred}, which moves
+     * its {@code markedAt} forward, yet its daily rows are still stale. Bounded
+     * below so that an older pending day outside the window cannot hide a newer one
+     * inside it.
+     */
+    Optional<LocalDate> earliestPendingFrom(String agentId, LocalDate from, Instant markedBefore);
+
     /** Where the rollup's self-heal pass stopped last, if it ever ran. */
     Optional<Instant> selfHealWatermark();
 

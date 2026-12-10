@@ -41,6 +41,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -1327,6 +1328,49 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             throw new RuntimeException("Failed to load conversation listing summaries", e);
         }
         return summaries;
+    }
+
+    /**
+     * One query reading the ids only. One server, no replicas to lag: the ordinary
+     * read is the authoritative one. Ids are resolved as
+     * {@link #loadListingSummaries} resolves them — one that is not a UUID cannot
+     * be stored, so it is not returned.
+     */
+    @Override
+    public Set<String> existingConversationIds(Collection<String> conversationIds) {
+        Set<String> existing = new HashSet<>();
+        // Every requested spelling of an id (upper and lower case parse to one UUID):
+        // each is returned when the conversation exists, so no caller mistakes one of
+        // them for a missing conversation.
+        Map<UUID, List<String>> requested = new HashMap<>();
+        for (String conversationId : conversationIds) {
+            try {
+                if (conversationId != null) {
+                    requested.computeIfAbsent(UUID.fromString(conversationId), k -> new ArrayList<>()).add(conversationId);
+                }
+            } catch (IllegalArgumentException e) {
+                // not a UUID, so not a conversation this store can hold
+            }
+        }
+        if (requested.isEmpty()) {
+            return existing;
+        }
+        ensureSchema();
+        String sql = "SELECT id FROM conversation_memories WHERE id = ANY(?)";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setArray(1, conn.createArrayOf("uuid", requested.keySet().toArray()));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    List<String> spellings = requested.get(rs.getObject("id", UUID.class));
+                    if (spellings != null) {
+                        existing.addAll(spellings);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read which conversations exist", e);
+        }
+        return existing;
     }
 
     @Override

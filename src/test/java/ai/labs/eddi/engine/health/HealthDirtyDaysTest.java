@@ -234,4 +234,12 @@ class HealthDirtyDaysTest {
         dirty.note("agent", null);
         verify(store, never()).mark(eq(null), any());
     }
+    @Test
+    @DisplayName("markRange retries a failed write once and then keeps the days for the next flush instead of dropping the recount")
+    void markRangeKeepsOnFailure() {
+        doThrow(new HealthStoreException("down", null)).when(store).mark(any(), any());
+        assertEquals(3, dirty.markRange("agent", TODAY.minusDays(2), TODAY));
+        verify(store, times(2)).mark(eq("agent"), any());
+        assertEquals(3, dirty.pendingCount(), "queued, not lost");
+    }
 }

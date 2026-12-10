@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import io.quarkus.runtime.StartupEvent;
+import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -25,6 +26,12 @@ import java.util.Optional;
  * Created whether or not {@code eddi.health.enabled} is set: with collection
  * off nothing is marked dirty, so the job has nothing to do, and switching
  * collection back on needs no restart of the job.
+ * <p>
+ * When the lookup or the creation fails at startup (the store is not reachable
+ * yet), {@link #reconcile} tries again every minute until one attempt has
+ * succeeded — each attempt looks for an installed schedule first — so a node
+ * that started during an outage does not leave the daily rows waiting for its
+ * next restart.
  */
 @ApplicationScoped
 public class HealthRollupSchedule {
@@ -35,6 +42,8 @@ public class HealthRollupSchedule {
 
     private final IScheduleStore scheduleStore;
     private final HealthSettings settings;
+    /** Whether an attempt has found or created the schedule. */
+    private volatile boolean ensured;
 
     @Inject
     public HealthRollupSchedule(IScheduleStore scheduleStore, HealthSettings settings) {
@@ -44,6 +53,19 @@ public class HealthRollupSchedule {
 
     void onStart(@Observes StartupEvent event) {
         ensure();
+    }
+
+    /** Retries {@link #ensure} until one attempt has succeeded; then a no-op. */
+    @Scheduled(every = "1m", delayed = "1m", identity = "health-rollup-schedule-reconcile", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void reconcile() {
+        if (!ensured) {
+            ensure();
+        }
+    }
+
+    /** Whether an attempt has found or created the schedule — for tests. */
+    boolean ensured() {
+        return ensured;
     }
 
     /** The installed rollup schedule, if any. */
@@ -78,6 +100,7 @@ public class HealthRollupSchedule {
                     scheduleStore.updateSchedule(schedule.getId(), schedule);
                     LOGGER.infof("Updated the %s system schedule to every %ds", HealthSchedules.SCHEDULE_NAME, seconds);
                 }
+                ensured = true;
                 return;
             }
             ScheduleConfiguration schedule = new ScheduleConfiguration();
@@ -89,10 +112,11 @@ public class HealthRollupSchedule {
             schedule.setCreatedAt(Instant.now());
             schedule.setMetadata(HealthSchedules.rollupMetadata());
             scheduleStore.createSchedule(schedule);
+            ensured = true;
             LOGGER.infof("Created the %s system schedule (every %ds)", HealthSchedules.SCHEDULE_NAME, seconds);
         } catch (Exception e) {
-            LOGGER.warnf("Could not ensure the %s schedule — Agent Health daily rows wait until it exists: %s", HealthSchedules.SCHEDULE_NAME,
-                    e.getMessage());
+            LOGGER.warnf("Could not ensure the %s schedule — Agent Health daily rows wait until it exists; retrying every minute: %s",
+                    HealthSchedules.SCHEDULE_NAME, e.getMessage());
         }
     }
 }

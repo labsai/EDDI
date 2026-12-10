@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.health.mongo;
 
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
+import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthFailure;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
@@ -20,6 +21,7 @@ import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Accumulators;
 import com.mongodb.client.model.Aggregates;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
@@ -53,6 +55,7 @@ import java.util.function.Consumer;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.lt;
@@ -123,6 +126,7 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
     static final String FIELD_ACTIONS = "actions";
     static final String FIELD_DISCARDED = "discarded";
     static final String FIELD_DISCARDED_AT = "discardedAt";
+    static final String FIELD_SELF_REPORTED = "selfReportedOutcome";
     static final String FIELD_WRITTEN_LATE = "writtenAt";
 
     private final MongoCollection<Document> turns;
@@ -356,7 +360,7 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
         return new Document("_id", groupId)
                 .append("minOut", new Document("$min", new Document("$cond", Arrays.asList("$" + FIELD_AGENT_OUTPUT, "$" + FIELD_STEP, null))))
                 .append("maxIn", new Document("$max", new Document("$cond", Arrays.asList("$" + FIELD_USER_INPUT, "$" + FIELD_STEP, null))))
-                .append("turns", new Document("$sum", 1)).append("users", new Document("$addToSet", "$" + FIELD_USER));
+                .append("turns", new Document("$sum", 1));
     }
 
     private static Document engagedExpression() {
@@ -417,29 +421,55 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
             default -> null;
         };
         try {
-            Document conversationKey = new Document("c", "$" + FIELD_CONVERSATION).append("d", "$" + FIELD_DAY).append("g", group);
-            List<Document> pipeline = List.of(new Document("$match", usageFilter(query, query.from())),
-                    new Document("$group", conversationSummary(conversationKey)),
-                    new Document("$group",
-                            new Document("_id", new Document("d", "$_id.d").append("g", "$_id.g")).append("sessions", new Document("$sum", 1))
-                                    .append("engaged", new Document("$sum", engagedExpression()))
-                                    .append("turns", new Document("$sum", "$turns")).append("users", new Document("$push", "$users"))),
-                    new Document("$project", new Document("sessions", 1).append("engaged", 1).append("turns", 1).append("users",
-                            new Document("$size", new Document("$setDifference", List.of(new Document("$reduce",
-                                    new Document("input", "$users").append("initialValue", List.of()).append("in",
-                                            new Document("$setUnion", List.of("$$value", "$$this")))),
-                                    Arrays.asList((Object) null)))))));
             List<HealthUsagePoint> points = new ArrayList<>();
-            for (Document d : turns.aggregate(pipeline).allowDiskUse(true)) {
+            for (Document d : turns.aggregate(dailySessionsPipeline(query, group)).allowDiskUse(true)) {
                 Document key = d.get("_id", Document.class);
                 Object g = key.get("g");
                 points.add(new HealthUsagePoint(LocalDate.parse(key.getString("d")), g == null ? null : String.valueOf(g), number(d.get("sessions")),
-                        number(d.get("engaged")), number(d.get("turns")), number(d.get("users"))));
+                        number(d.get("engaged")), number(d.get("turns")), 0));
             }
-            return points;
+            // Distinct users in a pipeline of their own, grouped by (day, group, user) and
+            // counted — never an array of every session's users, which grows with the
+            // day's traffic and is capped at 16 MB.
+            Map<List<Object>, Long> users = new LinkedHashMap<>();
+            for (Document d : turns.aggregate(dailyUsersPipeline(query, group)).allowDiskUse(true)) {
+                Document key = d.get("_id", Document.class);
+                Object g = key.get("g");
+                users.put(Arrays.asList(key.getString("d"), g == null ? null : String.valueOf(g)), number(d.get("users")));
+            }
+            List<HealthUsagePoint> withUsers = new ArrayList<>(points.size());
+            for (HealthUsagePoint p : points) {
+                long distinct = users.getOrDefault(Arrays.asList(p.day().toString(), p.group()), 0L);
+                withUsers.add(new HealthUsagePoint(p.day(), p.group(), p.sessions(), p.engagedSessions(), p.turns(), distinct));
+            }
+            return withUsers;
         } catch (MongoException e) {
             throw new HealthStoreException("Could not count the daily usage of an agent", e);
         }
+    }
+
+    /**
+     * Sessions, engaged sessions and turns per (day, group): one document per
+     * conversation first.
+     */
+    static List<Document> dailySessionsPipeline(HealthUsageQuery query, Object group) {
+        Document conversationKey = new Document("c", "$" + FIELD_CONVERSATION).append("d", "$" + FIELD_DAY).append("g", group);
+        return List.of(new Document("$match", usageFilter(query, query.from())),
+                new Document("$group", conversationSummary(conversationKey)),
+                new Document("$group",
+                        new Document("_id", new Document("d", "$_id.d").append("g", "$_id.g")).append("sessions", new Document("$sum", 1))
+                                .append("engaged", new Document("$sum", engagedExpression())).append("turns", new Document("$sum", "$turns"))));
+    }
+
+    /**
+     * Distinct users per (day, group): one document per (day, group, user), then
+     * counted.
+     */
+    static List<Document> dailyUsersPipeline(HealthUsageQuery query, Object group) {
+        return List.of(new Document("$match", and(usageFilter(query, query.from()), ne(FIELD_USER, null))),
+                new Document("$group", new Document("_id", new Document("d", "$" + FIELD_DAY).append("g", group).append("u", "$" + FIELD_USER))),
+                new Document("$group",
+                        new Document("_id", new Document("d", "$_id.d").append("g", "$_id.g")).append("users", new Document("$sum", 1))));
     }
 
     @Override
@@ -480,6 +510,45 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
     }
 
     @Override
+    public List<HealthTurn> findByConversationSteps(String conversationId, int fromStep, Integer toStep, int limit) {
+        List<Bson> filters = new ArrayList<>(List.of(eq(FIELD_CONVERSATION, conversationId), gte(FIELD_STEP, fromStep), ne(FIELD_TIMESTAMP, null)));
+        if (toStep != null) {
+            filters.add(lt(FIELD_STEP, toStep));
+        }
+        // From what has committed, on the primary: the outcome evaluation reads an
+        // empty range as history undone and deletes the sessions stored for it.
+        return find(committed(), and(filters), Sorts.ascending(FIELD_STEP, FIELD_TIMESTAMP), limit,
+                "Could not read the health turns of a conversation");
+    }
+
+    @Override
+    public List<ConversationActivity> conversationsUpdatedBetween(Instant since, String afterConversationId, Instant until, int limit) {
+        List<Bson> pipeline = new ArrayList<>(List.of(
+                Aggregates.match(and(gte(FIELD_UPDATED, date(since)), lt(FIELD_UPDATED, date(until)), ne(FIELD_CONVERSATION, null),
+                        ne(FIELD_TIMESTAMP, null))),
+                Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.max("last", "$" + FIELD_UPDATED))));
+        if (afterConversationId != null) {
+            // After the pair (since, afterConversationId) in the sort order below.
+            pipeline.add(Aggregates.match(or(gt("last", date(since)), and(eq("last", date(since)), gt("_id", afterConversationId)))));
+        }
+        pipeline.add(Aggregates.sort(Sorts.ascending("last", "_id")));
+        pipeline.add(Aggregates.limit(Math.max(1, limit)));
+        List<ConversationActivity> found = new ArrayList<>();
+        // On the primary, like the range read it feeds: a lagging secondary would
+        // skip conversations the evaluator then never judges for this window.
+        try (MongoCursor<Document> cursor = committed().aggregate(pipeline).allowDiskUse(true).iterator()) {
+            while (cursor.hasNext()) {
+                Document d = cursor.next();
+                Date last = d.getDate("last");
+                found.add(new ConversationActivity(String.valueOf(d.get("_id")), last == null ? since : last.toInstant()));
+            }
+            return found;
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read the conversations of recent health turns", e);
+        }
+    }
+
+    @Override
     public void forEachAgentDayUpdatedSince(Instant since, Instant until, int limit, BiConsumer<String, LocalDate> consumer) {
         // Rows written, discarded, or written late in the window: a discard leaves
         // updatedAt as it was, and a late row's updatedAt is its capture time.
@@ -510,17 +579,83 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
 
     @Override
     public HealthDeletedRows deleteConversationReturningDays(String conversationId) {
-        // MongoDB has no delete that returns the deleted documents in bulk: read the
-        // pairs first, then delete — and delete even when the read fails.
-        Map<String, Set<LocalDate>> days = daysOrNull(eq(FIELD_CONVERSATION, conversationId));
-        return new HealthDeletedRows(deleteByConversationId(conversationId), days);
+        return deleteReturningDays(eq(FIELD_CONVERSATION, conversationId), "Could not delete a conversation's health turns");
     }
 
     @Override
     public HealthDeletedRows deleteByUserIdReturningDays(String userId) {
-        // Read first, then delete; the days are null when the read fails.
-        Map<String, Set<LocalDate>> days = daysOrNull(eq(FIELD_USER, userId));
-        return new HealthDeletedRows(deleteByUserId(userId), days);
+        return deleteReturningDays(eq(FIELD_USER, userId), "Could not delete a user's health turns");
+    }
+
+    /** Read-then-delete rounds before rows still arriving are left in place. */
+    static final int DELETE_ROUNDS = 3;
+
+    /**
+     * Deletes the matching rows and answers the (agent, day) pairs of exactly the
+     * rows it deleted. MongoDB has no delete that returns the deleted documents in
+     * bulk, so each round reads the pairs of the matching rows and then deletes
+     * only the rows <em>on those pairs</em> (and the rows without a day or an
+     * agent, which no daily row counts). A row written between the read and the
+     * delete on a pair the read did not see is left for the next round rather than
+     * deleted with a day nobody marks; rounds repeat while matching rows remain, at
+     * most {@value #DELETE_ROUNDS}, and rows still arriving after that are left in
+     * place for the caller's verification or the orphan sweep.
+     * <p>
+     * When the first read fails, the rows are deleted all the same and the days are
+     * {@code null} (unknown), as the interface requires. When a delete fails —
+     * MongoDB may already have removed part of what it matched — the
+     * {@link HealthStoreException} carries the pairs read so far
+     * ({@link HealthStoreException#mayHaveDeleted}), so the caller can still have
+     * those days recomputed.
+     */
+    HealthDeletedRows deleteReturningDays(Bson filter, String failure) {
+        Map<String, Set<LocalDate>> days = new LinkedHashMap<>();
+        long deleted = 0;
+        for (int round = 0; round < DELETE_ROUNDS; round++) {
+            Map<String, Set<LocalDate>> read = daysOrNull(filter);
+            if (read == null) {
+                if (round > 0) {
+                    // What was deleted so far has known days; the rest stays for a retry.
+                    return new HealthDeletedRows(deleted, days);
+                }
+                try {
+                    return new HealthDeletedRows(turns.deleteMany(filter).getDeletedCount(), null);
+                } catch (MongoException e) {
+                    throw new HealthStoreException(failure, e);
+                }
+            }
+            read.forEach((agent, agentDays) -> days.computeIfAbsent(agent, k -> new TreeSet<>()).addAll(agentDays));
+            try {
+                deleted += turns.deleteMany(and(filter, onDays(read))).getDeletedCount();
+            } catch (MongoException e) {
+                throw new HealthStoreException(failure, e, new HealthDeletedRows(deleted, copyOf(days)));
+            }
+            try {
+                if (committed().countDocuments(filter) == 0) {
+                    break;
+                }
+            } catch (MongoException e) {
+                // The deleted rows' days are known; anything left is the caller's to verify.
+                break;
+            }
+        }
+        return new HealthDeletedRows(deleted, days);
+    }
+
+    /** The rows on the given (agent, day) pairs, or without a day or an agent. */
+    static Bson onDays(Map<String, Set<LocalDate>> days) {
+        List<Bson> covered = new ArrayList<>();
+        days.forEach(
+                (agent, agentDays) -> covered.add(and(eq(FIELD_AGENT, agent), in(FIELD_DAY, agentDays.stream().map(LocalDate::toString).toList()))));
+        covered.add(eq(FIELD_DAY, null));
+        covered.add(eq(FIELD_AGENT, null));
+        return or(covered);
+    }
+
+    private static Map<String, Set<LocalDate>> copyOf(Map<String, Set<LocalDate>> days) {
+        Map<String, Set<LocalDate>> copy = new LinkedHashMap<>();
+        days.forEach((agent, agentDays) -> copy.put(agent, new TreeSet<>(agentDays)));
+        return copy;
     }
 
     /**
@@ -537,14 +672,17 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
 
     @Override
     public void forEachConversationAgentUpdatedSince(Instant since, int limit, BiConsumer<String, String> consumer) {
-        Date at = date(since);
-        List<Bson> pipeline = List.of(Aggregates.match(or(gte(FIELD_UPDATED, at), gte(FIELD_DISCARDED_AT, at))),
-                Aggregates.group(new Document("c", "$" + FIELD_CONVERSATION).append("a", "$" + FIELD_AGENT)), Aggregates.limit(Math.max(1, limit)));
-        try (MongoCursor<Document> cursor = committed().aggregate(pipeline).allowDiskUse(true).iterator()) {
+        try (MongoCursor<Document> cursor = committed().aggregate(conversationAgentsUpdatedSincePipeline(since, limit)).allowDiskUse(true)
+                .iterator()) {
             while (cursor.hasNext()) {
-                Document key = cursor.next().get("_id", Document.class);
-                if (key.get("c") != null) {
-                    consumer.accept(key.get("c").toString(), key.getString("a"));
+                Document d = cursor.next();
+                String conversationId = d.get("_id").toString();
+                List<?> agents = d.getList("agents", Object.class, List.of());
+                if (agents.isEmpty()) {
+                    consumer.accept(conversationId, null);
+                }
+                for (Object agent : agents) {
+                    consumer.accept(conversationId, agent == null ? null : agent.toString());
                 }
             }
         } catch (MongoException e) {
@@ -621,9 +759,10 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
      * committed. For the reads whose answer decides what an erasure or the rollup
      * does: the erasure counts (a lagging secondary could answer "0 left" while a
      * row is still stored), the days a write touched and the days of rows about to
-     * be deleted, the self-heal and orphan-sweep window scans, and the rows the
-     * rollup recomputes a day from. The client default ({@code nearest}) may be a
-     * lagging secondary.
+     * be deleted, the self-heal and orphan-sweep window scans, the rows the rollup
+     * recomputes a day from, and the outcome evaluation's feed and step ranges (an
+     * empty range deletes the sessions stored for it). The client default
+     * ({@code nearest}) may be a lagging secondary.
      */
     private MongoCollection<Document> committed() {
         return turns.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY);
@@ -655,6 +794,16 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
     }
 
     /**
+     * The distinct conversations of rows and markers written since {@code since},
+     * each with the agents of those rows, at most {@code limit} conversations.
+     */
+    static List<Bson> conversationAgentsUpdatedSincePipeline(Instant since, int limit) {
+        Date at = date(since);
+        return List.of(Aggregates.match(and(or(gte(FIELD_UPDATED, at), gte(FIELD_DISCARDED_AT, at)), ne(FIELD_CONVERSATION, null))),
+                Aggregates.group("$" + FIELD_CONVERSATION, Accumulators.addToSet("agents", "$" + FIELD_AGENT)), Aggregates.limit(Math.max(1, limit)));
+    }
+
+    /**
      * The distinct conversations of rows written since {@code since}, and of
      * markers written since then, at most {@code limit}.
      */
@@ -680,9 +829,13 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
     }
 
     private List<HealthTurn> find(Bson filter, Bson sort, int limit, String failure) {
+        return find(turns, filter, sort, limit, failure);
+    }
+
+    private static List<HealthTurn> find(MongoCollection<Document> collection, Bson filter, Bson sort, int limit, String failure) {
         try {
             List<HealthTurn> found = new ArrayList<>();
-            for (Document document : turns.find(filter).sort(sort).limit(Math.max(1, limit))) {
+            for (Document document : collection.find(filter).sort(sort).limit(Math.max(1, limit))) {
                 found.add(fromDocument(document));
             }
             return found;
@@ -735,6 +888,7 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
         d.put(FIELD_QUESTION, turn.lastOutputWasQuestion());
         d.put(FIELD_ACTIONS, turn.actions());
         d.put(FIELD_DISCARDED, turn.discarded());
+        d.put(FIELD_SELF_REPORTED, turn.selfReportedOutcome());
         return d;
     }
 
@@ -765,7 +919,8 @@ public class MongoHealthTurnStore implements IHealthTurnStore {
                 longValue(d.get(FIELD_OUTPUT_TOKENS)), longValue(d.get(FIELD_TOTAL_TOKENS)), longValue(d.get(FIELD_DURATION)),
                 d.getString(FIELD_ERROR_KIND), flag(d.get(FIELD_PAUSED)), failures, flag(d.get(FIELD_FALLBACK)), intValue(d.get(FIELD_TOOL_CALLS)),
                 intValue(d.get(FIELD_TOOL_FAILURES)), intValue(d.get(FIELD_TOOL_REFUSALS)), intValue(d.get(FIELD_GUARDRAIL_TRIPS)),
-                flag(d.get(FIELD_USER_INPUT)), flag(d.get(FIELD_AGENT_OUTPUT)), flag(d.get(FIELD_QUESTION)), actions, flag(d.get(FIELD_DISCARDED)));
+                flag(d.get(FIELD_USER_INPUT)), flag(d.get(FIELD_AGENT_OUTPUT)), flag(d.get(FIELD_QUESTION)), actions, flag(d.get(FIELD_DISCARDED)),
+                d.getString(FIELD_SELF_REPORTED));
     }
 
     private static Instant instant(Date date) {
