@@ -1740,7 +1740,7 @@ public class McpAdminTools {
             + "matching entry wins); an authenticated sender no role names is 'default', an unauthenticated mail 'anonymous'. Pass "
             + "the version to update_email_roles as expectedVersion.")
     public String listEmailRoles(@ToolArg(description = "Email integration resource ID (required)") String integrationId) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_email_roles"));
         if (integrationId == null || integrationId.isBlank())
             return errorJson("integrationId is required");
         try {
@@ -1756,6 +1756,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "update_email_roles", description = "Replace the sender roles and role policies of an email integration without "
             + "rewriting it. roles is JSON: {\"senderRoles\": [{\"role\": \"customer\", \"senders\": [\"*@customer.com\"]}], "
             + "\"rolePolicies\": {\"customer\": {\"targets\": [\"support\"], \"tools\": [\"kb_search\"], "
@@ -1768,7 +1769,7 @@ public class McpAdminTools {
                                    @ToolArg(description = "The version list_email_roles returned (required)") Integer expectedVersion,
                                    @ToolArg(description = "JSON {senderRoles, rolePolicies}; {} removes every role (required)") String roles,
                                    @ToolArg(description = "Why, for the audit trail", required = false) String reason) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_email_roles"));
         if (integrationId == null || integrationId.isBlank())
             return errorJson("integrationId is required");
         if (expectedVersion == null)

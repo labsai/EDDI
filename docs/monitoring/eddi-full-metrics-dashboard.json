@@ -2511,6 +2511,17 @@
               "editorMode": "code",
               "range": true,
               "legendFormat": "escalation refused"
+            },
+            {
+              "refId": "H",
+              "expr": "sum(rate(eddi_tool_execution_sender_role_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "legendFormat": "sender role refused"
             }
           ],
           "fieldConfig": {

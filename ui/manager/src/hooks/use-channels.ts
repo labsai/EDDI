@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient, useIsMutating } from "@tanstack/react-query";
 import {
   getEnrichedChannelDescriptors,
+  getChannelDescriptors,
   getChannel,
   getChannelCurrentVersion,
   createChannel,
@@ -28,6 +29,19 @@ export function useEnrichedChannelDescriptors(
   return useQuery({
     queryKey: [...CHANNELS_KEY, "enriched", { limit, index, filter }],
     queryFn: () => getEnrichedChannelDescriptors(limit, index, filter),
+  });
+}
+
+/**
+ * The plain descriptors (no per-channel config read), for a page that only needs
+ * the caller's level on one channel. `enabled` keeps it silent until the page knows
+ * which version it shows.
+ */
+export function useChannelDescriptors(limit = 20, index = 0, filter = "", enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, "descriptors", { limit, index, filter }],
+    queryFn: () => getChannelDescriptors(limit, index, filter),
+    enabled,
   });
 }
 

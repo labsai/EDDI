@@ -36,6 +36,7 @@ import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import java.net.URI;
 import java.util.HashMap;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -128,7 +129,7 @@ class ApiCallExecutorEscalationGuardTest {
     @DisplayName("under a sender role's tool ceiling, a call that starts a conversation is refused whatever it is named")
     void ceilingRefusesConversationStart() {
         principals.bind(new ResolutionPrincipal("email:x:ann@customer-a.com", Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
-                java.util.Set.of("innocentLookingName")));
+                Set.of("innocentLookingName")));
 
         assertThrows(Exception.class,
                 () -> executor.execute(call("POST", "/agents/child/start"), memory, new HashMap<>(), "https://graph.example.com"));

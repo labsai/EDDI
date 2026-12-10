@@ -184,7 +184,8 @@ class McpRoleTierParityTest {
             "delete_agent", "update_agent", "read_workflow", "read_resource", "update_resource", "create_resource", "delete_resource",
             "apply_agent_changes", "list_agent_resources", "list_agent_triggers", "create_agent_trigger", "update_agent_trigger",
             "delete_agent_trigger", "list_channel_integrations", "read_channel_integration", "create_channel_integration",
-            "update_channel_integration", "delete_channel_integration", "list_email_senders", "update_email_senders", "run_email_self_test",
+            "update_channel_integration", "delete_channel_integration", "list_email_senders", "update_email_senders", "list_email_roles", "update_email_roles",
+            "run_email_self_test",
             // McpGroupTools
             "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task", "list_team_backlog",
             "list_group_templates", "create_group_from_template",

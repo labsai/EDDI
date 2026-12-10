@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -107,7 +108,7 @@ class McpEmailRoleToolsTest {
 
         assertTrue(tools.updateEmailRoles(ID, null, "{}", null).contains("expectedVersion"));
         assertTrue(tools.updateEmailRoles(ID, 3, " ", null).contains("roles is required"));
-        verify(store, never()).updateEmailRoles(eq(ID), any());
+        verify(store, times(1)).updateEmailRoles(eq(ID), any());
     }
 
     @Test

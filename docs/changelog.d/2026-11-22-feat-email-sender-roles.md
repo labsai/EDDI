@@ -127,7 +127,7 @@ gate semantics; sender roles sit on top. `emailControl` now carries both `smime`
 - **Manager:** the sender-roles editor sends the version its draft was started from, so a refresh that loads a newer
   version produces a 409 instead of overwriting another admin's change. The hints and docs say the anonymous
   no-tools guarantee holds once roles are active.
-- **Operator:** revision 104 (a one-line pointer to the roles endpoint and docs; the fingerprint is refreshed from CI).
+- **Operator:** revision 104 (the roles read endpoint is in its allow-list; no prompt text added, the docs page "email-integration" covers roles; the fingerprint is refreshed from CI).
 
 Not changed here, because the code is not this branch's: the sender-list audit and descriptor behaviour, the Postgres
 ledger index, the group `origin` schema version and the `SenderAuthenticator` retry handling belong to the work that

@@ -31,7 +31,7 @@ import { plaintextSecretFields, redactPlaintextSecrets } from "@/lib/channel-sec
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
-import { useChannel, useChannelCurrentVersion, useUpdateChannel, useDeleteChannel, useEnrichedChannelDescriptors } from "@/hooks/use-channels";
+import { useChannel, useChannelCurrentVersion, useUpdateChannel, useDeleteChannel, useChannelDescriptors } from "@/hooks/use-channels";
 import { accessForDetail } from "@/lib/access";
 import { useSpaces } from "@/hooks/use-spaces";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
@@ -403,7 +403,7 @@ export function ChannelDetailPage() {
   const { data: config, isLoading, isError, error, refetch } = useChannel(resolvedVersion !== undefined ? id! : "", version);
   // Edit access, for the targeted edits (sender roles) that need it: the backend
   // refuses them anyway, this only keeps a viewer from being offered them.
-  const { data: channelDescriptors } = useEnrichedChannelDescriptors(50, 0, config?.name ?? "");
+  const { data: channelDescriptors } = useChannelDescriptors(50, 0, config?.name ?? "", resolvedVersion !== undefined && config !== undefined);
   const access = accessForDetail(channelDescriptors, id, useSpaces().enforcement);
   const updateMutation = useUpdateChannel();
   const deleteMutation = useDeleteChannel();

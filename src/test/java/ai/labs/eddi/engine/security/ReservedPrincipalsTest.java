@@ -56,6 +56,8 @@ class ReservedPrincipalsTest {
             Map.entry("health:",
                     "Agent Health alert dedupe subject (AlertEngine.fireHealth), a ledger key naming the condition, not a principal"),
             Map.entry("refused:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
+            Map.entry("role-:", "audit change label of a sender role (EmailSenderRoles), names a role entry, never a principal"),
+            Map.entry("policy-:", "audit change label of a role policy (EmailSenderRoles), names a policy entry, never a principal"),
             Map.entry("deferred:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
             Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
