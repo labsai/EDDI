@@ -40,6 +40,7 @@ Held back, not in this commit:
 - **msw 3** (#1430): `onUnhandledRequest` is gone from msw's types, so the move needs its own
   migration.
 - **vitest at the `ui/` root**: the regenerated lockfile nested vitest under every workspace, so the hoisted `@testing-library/jest-dom` lost its `Assertion` augmentation (`toBeInTheDocument` TS2339 in the UI typechecks). `ui/package.json` now lists vitest as a root devDependency so one copy is hoisted again.
+- **Lockfile platform entries**: the regenerated `ui/package-lock.json` had dropped the optional per-platform packages (`lightningcss-*`, `@rolldown/binding-*`, `fsevents`, `napi-windows-process-start-time`), so every `npm ci` in CI failed with "Missing ... from lock file". The entries are restored.
 
 ```decision-log
 | 2026-11-30 | Lift langchain4j's MCP transport message cap (maxMessageSize = Integer.MAX_VALUE) | EDDI's eddi.llm.max-response-bytes on BoundedJdkHttpClient stays the single, operator-configurable bound; the library's fixed 20 MiB would silently override it | Keeping the 20 MiB default (silently lowers the configured cap); mirroring the EDDI cap into it (two caps that measure different things) |
