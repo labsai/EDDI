@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.PropertyValues;
@@ -153,6 +154,14 @@ public class Conversation implements IConversation {
      * onto the next one, so the bound holds across pauses and reloads.
      */
     private int revisionRoundsUsed;
+    /**
+     * Whether this run starts a new step of an existing conversation (not a rerun,
+     * not the start): only such a turn inherits the email gate's {@code everyTurn}
+     * pause from the conversation (EmailApprovalGate#preRunRequested).
+     */
+    private boolean newTurn;
+    /** Whether this run is the conversation's {@code CONVERSATION_START} turn. */
+    private boolean startTurn;
 
     /**
      * Agent Health: the execution ids of the undone steps this turn's new step
@@ -316,10 +325,12 @@ public class Conversation implements IConversation {
         // enableMemoryTools)
         loadUserProperties(conversationMemory, context);
 
+        startTurn = true;
         try {
             var lifecycleData = prepareLifecycleData("", context, null);
             executeConversationStep(lifecycleData, null);
         } finally {
+            startTurn = false;
             TurnExecutions.stamp(conversationMemory.getCurrentStep(), discardedExecutions);
             recordAgentVersion();
             checkActionsForConversationEnd();
@@ -580,8 +591,17 @@ public class Conversation implements IConversation {
 
         checkIfConversationInProgress();
 
+        // A step the email gate rejected keeps its input away from every model: a rerun
+        // would rebuild the request from that very step, with no new approval asked.
+        // The sender's next mail is a new step and is gated on its own.
+        if (!startNewStep && conversationMemory.getCurrentStep() != null && conversationMemory.getCurrentStep()
+                .getData(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY) != null) {
+            throw new ConversationNotReadyException("The last step was rejected by the email approval gate and cannot be re-run.");
+        }
+
         try {
             setConversationState(ConversationState.IN_PROGRESS);
+            newTurn = startNewStep;
 
             if (startNewStep) {
                 startNextStep();
@@ -1757,10 +1777,43 @@ public class Conversation implements IConversation {
                 IData<?> current = keepReplacements ? step.getData(datum.getKey()) : null;
                 step.storeData(current != null ? current : datum);
             });
+            if (first) {
+                // The gate a mail turn carries is recorded on the conversation, so its
+                // later turns without one (a self-continuation, a scheduled check-back)
+                // are gated as it was (EmailApprovalGate#of).
+                EmailApprovalGate.record(conversationMemory, data);
+                pauseBeforeRunIfEmailGateAsks(data, executableWorkflow.getWorkflowId());
+            }
             first = false;
             ILifecycleManager lifecycleManager = executableWorkflow.getLifecycleManager();
             lifecycleManager.executeLifecycle(conversationMemory, lifecycleTaskTypes);
         }
+    }
+
+    /**
+     * The email approval gate's pause before the agent runs (email plan v3 §8.1,
+     * {@code firstContact} / {@code everyTurn}): once the turn's input and context
+     * are on the step and before its first task — for a new conversation before
+     * {@code CONVERSATION_START}, so nothing of the agent runs and no model is
+     * called. A RULE pause on the first workflow at task index {@code -1}: the
+     * resume continues at index 0, i.e. runs the whole turn. The marker tells the
+     * resume (and the timeout bookmark) that this was the email gate's pause.
+     */
+    private void pauseBeforeRunIfEmailGateAsks(List<IData<?>> data, String firstWorkflowId) throws ConversationPauseException {
+        EmailApprovalGate.Policy gate = EmailApprovalGate.preRunRequested(conversationMemory, data, newTurn);
+        if (gate == null) {
+            return;
+        }
+        // The marker says whether the held turn is the conversation's start: a rejected
+        // start ends the conversation (rejectBeforeRun).
+        conversationMemory.getCurrentStep()
+                .storeData(new Data<>(EmailApprovalGate.PRE_RUN_MARKER, startTurn
+                        ? EmailApprovalGate.PRE_RUN_START
+                        : EmailApprovalGate.INHERITED_PRE_RUN_REASON.equals(gate.pauseReason())
+                                ? EmailApprovalGate.PRE_RUN_INHERITED
+                                : Boolean.TRUE));
+        String reason = gate.pauseReason() != null && !gate.pauseReason().isBlank() ? gate.pauseReason() : EmailApprovalGate.DEFAULT_PRE_RUN_REASON;
+        throw new ConversationPauseException(firstWorkflowId, -1, reason, ConversationPauseException.PauseOrigin.RULE);
     }
 
     /**
@@ -2301,6 +2354,25 @@ public class Conversation implements IConversation {
             // gracefully (Task 9). Only RULE pauses short-circuit on REJECTED.
             boolean toolPause = "TOOL_CALL".equals(conversationMemory.getHitlPauseType());
 
+            // The email gate's pause before the agent ran (pauseBeforeRunIfEmailGateAsks):
+            // nothing of the turn has run, so there is no draft to revise or edit. A
+            // rejection answers with the target's rejectedReply (none in trigger mode);
+            // an approval runs the whole turn from its first task.
+            IData<Object> emailPreRunMarker = toolPause ? null : currentStep.getData(EmailApprovalGate.PRE_RUN_MARKER);
+            boolean emailPreRun = emailPreRunMarker != null;
+            if (emailPreRun) {
+                currentStep.removeData(EmailApprovalGate.PRE_RUN_MARKER);
+                if (decision.getVerdict() == HitlDecision.HitlVerdict.REJECTED) {
+                    rejectBeforeRun(currentStep, EmailApprovalGate.PRE_RUN_START.equals(emailPreRunMarker.getResult()));
+                    return;
+                }
+                // The pre-run decision under its own key: hitlDecision is rewritten by every
+                // later resume of this step (a tool pause of the approved turn), and the
+                // mail channel must still read this approval as the one of the mail.
+                currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.APPROVED_OUTPUT_VALUE);
+                decision.setEditedAnswer(null);
+            }
+
             // onRejection: REVISE — the answer a rule pause kept for revision. Taken
             // off the step on every decision; its round count carries over to any
             // later pause of this turn.
@@ -2468,6 +2540,38 @@ public class Conversation implements IConversation {
             }
             if (outputProvider != null)
                 outputProvider.renderOutput(conversationMemory);
+        }
+    }
+
+    /**
+     * A rejected email pre-run pause: the turn ends without running, answered with
+     * the target's {@code rejectedReply} when it has one, and marked so the email
+     * reply path sends that text rather than a generic one.
+     * <p>
+     * A rejected <em>start</em> — the conversation was held before
+     * {@code CONVERSATION_START} — also ends the conversation: its start never ran,
+     * so it must not stay READY for a later mail of the thread (or the sender's
+     * correlation) to continue as if it had. The next mail starts a fresh one.
+     */
+    private void rejectBeforeRun(IWritableConversationStep currentStep, boolean heldStart) {
+        EmailApprovalGate.Policy gate = EmailApprovalGate.of(conversationMemory);
+        String reply = gate != null ? gate.rejectedReply() : null;
+        if (reply != null && !reply.isBlank()) {
+            var rejectionData = new Data<>(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
+            rejectionData.setPublic(true);
+            currentStep.storeData(rejectionData);
+            currentStep.addConversationOutputList(MemoryKeys.OUTPUT_PREFIX, List.of(reply));
+        }
+        currentStep.addConversationOutputString(EmailApprovalGate.REJECTED_OUTPUT_KEY, EmailApprovalGate.REJECTED_OUTPUT_VALUE);
+        // A person (or the expiry) kept this turn's input away from the agent, so no
+        // later turn may hand it to a model as history either: the step is withheld
+        // exactly like an input a guardrail refused (the LLM history, the rolling
+        // summary and the recall tool all read this flag).
+        currentStep.storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + EmailApprovalGate.WITHHELD_BY, Boolean.TRUE));
+        clearHitlStatusMarker(currentStep);
+        clearHitlBookmark();
+        if (heldStart) {
+            endConversation();
         }
     }
 

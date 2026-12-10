@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
 import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -29,6 +30,7 @@ import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -798,7 +800,8 @@ public class SchedulePollerService {
             return true;
         }
         Instant nextFire = computeNextFire(stored, due);
-        if (nextFire == null && ConversationContinuations.isContinuationSchedule(schedule.getMetadata())) {
+        if (nextFire == null
+                && (ConversationContinuations.isContinuationSchedule(schedule.getMetadata()) || isCheckBackAwaitingStartApproval(schedule))) {
             nextFire = Instant.now().plus(ConversationContinuations.DEFER_INTERVAL);
         }
         if (nextFire == null) {
@@ -818,6 +821,23 @@ public class SchedulePollerService {
         }
         recordSkip(schedule, nextFire);
         return true;
+    }
+
+    /**
+     * Whether a one-shot skip is a check-back's own conversation waiting for the
+     * approval of a tool call of its startup (email plan v3 §5.3): a check-back
+     * that carries the booking mail turn's gate starts a fresh conversation, whose
+     * CONVERSATION_START can pause on a call the gate holds, and the scheduled
+     * message then cannot be submitted until that is decided. The skip is not a
+     * failed delivery: it is deferred like a continuation, without counting a
+     * failure, and the retry reuses the occurrence's conversation, so the message
+     * is sent once the start settles. A pause nobody answers ends through the
+     * approval's own timeout, which settles the conversation.
+     */
+    static boolean isCheckBackAwaitingStartApproval(ScheduleConfiguration schedule) {
+        Map<String, Object> metadata = schedule.getMetadata();
+        return !"persistent".equals(schedule.getConversationStrategy()) && metadata != null
+                && metadata.get(EmailApprovalGate.SCHEDULE_METADATA_KEY) instanceof Map<?, ?>;
     }
 
     private void recordSkip(ScheduleConfiguration schedule, Instant nextFire) {

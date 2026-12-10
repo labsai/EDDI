@@ -121,6 +121,7 @@ behalf, and the engine trusts them to decide what a turn may do:
 | `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail started (`email`), so its turns cannot change channel integrations or decide approvals |
 | `attachmentShareDepth` | `converse_with_agent` with [files](langchain.md#handing-files-to-a-delegated-agent) | How many hops the files handed to this conversation have travelled, which `documents.sharing.maxDepth` bounds. Its extension `attachmentShareDepthMax` carries the sender's hop limit and is reserved with it |
 | `emailIntegration` | [Email channel](email-integration.md) | The integration a mail's turn came from |
+| `emailApproval` | The [email channel](email-integration.md#keeping-an-email-agent-in-bounds) | The target's approval gate for a mail turn: its policy, read-only tools, whether the mail waits before the agent runs, the reply to a rejection |
 
 A client cannot set them. EDDI drops these keys from the context of every externally
 supplied request — `POST /agents/{agentId}/start`, `POST /agents/{conversationId}`

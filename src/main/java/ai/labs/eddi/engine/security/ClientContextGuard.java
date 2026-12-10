@@ -90,6 +90,12 @@ public class ClientContextGuard {
      * has travelled to reach the conversation ({@code documents.sharing.maxDepth}).
      */
     public static final String KEY_ATTACHMENT_SHARE_DEPTH = "attachmentShareDepth";
+    /**
+     * Written by the email channel; the target's approval gate for a mail turn
+     * ({@link EmailApprovalGate}). A client value could name its own read-only
+     * tools, so only EDDI may set it.
+     */
+    public static final String KEY_EMAIL_APPROVAL = EmailApprovalGate.CONTEXT_KEY;
 
     /**
      * Written by the email inbound processor; names the integration a mail's turn
@@ -111,7 +117,7 @@ public class ClientContextGuard {
     public static final Set<String> RESERVED_KEYS = Set.of(KEY_GROUP_ID, KEY_GROUP_CONVERSATION_ID, KEY_GROUP_DEPTH,
             KEY_GROUP_TRANSCRIPT, KEY_DYNAMIC_AGENT_CONFIG, KEY_DYNAMIC_CREATED_AGENT_IDS, KEY_DELEGATION_DEPTH, KEY_SELF_CONTINUATION,
             KEY_DELEGATION_MAX_COST, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN, KEY_ATTACHMENT_SHARE_DEPTH,
-            KEY_EMAIL_INTEGRATION);
+            KEY_EMAIL_INTEGRATION, KEY_EMAIL_APPROVAL);
 
     private final Set<String> permittedReservedKeys;
 

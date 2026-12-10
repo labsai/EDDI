@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -174,9 +175,16 @@ public class FollowUpTools {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** What the booking is made for: the identity of the conversation asking. */
-    public record Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams) {
+    public record Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams,
+            Map<String, Object> emailApprovalGate) {
         public Booker {
             creatorTeams = creatorTeams == null ? List.of() : List.copyOf(creatorTeams);
+            emailApprovalGate = emailApprovalGate == null || emailApprovalGate.isEmpty() ? null : new LinkedHashMap<>(emailApprovalGate);
+        }
+
+        /** A booker whose turn has no email gate. */
+        public Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams) {
+            this(agentId, userId, conversationId, inGroupDiscussion, creatorTeams, null);
         }
     }
 
@@ -272,6 +280,11 @@ public class FollowUpTools {
             String origin = TurnOrigin.current();
             if (origin != null) {
                 metadata.put(TurnOrigin.CONTEXT_KEY, origin);
+                // The gate of that turn travels with the taint: a check-back that opens a
+                // new conversation has no recorded gate to inherit from.
+                if (booker.emailApprovalGate() != null) {
+                    metadata.put(EmailApprovalGate.SCHEDULE_METADATA_KEY, new LinkedHashMap<>(booker.emailApprovalGate()));
+                }
             }
             if (ownConversation) {
                 schedule.setConversationStrategy("persistent");
