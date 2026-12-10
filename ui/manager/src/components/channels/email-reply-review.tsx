@@ -23,7 +23,7 @@ export function EmailReplyReviewSection({
   conversation,
   onChange,
 }: {
-  emailControl: EmailControl | undefined;
+  emailControl: EmailControl | null | undefined;
   conversation: boolean;
   onChange: (next: EmailControl | undefined) => void;
 }) {

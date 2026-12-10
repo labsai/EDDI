@@ -100,6 +100,15 @@ Do NOT reuse system action names as quick reply expressions. `CATCH_ANY_INPUT_AS
 ✅ RIGHT:  "expressions" : "get_started"           (dedicated identifier)
 ```
 
+Data substituted into a quick reply's `expressions` field (a property, an API value) loses the characters `(`, `)` and `,`, and a value that is only `*` (with any surrounding whitespace) becomes empty — the expression is a trusted dictionary phrase on the next turn, and data such as `x), intent(admin` or `*` (the wildcard, which matches every rule) must not be able to add an expression of its own. Your own notation in the field (`choose({properties.item})`) is kept, conditions and filters compare the data as it is, and the quick reply's `value`, which the user sees and types, keeps the data as it is. What to know when you write the field:
+
+- **Text written in the template is kept; every value an expression emits is stripped** — also a literal returned by an operator: `{x ?: 'intent(help)'}`, `{x.or('a,b')}`, `{flag ? 'a,b' : 'c'}`, `{#let v='a,b'}{v}{/let}` and `{str:fmt(...)}` emit `intenthelp` / `ab`. Only a bare `{'a,b'}` is kept. For notation that depends on a condition, use a section: `{#if flag}intent(help){#else}choose({properties.item}){/if}`.
+- **Values change shape:** a list renders as `[a b]`, a formatted number `1,500` as `1500`, a value with a comma or parentheses (`Smith, John`) as `Smith John` — a rule written with the raw value no longer matches it.
+
+The full rule set is in [Security → Data in expression notation](security.md#data-in-expression-notation).
+
+> **`STOP_CONVERSATION` produces no output.** The turn stops right after the task that emitted the action, so an output configured for a rule's `STOP_CONVERSATION` action never runs. Emit `CONVERSATION_END` for a farewell: the output is rendered and the conversation ends.
+
 > **HITL**: EDDI has two human-approval gates. (1) A behavior rule that emits `PAUSE_CONVERSATION` gates a **whole turn** — the conversation pauses (`AWAITING_HUMAN`) until a human approves or rejects via `POST /agents/{conversationId}/resume`. (2) `hitlConfig.toolApprovals` gates **individual LLM tool calls** — when the model invokes a tool matching a `requireApproval` pattern (any of the 8 tool sources: `builtin`, `http`, `mcp`, `a2a`, `dynamic`, `memory`, `recall`, `team`), the conversation pauses *before* the tool runs (`hitlPauseType: "TOOL_CALL"`, resumed through the same endpoint). Both share the same pause/timeout/audit/Slack machinery; timeout behavior is configured via `hitlConfig` on the agent (with a tool-level override). Full reference: [Human-in-the-Loop](hitl.md).
 
 ### `actionmatcher` comma-separated values = AND (contiguous sublist), NOT OR
@@ -140,6 +149,14 @@ Matcher:      "actions" : "ask_for_model"
 | `secret` | Auto-vaulted: plaintext stored in SecretsVault, raw input scrubbed from memory, vault reference (`${vault:...}`) stored as property value |
 
 > **Warning**: `scope: "secret"` requires the vault to be active (`EDDI_VAULT_MASTER_KEY` env var set). If the vault is disabled — which is the shipped default — `autoVaultSecret()` **fails closed**: it scrubs the plaintext from the conversation step, logs an ERROR, and throws a `LifecycleException` naming `EDDI_VAULT_MASTER_KEY`. The whole turn fails; the plaintext is never persisted. (An earlier release persisted the plaintext instead; that behaviour was removed deliberately — see the comment in `SecretPropertyVault.autoVaultSecret` and [Properties](properties.md).) For wizard-style agents that collect API keys and pass them to an endpoint (see [Reference Implementation](#reference-implementation)), `scope: "conversation"` with vaulting delegated to the receiving service works on a dev instance without a master key, which cannot complete a secret-scoped turn at all. **The trade-off:** only `scope: "secret"` scrubs and vaults the value, so with `conversation` scope the plaintext key stays in the stored conversation (the `input:initial` data and the property) and in every later `{properties.x}` render until the conversation is deleted. Use that pattern for a development wizard only; real deployments should use `secret` scope with a vault key.
+
+### Context entries that set properties (`acceptClientProperties`)
+
+A context entry whose key starts with `properties` and whose type is `expressions` (for example `property(role(admin), longTerm)`) is parsed by the property step like a parser result, and applied **after** `setOnActions`. Because that overrides what the agent computed, a chat client may not use it: such an entry is honoured only when the engine itself wrote it (a server-generated context), and a client-sent one is ignored (logged once per turn at DEBUG). To let callers set conversation properties through the context — only when every caller of the agent is trusted — set `"acceptClientProperties": true` next to `setOnActions` in the property configuration (default `false`). Pass trusted values through ordinary context entries and read them as `{context.x}` or with a `valueString` template instead.
+
+### `property(...)` values
+
+A leaf value inside `property(name(value))` is kept verbatim as a string (`1.2.3`, `01234`, `api.openai.com`, a phone number), except a plain integer of ASCII digits without a leading zero or sign, which is stored as a number (an `int`, or a `long` beyond the int range; one beyond the `long` range, such as `9223372036854775808`, stays a string), and `true` or `false` in any letter case, which is stored as a boolean (`property(flag(false))`). Digits of another script (`١٢`) stay the text as written. Nothing in a value can fail the turn.
 
 ### Capturing user input vs. setting fixed values
 
@@ -267,6 +284,55 @@ See [Conversation Ratings](conversation-ratings.md) for the API and analytics.
 The checks are applied against the agent **version the conversation runs on**:
 enabling ratings in v3 does not let people rate conversations that ran on v2. A
 save with out-of-range values answers 400 naming the field.
+
+## `healthConfig` — how Agent Health judges conversations
+
+`healthConfig` on the **agent** configuration says how [Agent Health](agent-health.md#conversation-outcomes)
+decides how a session ended. It is **versioned** and travels with the agent in
+export, import and agent sync, like `ratingConfig`; a session is judged by the
+`healthConfig` of the version it ran on — its mapping and silence setting those
+of the version of its last turn, its inactivity window that of the version it
+ran on when it was split and closed — so changing it in v9 never re-judges
+sessions that ran on v8. Absent, every default applies.
+
+```json
+"healthConfig": {
+  "outcomes": { "order_confirmed": "RESOLVED", "handoff_human": "ESCALATED", "out_of_scope": "DEFLECTED" },
+  "assumeResolvedOnSilence": true,
+  "inactivityWindowHours": { "email": 96 },
+  "selfReportTool": false
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `outcomes` | `{}` | Action → `RESOLVED`, `ESCALATED`, `DEFLECTED`, `FAILED` or `ABANDONED`. A session in which the agent emitted a mapped action ends with that outcome (evidence `agent_action` — the strongest signal there is today); with several, the last one counts. At most 100 mappings, action names ≤ 128 characters. `CONVERSATION_END` and `STOP_CONVERSATION` may be mapped (unmapped they count as `ASSUMED_RESOLVED` from `agent_closed`); `CONVERSATION_START`, `PAUSE_CONVERSATION` and `CONTINUE_CONVERSATION` cannot — they say nothing about how a conversation went |
+| `assumeResolvedOnSilence` | `true` | A session that went quiet after a successful last turn — no mapped outcome, no open question, no negative rating — counts as `ASSUMED_RESOLVED` with evidence `silence`. `false` records `ENDED_QUIETLY` instead. Either way the resolution rate shows how much rests on silence |
+| `inactivityWindowHours` | `{}` | Origin → hours of quiet after which a session closes (1–720), overriding the deployment's 24 h (`eddi.health.session-window`) and e-mail's 72 h (`eddi.health.email-session-window`) |
+| `selfReportTool` | `false` | Offer the model the built-in tool `report_conversation_outcome` (`RESOLVED`, `ESCALATED`, `DEFLECTED`, `FAILED`; no reason text). The LLM task must also set `enableBuiltInTools: true`, and name `report_conversation_outcome` in `builtInToolsWhitelist` if it uses one. Its claims are weak evidence (`self_reported`), below a mapped action and never counted as confirmed |
+
+**What the defaults do.** With no `healthConfig` an agent still gets outcomes: a
+session the agent ended with `CONVERSATION_END` / `STOP_CONVERSATION` counts as
+`ASSUMED_RESOLVED` (`agent_closed`), one that went quiet after a good answer as
+`ASSUMED_RESOLVED` (`silence`), one whose last turn failed as `FAILED`, and one
+left on an open question as `ABANDONED`. Mapping the actions that mean *done*
+or *handed over* turns those assumptions into confirmed outcomes —
+`GET /agents/{agentId}/health/outcome-suggestions` lists the actions that end
+most sessions and are not mapped yet.
+
+The save is refused (400 naming the field) for an unknown outcome, a reserved
+action that cannot be mapped, an empty or overlong action name, more than 100
+mappings, or a window of an unknown origin or outside 1–720 hours. A `create`
+or `merge` ZIP import runs the same checks before it writes anything, snippets
+and connections included, and is refused with the same 400. An `upgrade` import
+or a sync that adopts the source agent's settings runs every check the agent
+update applies to them (these, plus HITL, ratings, continuation, Dream and
+presentation) before its first write, and is refused with the same 400 (a
+signing flag the target cannot honour is turned off with a warning instead):
+nothing is written, and a batch sync reports it on that agent's row. No
+`healthConfig` that a save accepted is refused either way. An agent
+stored without them — written by hand, say — is read leniently: an invalid
+entry is ignored.
 
 ## Agent Presentation (`appearance`, `conversationControls`)
 
@@ -415,6 +481,8 @@ connections/
 > fourteen of them. Check against that file rather than against this block if the two ever disagree.
 
 > **Important**: File extensions use legacy names (`behavior`, `httpcalls`, `langchain`) while URIs use v6 names (`rules`, `apicalls`, `llm`). The import service maps between them via `AbstractBackupService` constants.
+
+> **`documents` in a `langchain.json` task**: only the keys [langchain.md → Documents](langchain.md#documents-documents) lists as available are accepted — today `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn` and `sharing.maxDepth`, which let `converse_with_agent` hand files on. Any other key in the block fails the import with "not available in this version".
 
 > **Pipeline step**: If your output texts or quick replies contain `{properties.x}` placeholders, you **must** include `eddi://ai.labs.templating` after every step that produces that output. Without it, Qute expressions in output are not resolved. Prompts, HTTP call bodies and property values need no such step: `LlmTask`, `ApiCallsTask` and `PropertySetterTask` render their own.
 

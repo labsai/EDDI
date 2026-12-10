@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
 import type { ReactElement } from "react";
 import { GrantRequiredDialogHost } from "../components/secrets/grant-required-dialog";
+import { EndMemberConversationsPromptSlot } from "../components/groups/end-member-conversations-slot";
 import { AuthContext, GUEST_CONTEXT } from "../components/auth/auth-context";
 
 /**
@@ -64,6 +65,7 @@ export function renderWithProviders(
             {/* Every deploy flow asks its vault-grant question through this one
                 host, as the app does beside its toaster. */}
             <GrantRequiredDialogHost />
+            <EndMemberConversationsPromptSlot />
           </ThemeProvider>
         </QueryClientProvider>
       </MemoryRouter>
@@ -106,6 +108,7 @@ export function renderPage(
               <Route path={routePattern ?? path} element={element} />
             </Routes>
             <GrantRequiredDialogHost />
+            <EndMemberConversationsPromptSlot />
           </ThemeProvider>
         </QueryClientProvider>
       </MemoryRouter>

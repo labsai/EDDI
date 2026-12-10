@@ -208,7 +208,7 @@ public record SmimeIdentity(PrivateKey privateKey, List<X509Certificate> chain) 
     private static List<X509Certificate> orderLeafFirst(PrivateKey key, List<X509Certificate> certificates) {
         X509Certificate leaf = null;
         for (X509Certificate certificate : certificates) {
-            if (SmimeCertificateCheck.matches(key, certificate)) {
+            if (SmimeCertificateCheck.matches(certificate, key)) {
                 leaf = certificate;
                 break;
             }

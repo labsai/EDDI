@@ -1,6 +1,7 @@
-import { api } from "../api-client";
+import { api, type ApiResponse } from "../api-client";
 import { seg } from "./path-segment";
 import type { ApprovalContextView, HitlGranularity, HitlTimeoutPolicy } from "@eddi/core";
+import { isTerminalGroupState, type GroupConversation } from "@eddi/core/groups";
 
 // In @eddi/core because a stored group discussion carries them too.
 export type { ApprovalContextItem, ApprovalContextView, HitlGranularity, HitlTimeoutPolicy } from "@eddi/core";
@@ -343,6 +344,17 @@ export interface ToolApprovalsConfig {
    * gated; that stays in `requireApproval`/`exempt` above.
    */
   rules?: ApprovalRule[] | null;
+  /**
+   * Who may decide this agent's tool-call pauses (default OWNER_OR_ROLE).
+   * ROLE_ONLY: eddi-admin / eddi-approver (and the Slack approver list) only —
+   * the conversation's owner gets 403. A task-level value can narrow it, never
+   * widen it, in every task-approvals mode.
+   */
+  deciders?: "OWNER_OR_ROLE" | "ROLE_ONLY" | null;
+  /** false refuses per-call `amendedArguments` with 400 (default true). */
+  allowArgumentAmendments?: boolean | null;
+  /** true: a person's decision must name its `pauseId`, else 400 (default false). */
+  requirePauseId?: boolean | null;
 }
 
 /**
@@ -380,8 +392,9 @@ export interface AgentHitlConfig {
   onRejection?: HitlRejectionAction | null;
   /** Under `REVISE`, revisions one turn may take, 1..10 (absent = 3). */
   maxRevisionsPerTurn?: number | null;
-  /** Who is told when this agent pauses — `notify.email.recipients` today
-   *  (backend `HitlNotifyConfig`). Absent = nobody is notified. */
+  /** Who is told when this agent pauses — `notify.email.recipients` and
+   *  `notify.slack.integration` (backend `HitlNotifyConfig`). Absent = nobody
+   *  is mailed, and a Slack card only through the deployment default. */
   notify?: HitlNotifyConfig | null;
   /** What the approver sees next to the decision — draft, sources, claims. At most 8 blocks. */
   approvalContext?: ApprovalContextBlock[] | null;
@@ -396,13 +409,21 @@ export const DEFAULT_MAX_REVISIONS_PER_TURN = 3;
 export const MIN_REVISIONS_PER_TURN = 1;
 export const MAX_REVISIONS_PER_TURN = 10;
 
-/** `hitlConfig.notify` — needs the deployment's system mailer (`eddi.mail.smtp.*`). */
+/** `hitlConfig.notify`. `email` needs the deployment's system mailer (`eddi.mail.smtp.*`); groups take `slack` only. */
 export interface HitlNotifyConfig {
   email?: {
     /** 1–20 plain ASCII addresses; the backend refuses an empty list (400). */
     recipients: string[];
   } | null;
+  /** A Slack approval card, posted by the named channel integration into its `hitlApprovalChannel` (6.8+). */
+  slack?: {
+    /** The integration's `name`: not blank, at most {@link MAX_NOTIFY_INTEGRATION_NAME} characters, no `|`. */
+    integration: string;
+  } | null;
 }
+
+/** Mirrors `HitlConfigValidation.MAX_NOTIFY_INTEGRATION_NAME`. */
+export const MAX_NOTIFY_INTEGRATION_NAME = 255;
 
 /** Mirrors `HitlConfigValidation.MAX_NOTIFY_RECIPIENTS`. */
 export const MAX_NOTIFY_RECIPIENTS = 20;
@@ -421,6 +442,8 @@ export interface GroupHitlConfig {
   approvalCompletesBacklogTask?: boolean;
   /** What the approver sees next to the decision; `group.*` is available. At most 8 blocks. */
   approvalContext?: ApprovalContextBlock[] | null;
+  /** `notify.slack` only — the backend refuses `notify.email` for groups (6.8+). */
+  notify?: HitlNotifyConfig | null;
 }
 
 // ── SSE payload types (group surface) ─────────────────────────────
@@ -528,11 +551,46 @@ export function listAllGroupPendingApprovals(
   );
 }
 
-/** Cancel a group discussion.
- *  POST /groups/{groupId}/conversations/{gcId}/cancel */
+/**
+ * Cancel a group discussion. POST /groups/{groupId}/conversations/{gcId}/cancel
+ *
+ * Resolves with the status, because the endpoint answers two different things
+ * with a 2xx: **202** while a running discussion is stopping (the body is the
+ * still-running conversation — not cancelled yet), and **200** otherwise, with
+ * the state in the body: `CANCELLED`; `COMPLETED` / `FAILED` when it finished
+ * before the cancel landed; or a paused state when the cancel reached a run
+ * that was committing a pause, which is still stopping. An approver gets only a
+ * `{state}` receipt. A 409 (already terminal) is thrown as usual. Read it with
+ * {@link groupCancelResult}.
+ */
 export function cancelGroupDiscussion(
   groupId: string,
   gcId: string,
-): Promise<void> {
-  return api.post(`/groups/${seg(groupId)}/conversations/${seg(gcId)}/cancel`);
+): Promise<ApiResponse<GroupCancelBody | undefined>> {
+  return api.postWithResponse<GroupCancelBody | undefined>(
+    `/groups/${seg(groupId)}/conversations/${seg(gcId)}/cancel`,
+  );
 }
+
+/**
+ * What a cancel answer means for the person who pressed Stop:
+ * - `stopping` — 202: the running discussion stops once its current turn is done. Also a
+ *   200 naming a state that is not terminal: the cancel was signalled to a run
+ *   that was committing a pause (AWAITING_APPROVAL, AWAITING_HUMAN_INPUT), and
+ *   it is not over yet either;
+ * - `cancelled` — 200 with state CANCELLED (or no body, from an older backend);
+ * - `ended` — 200 with another terminal state: it finished before the cancel
+ *   landed, so saying "cancelled" would be false.
+ */
+export function groupCancelResult(
+  answer: Pick<ApiResponse<GroupCancelBody | undefined>, "status" | "data"> | null | undefined,
+): "stopping" | "cancelled" | "ended" {
+  if (answer?.status === 202) return "stopping";
+  const state = answer?.data?.state;
+  if (!state || state === "CANCELLED") return "cancelled";
+  return isTerminalGroupState(state) ? "ended" : "stopping";
+}
+
+/** The cancel endpoint's body: the conversation, or a `{state}` receipt. */
+export type GroupCancelBody = Pick<GroupConversation, "state"> &
+  Partial<Pick<GroupConversation, "id" | "outcome" | "outcomeReason">>;

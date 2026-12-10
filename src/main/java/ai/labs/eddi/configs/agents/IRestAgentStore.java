@@ -179,7 +179,8 @@ public interface IRestAgentStore extends IRestVersionInfo {
 
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
-    @Operation(description = "Create agent.")
+    @Operation(description = "Create agent. identity and dynamicOrigin are engine-owned and dropped from the body: a new agent "
+            + "starts with no signing keys and no sub-agent provenance (only create_sub_agent records one, server-side).")
     Response createAgent(AgentConfiguration agentConfiguration);
 
     @POST
@@ -216,8 +217,12 @@ public interface IRestAgentStore extends IRestVersionInfo {
     @Operation(operationId = "revokeAgentSigningKey", summary = "Revoke one of this agent's signing keys",
                description = "Marks identity.keys entry keyVersion revoked (every entry of that version, if it is declared twice) and "
                        + "saves the agent as a new, compatible version; the private key is then deleted from the secrets vault. "
-                       + "Revocation stops this agent signing with the key; peer verification does not refuse it yet, so a "
-                       + "message signed with it, by anyone holding a copy of its private key, can still verify. "
+                       + "Revocation stops this agent signing with the key, and a revoked key vouches for nothing: peers that "
+                       + "verify withhold entries signed with it, and audit verification reports them AGENT_KEY_REVOKED, "
+                       + "whenever they claim to have been signed. Deleting the private key from the vault is best effort: when "
+                       + "it succeeds, a node that already loaded the key can keep signing audit entries with it for up to 60 "
+                       + "seconds; when it fails (logged as a warning), the key stays in the vault and nodes keep loading it, "
+                       + "so entries signed with it go on being written, though they never verify. "
                        + "keyVersion 0 is the legacy unversioned key (identity.publicKey), which has no revoked flag and is removed "
                        + "instead; an identity.keys entry declared as version 0 is revoked with it. Revoking the newest key stops the agent signing — it does not fall back to an older key — so "
                        + "generate its replacement first; until then a save with signInterAgentMessages on is refused. Revoking a key "
@@ -264,11 +269,18 @@ public interface IRestAgentStore extends IRestVersionInfo {
             + "The version must be the Agent's current one whenever cascade=true or permanent=true, otherwise the "
             + "request is refused with 409 before anything is deleted. An Agent that is already soft-deleted has no "
             + "current version to be stale against: permanent=true still purges its history and its vault keys, and "
-            + "the cascade is skipped rather than refused.")
+            + "the cascade is skipped rather than refused. An Agent that is deployed and has active conversations is not "
+            + "deleted: 409 with code AGENT_HAS_OPEN_CONVERSATIONS, as for undeploy, unless the request carries "
+            + "endAllActiveConversations=true.")
     @APIResponse(responseCode = "200", description = "Agent deleted successfully.")
     @APIResponse(responseCode = "404", description = "Agent not found.")
     @APIResponse(responseCode = "409",
-                 description = "cascade=true or permanent=true against a version that is not the current one; nothing was deleted.")
+                 description = "cascade=true or permanent=true against a version that is not the current one, or the deployed agent "
+                         + "has active conversations (JSON body: error, code AGENT_HAS_OPEN_CONVERSATIONS, openConversations, "
+                         + "openConversationsCount, override); nothing was deleted and no conversation was ended.")
+    @APIResponse(responseCode = "503",
+                 description = "The open conversations could not be counted (JSON body: error, code IN_USE_CHECK_FAILED, retryable; "
+                         + "Retry-After header); nothing was deleted.")
     // @formatter:off
     Response deleteAgent(@PathParam("id") String id,
             @Parameter(name = "version", required = true, example = "1",
@@ -291,6 +303,20 @@ public interface IRestAgentStore extends IRestVersionInfo {
                     + "so a resource shared at a different pinned version can be recovered. "
                     + "The workflow delete this cascades into reports its own skipped extensions in "
                     + "X-Cascade-Skipped; that header is not propagated onto this response.")
-            @QueryParam("cascade") @DefaultValue("false") Boolean cascade);
+            @QueryParam("cascade") @DefaultValue("false") Boolean cascade,
+            @Parameter(name = "endAllActiveConversations", description = "If true, end the active conversations of the agent's "
+                    + "deployed versions (end reason agent-deleted) and delete it. They are ended only after every check that "
+                    + "can still refuse the delete has passed. Conversations paused for a human approval are neither counted "
+                    + "nor ended. If false (default), a deployed agent with active conversations is refused with 409 and "
+                    + "code AGENT_HAS_OPEN_CONVERSATIONS.")
+            @QueryParam("endAllActiveConversations") @DefaultValue("false") Boolean endAllActiveConversations);
     // @formatter:on
+
+    /**
+     * {@link #deleteAgent} without ending open conversations: refused while there
+     * are any.
+     */
+    default Response deleteAgent(String id, Integer version, Boolean permanent, Boolean cascade) {
+        return deleteAgent(id, version, permanent, cascade, false);
+    }
 }

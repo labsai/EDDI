@@ -45,6 +45,16 @@ final class OpenXmlPackage {
     private static final int AUXILIARY_PARTS = 16;
 
     /**
+     * How many metadata parts
+     * {@link #read(byte[], Predicate, Predicate, ExtractionLimits)} keeps: two per
+     * page (a relationship part and a table, say) plus the same headroom as the
+     * pages get.
+     */
+    static int metadataCeiling(ExtractionLimits limits) {
+        return 2 * limits.maxParts() + AUXILIARY_PARTS;
+    }
+
+    /**
      * How far into an archive to look for the part that names its format. The
      * marker is within the first handful of entries in every file these formats
      * produce; a file that hides it past this point is not one of them.
@@ -55,10 +65,15 @@ final class OpenXmlPackage {
     static final String EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     static final String POWERPOINT_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
-    private final Map<String, byte[]> parts;
+    /** No metadata: the reader stops at the page ceiling, as it always did. */
+    static final Predicate<String> NO_METADATA = name -> false;
 
-    private OpenXmlPackage(Map<String, byte[]> parts) {
+    private final Map<String, byte[]> parts;
+    private final boolean metadataSkipped;
+
+    private OpenXmlPackage(Map<String, byte[]> parts, boolean metadataSkipped) {
         this.parts = parts;
+        this.metadataSkipped = metadataSkipped;
     }
 
     /**
@@ -69,15 +84,37 @@ final class OpenXmlPackage {
      *             decompresses past the limit
      */
     static OpenXmlPackage read(byte[] content, Predicate<String> wanted, ExtractionLimits limits) {
+        return read(content, wanted, NO_METADATA, limits);
+    }
+
+    /**
+     * {@link #read(byte[], Predicate, ExtractionLimits)}, also keeping the parts
+     * {@code metadata} accepts — a sheet's relationships, its tables — on a count
+     * of their own ({@link #metadataCeiling}), so that metadata cannot use up the
+     * room of the pages: once that count is reached, further metadata is skipped
+     * (and {@link #metadataSkipped} says so) and the pages are still read. Past the
+     * page ceiling the archive is still walked for metadata, under the same byte
+     * budget, because a part that comes after the pages may belong to one of them.
+     */
+    static OpenXmlPackage read(byte[] content, Predicate<String> wanted, Predicate<String> metadata, ExtractionLimits limits) {
         Map<String, byte[]> parts = new LinkedHashMap<>();
         long budget = limits.maxUncompressedBytes();
         int partCeiling = limits.maxParts() + AUXILIARY_PARTS;
+        int metadataLeft = metadataCeiling(limits);
+        int pages = 0;
+        boolean skipped = false;
 
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(content))) {
             ZipEntry entry;
             byte[] buffer = new byte[COPY_BUFFER];
-            while ((entry = zip.getNextEntry()) != null && parts.size() < partCeiling) {
-                if (entry.isDirectory() || !wanted.test(entry.getName())) {
+            while ((entry = zip.getNextEntry()) != null && (pages < partCeiling || metadata != NO_METADATA)) {
+                boolean isPage = pages < partCeiling && wanted.test(entry.getName());
+                boolean isMetadata = !isPage && !wanted.test(entry.getName()) && metadata.test(entry.getName());
+                if (isMetadata && metadataLeft <= 0) {
+                    skipped = true;
+                    isMetadata = false;
+                }
+                if (entry.isDirectory() || (!isPage && !isMetadata)) {
                     // Drained through the same accounting rather than skipped. Moving
                     // to the next entry inflates the rest of this one anyway, so a
                     // file whose first entry deflates a thousand to one would cost
@@ -103,13 +140,26 @@ final class OpenXmlPackage {
                     part.write(buffer, 0, read);
                 }
                 parts.put(entry.getName(), part.toByteArray());
+                if (isPage) {
+                    pages++;
+                } else {
+                    metadataLeft--;
+                }
             }
         } catch (UnreadableDocumentException e) {
             throw e;
         } catch (IOException | RuntimeException e) {
             throw new UnreadableDocumentException("This file could not be read as an Office document.", e);
         }
-        return new OpenXmlPackage(parts);
+        return new OpenXmlPackage(parts, skipped);
+    }
+
+    /**
+     * Whether a metadata part was left unread because there were more than
+     * {@link #metadataCeiling} of them: its absence then proves nothing.
+     */
+    boolean metadataSkipped() {
+        return metadataSkipped;
     }
 
     /**

@@ -128,6 +128,45 @@ const WRITABLE_EXTENSION_STORES = WORKFLOW_EXTENSION_STORES;
 const PATCHABLE_EXTENSION_STORES = ["llmstore/llms", "apicallstore/apicalls", "mcpcallsstore/mcpcalls"] as const;
 
 /**
+ * The Agent Health reads (EDDI 6.7.0+), granted in {@link READ_ENDPOINTS} and
+ * named by the prompt's health section. Declared here, before the allow-list
+ * that spreads it.
+ */
+const HEALTH_READS = [
+  "GET /agents/{agentId}/usage",
+  "GET /agents/{agentId}/health",
+  "GET /agents/{agentId}/health/series",
+  "GET /agents/{agentId}/health/compare",
+  "GET /agents/{agentId}/health/sessions",
+  "GET /agents/{agentId}/health/outcome-suggestions",
+  "GET /health/agents",
+  // H4: how an agent's health is judged (its profile, the presets) and which
+  // owner report links exist (never their tokens). EDIT on the agent for the
+  // link list, VIEW for the rest — the backend checks both.
+  "GET /agents/{agentId}/health/profile",
+  "GET /health/presets",
+  "GET /agents/{agentId}/health/reports",
+] as const;
+
+/**
+ * The Agent Health write (EDDI 6.7.0+, H4), granted in {@link WRITE_ENDPOINTS}
+ * and gated like every write: saving a health profile. It re-bands every measure
+ * and can change the status at once, and it is undone by putting back the
+ * profile read before.
+ *
+ * Deliberately NOT granted:
+ * - `DELETE /agents/{agentId}/health/profile` and
+ *   `DELETE /agents/{agentId}/health/reports/{id}` — the write scope holds no
+ *   DELETE (nothing here can be undone by the operator).
+ * - `POST /agents/{agentId}/health/reports`. Creating a link returns its token —
+ *   the credential of an unauthenticated page — and a tool result is stored in
+ *   the operator's conversation memory and the audit ledger, where it would
+ *   outlive the moment it was meant to be shown once. An admin creates and
+ *   revokes links in the Manager.
+ */
+const HEALTH_WRITES = ["PUT /agents/{agentId}/health/profile"] as const;
+
+/**
  * Read endpoints the operator is allowed to call.
  *
  * These are OpenAPI path templates copied verbatim from EDDI's spec.
@@ -290,6 +329,35 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /ragstore/rags/{id}/ingestion/{ingestionId}/status",
   "GET /ragstore/rags/{id}/sources/{sourceId}/runs",
   "GET /ragstore/rags/{id}/sources/{sourceId}/files",
+  // Vector space (EDDI after 6.7.1 — #1489, in no release yet): which
+  // embedding model the vectors were made with against the one the
+  // configuration names (VIEW, no side effect), the answer to "retrieval
+  // fails after I changed the embedding model". This entry raises the
+  // operator's backend floor to the first release carrying #1489:
+  // findMissingEndpoints refuses activation on an older backend. Its fix,
+  // `POST …/reembed`, removes every vector and re-runs every enabled source,
+  // so it stays excluded with the other ingestion writes.
+  "GET /ragstore/rags/{id}/vector-space",
+  // An email integration's mail log (EDDI 6.8+): one row per mail it received or
+  // sent — state, refusal reason, conversation id and the counterpart address,
+  // never a subject or body — so "why didn't EDDI answer my mail?" has an
+  // answer. The backend requires edit access to the integration. A row's
+  // `reason` is a fixed category, plus — for a failed send — a relay's error text
+  // (at most 300 characters, credential-redacted), which can quote the remote
+  // mail server; a delivery report's Status is cut to its RFC 3463 code, so a
+  // forged report adds no words of its own. The counterpart is a sender's or
+  // recipient's address. Both are less sender text than the email conversations
+  // the conversation reads above already hand the operator, all of it under the
+  // prompt's rule 1 (tool output is data, not instructions).
+  // The suppression list stays ungranted: it holds hashes only, which answer
+  // nothing the log does not.
+  //
+  // Deliberately NOT granted: `POST …/email-log/lookup` (the by-Message-ID
+  // lookup). It reads only, but it is a POST, and the gate decides by method —
+  // READ_ENDPOINTS means "GETs" (see TEST_DRIVE_WRITES). The listing's `since`/
+  // `until`/`reason` filters find the same row; the admin has the lookup box in
+  // the Manager.
+  "GET /channelstore/channels/{id}/email-log",
   // Audit
   "GET /auditstore/agent/{agentId}",
   // Administrative actions — who changed, deployed, imported, erased or was
@@ -430,6 +498,32 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /hitl/autonomy",
   "GET /hitl/autonomy/{agentId}/category",
   "GET /hitl/samples/pending-count",
+  // Agent Health (EDDI 6.7.0+): how much an agent is used, and how healthy it is
+  // over time — reliability split into agent-caused and platform failures, Apdex,
+  // cost, adoption, ratings where permitted — per version, with change markers,
+  // a version compare and the portfolio. Counts and rates only, no conversation
+  // content; VIEW on the agent is checked by the backend, and the quality
+  // section comes back restricted unless the caller may read ratings.
+  //
+  // The sessions drill-down (EDDI 6.7.0+, H3) is granted: it lists session ids
+  // and outcomes, never content or user ids, and the backend applies the
+  // conversation-review rule (EDIT on the agent and review enabled on the
+  // version) to the operator's caller like to anyone. Outcome suggestions only
+  // read; applying a mapping is an ordinary agent update.
+  //
+  // H4 adds the status with its reasons, the health profile and the presets
+  // (reads here; the profile save is in WRITE_ENDPOINTS, gated), and the list
+  // of owner report links. Creating or revoking a link is deliberately not
+  // granted at all — see HEALTH_WRITES.
+  ...HEALTH_READS,
+  // Which dedicated mailboxes a MAILBOX connection has linked, and whether each
+  // grant is usable — "why does my Gmail integration say not connected?". Address,
+  // status and timestamps only, never tokens (eddi-admin). Deliberately NOT
+  // granted: `POST /connections/{name}/mailbox-grants/authorize` (linking is a
+  // browser sign-in AS the mailbox, which no tool can perform) and
+  // `…/mailbox-grants/unlink` (it stops an integration reading mail): both stay
+  // the admin's, on the connection's page.
+  "GET /connections/{name}/mailbox-grants",
 ] as const;
 
 /**
@@ -646,6 +740,8 @@ export const WRITE_ENDPOINTS: readonly string[] = [
   // every other write (`http.patch:*`), and for llmstore only ever approvable
   // through gate-guard.ts.
   ...PATCHABLE_EXTENSION_STORES.map((store) => `PATCH /${store}/{id}`),
+  // Agent Health profile save — see HEALTH_WRITES. Gated by `http.put:*`.
+  ...HEALTH_WRITES,
   // The ONE channelstore write, by the email control plan v3 §5.4, which
   // narrows the "channelstore writes stay excluded" rule of
   // planning/operator-write-scope-plan.md to exactly this endpoint. It edits
@@ -1017,6 +1113,39 @@ export function grantsOversightReads(endpoints: readonly string[]): boolean {
   return OVERSIGHT_READS.every((entry) => set.has(entry));
 }
 
+/**
+ * Whether the Agent Health reads are granted — usage, the report, its series,
+ * the version compare, the session drill-down, the outcome suggestions, the
+ * portfolio, the profile, the presets and the report-link list. The prompt's
+ * health section names all ten, so it is shown only when every one is held.
+ */
+export function grantsHealthReads(endpoints: readonly string[]): boolean {
+  const set = new Set(endpoints);
+  return HEALTH_READS.every((entry) => set.has(entry));
+}
+
+/** Whether a knowledge base's recorded and configured embedding space can be compared. */
+export function grantsVectorSpaceReads(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("GET /ragstore/rags/{id}/vector-space");
+}
+
+/**
+ * Whether a knowledge base can be re-embedded. Never granted today; the prompt's
+ * "you cannot start a re-embed" line is derived from it rather than asserted.
+ */
+export function grantsReembed(endpoints: readonly string[]): boolean {
+  return new Set(endpoints).has("POST /ragstore/rags/{id}/reembed");
+}
+
+/**
+ * Whether the Agent Health write is granted — the profile save. The prompt's
+ * health-writes lines name it.
+ */
+export function grantsHealthWrites(endpoints: readonly string[]): boolean {
+  const set = new Set(endpoints);
+  return HEALTH_WRITES.every((entry) => set.has(entry));
+}
+
 /** Whether an upload source's stored files can be listed. */
 export function grantsIngestionFileReads(endpoints: readonly string[]): boolean {
   return new Set(endpoints).has("GET /ragstore/rags/{id}/sources/{sourceId}/files");
@@ -1040,6 +1169,7 @@ export function grantsKnowledgeBaseAuthoring(endpoints: readonly string[]): bool
     // prompt appending "you cannot create a knowledge base" to an agent that can.
     set.has("POST /ragstore/rags/{id}") ||
     set.has("POST /ragstore/rags/{id}/ingest") ||
+    grantsReembed(endpoints) ||
     set.has("DELETE /ragstore/rags/{id}/documents")
   );
 }

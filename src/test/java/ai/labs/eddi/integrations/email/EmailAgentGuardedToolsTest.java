@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -149,24 +150,63 @@ class EmailAgentGuardedToolsTest {
 
     @Test
     @DisplayName("the save is refused, naming target and tool")
-    @SuppressWarnings("unchecked")
     void supportRefuses() {
+        var support = supportWithGuardedAgent();
+
+        var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(integration(targets()), null));
+        assertTrue(error.getMessage().contains("intake: update_email_senders"), error.getMessage());
+    }
+
+    @Test
+    @DisplayName("an update that keeps every target is not refused: tightening the senders of such an integration stays possible")
+    void unchangedTargetsNotReinspected() {
+        var support = supportWithGuardedAgent();
+        var tightened = integration(targets());
+        tightened.setPlatformConfig(Map.of("mode", "trigger", "transport", "imap", "connection", "exo", "host", "imap.example.com",
+                "address", "in@example.com", "senderBlocklist", "*@spam.example"));
+
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(tightened, "integration-1", integration(targets())));
+    }
+
+    @Test
+    @DisplayName("an update that points a target at another agent is still refused")
+    void repointedTargetStillInspected() {
+        var support = supportWithGuardedAgent();
+        var stored = targets();
+        stored.get(0).setTargetId("agent-0");
+
+        var error = assertThrows(BadRequestException.class,
+                () -> support.validateAgainstDeployment(integration(targets()), "integration-1", integration(stored)));
+        assertTrue(error.getMessage().contains("intake: update_email_senders"), error.getMessage());
+    }
+
+    /**
+     * Support whose inspector reports a guarded tool for any AGENT target it is
+     * asked about.
+     */
+    @SuppressWarnings("unchecked")
+    private static EmailChannelSupport supportWithGuardedAgent() {
         var inspectorMock = mock(EmailAgentToolsInspector.class);
-        when(inspectorMock.targetsHoldingGuardedTools(any())).thenReturn(List.of("intake: update_email_senders"));
+        when(inspectorMock.targetsHoldingGuardedTools(any())).thenAnswer(invocation -> {
+            List<ChannelTarget> asked = invocation.getArgument(0);
+            return asked.stream().anyMatch(t -> t.getType() == ChannelTarget.TargetType.AGENT)
+                    ? List.of("intake: update_email_senders")
+                    : List.of();
+        });
         Instance<ConnectionResolver> resolvers = mock(Instance.class);
         when(resolvers.isResolvable()).thenReturn(true);
         when(resolvers.get()).thenReturn(mock(ConnectionResolver.class));
         EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
         when(directory.scan()).thenReturn(List.of());
-        var support = new EmailChannelSupport(mock(SafeSocketConnector.class), resolvers, directory, mock(EmailPollScheduler.class),
-                inspectorMock);
+        return new EmailChannelSupport(mock(SafeSocketConnector.class), resolvers, directory, mock(EmailPollScheduler.class), inspectorMock);
+    }
+
+    private static ChannelIntegrationConfiguration integration(List<ChannelTarget> targets) {
         var configuration = new ChannelIntegrationConfiguration();
         configuration.setPlatformConfig(Map.of("mode", "trigger", "transport", "imap", "connection", "exo", "host", "imap.example.com",
                 "address", "in@example.com"));
-        configuration.setTargets(targets());
-
-        var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(configuration, null));
-        assertTrue(error.getMessage().contains("intake: update_email_senders"), error.getMessage());
+        configuration.setTargets(targets);
+        return configuration;
     }
 
     private static ApiCall call(String name, String method, String path) {

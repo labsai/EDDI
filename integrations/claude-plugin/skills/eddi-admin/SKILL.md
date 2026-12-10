@@ -131,6 +131,50 @@ out, and only an admin sees who rated.
 
 `read_docs("conversation-ratings")` has the scales and filters.
 
+## Agent health
+
+To answer "is this agent healthy?" or "why did it get worse?", read the numbers rather
+than sampling conversations:
+
+- `read_agent_health` — one agent over a period (7d, 30d, 90d): agent-caused failures
+  kept apart from provider/platform failures, Apdex and p95 duration, fallbacks, cost per
+  session, sessions and users, ratings (restricted unless you may read them). Each measure
+  has `value`, `n`, `baseline`, `delta`, `significant` and a `band`. GREY is not a
+  verdict: an `INFORMATIONAL` measure (`kind`; e.g. the platform failure rate, p95 duration)
+  is always GREY however large its `n` — read its value and change as usual — while a
+  scored measure is GREY when it has no value or too few samples (`n`, and the `hint`
+  says which). Say which of the two when you report a GREY measure. Report the measures
+  that are RED or changed significantly, with their `n`.
+  Effectiveness is judged per session: the resolution rate always splits into confirmed,
+  self-reported, agent-closed and silence parts — when most of it is silence, say it is an
+  assumption, not a result. Below the coverage minimum the rates are null with a hint.
+- `compare_agent_versions_health` — after a promotion: the new version since its first
+  turn against the old one's last days; `deltas` say `better` and `significant`.
+- `list_agent_health` — every agent you may view, the ones needing attention first, and
+  the platform incidents of the period. Attribute an agent's failures by its own failure classes in
+  `read_agent_health` (agent failures vs provider/platform failures); an incident on the same day is
+  supporting context only, never the evidence on its own.
+- `suggest_outcome_mappings` — the actions that end most sessions and are not mapped in
+  `healthConfig.outcomes`, with a suggested outcome; propose a mapping, never apply it unasked.
+- `list_agent_health_sessions` — the sessions behind a rate (filter by `outcomes` and
+  `evidence`); needs EDIT on the agent and conversation review on the version, else the
+  error says `FORBIDDEN` or `REVIEW_DISABLED`.
+
+Lead with the `status` (`NEEDS_ATTENTION`, `WATCH`, `HEALTHY`, `NOT_ENOUGH_DATA`) and its
+`reasons`; an INFO reason "rests mostly on silence" must be passed on whenever you quote the
+resolution rate. How the status is judged is the agent's health profile:
+
+- `read_agent_health_profile` — preset, critical measures, thresholds, budgets, SLO and
+  overrides (`stored: false` means only the preset's defaults); `list_health_presets` lists
+  `support`, `sales`, `assistant`, `task`.
+- `update_agent_health_profile` — stores a profile (EDIT on the agent), replacing the stored one.
+  Read it first and send back what is stored with your change, leaving out every field its
+  `defaulted` list names (a `thresholds.<measure>` entry means that one threshold): those come
+  from the preset, and sending them pins today's values. Never loosen thresholds to make an
+  agent look healthy, only when the admin asks.
+
+`read_docs("agent-health")` has every measure's definition.
+
 **Alerts.** Alert rules (written over REST; the Manager has no Alerts page yet) report low ratings,
 failed turns and turns whose result matched an `OUTPUT_MATCH` condition to an inbox,
 Slack or an https webhook. Events name no user; a rating comment, or an output-match

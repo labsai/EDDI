@@ -111,3 +111,5 @@ An independent review of the branch; each finding verified in the code first.
 - How Gmail, Outlook, Apple Mail and Thunderbird display the signature (plan §14 item 7), RSA-PSS support; Bouncy
   Castle's mailcap handlers under Quarkus classloading; a live run against the test mailbox.
 - Next: C3 (held mail review) builds on `emailControl`.
+
+**Follow-up (2026-12-01).** Test fixtures no longer look like secrets to gitleaks: `ConnectionResolverSmimeSigningTest` resolves the certificate reference to an opaque `resolved-smime-material-fixture` instead of a PEM-headed string (the resolver passes it through unread), and `SmimeCertificateCheck.matches` takes `(certificate, key)`, since the key-first parameter list matched the generic-api-key rule. `docs/email-integration.md` now says that a self-test can expire before collection when `pollSeconds` exceeds 900 or a failing poll is backing off, and how to avoid it.

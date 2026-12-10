@@ -6,7 +6,9 @@ package ai.labs.eddi.modules.llm.impl.orchestration;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -247,7 +249,19 @@ public class ToolApprovalGateSupport {
      * every gated turn.
      */
     public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals) {
-        boolean gateActive = effectiveToolApprovals != null
+        return normalizeToolCallIds(aiMessage, effectiveToolApprovals, false);
+    }
+
+    /**
+     * As {@link #normalizeToolCallIds(AiMessage, ToolApprovalsConfig)}, with
+     * {@code alwaysGated} for a call that can be gated without any
+     * {@code requireApproval} pattern: a mandatory-approval rule gates it whatever
+     * the patterns say, and the email approval gate gates calls of an agent that
+     * has no tool approvals of its own. Those calls need ids just the same (their
+     * reason, expiry and per-call decision are all keyed by them).
+     */
+    public static AiMessage normalizeToolCallIds(AiMessage aiMessage, ToolApprovalsConfig effectiveToolApprovals, boolean alwaysGated) {
+        boolean gateActive = alwaysGated || effectiveToolApprovals != null
                 && effectiveToolApprovals.getRequireApproval() != null
                 && !effectiveToolApprovals.getRequireApproval().isEmpty();
         if (!gateActive || !aiMessage.hasToolExecutionRequests()) {
@@ -381,7 +395,17 @@ public class ToolApprovalGateSupport {
             }
 
             String redacted = SecretRedactionFilter.redact(rawArgs);
-            call.setArgumentsRedacted(capUtf8(redacted, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES));
+            String shown = capUtf8(redacted, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES);
+            call.setArgumentsRedacted(shown);
+            // The approver reads argumentsRedacted, never argumentsRaw. If that copy
+            // was cut to the display cap, the approver did not see the whole call —
+            // a model could put benign fields first, pad past the cap and hide the
+            // fields that matter behind it. Approval must not execute what was not
+            // shown, so this is marked truncated exactly like a raw-cap overflow: the
+            // resume yields NOT_EXECUTED and amendments are refused.
+            if (HitlToolCallPreview.redactedCopyIsCut(redacted)) {
+                call.setArgsTruncated(true);
+            }
 
             // gateReason: the matched pattern (by call id), fall back to bare name.
             String reason = req.id() != null ? gateResult.gateReasonByCallId().get(req.id()) : null;
@@ -391,6 +415,14 @@ public class ToolApprovalGateSupport {
             // on a batch should be able to tell which call brought it.
             var callRule = req.id() != null ? ruleByCallId.get(req.id()) : null;
             call.setMatchedRule(callRule != null ? callRule.getMatch() : null);
+            // A mandatory approval (MandatoryApprovalRule) rides on the call: the resume
+            // enforces its approver, and the approver is shown why it is asked.
+            MandatoryApproval mandatory = gateResult.mandatoryOf(req);
+            if (mandatory != null) {
+                call.setMandatoryReasonCode(mandatory.reasonCode());
+                call.setMandatoryApprover(mandatory.approver().name());
+                call.setMandatorySummary(mandatory.summaryForApprover());
+            }
             pinResolvedRequest(call, req, resolvers);
             calls.add(call);
         }

@@ -102,7 +102,7 @@ class EmailReplySenderReplyReviewTest {
         LedgerEntry base = EmailReplyTestSupport.inbound(State.DONE);
         ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
                 base.sourceRef(), base.idempotencyKey(), base.recipient(), base.state(), base.attempts(), null, null, null, "awaiting_human",
-                base.createdAt(), base.updatedAt(), base.expiresAt(), null, null));
+                base.createdAt(), base.updatedAt(), base.expiresAt(), null, (String) null));
     }
 
     private static final String DRAFT = "Your refund is on its way.";
@@ -329,6 +329,23 @@ class EmailReplySenderReplyReviewTest {
     }
 
     @Test
+    @DisplayName("two independent later pauses decided alike are two notices; one decision delivered twice is one")
+    void laterPausesDecidedAlikeAreTwoNotices() throws Exception {
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null));
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, "pause-0", NOW).isPresent(), "the review's own reply");
+        conversation(ConversationState.READY, reviewed(EmailReplyReview.APPROVED, null),
+                laterDecided(HitlVerdict.APPROVED.name(), "Unreviewed later answer."));
+
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, "pause-1", NOW).isPresent(), "the first later pause");
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, "pause-2", NOW).isPresent(),
+                "the second later pause reads alike but is its own decision");
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, "pause-2", NOW).isEmpty(),
+                "a second delivery of the same decision is no new notice");
+
+        assertEquals(3, transport.messages.size());
+    }
+
+    @Test
     @DisplayName("the decision of a later pause after a rejected review is mailed, and the mail stays rejected")
     void laterPauseAfterRejectedReviewIsMailed() throws Exception {
         conversation(ConversationState.READY, reviewed(EmailReplyReview.REJECTED, null),
@@ -550,7 +567,7 @@ class EmailReplySenderReplyReviewTest {
         LedgerEntry base = inbound();
         ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
                 base.sourceRef(), base.idempotencyKey(), base.recipient(), base.state(), base.attempts(), null, null, null, base.lastError(),
-                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.REVIEW_SETTLED, null));
+                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.REVIEW_SETTLED, (String) null));
         conversation(ConversationState.AWAITING_HUMAN, reviewed(EmailReplyReview.PENDING, null));
 
         assertTrue(sender.onPauseCommitted(CONVERSATION, "1762077600000", NOW).isEmpty(), "no notice while the review waits");
@@ -570,7 +587,7 @@ class EmailReplySenderReplyReviewTest {
         LedgerEntry base = inbound();
         ledger.put(new LedgerEntry(base.id(), base.integrationId(), base.kind(), base.direction(), base.messageId(), base.conversationId(),
                 base.sourceRef(), base.idempotencyKey(), base.recipient(), base.state(), base.attempts(), null, null, null, "awaiting_human",
-                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.AWAITING_REVIEW, null));
+                base.createdAt(), base.updatedAt(), base.expiresAt(), EmailApprovalNotes.AWAITING_REVIEW, (String) null));
 
         assertTrue(sender.settleReview(inbound(), conversations.readConversation(CONVERSATION, true, false, List.of()), NOW));
 

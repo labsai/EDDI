@@ -14,7 +14,9 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -93,6 +95,20 @@ public final class EmailApprovalGate {
      */
     public static final String REJECTED_OUTPUT_KEY = "emailGate";
     public static final String REJECTED_OUTPUT_VALUE = "rejected";
+
+    /**
+     * Value of {@link #REJECTED_OUTPUT_KEY} on a step whose pre-run pause was
+     * approved. Written apart from the step's {@code hitlDecision}, which every
+     * later resume of the same step overwrites: a tool call of the approved turn
+     * that is rejected afterwards must not read as a rejection of the mail.
+     */
+    public static final String APPROVED_OUTPUT_VALUE = "approved";
+
+    /**
+     * Suffix of the {@code llm:input_withheld:} flag a pre-run rejection puts on
+     * its step: the rejected mail is kept out of every later model request.
+     */
+    public static final String WITHHELD_BY = "emailGate";
 
     /** Gate reason of a call the email gate gated. */
     public static final String GATE_REASON = "email-gate:not-read-only";
@@ -327,6 +343,67 @@ public final class EmailApprovalGate {
         memory.setEmailApprovalGate(recordable(parse(gateDatum.getResult())));
     }
 
+    /**
+     * Key of a schedule's metadata that carries the gate of the mail-started turn
+     * which booked it (a check-back, {@code FollowUpTools}), next to the origin.
+     */
+    public static final String SCHEDULE_METADATA_KEY = "emailApprovalGate";
+
+    /**
+     * The gate {@code memory}'s turn is running under, in its sticky (recordable)
+     * form, for a check-back booked in that turn to carry to the conversation it
+     * starts; null when the turn has no gate (untainted, or {@code none}). A gate
+     * that cannot be read is carried as {@link #FAIL_CLOSED} (fail closed).
+     */
+    public static Map<String, Object> carriedBy(IConversationMemory memory) {
+        Policy gate = of(memory);
+        return gate == null ? null : recordable(gate);
+    }
+
+    /**
+     * The metadata an edit of a schedule writes: {@code edited} with the gate
+     * {@code stored} carries ({@link #SCHEDULE_METADATA_KEY}). The gate is sticky
+     * like the origin it travels with: an edit's body cannot drop it (the
+     * check-back would then start its conversation ungated) nor set one of its own.
+     */
+    public static Map<String, Object> keepStoredGate(Map<String, Object> edited, Map<String, Object> stored) {
+        Object gate = stored == null ? null : stored.get(SCHEDULE_METADATA_KEY);
+        if (gate == null && (edited == null || !edited.containsKey(SCHEDULE_METADATA_KEY))) {
+            return edited;
+        }
+        Map<String, Object> kept = edited == null ? new LinkedHashMap<>() : new LinkedHashMap<>(edited);
+        if (gate == null) {
+            kept.remove(SCHEDULE_METADATA_KEY);
+        } else {
+            kept.put(SCHEDULE_METADATA_KEY, gate);
+        }
+        return kept;
+    }
+
+    /**
+     * The start-context value for a conversation a check-back opens, from the gate
+     * the booking turn carried ({@link #SCHEDULE_METADATA_KEY}); null for none.
+     * <p>
+     * Deliberately <em>without</em> {@code preRun}: the start turn
+     * ({@code CONVERSATION_START}) holds nothing a mail wrote. The conversation
+     * records the gate ({@link #record}) and the scheduled message, which is the
+     * turn that carries what the mail influenced, inherits {@code everyTurn}'s wait
+     * through {@link #preRunRequested} — so the message is held on its own step and
+     * runs once, after the approval, instead of being dropped by a paused start.
+     * Every policy still gets the tool overlay and the rule-call refusal. A value
+     * that cannot be read becomes the fail-closed gate.
+     */
+    public static Context startContextValue(Map<String, Object> carried) {
+        if (carried == null || carried.isEmpty()) {
+            return null;
+        }
+        Policy gate = parse(carried);
+        if (gate == null) {
+            return null;
+        }
+        return contextValue(gate.policy(), gate.readOnlyTools(), false, gate.rejectedReply(), gate.pauseReason());
+    }
+
     /** The sticky form of {@code policy}: null (no gate) is {@code none}. */
     static Map<String, Object> recordable(Policy policy) {
         Map<String, Object> value = new LinkedHashMap<>();
@@ -436,6 +513,17 @@ public final class EmailApprovalGate {
      */
     public static ToolApprovalGate.GateResult overlay(Policy gate, ToolApprovalGate.GateResult result, Map<String, String> toolSources,
                                                       Map<String, String> toolEndpoints) {
+        return overlay(gate, result, toolSources, toolEndpoints, null);
+    }
+
+    /**
+     * As {@link #overlay(Policy, ToolApprovalGate.GateResult, Map, Map)}, with the
+     * calls in the order the model requested them: the gated calls keep that order,
+     * so approving them runs a delete before the create that follows it, as it did
+     * before the email gate added to them.
+     */
+    public static ToolApprovalGate.GateResult overlay(Policy gate, ToolApprovalGate.GateResult result, Map<String, String> toolSources,
+                                                      Map<String, String> toolEndpoints, List<ToolExecutionRequest> requestedOrder) {
         if (gate == null || result == null || result.allowed().isEmpty()) {
             return result;
         }
@@ -462,7 +550,14 @@ public final class EmailApprovalGate {
         if (allowed.size() == result.allowed().size()) {
             return result;
         }
-        return new ToolApprovalGate.GateResult(gated, allowed, reasons);
+        if (requestedOrder != null && !requestedOrder.isEmpty()) {
+            Map<ToolExecutionRequest, Integer> position = new IdentityHashMap<>();
+            for (int i = 0; i < requestedOrder.size(); i++) {
+                position.putIfAbsent(requestedOrder.get(i), i);
+            }
+            gated.sort(Comparator.comparingInt(request -> position.getOrDefault(request, Integer.MAX_VALUE)));
+        }
+        return new ToolApprovalGate.GateResult(gated, allowed, reasons, result.mandatoryByCallId());
     }
 
     /**

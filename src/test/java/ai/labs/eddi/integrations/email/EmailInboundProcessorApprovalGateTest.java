@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.security.EmailReplyReview;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
@@ -258,6 +259,26 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     @Test
+    @DisplayName("a mail whose approval was recorded but not finished runs once, and the claim finishes the approval")
+    void claimFinishesAnUnfinishedApproval() throws Exception {
+        when(conversations.getConversationState("conv-1")).thenReturn(ConversationState.AWAITING_HUMAN);
+        EmailTestMail mail = EmailTestMail.mail();
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.EVERY_TURN));
+        processor.process(ctx, polledOnce(mail, 1), Instant.now());
+        Instant now = Instant.now();
+        String id = row(mail).id();
+        assertTrue(ledger.transitionApproval(id, EmailApprovalNotes.AWAITING_START, EmailApprovalNotes.START_REOPENING, null, now));
+        assertTrue(ledger.transition(id, State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now));
+        when(conversations.getConversationState("conv-1")).thenReturn(ConversationState.READY);
+
+        processor.process(ctx, polledOnce(mail, 1), Instant.now());
+
+        assertEquals(1, inputs.size());
+        assertEquals(false, gateOf(inputs.get(0).getContext()).get("preRun"), "approved: no second wait");
+        assertEquals(EmailApprovalNotes.START_APPROVED, row(mail).approvalState(), "a row that ran is never reopened by the sweep");
+    }
+
+    @Test
     @DisplayName("an approved start binds the mail that was held: another mail with its Message-ID waits for approval again")
     void approvalIsBoundToTheContent() throws Exception {
         when(conversations.getConversationState("conv-1")).thenReturn(ConversationState.AWAITING_HUMAN);
@@ -312,6 +333,124 @@ class EmailInboundProcessorApprovalGateTest {
         assertEquals(true, gateOf(inputs.get(0).getContext()).get("preRun"));
     }
 
+    static final String OPS_AGENT = "1111111111111111111111aa";
+
+    /**
+     * A conversation-mode integration with a default target without a gate
+     * ({@code faq}) and a gated one on another agent ({@code ops}), and a thread of
+     * the {@code ops} agent that EDDI answered: a reply to it continues
+     * {@code conv-ops} whatever target it is routed to.
+     */
+    private IntegrationContext twoTargetsWithAnOpsThread(ChannelTarget faq, ChannelTarget ops) {
+        ChannelIntegrationConfiguration configuration = EmailInboundProcessorTest
+                .integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"), faq, ops);
+        Instant earlier = Instant.now().minus(Duration.ofHours(1));
+        ledger.put(new LedgerEntry("first", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-ops", "imap:INBOX:1:0", "in:first",
+                "alice@supplier.com", State.DONE, 1, null, null, null, null, earlier, earlier, earlier.plus(Duration.ofDays(30))));
+        ledger.put(new LedgerEntry("r-1", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.r1@contoso.com>", "conv-ops", "r|1", "reply:1",
+                "alice@supplier.com", State.SENT, 1, earlier, null, null, null, earlier, earlier, earlier.plus(Duration.ofDays(30))));
+        return new IntegrationContext(INTEGRATION, configuration, EmailChannelSettings.from(configuration.getPlatformConfig()), Set.of());
+    }
+
+    private static ChannelTarget opsTarget() {
+        ChannelTarget ops = EmailInboundProcessorTest.target("ops", OPS_AGENT, "ops");
+        ops.setApprovalPolicy(ApprovalPolicy.EVERY_TURN);
+        ops.setReadOnlyTools(List.of("lookup"));
+        return ops;
+    }
+
+    /**
+     * A reply to EDDI's answer in the ops thread, with no plus-tag and no trigger
+     * word: it routes to the default target.
+     */
+    private static EmailTestMail untaggedReply() {
+        return EmailTestMail.mail().subject("Re: refund").header("In-Reply-To: <eddi.r1@contoso.com>");
+    }
+
+    @Test
+    @DisplayName("a reply routed to a target without a gate is gated as the conversation's own target, not as the routed one")
+    void continuedConversationKeepsItsOwnTargetsGate() throws Exception {
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), opsTarget());
+        var opsConversation = new SimpleConversationMemorySnapshot();
+        opsConversation.setAgentId(OPS_AGENT);
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(opsConversation);
+
+        processor.process(ctx, untaggedReply().polled(2), Instant.now());
+
+        verify(conversations, never()).startConversation(any(), anyString(), anyString(), any());
+        verify(conversations).say(eq("conv-ops"), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                any(ConversationResponseHandler.class));
+        Map<String, Object> gate = gateOf(inputs.get(0).getContext());
+        assertEquals("everyTurn", gate.get("policy"), "the thread's target, although the mail was routed to faq");
+        assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+        assertEquals(true, gate.get("preRun"), "everyTurn: this mail waits before the agent runs");
+    }
+
+    @Test
+    @DisplayName("a reply that mentions a GROUP target keeps the conversation's own gate; only a new discussion has none")
+    void groupMentionInAGatedThreadKeepsTheGate() throws Exception {
+        ChannelTarget panel = EmailInboundProcessorTest.target("panel", "0d0d0d0d0d0d0d0d0d0d0d0d");
+        panel.setType(ChannelTarget.TargetType.GROUP);
+        panel.setMentions(List.of("panel"));
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(panel, opsTarget());
+        var opsConversation = new SimpleConversationMemorySnapshot();
+        opsConversation.setAgentId(OPS_AGENT);
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(opsConversation);
+
+        processor.process(ctx, untaggedReply().body("@panel thoughts?").polled(2), Instant.now());
+
+        Map<String, Object> gate = gateOf(inputs.get(0).getContext());
+        assertEquals("everyTurn", gate.get("policy"), "the group word is the sender's to choose; the thread's gate stays");
+        assertEquals(true, gate.get("preRun"));
+    }
+
+    @Test
+    @DisplayName("a continued conversation whose agent cannot be read, or that no target names, fails closed: the strictest target's hold applies")
+    void unknownConversationTargetFailsClosed() throws Exception {
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), opsTarget());
+        // not stubbed: the conversation cannot be read
+        processor.process(ctx, untaggedReply().polled(2), Instant.now());
+        Map<String, Object> unreadable = gateOf(inputs.get(0).getContext());
+        assertEquals("everyTurn", unreadable.get("policy"), "the conversation may be the everyTurn target's");
+        assertEquals(true, unreadable.get("preRun"));
+        assertEquals(List.of(), unreadable.get("readOnlyTools"));
+
+        var removedTarget = new SimpleConversationMemorySnapshot();
+        removedTarget.setAgentId("ffffffffffffffffffffffff");
+        when(conversations.readConversation(eq("conv-ops"), any(), any(), any())).thenReturn(removedTarget);
+        processor.process(ctx, untaggedReply().polled(3), Instant.now());
+        assertEquals("everyTurn", gateOf(inputs.get(1).getContext()).get("policy"), "no target of the integration names that agent");
+    }
+
+    @Test
+    @DisplayName("a GROUP-only configuration is not 'all targets share one gate': an earlier AGENT thread fails closed, never takes the group's policy")
+    void groupOnlyConfigurationDoesNotUngateAnAgentThread() throws Exception {
+        ChannelTarget panel = EmailInboundProcessorTest.target("panel", "0d0d0d0d0d0d0d0d0d0d0d0d");
+        panel.setType(ChannelTarget.TargetType.GROUP);
+        panel.setApprovalPolicy(ApprovalPolicy.NONE);
+        var integration = new ChannelIntegrationConfiguration();
+        integration.setTargets(List.of(panel));
+        var agentThread = new SimpleConversationMemorySnapshot();
+        agentThread.setAgentId(AGENT);
+        when(conversations.readConversation(eq("conv-old"), any(), any(), any())).thenReturn(agentThread);
+
+        assertNull(processor.gateTargetOf(integration, panel, "conv-old"), "unknown target: the caller applies the strictest fallback");
+    }
+
+    @Test
+    @DisplayName("targets that carry the same gate need no lookup: the routed one is used")
+    void sameGateEverywhereNeedsNoLookup() throws Exception {
+        ChannelTarget ops = EmailInboundProcessorTest.target("ops", OPS_AGENT, "ops");
+        IntegrationContext ctx = twoTargetsWithAnOpsThread(EmailInboundProcessorTest.target("faq", AGENT), ops);
+
+        processor.process(ctx, untaggedReply().polled(2), Instant.now());
+
+        // Once, for the cost before the turn (conversationCost), as for every continued
+        // mail.
+        verify(conversations, times(1)).readConversation(anyString(), any(), any(), any());
+        assertEquals(Map.of("policy", "none"), gateOf(inputs.get(0).getContext()));
+    }
+
     @Test
     @DisplayName("firstContact: a sender's first mail waits; once a turn of theirs ran for this target, the next does not")
     void firstContact() throws Exception {
@@ -343,6 +482,25 @@ class EmailInboundProcessorApprovalGateTest {
         processor.process(ctx, EmailTestMail.mail().polled(2), Instant.now());
 
         assertEquals(true, gateOf(inputs.get(1).getContext()).get("preRun"));
+    }
+
+    @Test
+    @DisplayName("firstContact: a mail the stranded sweep closed as failed or awaiting a human is no earlier contact")
+    void recoveredFailedIsNoContact() throws Exception {
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));
+        Instant earlier = Instant.now().minus(Duration.ofHours(1));
+        for (String outcome : List.of("recovered:failed", "recovered:awaiting_human")) {
+            ledger.put(new LedgerEntry("old-" + outcome, INTEGRATION, Kind.TRIGGER, Direction.IN, "<old-" + outcome + "@supplier.com>", "conv-old",
+                    "imap:INBOX:0:0", "in:old-" + outcome, "alice@supplier.com", State.DONE, 1, null, null, null, outcome, earlier, earlier,
+                    earlier.plus(Duration.ofDays(30))));
+        }
+        var sameAgent = new SimpleConversationMemorySnapshot();
+        sameAgent.setAgentId(AGENT);
+        when(conversations.readConversation(eq("conv-old"), any(), any(), any())).thenReturn(sameAgent);
+
+        processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now());
+
+        assertEquals(true, gateOf(startContext()).get("preRun"), "neither counts as an answered contact");
     }
 
     @Test

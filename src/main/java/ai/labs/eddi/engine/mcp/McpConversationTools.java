@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.triggermanagement.IRestAgentTriggerStore;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
@@ -74,6 +75,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.*;
  */
 @ApplicationScoped
 @McpErrorResults
+@OrgBound
 public class McpConversationTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpConversationTools.class);
@@ -107,6 +109,14 @@ public class McpConversationTools {
     // Same pattern: the strict default for directly constructed unit tests.
     @Inject
     ClientContextGuard clientContextGuard = ClientContextGuard.strict();
+
+    /**
+     * The per-file ceiling of an inline file in the {@code attachments} argument —
+     * the limit an upload is held to. The initialiser is the shipped default, for
+     * unit tests that construct this bean directly.
+     */
+    @ConfigProperty(name = "eddi.attachments.max-size-bytes", defaultValue = "20971520")
+    long maxAttachmentBytes = 20_971_520L;
 
     @Inject
     public McpConversationTools(IConversationService conversationService, IRestAgentAdministration agentAdmin, IRestAgentStore agentStore,
@@ -176,14 +186,14 @@ public class McpConversationTools {
             + "Returns a JSON array of Agent deployment statuses.")
     public String listAgents(@ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                       defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_agents"));
         try {
             var env = parseEnvironment(environment);
             List<AgentDeploymentStatus> statuses = agentAdmin.getDeploymentStatuses(env);
             return jsonSerialization.serialize(statuses);
         } catch (Exception e) {
             LOGGER.error("MCP list_agents failed", e);
-            return errorJson("Failed to list agents", e);
+            return toolFailure(LOGGER, "list_agents", "Failed to list agents", e);
         }
     }
 
@@ -192,15 +202,15 @@ public class McpConversationTools {
     public String listAgentConfigs(@ToolArg(description = "Filter string to search Agent names (optional)", required = false) String filter,
                                    @ToolArg(description = "Maximum number of results (default: 20)", required = false,
                                             defaultValue = "20") Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_agent_configs"));
         try {
-            int limitInt = limit != null ? limit : 20;
+            int limitInt = clampLimit(limit, 20, MAX_PAGE_SIZE);
             String filterStr = filter != null ? filter : "";
             List<DocumentDescriptor> descriptors = agentStore.readAgentDescriptors(filterStr, 0, limitInt, "");
             return jsonSerialization.serialize(descriptors);
         } catch (Exception e) {
             LOGGER.error("MCP list_agent_configs failed", e);
-            return errorJson("Failed to list Agent configs", e);
+            return toolFailure(LOGGER, "list_agent_configs", "Failed to list Agent configs", e);
         }
     }
 
@@ -210,7 +220,7 @@ public class McpConversationTools {
     public String createConversation(@ToolArg(description = "Agent ID (required)") String agentId,
                                      @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                               defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("create_conversation"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         try {
@@ -229,7 +239,7 @@ public class McpConversationTools {
                     result.conversationUri().toString(), "agentId", agentId, "environment", env.name()));
         } catch (Exception e) {
             LOGGER.error("MCP create_conversation failed for Agent " + agentId, e);
-            return errorJson("Failed to create conversation", e);
+            return toolFailure(LOGGER, "create_conversation", "Failed to create conversation", e);
         }
     }
 
@@ -239,14 +249,19 @@ public class McpConversationTools {
                               @ToolArg(description = "Conversation ID from create_conversation (required)") String conversationId,
                               @ToolArg(description = "The user message to send to the Agent (required)") String message,
                               @ToolArg(description = "Deprecated — ignored; the conversation keeps the environment it was started in (optional)",
-                                       required = false) String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+                                       required = false) String environment,
+                              @ToolArg(description = McpAttachmentArguments.ONE_TO_ONE_DESCRIPTION,
+                                       required = false) String attachments) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("talk_to_agent"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         if (conversationId == null || conversationId.isBlank())
             return errorJson("conversationId is required");
         if (message == null || message.isBlank())
             return errorJson("message is required");
+        var files = McpAttachmentArguments.parse(attachments, true, maxAttachmentBytes);
+        if (files.isRefused())
+            return errorJson(files.error(), "BAD_REQUEST", null);
         try {
             // Driving someone else's conversation is a write — gate it exactly like
             // the REST say() does, or a viewer could inject turns into another
@@ -254,7 +269,7 @@ public class McpConversationTools {
             // re-checks USE on the conversation's agent (L4).
             conversationAccessGuard.requireConversationTurnAccess(conversationId);
 
-            var snapshot = sendMessageAndWait(conversationId, message);
+            var snapshot = sendMessageAndWait(conversationId, message, files);
 
             // Finding 25: this turn itself paused for human approval — return a
             // structured PAUSED signal (not BUSY/error) so the MCP client can inform
@@ -283,7 +298,7 @@ public class McpConversationTools {
             return skippedResultJson(conversationId, e.state());
         } catch (Exception e) {
             LOGGER.error("MCP talk_to_agent failed for Agent " + agentId + " conversation " + conversationId, e);
-            return errorJson("Failed to talk to agent", e);
+            return toolFailure(LOGGER, "talk_to_agent", "Failed to talk to agent", e);
         }
     }
 
@@ -295,12 +310,18 @@ public class McpConversationTools {
                                 @ToolArg(description = "Conversation ID to continue (optional — a new conversation is created when omitted)",
                                          required = false) String conversationId,
                                 @ToolArg(description = "Environment: 'production' (default) or 'test'; applies only when a new conversation is created",
-                                         required = false, defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+                                         required = false, defaultValue = "production") String environment,
+                                @ToolArg(description = McpAttachmentArguments.ONE_TO_ONE_DESCRIPTION,
+                                         required = false) String attachments) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("chat_with_agent"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         if (message == null || message.isBlank())
             return errorJson("message is required");
+        // Before a conversation is created, so a malformed argument leaves none behind.
+        var files = McpAttachmentArguments.parse(attachments, true, maxAttachmentBytes);
+        if (files.isRefused())
+            return errorJson(files.error(), "BAD_REQUEST", null);
         // O4: hoist convId out of the try so a freshly-created conversation id is
         // still in scope for the catch — otherwise a skip/pause after auto-creation
         // would report the (nullable) method arg and lose the real id.
@@ -321,7 +342,7 @@ public class McpConversationTools {
             }
 
             // Step 2: Send the message
-            var snapshot = sendMessageAndWait(convId, message);
+            var snapshot = sendMessageAndWait(convId, message, files);
 
             // Finding 25: this turn itself paused for human approval — return a
             // structured PAUSED signal (not BUSY/error) so the MCP client can inform
@@ -355,7 +376,7 @@ public class McpConversationTools {
             return skippedResultJson(convId, e.state());
         } catch (Exception e) {
             LOGGER.error("MCP chat_with_agent failed for Agent " + agentId, e);
-            return errorJson("Failed to chat with agent", e);
+            return toolFailure(LOGGER, "chat_with_agent", "Failed to chat with agent", e);
         }
     }
 
@@ -373,7 +394,7 @@ public class McpConversationTools {
                                             defaultValue = "false") Boolean returnDetailed,
                                    @ToolArg(description = "Comma-separated list of what to return (optional). Section names (conversationSteps, conversationOutputs, conversationProperties) return whole sections; output keys (e.g. 'input,output,actions') return only those keys of conversationOutputs. Omitted or empty = everything.",
                                             required = false) String returningFields) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_conversation"));
         if (conversationId == null || conversationId.isBlank())
             return errorJson("conversationId is required");
         try {
@@ -418,37 +439,49 @@ public class McpConversationTools {
                 snapshot.setConversationOutputs(filteredOutputs);
             }
 
-            return jsonSerialization.serialize(snapshot);
+            return bounded(jsonSerialization.serialize(snapshot), MAX_RESULT_CHARS,
+                    "The conversation is too large for one result, so only the newest steps and outputs are returned (totalConversationSteps says "
+                            + "how many there are). Ask for less: currentStepOnly=true, returningFields (e.g. 'input,output,actions'), "
+                            + "or read_conversation_log with a logSize.",
+                    "conversationSteps", "conversationOutputs");
         } catch (ForbiddenException e) {
             return accessDenied("read_conversation", conversationId);
         } catch (NotFoundException e) {
             return conversationNotFound("read_conversation", conversationId);
         } catch (Exception e) {
             LOGGER.error("MCP read_conversation failed for conversation " + conversationId, e);
-            return errorJson("Failed to read conversation", e);
+            return toolFailure(LOGGER, "read_conversation", "Failed to read conversation", e);
         }
     }
 
     @Tool(name = "read_conversation_log", description = "Read conversation log as formatted text. "
             + "Returns the conversation history in a human-readable format. "
-            + "This is the preferred tool for reviewing what was said in a conversation.")
+            + "This is the preferred tool for reviewing what was said in a conversation. "
+            + "The result is bounded: the newest 50 steps by default (at most 500), and a text over 100,000 characters is cut "
+            + "with a '[truncated: true …]' line at the end.")
     public String readConversationLog(@ToolArg(description = "Conversation ID (required)") String conversationId,
-                                      @ToolArg(description = "Number of recent steps to include (default: all)", required = false) Integer logSize) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+                                      @ToolArg(description = "Number of recent steps to include (default: 50, max: 500)",
+                                               required = false) Integer logSize) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_conversation_log"));
         if (conversationId == null || conversationId.isBlank())
             return errorJson("conversationId is required");
         try {
             conversationAccessGuard.requireConversationOwner(conversationId);
 
-            var result = conversationService.readConversationLog(conversationId, "text", logSize != null && logSize > 0 ? logSize : null);
-            return result.content().toString();
+            // Never "everything": the newest steps up to a bound, and the text itself is
+            // cut at MAX_RESULT_CHARS with an explicit marker, so a long conversation
+            // cannot flood the caller's context.
+            int steps = clampLimit(logSize, DEFAULT_LOG_STEPS, MAX_LOG_STEPS);
+            var result = conversationService.readConversationLog(conversationId, "text", steps);
+            return boundedText(result.content().toString(), MAX_RESULT_CHARS,
+                    "Ask for fewer steps with a smaller logSize (the newest steps are returned; at most " + MAX_LOG_STEPS + ").");
         } catch (ForbiddenException e) {
             return accessDenied("read_conversation_log", conversationId);
         } catch (NotFoundException e) {
             return conversationNotFound("read_conversation_log", conversationId);
         } catch (Exception e) {
             LOGGER.error("MCP read_conversation_log failed for conversation " + conversationId, e);
-            return errorJson("Failed to read conversation log", e);
+            return toolFailure(LOGGER, "read_conversation_log", "Failed to read conversation log", e);
         }
     }
 
@@ -461,11 +494,11 @@ public class McpConversationTools {
                                              required = false) String conversationState,
                                     @ToolArg(description = "Maximum number of results (default: 20, max: 100)", required = false,
                                              defaultValue = "20") Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_conversations"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         try {
-            int limitInt = Math.min(limit != null ? limit : 20, 100);
+            int limitInt = clampLimit(limit, 20, 100);
             int ver = agentVersion != null ? agentVersion : 0;
 
             // Parse ConversationState enum if provided
@@ -483,7 +516,7 @@ public class McpConversationTools {
             try {
                 convStore = restInterfaceFactory.get(IRestConversationStore.class);
             } catch (RestInterfaceFactory.RestInterfaceFactoryException e) {
-                return errorJson("Failed to get conversation store", e);
+                return toolFailure(LOGGER, "list_conversations", "Failed to get conversation store", e);
             }
 
             // Ownership filtering is enforced by the conversation store itself:
@@ -503,7 +536,7 @@ public class McpConversationTools {
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             LOGGER.error("MCP list_conversations failed for Agent " + agentId, e);
-            return errorJson("Failed to list conversations", e);
+            return toolFailure(LOGGER, "list_conversations", "Failed to list conversations", e);
         }
     }
 
@@ -511,7 +544,7 @@ public class McpConversationTools {
             + "Returns the AgentConfiguration JSON with all workflow references.")
     public String getAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                            @ToolArg(description = "Version number (default: latest)", required = false) Integer version) {
-        requireAnyRole(identity, authEnabled, McpRoles.AUTHOR);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("get_agent"));
         if (agentId == null || agentId.isBlank())
             return errorJson("agentId is required");
         try {
@@ -545,7 +578,7 @@ public class McpConversationTools {
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             LOGGER.error("MCP get_agent failed for Agent " + agentId, e);
-            return errorJson("Failed to get agent", e);
+            return toolFailure(LOGGER, "get_agent", "Failed to get agent", e);
         }
     }
 
@@ -561,7 +594,7 @@ public class McpConversationTools {
                                          required = false) String level,
                                 @ToolArg(description = "Maximum number of log entries to return (default: 50)", required = false,
                                          defaultValue = "50") Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.OBSERVE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_agent_logs"));
         // An unscoped or agent-only read pulls from a shared server-side buffer that
         // mixes every user's workflow logs, provider errors and diagnostics — an
         // operator surface, not one user's data. The REST log endpoint
@@ -606,7 +639,7 @@ public class McpConversationTools {
             return conversationNotFound("read_agent_logs", conversationId);
         } catch (Exception e) {
             LOGGER.error("MCP read_agent_logs failed", e);
-            return errorJson("Failed to read Agent logs", e);
+            return toolFailure(LOGGER, "read_agent_logs", "Failed to read Agent logs", e);
         }
     }
 
@@ -617,7 +650,7 @@ public class McpConversationTools {
     public String readAuditTrail(@ToolArg(description = "Conversation ID (required)") String conversationId,
                                  @ToolArg(description = "Maximum number of entries to return (default: 20)", required = false,
                                           defaultValue = "20") Integer limit) {
-        requireAnyRole(identity, authEnabled, McpRoles.OBSERVE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_audit_trail"));
         if (conversationId == null || conversationId.isBlank())
             return errorJson("conversationId is required");
         try {
@@ -639,7 +672,7 @@ public class McpConversationTools {
             return conversationNotFound("read_audit_trail", conversationId);
         } catch (Exception e) {
             LOGGER.error("MCP read_audit_trail failed for conversation " + conversationId, e);
-            return errorJson("Failed to read audit trail", e);
+            return toolFailure(LOGGER, "read_audit_trail", "Failed to read audit trail", e);
         }
     }
 
@@ -691,7 +724,7 @@ public class McpConversationTools {
                                           required = false) String filter,
                                  @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                           defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("discover_agents"));
         try {
             var env = parseEnvironment(environment);
             List<AgentDeploymentStatus> statuses = agentAdmin.getDeploymentStatuses(env);
@@ -746,7 +779,7 @@ public class McpConversationTools {
             return jsonSerialization.serialize(result);
         } catch (Exception e) {
             LOGGER.error("MCP discover_agents failed", e);
-            return errorJson("Failed to discover agents", e);
+            return toolFailure(LOGGER, "discover_agents", "Failed to discover agents", e);
         }
     }
 
@@ -761,7 +794,7 @@ public class McpConversationTools {
                               @ToolArg(description = "The user message to send (required)") String message,
                               @ToolArg(description = "Environment: 'production' (default) or 'test'", required = false,
                                        defaultValue = "production") String environment) {
-        requireAnyRole(identity, authEnabled, McpRoles.CONVERSE);
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("chat_managed"));
         if (intent == null || intent.isBlank())
             return errorJson("intent is required");
         if (userId == null || userId.isBlank())
@@ -844,7 +877,7 @@ public class McpConversationTools {
             return errorJson("Agent for intent '" + intent + "' is not ready yet; retry shortly", "UNAVAILABLE", null);
         } catch (Exception e) {
             LOGGER.errorv("MCP chat_managed failed for intent={0}, userId={1}: {2}", intent, userId, e.getMessage());
-            return errorJson("Failed to chat via managed agent", e);
+            return toolFailure(LOGGER, "chat_managed", "Failed to chat via managed agent", e);
         }
     }
 
@@ -975,7 +1008,7 @@ public class McpConversationTools {
                 }
                 if (triggerEx instanceof IResourceStore.ResourceNotFoundException) {
                     userConversationStore.deleteUserConversation(intent, userId);
-                    throw new RuntimeException("Agent trigger for intent '" + intent + "' no longer exists");
+                    throw new CallerFacingException("Agent trigger for intent '" + intent + "' no longer exists");
                 }
                 throw triggerEx; // Rethrow transient DB errors
             }
@@ -1006,7 +1039,7 @@ public class McpConversationTools {
         // Create a new conversation from the Agent trigger
         AgentTriggerConfiguration trigger = agentTriggerStore.readAgentTrigger(intent);
         if (trigger == null || trigger.getAgentDeployments().isEmpty()) {
-            throw new RuntimeException("No Agent trigger configured for intent: " + intent);
+            throw new CallerFacingException("No Agent trigger configured for intent: " + intent);
         }
 
         // A random deployment, as RestAgentManagement.selectAgentDeployment picks it:
@@ -1032,15 +1065,41 @@ public class McpConversationTools {
         try {
             claimed = userConversationStore.createOrAdopt(new UserConversation(intent, userId, usedEnv, agentId, conversationId));
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-            // Not claimed, so nothing reaches this conversation. Unchecked too: the
-            // MongoDB store lets driver failures through as they are.
-            endUnclaimedConversation(conversationId);
+            // Unchecked too: the MongoDB store lets driver failures through as they
+            // are. A failed claim does not prove the mapping was not stored, so the
+            // conversation is ended only once the mapping is known not to name it.
+            endConversationUnlessMapped(intent, userId, conversationId);
             throw e;
         }
         if (!conversationId.equals(claimed.getConversationId())) {
             endUnclaimedConversation(conversationId);
         }
         return claimed;
+    }
+
+    /**
+     * After a failed claim: ends {@code conversationId} only when the (intent,
+     * userId) mapping is absent or names another conversation. A store can commit
+     * the insert and still fail afterwards, and a concurrent call may already be
+     * talking to the committed mapping, so the conversation is left running when
+     * the mapping names it or cannot be read. See
+     * {@link IUserConversationStore#createOrAdopt}.
+     */
+    private void endConversationUnlessMapped(String intent, String userId, String conversationId) {
+        UserConversation mapped;
+        try {
+            mapped = userConversationStore.readUserConversationFromPrimary(intent, userId);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException readFailure) {
+            LOGGER.warnf(readFailure, "Claim for managed conversation %s failed and the mapping could not be re-read; leaving it running",
+                    LogSanitizer.sanitize(conversationId));
+            return;
+        }
+        if (mapped != null && conversationId.equals(mapped.getConversationId())) {
+            LOGGER.warnf("Claim for managed conversation %s failed, but the mapping names it; leaving it running",
+                    LogSanitizer.sanitize(conversationId));
+            return;
+        }
+        endUnclaimedConversation(conversationId);
     }
 
     /**
@@ -1069,10 +1128,26 @@ public class McpConversationTools {
      * reply.
      */
     private SimpleConversationMemorySnapshot sendMessageAndWait(String conversationId, String message) throws Exception {
+        return sendMessageAndWait(conversationId, message, null);
+    }
+
+    /**
+     * As {@link #sendMessageAndWait(String, String)}, sending {@code files} as the
+     * turn's {@code attachment_N} context entries — which the engine resolves as it
+     * does for a REST {@code say} (which also keeps their inline payloads out of
+     * the step's output, so the result does not echo them).
+     */
+    private SimpleConversationMemorySnapshot sendMessageAndWait(String conversationId, String message, McpAttachmentArguments.Parsed files)
+            throws Exception {
 
         var inputData = new InputData();
         inputData.setInput(message);
-        inputData.setContext(Map.of("mcp", new Context(Context.ContextType.string, "true")));
+        var context = new LinkedHashMap<String, Context>();
+        context.put("mcp", new Context(Context.ContextType.string, "true"));
+        if (files != null && !files.isEmpty()) {
+            context.putAll(McpAttachmentArguments.toContexts(files.entries()));
+        }
+        inputData.setContext(context);
 
         var responseFuture = new CompletableFuture<SimpleConversationMemorySnapshot>();
 
@@ -1083,7 +1158,7 @@ public class McpConversationTools {
                         if (snapshot != null) {
                             responseFuture.complete(snapshot);
                         } else {
-                            responseFuture.completeExceptionally(new RuntimeException("Agent returned null response"));
+                            responseFuture.completeExceptionally(new CallerFacingException("Agent returned null response"));
                         }
                     }
 
@@ -1100,6 +1175,9 @@ public class McpConversationTools {
             // Unwrap the skip signal so callers can catch it directly.
             if (e.getCause() instanceof ConversationSkippedException cse) {
                 throw cse;
+            }
+            if (e.getCause() instanceof CallerFacingException refusal) {
+                throw refusal;
             }
             throw e;
         }
@@ -1205,6 +1283,11 @@ public class McpConversationTools {
         // Conversation state
         if (snapshot.getConversationState() != null) {
             result.put("conversationState", snapshot.getConversationState().name());
+        }
+        // A failed turn says why — for TURN_NOT_STORED, that its answer is not in the
+        // conversation (the snapshot then carries no agentResponse).
+        if (snapshot.getError() != null) {
+            result.put("error", snapshot.getError());
         }
 
         // Full snapshot for detailed access

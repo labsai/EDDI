@@ -127,8 +127,49 @@ class EmailInboundSweeperTest {
                 new EmailIntegration("bad", bad, EmailChannelSettings.from(bad.getPlatformConfig()))));
         when(scheduler.ensure(eq("good"), any())).thenReturn(true);
 
-        assertEquals(1, sweeper.ensureSchedules());
+        assertEquals(1, sweeper.ensureSchedules(directory.scan()));
         verify(scheduler, never()).ensure(eq("bad"), any());
+    }
+
+    @Test
+    @DisplayName("a sweep reads the directory once for schedules and digests; with no integration opted in the digest phase reads nothing")
+    void sweepScansTheDirectoryOnce() throws Exception {
+        var plain = EmailInboundProcessorTest.integration(Map.of());
+        var daily = EmailInboundProcessorTest.integration(Map.of("ownerDigest", "daily", "ownerNotifyAddresses", "ops@contoso.com"));
+        when(directory.scan()).thenReturn(List.of(new EmailIntegration("plain", plain, EmailChannelSettings.from(plain.getPlatformConfig()))));
+
+        sweeper.sweep();
+
+        verify(directory, times(1)).scan();
+        verify(scheduler).ensure(eq("plain"), any());
+        verify(directory, never()).find(any());
+        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any(), any());
+
+        // One opted in: still one scan, and only its fresh re-read before the send.
+        var dailyIntegration = new EmailIntegration("daily", daily, EmailChannelSettings.from(daily.getPlatformConfig()));
+        when(directory.scan()).thenReturn(List.of(new EmailIntegration("plain", plain, EmailChannelSettings.from(plain.getPlatformConfig())),
+                dailyIntegration));
+        when(directory.find("daily")).thenReturn(Optional.of(dailyIntegration));
+
+        sweeper.sweep();
+
+        verify(directory, times(2)).scan();
+        verify(directory, times(1)).find("daily");
+        verify(directory, never()).find("plain");
+        verify(ownerNotifier).sendDigestIfDue(eq("daily"), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a failed directory read skips schedules and digests this tick; stranded turns are still resolved")
+    void sweepSurvivesAFailedScan() throws Exception {
+        submitted("lost", null, now.minusSeconds(1));
+        when(directory.scan()).thenThrow(new EmailIntegrationDirectory.StoreUnavailableException("down", null));
+
+        sweeper.sweep();
+
+        assertEquals(State.REFUSED, ledger.findById("lost").orElseThrow().state());
+        verify(scheduler, never()).ensure(any(), any());
+        verify(ownerNotifier, never()).sendDigestIfDue(any(), any(), any(), any(), any());
     }
 
     private static SimpleConversationMemorySnapshot conversation(String... mailIds) {
@@ -168,6 +209,44 @@ class EmailInboundSweeperTest {
         assertEquals(State.DONE, ledger.findById("ran").orElseThrow().state(), "its step is there: it ran");
         assertEquals(State.DONE, ledger.findById("ended").orElseThrow().state(), "an ended conversation is not resubmitted into");
         assertEquals(0, sweeper.resolveStranded(now.plusSeconds(1)), "a second sweep finds nothing to do");
+        verify(ownerNotifier, never()).notifyOnce(any(), any(), any(), any(), any());
+    }
+
+    /**
+     * A conversation the email gate held before its start: the mail is on the start
+     * step only.
+     */
+    private static SimpleConversationMemorySnapshot heldStart(String mailId, ConversationState state) {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(state);
+        var start = new ConversationOutput();
+        start.put("context", new HashMap<>(Map.of("mail", Map.of("messageId", mailId))));
+        snapshot.getConversationOutputs().add(start);
+        return snapshot;
+    }
+
+    @Test
+    @DisplayName("a held start whose hold was never recorded (the node stopped in between) is handed back, not closed as answered")
+    void unrecordedHeldStartIsHandedBack() throws Exception {
+        submitted("unrecorded", "c-held", now.minusSeconds(1));
+        var recorded = submitted("recorded", "c-held-2", now.minusSeconds(1));
+        assertTrue(ledger.transitionApproval(recorded.id(), null, EmailApprovalNotes.AWAITING_START, "ab".repeat(32), now));
+        when(conversations.getConversationState("c-held")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.getConversationState("c-held-2")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-held", true, false, List.of()))
+                .thenReturn(heldStart("<unrecorded@x.com>", ConversationState.AWAITING_HUMAN));
+        when(conversations.readConversation("c-held-2", true, false, List.of()))
+                .thenReturn(heldStart("<recorded@x.com>", ConversationState.AWAITING_HUMAN));
+
+        sweeper.resolveStranded(now);
+
+        var handedBack = ledger.findById("unrecorded").orElseThrow();
+        assertEquals(State.RECEIVED, handedBack.state(), "its own turn never ran, and nothing says it is held");
+        assertEquals("c-held", handedBack.conversationId());
+        assertEquals(EmailInboundSweeper.RESUBMIT, handedBack.lastError());
+        var held = ledger.findById("recorded").orElseThrow();
+        assertEquals(State.DONE, held.state(), "a recorded hold is closed, still held, for the held-mail sweep");
+        assertEquals(EmailApprovalNotes.AWAITING_START, held.approvalState());
         verify(ownerNotifier, never()).notifyOnce(any(), any(), any(), any(), any());
     }
 
@@ -326,7 +405,7 @@ class EmailInboundSweeperTest {
     private LedgerEntry inReview(String id, String conversationId, Instant due) {
         var row = new LedgerEntry(id, "int-1", Kind.TRIGGER, Direction.IN, "<" + id + "@x.com>", conversationId, "imap:INBOX:1:1", "in:" + id,
                 "a@x.com", State.DONE, 1, due, null, null, "awaiting_human", now, now, now.plus(Duration.ofDays(30)),
-                EmailApprovalNotes.AWAITING_REVIEW, null);
+                EmailApprovalNotes.AWAITING_REVIEW, (String) null);
         ledger.put(row);
         return row;
     }
@@ -368,6 +447,65 @@ class EmailInboundSweeperTest {
         verify(replies, never()).settleReview(argThat(row -> row != null && "running".equals(row.id())), any(), any());
         assertEquals(EmailApprovalNotes.REVIEW_SETTLED, ledger.findById("gone").orElseThrow().approvalState());
         assertEquals("awaiting_human", ledger.findById("gone").orElseThrow().lastError(), "no contact");
+    }
+
+    @Test
+    @DisplayName("reply review: a review that fails on every attempt is postponed, so it does not fill the batch ahead of the others")
+    void failingReviewIsPostponed() throws Exception {
+        inReview("broken", "c-broken", null);
+        when(conversations.getConversationState("c-broken")).thenThrow(new IllegalStateException("store down"));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        sweeper.replies = replies;
+
+        assertEquals(0, sweeper.settleReviews(now));
+
+        var after = ledger.findById("broken").orElseThrow();
+        assertEquals(now.plus(Duration.ofMinutes(30)), after.nextAttemptAt(), "retried after stranded-after, not on the next sweep");
+        assertEquals(EmailApprovalNotes.AWAITING_REVIEW, after.approvalState(), "still awaiting its review");
+        assertEquals("awaiting_human", after.lastError());
+    }
+
+    @Test
+    @DisplayName("a paused mail closed awaiting_human whose reply was queued by an approval meanwhile is made a contact")
+    void lateApprovalClearsTheAwaitingHumanNote() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        sweeper.replies = replies;
+        submitted("paused", "c-paused", now.minusSeconds(1));
+        when(conversations.getConversationState("c-paused")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-paused", true, false, List.of())).thenReturn(conversation("<paused@x.com>"));
+        // Not answered when the sweep chooses the note, answered once the row is
+        // closed:
+        // the approval queued its reply in between and found no closed row to clear.
+        when(replies.answered(any(), any(), any())).thenReturn(false, true);
+
+        sweeper.resolveStranded(now);
+
+        var closed = ledger.findById("paused").orElseThrow();
+        assertEquals(State.DONE, closed.state());
+        assertEquals(null, closed.lastError(), "an answered mail is a contact: nothing marks it as unanswered");
+    }
+
+    @Test
+    @DisplayName("a paused mail whose reply never appears keeps its awaiting_human note")
+    void unansweredPausedMailKeepsItsNote() throws Exception {
+        var configuration = EmailInboundProcessorTest.integration(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com"));
+        when(directory.find("int-1"))
+                .thenReturn(Optional.of(new EmailIntegration("int-1", configuration, EmailChannelSettings.from(configuration.getPlatformConfig()))));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.ensureFor(any(), any(), any(), any())).thenReturn(true);
+        when(replies.answered(any(), any(), any())).thenReturn(false);
+        sweeper.replies = replies;
+        submitted("paused", "c-paused", now.minusSeconds(1));
+        when(conversations.getConversationState("c-paused")).thenReturn(ConversationState.AWAITING_HUMAN);
+        when(conversations.readConversation("c-paused", true, false, List.of())).thenReturn(conversation("<paused@x.com>"));
+
+        sweeper.resolveStranded(now);
+
+        assertEquals("awaiting_human", ledger.findById("paused").orElseThrow().lastError());
     }
 
     /** A mail the email approval gate held before its conversation started. */
@@ -426,6 +564,38 @@ class EmailInboundSweeperTest {
         assertEquals(1, sweeper.settleHeldStarts(now));
 
         verify(replies).settleHeldStartGone(any(), eq(now));
+    }
+
+    @Test
+    @DisplayName("held starts: a refused row is settled, so it cannot fill the bounded batch and starve the live holds")
+    void refusedHeldRowsDoNotStarveTheBatch() {
+        for (int i = 0; i < 60; i++) {
+            ledger.put(new LedgerEntry("refused-" + i, "int-1", Kind.TRIGGER, Direction.IN, "<r" + i + "@x.com>", "c-r" + i, "imap:INBOX:1:" + i,
+                    "in:r" + i, "a@x.com", State.REFUSED, 1, null, null, null, "stranded", now, now, now.plus(Duration.ofDays(30)),
+                    EmailApprovalNotes.AWAITING_START, "ab".repeat(32)));
+        }
+        sweeper.replies = mock(EmailReplySender.class);
+
+        sweeper.settleHeldStarts(now);
+        sweeper.settleHeldStarts(now);
+
+        assertTrue(ledger.findByApprovalState(EmailApprovalNotes.AWAITING_START, now, 100).isEmpty(), "none of them is left holding a place");
+        assertEquals(EmailApprovalNotes.CONVERSATION_GONE, ledger.findById("refused-0").orElseThrow().approvalState());
+    }
+
+    @Test
+    @DisplayName("an approval recorded but not handed back to the poll is finished by the sweep")
+    void unfinishedApprovalIsCompleted() {
+        ledger.put(new LedgerEntry("approved", "int-1", Kind.TRIGGER, Direction.IN, "<approved@x.com>", "c-a", "imap:INBOX:1:1", "in:approved",
+                "a@x.com", State.DONE, 1, now.minusSeconds(1), null, null, EmailApprovalNotes.AWAITING_START, now, now,
+                now.plus(Duration.ofDays(30)), EmailApprovalNotes.START_REOPENING, "ab".repeat(32)));
+        EmailReplySender replies = mock(EmailReplySender.class);
+        when(replies.completeApprovedStart("approved", now)).thenReturn(true);
+        sweeper.replies = replies;
+
+        assertEquals(1, sweeper.settleHeldStarts(now));
+
+        verify(replies).completeApprovedStart("approved", now);
     }
 
     @Test

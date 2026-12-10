@@ -5,7 +5,9 @@
 package ai.labs.eddi.engine.security;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -143,6 +145,22 @@ class EmailApprovalGateTest {
         }
 
         @Test
+        @DisplayName("the gated calls keep the order the model requested them in, so approving them replays it")
+        void gatedCallsKeepTheRequestedOrder() {
+            var delete = call("c1", "deleteRecord");
+            var create = call("c2", "createRecord");
+            // The agent gates only createRecord; the email gate adds deleteRecord.
+            var agentSplit = new ToolApprovalGate.GateResult(List.of(create), List.of(delete), Map.of());
+            var gate = EmailApprovalGate.of(memory(TurnOrigin.EMAIL, actions("http.get:*")));
+
+            var appended = EmailApprovalGate.overlay(gate, agentSplit, SOURCES, ENDPOINTS);
+            var ordered = EmailApprovalGate.overlay(gate, agentSplit, SOURCES, ENDPOINTS, List.of(delete, create));
+
+            assertEquals(List.of("c2", "c1"), appended.gated().stream().map(ToolExecutionRequest::id).toList(), "without the order: appended");
+            assertEquals(List.of("c1", "c2"), ordered.gated().stream().map(ToolExecutionRequest::id).toList());
+        }
+
+        @Test
         @DisplayName("readOnlyTools never un-gates a call the agent gates")
         void readOnlyDoesNotUngate() {
             var agent = new ToolApprovalsConfig();
@@ -199,6 +217,19 @@ class EmailApprovalGateTest {
             var unknown = new ToolApprovalGate.GateResult(List.of(), List.of(call("c1", "fetch_tool_response_page")), Map.of());
             assertEquals(1, EmailApprovalGate.overlay(gate, unknown, Map.of(), Map.of()).gated().size(),
                     "a loop helper whose source is unknown is gated: only the built-in one is exempt");
+        }
+
+        @Test
+        @DisplayName("gating further calls keeps the mandatory-approval markers of the agent's split")
+        void keepsMandatoryMarkers() {
+            var mandatory = new MandatoryApproval("payment", ApproverRule.CONVERSATION_USER, "Pay an invoice");
+            var agentSplit = new ToolApprovalGate.GateResult(List.of(call("c1", "listOrders")), List.of(call("c2", "createOrder")),
+                    Map.of("c1", "payment"), Map.of("c1", mandatory));
+
+            var split = EmailApprovalGate.overlay(EmailApprovalGate.of(memory(TurnOrigin.EMAIL, actions())), agentSplit, SOURCES, ENDPOINTS);
+
+            assertEquals(2, split.gated().size(), "precondition: the split is rebuilt");
+            assertEquals(Map.of("c1", mandatory), split.mandatoryByCallId());
         }
 
         @Test
@@ -406,6 +437,53 @@ class EmailApprovalGateTest {
             IData<Object> marker = new Data<>(EmailApprovalGate.INTEGRATION_STEP_KEY, new Context(Context.ContextType.string, "int1"));
             when(steps.getExactDataPerStep(EmailApprovalGate.INTEGRATION_STEP_KEY)).thenReturn(Arrays.asList(marker, null));
             when(memory.getAllSteps()).thenReturn(steps);
+        }
+    }
+
+    @Nested
+    @DisplayName("the gate a check-back carries to the conversation it opens")
+    class CheckBackCarry {
+
+        @Test
+        @DisplayName("startContextValue keeps policy, readOnlyTools and rejectedReply, and never preRun")
+        void startContextValueHasNoPreRun() {
+            Map<String, Object> carried = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"), "rejectedReply", "No.", "pauseReason",
+                    "r", "preRun", true);
+
+            Context context = EmailApprovalGate.startContextValue(carried);
+
+            EmailApprovalGate.Policy parsed = EmailApprovalGate.parse(context);
+            assertEquals("everyTurn", parsed.policy());
+            assertEquals(List.of("lookup"), parsed.readOnlyTools());
+            assertEquals("No.", parsed.rejectedReply());
+            assertFalse(parsed.preRun(), "a recorded gate without preRun is fresh and requests none: the message turn inherits instead");
+        }
+
+        @Test
+        @DisplayName("no gate, an empty one and policy none carry nothing; an unreadable one fails closed")
+        void startContextValueNoneAndFailClosed() {
+            assertNull(EmailApprovalGate.startContextValue(null));
+            assertNull(EmailApprovalGate.startContextValue(Map.of()));
+            assertNull(EmailApprovalGate.startContextValue(Map.of("policy", "none")));
+            EmailApprovalGate.Policy closed = EmailApprovalGate.parse(EmailApprovalGate.startContextValue(Map.of("policy", "unreadable")));
+            assertEquals("actions", closed.policy());
+            assertTrue(closed.readOnlyTools().isEmpty());
+        }
+
+        @Test
+        @DisplayName("keepStoredGate: the stored gate wins over a body's, and a body cannot add one")
+        void keepStoredGateIsSticky() {
+            Map<String, Object> stored = Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "everyTurn"));
+
+            assertEquals(Map.of("policy", "everyTurn"), EmailApprovalGate
+                    .keepStoredGate(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none")), stored)
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertEquals(Map.of("policy", "everyTurn"),
+                    EmailApprovalGate.keepStoredGate(null, stored).get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertNull(EmailApprovalGate.keepStoredGate(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none")), Map.of())
+                    .get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            Map<String, Object> plain = Map.of("note", "x");
+            assertSame(plain, EmailApprovalGate.keepStoredGate(plain, Map.of()), "nothing to keep: the body as it is");
         }
     }
 }

@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.Stack;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -178,6 +180,23 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * The continuation the current step decided on, as the outbox record stored
+     * with the turn (see {@link PendingContinuation}). Set by
+     * {@code ConversationContinuations.decide} and loaded from the stored
+     * conversation; the snapshot conversion keeps it only while the current step
+     * still carries the matching {@code continuation:next}, so it never outlives
+     * the step that decided.
+     */
+    default PendingContinuation getPendingContinuation() {
+        return null;
+    }
+
+    /** Set (or clear, with {@code null}) the pending continuation. */
+    default void setPendingContinuation(PendingContinuation pendingContinuation) {
+        // no-op by default
+    }
+
+    /**
      * Get the audit entry collector for this conversation turn. Returns
      * {@code null} when auditing is disabled.
      */
@@ -273,12 +292,87 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * Stops this turn the way {@link #setCancelled setCancelled(true)} does, for a
+     * turn nobody asked to cancel — the agent-timeout watchdog, a lost lease. The
+     * pipeline sees the same flag; a streamed turn's client is told the turn timed
+     * out rather than that it was cancelled.
+     *
+     * @since 6.7.0
+     */
+    default void abandon() {
+        setCancelled(true);
+    }
+
+    /**
+     * Whether somebody asked for this turn to stop ({@link #setCancelled
+     * setCancelled(true)}), as opposed to an {@link #abandon()} by the watchdog or
+     * a lost lease. Recorded before the cancel flag goes up, so a completion that
+     * sees the turn stopped always knows which it was.
+     *
+     * @since 6.7.0
+     */
+    default boolean isCancelRequested() {
+        return false;
+    }
+
+    /**
      * Check whether this conversation has been cancelled.
      *
      * @since 6.0.0
      */
     default boolean isCancelled() {
         return false;
+    }
+
+    /**
+     * Held by a turn from its continuation decision until its write has landed (or
+     * failed). A cancel that raises the flag on a turn in flight takes and releases
+     * it before it withdraws the stored decision: the turn either decides after the
+     * flag went up and stores no decision, or its decision is stored by the time
+     * the cancel looks for it. {@code null} for a memory nobody cancels.
+     */
+    default ReentrantLock continuationCommitLock() {
+        return null;
+    }
+
+    /**
+     * Runs {@code listener} once when this turn is cancelled (at once when it
+     * already is) — so a waiting streamed model call stops immediately instead of
+     * at its next poll. Close the returned handle when the wait is over. A lost
+     * lease is not signalled here; it is read through {@link #isCancelled()}.
+     *
+     * @since 6.7.0
+     */
+    default AutoCloseable onCancel(Runnable listener) {
+        return () -> {
+        };
+    }
+
+    /**
+     * A stop that may only take effect while the turn has not started to commit a
+     * pause — a timed-out scheduled fire's ({@code cancelInFlightTurn}). Ordered
+     * against {@link #closeToScheduledStop()} by one compare-and-set on this turn:
+     * whichever comes first wins. Won here, the turn is cancelled exactly like
+     * {@link #setCancelled}; lost, nothing is signalled and the pause the turn is
+     * committing stays for its approver. An explicit cancel ({@link #setCancelled})
+     * is not gated: withdrawing a pause is what it is for.
+     *
+     * @return whether the stop was signalled
+     */
+    default boolean requestScheduledStop() {
+        setCancelled(true);
+        return true;
+    }
+
+    /**
+     * Called by the runner before it commits a pause: from now on
+     * {@link #requestScheduledStop()} is refused.
+     *
+     * @return {@code false} when a scheduled stop came first — the runner then
+     *         treats the turn as cancelled and commits no pause
+     */
+    default boolean closeToScheduledStop() {
+        return true;
     }
 
     /**
@@ -298,6 +392,36 @@ public interface IConversationMemory extends Serializable {
      */
     default boolean isLeaseLost() {
         return false;
+    }
+
+    /**
+     * A side effect of a turn that must happen only once the turn's conversation
+     * write has succeeded — the turn's long-term property writes to the user memory
+     * store (A5). Run by whoever stores the turn, right after the store; a turn
+     * that is not stored never runs it.
+     */
+    @FunctionalInterface
+    interface AfterCommit {
+        void run() throws Exception;
+    }
+
+    /**
+     * Hands {@code action} to the turn's committer, to run once the turn is stored.
+     * Transient, never persisted; at most one per turn, a later call replaces it.
+     *
+     * @return {@code false} when this memory cannot defer it (the caller then runs
+     *         the action at once, as before the deferral existed)
+     */
+    default boolean deferUntilCommitted(AfterCommit action) {
+        return false;
+    }
+
+    /**
+     * Takes the action {@link #deferUntilCommitted} left, or {@code null}. The
+     * committer calls it once, right after the turn's store succeeded.
+     */
+    default AfterCommit takeAfterCommit() {
+        return null;
     }
 
     // === HITL pause bookmark ===
@@ -521,6 +645,31 @@ public interface IConversationMemory extends Serializable {
      * @since 6.2.0
      */
     default void setPendingLongTermWrites(Set<String> keys) {
+        // no-op by default
+    }
+
+    /**
+     * When this conversation last changed each owed key (epoch milliseconds), for
+     * the keys of {@link #getPendingLongTermWrites()}. A write that makes up for an
+     * earlier turn checks it against the user memory store and leaves a value
+     * another conversation wrote later alone (F4). A key with no time (a marker
+     * stored before the times existed) is treated as old.
+     */
+    default Map<String, Long> getPendingLongTermWritesSince() {
+        return Map.of();
+    }
+
+    /** See {@link #getPendingLongTermWritesSince()}. */
+    default void setPendingLongTermWritesSince(Map<String, Long> since) {
+        // no-op by default
+    }
+
+    /**
+     * The id the store gave a conversation on its first write, for a memory that
+     * was created without one (the conversation's start turn). Ignored once the
+     * memory has an id.
+     */
+    default void assignConversationId(String conversationId) {
         // no-op by default
     }
 

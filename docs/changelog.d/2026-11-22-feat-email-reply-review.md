@@ -146,3 +146,14 @@ CodeRabbit's review of the second round.
 
 - No live run against the test mailbox yet (§13 asks for one before relying on it).
 - Output guardrails do not screen an approver's edited reply.
+
+**Rolling out:** older nodes do not know the review. Their reply sweep rebuilds a retryable reply from the conversation's ordinary
+output, not the approved text, so upgrade every node before setting `emailControl.replyReview` to anything but `never`.
+
+### After `main` took the approval gate (#1519)
+
+- The branch now sits on `main`. A reply review is decided by the target whose gate the mail runs under (the conversation's
+  own target on a continuation), the resume notice of a decision carries the decision's pause identity in its key (two
+  independent pauses that read alike are two notices; one decision delivered twice is one), the stranded sweep clears the
+  `awaiting_human` note of a mail whose approval landed while the sweep closed it, and a review row that fails on every
+  attempt is postponed so it cannot fill the sweep batch. The operator prompt keeps a four-line pointer (revision 104).

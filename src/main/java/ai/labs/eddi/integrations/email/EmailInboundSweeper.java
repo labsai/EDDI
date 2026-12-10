@@ -26,6 +26,7 @@ import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Supplier;
 import java.util.List;
 import java.util.Optional;
 
@@ -141,17 +142,82 @@ public class EmailInboundSweeper {
     @Scheduled(every = "${eddi.email.inbound.sweep-interval:5m}", delayed = "60s", identity = "email-inbound-sweeper",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweep() {
-        Instant now = Instant.now();
+        Instant now = clock.get();
         try {
             resolveStranded(now);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (stranded turns) failed: %s", e.getMessage());
         }
+        // One read of the directory serves both phases below: the digest phase used
+        // to scan it a second time on every sweep, opted in or not. A fresh read,
+        // never the directory's last-good fallback: a stale list could still name an
+        // owner an editor removed. A failed read skips both this tick (the next one
+        // retries; nothing was claimed).
+        List<EmailIntegration> integrations;
         try {
-            ensureSchedules();
+            integrations = directory.scan();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email inbound sweep (integration directory) failed: %s", e.getMessage());
+            return;
+        }
+        try {
+            ensureSchedules(integrations);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (poll schedules) failed: %s", e.getMessage());
         }
+        // Last in the tick, so a slow digest send (the system mailer is synchronous)
+        // never delays this tick's stranded-turn recovery or schedule repair. With
+        // concurrentExecution SKIP the node skips every tick that starts while the
+        // digests are still being sent: integrations and owners are mailed one after
+        // another, so with many opted in a slow relay can cost several ticks.
+        try {
+            sendDigests(integrations, clock);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email inbound sweep (owner digests) failed: %s", e.getMessage());
+        }
+    }
+
+    /**
+     * The time each digest is judged at, read right before its send: earlier sends
+     * in one sweep take time, and a sweep that started before midnight must not
+     * judge a later integration by the previous day.
+     */
+    Supplier<Instant> clock = Instant::now;
+
+    /**
+     * Sends the daily owner digest of every integration that asked for one and has
+     * not had today's yet ({@code ownerDigest: daily}); the notifier claims each
+     * once cluster-wide. Returns how many went out.
+     */
+    int sendDigests(List<EmailIntegration> integrations, Supplier<Instant> clock) {
+        int sent = 0;
+        // integrations: the sweep's fresh directory read (see sweep()). Nothing else
+        // is read for an integration that did not opt in.
+        for (EmailIntegration listed : integrations) {
+            if (listed.settings() == null || !listed.settings().dailyOwnerDigest()) {
+                continue;
+            }
+            try {
+                // Read again right before this integration's send: earlier sends in the
+                // loop take time, and an owner removed meanwhile must not be mailed.
+                EmailIntegration integration = directory.find(listed.id()).orElse(null);
+                EmailChannelSettings settings = integration == null ? null : integration.settings();
+                if (settings == null || !settings.dailyOwnerDigest()) {
+                    continue;
+                }
+                // ...and again before each owner's send (the notifier counts the ledger
+                // and mails owners one after another): an owner removed or a digest
+                // switched off during that time is not mailed.
+                String id = integration.id();
+                if (ownerNotifier.sendDigestIfDue(id, integration.configuration().getName(), settings,
+                        () -> directory.find(id).map(EmailIntegration::settings).orElse(null), clock.get())) {
+                    sent++;
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: its daily digest failed: %s", sanitize(listed.id()), e.getMessage());
+            }
+        }
+        return sent;
     }
 
     /**
@@ -223,7 +289,13 @@ public class EmailInboundSweeper {
             }
             boolean idle = state == ConversationState.READY || state == ConversationState.AWAITING_HUMAN;
             int step = snapshot == null ? -1 : EmailReplyThread.mailStep(snapshot.getConversationOutputs(), row.messageId());
-            if (snapshot != null && step < 0 && idle) {
+            // The mail is only on the conversation's start step and no hold is recorded:
+            // the gate held the start, and the node stopped before recording it. The
+            // mail's own turn never ran, so it is handed back like one whose step is
+            // missing; without a recorded approval its turn waits in its own right.
+            boolean unrecordedHeldStart = step == 0 && snapshot.getConversationOutputs().get(0).get("input") == null
+                    && !EmailApprovalNotes.AWAITING_START.equals(row.approvalState());
+            if (snapshot != null && (step < 0 || unrecordedHeldStart) && idle) {
                 if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, now, RESUBMIT, false, now)) {
                     resolved++;
                     metrics.stranded("resubmitted");
@@ -250,9 +322,13 @@ public class EmailInboundSweeper {
                 case AWAITING_HUMAN -> "awaiting_human";
                 default -> "done";
             };
-            if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, recoveredNote(row, state, snapshot, outcome), false, now)) {
+            String closingNote = recoveredNote(row, state, snapshot, outcome);
+            if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, closingNote, false, now)) {
                 resolved++;
                 metrics.stranded(outcome);
+                if (snapshot != null && isAwaitingHumanNote(closingNote)) {
+                    clearIfAnsweredMeanwhile(row, snapshot, now);
+                }
             }
         }
         // After the submitted rows: a node that died between recording a hold and
@@ -312,7 +388,15 @@ public class EmailInboundSweeper {
                     ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
                 }
             } catch (RuntimeException e) {
-                // The store could not answer: try again next sweep.
+                // Postponed like a review that still waits, so a row that fails on every
+                // attempt does not sort first again and fill the batch, starving the
+                // reviews behind it. The write has its own try: a store that is down
+                // leaves the row due, and the next sweep tries again.
+                try {
+                    ledger.transition(row.id(), row.state(), row.state(), null, now.plus(strandedAfter), row.lastError(), false, now);
+                } catch (RuntimeException postponeFailed) {
+                    LOGGER.debugf("The reply review of mail %s could not be postponed either: %s", row.id(), postponeFailed.getMessage());
+                }
                 LOGGER.debugf("The reply review of mail %s could not be settled yet: %s", row.id(), e.getMessage());
             }
         }
@@ -334,6 +418,16 @@ public class EmailInboundSweeper {
         }
         int settled = 0;
         for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.AWAITING_START, now, BATCH)) {
+            if (row.state() == State.REFUSED) {
+                // Ended without its hold being settled (the stranded sweep refused it
+                // because its conversation was gone). Settle it, or it fills the
+                // bounded batch and every sweep skips it again.
+                if (ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START, EmailApprovalNotes.CONVERSATION_GONE, null, now)) {
+                    settled++;
+                    metrics.stranded("held_gone");
+                }
+                continue;
+            }
             if (row.state() != State.DONE) {
                 // Still submitted: the stranded-turn resolution closes it first.
                 continue;
@@ -378,6 +472,17 @@ public class EmailInboundSweeper {
                 LOGGER.debugf("Held mail %s could not be settled yet: %s", row.id(), e.getMessage());
             }
         }
+        // Approvals a node recorded and did not hand back to the poll.
+        for (LedgerEntry row : ledger.findByApprovalState(EmailApprovalNotes.START_REOPENING, now, BATCH)) {
+            try {
+                if (replies.completeApprovedStart(row.id(), now)) {
+                    settled++;
+                    metrics.stranded("held_reopened");
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Approved mail %s could not be reopened yet: %s", row.id(), e.getMessage());
+            }
+        }
         return settled;
     }
 
@@ -405,6 +510,37 @@ public class EmailInboundSweeper {
             return false;
         }
         return true;
+    }
+
+    /**
+     * The note a paused mail's row is closed with, as the processor or the sweep
+     * writes it.
+     */
+    private static boolean isAwaitingHumanNote(String note) {
+        return EmailInboundProcessor.AWAITING_HUMAN.equals(note) || "recovered:awaiting_human".equals(note);
+    }
+
+    /**
+     * A paused mail's row was just closed {@code awaiting_human}. An approval that
+     * landed after the sweep read the conversation, but before the row closed,
+     * found no closed row whose note it could clear and queued its reply: this
+     * second look (the post-close check of the turn's own completion,
+     * {@code EmailInboundProcessor#clearIfAnsweredMeanwhile}) clears the note when
+     * the reply row exists, so the answered mail still counts as a contact for
+     * {@code firstContact}.
+     */
+    private void clearIfAnsweredMeanwhile(LedgerEntry row, SimpleConversationMemorySnapshot snapshot, Instant now) {
+        if (replies == null) {
+            return;
+        }
+        try {
+            if (replies.answered(row, row.conversationId(), snapshot)) {
+                ledger.transition(row.id(), State.DONE, State.DONE, null, null, null, false, now);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Email integration %s: mail %s: whether its reply was queued meanwhile is unknown: %s", sanitize(row.integrationId()),
+                    row.id(), e.getMessage());
+        }
     }
 
     /**
@@ -481,9 +617,9 @@ public class EmailInboundSweeper {
     /**
      * Creates the poll schedule of every email integration that lacks one.
      */
-    int ensureSchedules() {
+    int ensureSchedules(List<EmailIntegration> integrations) {
         int created = 0;
-        for (EmailIntegration integration : directory.scan()) {
+        for (EmailIntegration integration : integrations) {
             EmailChannelSettings settings = integration.settings();
             if (settings.mode() == null
                     || !EmailChannelSettings.validate(integration.configuration()).isEmpty()) {

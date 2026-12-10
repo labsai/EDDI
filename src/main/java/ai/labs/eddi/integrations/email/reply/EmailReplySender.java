@@ -29,6 +29,7 @@ import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.EmailMetrics;
 import ai.labs.eddi.integrations.email.EmailOwnerNotifier;
+import ai.labs.eddi.integrations.email.EmailThreads;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
@@ -63,6 +64,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -96,7 +99,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Who it goes to</b> is {@link EmailReplyRecipients}' decision alone, on
  * every attempt. <b>Never</b> to a suppressed address (checked when the row is
  * written and before every attempt), and at most
- * {@code maxRepliesPerThreadPerHour} rows per conversation per hour (counted
+ * {@code maxRepliesPerThreadPerHour} rows per mail thread per hour (counted
  * from the ledger, cluster-wide). A reply over either limit is recorded
  * {@code SUPPRESSED}, never sent.
  * <p>
@@ -110,6 +113,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class EmailReplySender {
 
     private static final Logger LOGGER = Logger.getLogger(EmailReplySender.class);
+
+    /**
+     * An RFC 3463 enhanced status code ({@code class.subject.detail}), the only
+     * part of a delivery report's {@code Status} field that is kept.
+     */
+    private static final Pattern ENHANCED_STATUS = Pattern.compile("([245]\\.\\d{1,3}\\.\\d{1,3})(?![\\d.])");
 
     /** How long a claim holds a row: covers connect and submission timeouts. */
     static final Duration LEASE = Duration.ofMinutes(5);
@@ -488,6 +497,19 @@ public class EmailReplySender {
      * approvers are staff, the sender is outside.
      */
     public Optional<LedgerEntry> onResumeCompleted(String conversationId, HitlVerdict verdict, Instant now) {
+        return onResumeCompleted(conversationId, verdict, null, now);
+    }
+
+    /**
+     * As {@link #onResumeCompleted(String, HitlVerdict, Instant)}, with the
+     * identity of the pause that was decided
+     * ({@code HitlResumeCompletedEvent#pauseId}), or null when the event did not
+     * say. It goes into the notice's key, so two decisions of independent pauses
+     * that read alike (the neutral "A reviewer approved the pending step.") are two
+     * notices, while a second delivery of one decision is still one.
+     */
+    public Optional<LedgerEntry> onResumeCompleted(String conversationId, HitlVerdict verdict, String pauseId, Instant now) {
+        String decisionKey = decisionKey(pauseId);
         // The email approval gate held this mail before its new conversation started
         // (email plan v3 §8.1): settled here in either mode — trigger mode too, which
         // sends nothing but must still hand an approved mail back to the poll.
@@ -505,7 +527,7 @@ public class EmailReplySender {
             return Optional.empty();
         }
         LedgerEntry inbound = located.get().inbound();
-        Optional<LedgerEntry> reviewed = onReviewedTurnResumed(located.get(), snapshot, verdict, now);
+        Optional<LedgerEntry> reviewed = onReviewedTurnResumed(located.get(), snapshot, verdict, decisionKey, now);
         if (reviewed != null) {
             return reviewed;
         }
@@ -513,10 +535,11 @@ public class EmailReplySender {
         if (rejectedBeforeRun) {
             ledger.transition(inbound.id(), State.DONE, State.DONE, null, null, EmailApprovalNotes.REJECTED, false, now);
         }
-        Optional<LedgerEntry> reply = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name())
+        Optional<LedgerEntry> reply = resumeRequest(located.get(), snapshot, verdict == null ? "NONE" : verdict.name(), decisionKey)
                 .flatMap(request -> enqueue(request, now));
         if (reply.isPresent() && !rejectedBeforeRun && verdict == HitlVerdict.APPROVED && snapshot.getConversationState() != ConversationState.ERROR
-                && AWAITING_HUMAN_NOTE.equals(inbound.lastError()) && answersWithAgentText(located.get(), snapshot)) {
+                && (AWAITING_HUMAN_NOTE.equals(inbound.lastError()) || RECOVERED_AWAITING_HUMAN_NOTE.equals(inbound.lastError()))
+                && answersWithAgentText(located.get(), snapshot)) {
             // The turn ran after all and its answer has a reply row: an answered contact
             // now (firstContact). A refused or throttled reply is none. A mail whose reply
             // was reviewed becomes one only through its own approved REPLY
@@ -557,7 +580,7 @@ public class EmailReplySender {
      * text either.
      */
     private Optional<LedgerEntry> onReviewedTurnResumed(Located located, SimpleConversationMemorySnapshot snapshot, HitlVerdict verdict,
-                                                        Instant now) {
+                                                        String decisionKey, Instant now) {
         LedgerEntry inbound = located.inbound();
         var outputs = snapshot.getConversationOutputs();
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
@@ -594,7 +617,7 @@ public class EmailReplySender {
                     return Optional.empty();
                 }
                 String text = resumeText(verdict == null ? "NONE" : verdict.name(), snapshot.getConversationState(), null);
-                String discriminator = (verdict == null ? "NONE" : verdict.name()) + "." + sha256(text).substring(0, 16);
+                String discriminator = resumeDiscriminator(verdict == null ? "NONE" : verdict.name(), decisionKey, text);
                 return enqueue(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                         EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.RESUME, discriminator, text), now);
             }
@@ -731,6 +754,12 @@ public class EmailReplySender {
     /** The note the inbound processor closes a paused mail's row with. */
     static final String AWAITING_HUMAN_NOTE = "awaiting_human";
 
+    /**
+     * The same note, as the sweeper writes it when it closes a paused mail whose
+     * completion callback was lost.
+     */
+    static final String RECOVERED_AWAITING_HUMAN_NOTE = "recovered:awaiting_human";
+
     /** The latest mail of {@code conversationId} when the email gate holds it. */
     private Optional<LedgerEntry> heldStartOf(String conversationId) {
         if (conversationId == null) {
@@ -795,35 +824,51 @@ public class EmailReplySender {
         var outputs = snapshot.getConversationOutputs();
         int step = outputs == null ? -1 : EmailReplyThread.mailStep(outputs, row.messageId());
         Object recorded = step >= 0 ? outputs.get(step).get(HITL_DECISION_OUTPUT) : null;
-        String verdict = recorded != null ? String.valueOf(recorded) : verdictHint != null ? verdictHint.name() : null;
+        // The decision on the held mail is the pre-run one, which the step records
+        // under its own key. hitlDecision is the step's LAST decision: an approved
+        // start whose turn then paused on a tool call carries that call's verdict
+        // there, and a rejected tool call is not a rejected mail. Only a step from
+        // before that key was written falls back to hitlDecision and the event.
+        boolean rejectedBeforeRun = outputs != null && rejectedBeforeRun(outputs, row.messageId());
+        boolean approvedBeforeRun = step >= 0
+                && EmailApprovalGate.APPROVED_OUTPUT_VALUE.equals(outputs.get(step).get(EmailApprovalGate.REJECTED_OUTPUT_KEY));
+        String verdict = rejectedBeforeRun
+                ? HitlVerdict.REJECTED.name()
+                : approvedBeforeRun
+                        ? HitlVerdict.APPROVED.name()
+                        : recorded != null ? String.valueOf(recorded) : verdictHint != null ? verdictHint.name() : null;
         String outcome;
-        if (HitlVerdict.REJECTED.name().equals(verdict) || outputs != null && rejectedBeforeRun(outputs, row.messageId())) {
+        if (HitlVerdict.REJECTED.name().equals(verdict)) {
             outcome = EmailApprovalNotes.REJECTED;
         } else if (state == ConversationState.ERROR) {
             outcome = EmailApprovalNotes.START_FAILED;
+        } else if (state == ConversationState.EXECUTION_INTERRUPTED) {
+            // An operator cancelled the start's own tool approval after the mail was
+            // approved: cancelling a turn is terminal for it, so the held mail must not
+            // go back to the poll and run again.
+            outcome = EmailApprovalNotes.START_CANCELLED;
         } else if (HitlVerdict.APPROVED.name().equals(verdict)) {
             outcome = EmailApprovalNotes.START_APPROVED;
         } else {
             outcome = EmailApprovalNotes.START_CANCELLED;
         }
-        if (!ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START, outcome, null, now)) {
+        boolean approved = EmailApprovalNotes.START_APPROVED.equals(outcome);
+        // An approval is recorded as "being reopened" first: it stays recoverable until
+        // the row is back on the poll, whatever stops this node in between, or finds
+        // the
+        // row not closed yet (the hold and the close of a row are two writes).
+        if (!ledger.transitionApproval(row.id(), EmailApprovalNotes.AWAITING_START,
+                approved ? EmailApprovalNotes.START_REOPENING : outcome, null, now)) {
             return HeldStartOutcome.unchanged();
         }
-        if (EmailApprovalNotes.START_APPROVED.equals(outcome)) {
+        if (approved) {
             // CONVERSATION_START has run; the mail itself goes back to the poll — its
             // turn answers it, so nothing is sent here.
             try {
-                if (ledger.transition(row.id(), State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now)) {
-                    LOGGER.infof("Mail %s was approved; its turn runs at the next poll of integration %s", row.id(),
-                            sanitize(row.integrationId()));
-                } else {
-                    LOGGER.warnf("Mail %s was approved but its row was not in DONE: it is not reopened for the next poll", row.id());
-                }
+                completeApprovedStart(row.id(), now);
             } catch (RuntimeException e) {
-                // Give the hold back, so the sweep settles it again instead of leaving an
-                // approved mail closed and unanswered.
-                reopenHeldStart(row, outcome, now);
-                throw e;
+                // The approval stays recorded; the sweep finishes the reopening.
+                LOGGER.warnf("Mail %s was approved but could not be handed back to the poll yet: %s", row.id(), e.getMessage());
             }
             return new HeldStartOutcome(outcome, Optional.empty());
         }
@@ -836,7 +881,7 @@ public class EmailReplySender {
             }
             Located located = new Located(row, integration.get().settings());
             return new HeldStartOutcome(outcome,
-                    resumeRequest(located, snapshot, verdict == null ? "NONE" : verdict).flatMap(request -> enqueue(request, now)));
+                    resumeRequest(located, snapshot, verdict == null ? "NONE" : verdict, null).flatMap(request -> enqueue(request, now)));
         } catch (RuntimeException e) {
             // The notice was not queued: keep the row on the held-start sweep, which
             // tries again (the reply key makes a second queueing a no-op).
@@ -855,6 +900,47 @@ public class EmailReplySender {
         } catch (RuntimeException again) {
             LOGGER.warnf("Held mail %s was settled as %s but could not be put back for a retry: %s", row.id(), settledAs, again.getMessage());
         }
+    }
+
+    /**
+     * Hands an approved held start ({@link EmailApprovalNotes#START_REOPENING})
+     * back to the poll: its row goes {@code DONE} to {@code RECEIVED}, then the
+     * approval is recorded as {@link EmailApprovalNotes#START_APPROVED}. Safe to
+     * repeat — the stranded sweep calls it for every approval the node that made it
+     * did not finish. A row not closed yet (the hold and the close of a row are two
+     * writes) is left for a later call; a row that already ran, or was already
+     * reopened, is not reopened again.
+     *
+     * @return whether the approval is complete
+     */
+    public boolean completeApprovedStart(String rowId, Instant now) {
+        LedgerEntry current = ledger.findById(rowId).orElse(null);
+        if (current == null || !EmailApprovalNotes.START_REOPENING.equals(current.approvalState())) {
+            return false;
+        }
+        switch (current.state()) {
+            case DONE -> {
+                // Closed by the hold (or by the stranded sweep) and not reopened yet. A mail
+                // that ran was promoted to START_APPROVED when the poll claimed it, so a
+                // DONE row still being reopened has not run.
+                if (!ledger.transition(rowId, State.DONE, State.RECEIVED, null, now, EmailApprovalNotes.START_APPROVED, false, now)) {
+                    return false;
+                }
+                LOGGER.infof("Mail %s was approved; its turn runs at the next poll of integration %s", rowId, sanitize(current.integrationId()));
+            }
+            case RECEIVED, CLAIMED -> {
+                // Reopened already (or being processed as an approved mail).
+            }
+            case TURN_SUBMITTED -> {
+                return false; // not closed yet
+            }
+            default -> {
+                // The row ended some other way (refused, failed): there is nothing to reopen.
+                ledger.transitionApproval(rowId, EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.CONVERSATION_GONE, null, now);
+                return false;
+            }
+        }
+        return ledger.transitionApproval(rowId, EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.START_APPROVED, null, now);
     }
 
     /**
@@ -963,7 +1049,20 @@ public class EmailReplySender {
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.PAUSE, pauseId, text));
     }
 
-    private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict) {
+    /**
+     * The key part of a resume notice: the verdict, the decision (when known) and
+     * the notice's text, so a retry that finds other text is refused.
+     */
+    static String resumeDiscriminator(String verdict, String decisionKey, String text) {
+        return verdict + "." + (decisionKey == null ? "" : decisionKey + ".") + sha256(text).substring(0, 16);
+    }
+
+    /** A short stable form of the pause a decision ended, or null when unknown. */
+    static String decisionKey(String pauseId) {
+        return pauseId == null || pauseId.isBlank() ? null : sha256(pauseId).substring(0, 12);
+    }
+
+    private Optional<Request> resumeRequest(Located located, SimpleConversationMemorySnapshot snapshot, String verdict, String decisionKey) {
         LedgerEntry inbound = located.inbound();
         var outputs = snapshot.getConversationOutputs();
         int step = EmailReplyThread.mailStep(outputs, inbound.messageId());
@@ -985,7 +1084,7 @@ public class EmailReplySender {
             String continuation = mayCarryAgentText(located.settings(), inbound, outputs.get(step)) ? EmailReplyThread.lastText(outputs) : null;
             text = resumeText(verdict, snapshot.getConversationState(), continuation);
         }
-        String discriminator = verdict + "." + sha256(text).substring(0, 16);
+        String discriminator = resumeDiscriminator(verdict, decisionKey, text);
         return Optional.of(new Request(inbound.integrationId(), located.settings(), inbound, inbound.conversationId(), snapshot.getUserId(),
                 EmailReplyThread.mailOf(outputs.get(step)), ReplyKind.RESUME, discriminator, text));
     }
@@ -1042,6 +1141,26 @@ public class EmailReplySender {
     // --- Writing and sending -------------------------------------------------
 
     /**
+     * Whether {@code maxRepliesPerThreadPerHour} is reached (email v2 plan §7.7):
+     * the replies of the mail thread, across every conversation in it — a thread
+     * with several allowed senders has one conversation each, and counting per
+     * conversation let it get that many times the cap. The conversation's own count
+     * still applies as well: the thread key comes from {@code References}, which a
+     * sender can change, so it may only ever make the cap stricter.
+     */
+    private boolean threadBudgetSpent(Request request, EmailChannelSettings settings, String threadKey, Instant now) {
+        int cap = settings.maxRepliesPerThreadPerHour();
+        if (cap <= 0) {
+            return false;
+        }
+        Instant since = now.minus(Duration.ofHours(1));
+        if (threadKey != null && ledger.countByThreadSince(request.integrationId(), threadKey, Kind.REPLY, since) >= cap) {
+            return true;
+        }
+        return request.conversationId() != null && ledger.countByConversationSince(request.conversationId(), Kind.REPLY, since) >= cap;
+    }
+
+    /**
      * Writes the reply row unless one exists for this (conversation, mail, kind,
      * discriminator), and starts its first attempt.
      */
@@ -1062,21 +1181,20 @@ public class EmailReplySender {
         String recipient = decision.recipient();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
         String sourceRef = sourceRef(request.inbound().id(), request.kind(), request.discriminator());
+        String threadKey = EmailThreads.threadKey(request.integrationId(), EmailThreads.threadRoot(request.stepMail()));
         String refusal = null;
         String outcome = null;
         if (suppressions.isSuppressed(request.integrationId(), recipient)) {
             refusal = SUPPRESSED_RECIPIENT;
             outcome = "suppressed";
-        } else if (settings.maxRepliesPerThreadPerHour() > 0 && request.conversationId() != null
-                && ledger.countByConversationSince(request.conversationId(), Kind.REPLY, now.minus(Duration.ofHours(1))) >= settings
-                        .maxRepliesPerThreadPerHour()) {
+        } else if (threadBudgetSpent(request, settings, threadKey, now)) {
             refusal = THREAD_BUDGET;
             outcome = "throttled";
         }
         if (refusal != null) {
             LedgerEntry suppressed = new LedgerEntry(UUID.randomUUID().toString(), request.integrationId(), Kind.REPLY, Direction.OUT, messageId,
                     request.conversationId(), sourceRef, key, recipient, State.SUPPRESSED, 0, null, null, null, refusal, now, now,
-                    now.plus(retention));
+                    now.plus(retention), threadKey);
             if (ledger.insertIfAbsent(suppressed)) {
                 metrics.reply(outcome);
                 LOGGER.infof("Email integration %s: %s for conversation %s not sent: %s", sanitize(request.integrationId()), request.kind().id(),
@@ -1095,7 +1213,7 @@ public class EmailReplySender {
         } catch (IllegalArgumentException | IllegalStateException e) {
             LedgerEntry failed = new LedgerEntry(UUID.randomUUID().toString(), request.integrationId(), Kind.REPLY, Direction.OUT, messageId,
                     request.conversationId(), sourceRef, key, recipient, State.FAILED, 0, null, null, null, "RENDER: " + truncate(e.getMessage()),
-                    now, now, now.plus(retention));
+                    now, now, now.plus(retention), threadKey);
             if (ledger.insertIfAbsent(failed)) {
                 metrics.reply("failed");
                 audit(failed, "failed", null, failed.lastError());
@@ -1105,7 +1223,7 @@ public class EmailReplySender {
         }
         LedgerEntry row = new LedgerEntry(UUID.randomUUID().toString(), request.integrationId(), Kind.REPLY, Direction.OUT, messageId,
                 request.conversationId(), sourceRef, key, recipient, State.PENDING, 1, now.plus(LEASE), UUID.randomUUID().toString(), null, null,
-                now, now, now.plus(retention));
+                now, now, now.plus(retention), threadKey);
         if (!ledger.insertIfAbsent(row)) {
             return Optional.empty();
         }
@@ -1350,7 +1468,11 @@ public class EmailReplySender {
             case PAUSE -> snapshot.getConversationState() == ConversationState.AWAITING_HUMAN && ref[2].equals(currentPauseId(row.conversationId()))
                     ? pauseRequest(located, snapshot, ref[2])
                     : Optional.empty();
-            case RESUME -> resumeRequest(located, snapshot, ref[2].contains(".") ? ref[2].substring(0, ref[2].indexOf('.')) : ref[2]);
+            case RESUME -> {
+                // <verdict>[.<decision>].<text hash>, as resumeDiscriminator wrote it
+                String[] parts = ref[2].split("\\.");
+                yield resumeRequest(located, snapshot, parts[0], parts.length == 3 ? parts[1] : null);
+            }
             default -> Optional.empty();
         };
         if (request.isEmpty()) {
@@ -1429,12 +1551,8 @@ public class EmailReplySender {
      * @return whether the report applied to a reply
      */
     public boolean applyDeliveryReport(String integrationId, DeliveryReport report, Instant now) {
-        if (report == null || report.originalMessageId() == null) {
-            return false;
-        }
-        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
-        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
-        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
             return false;
         }
         LedgerEntry row = sent.get();
@@ -1444,7 +1562,7 @@ public class EmailReplySender {
             if (address == null || !address.equals(row.recipient())) {
                 continue;
             }
-            String status = block.status() == null ? "?" : block.status().strip();
+            String status = statusCode(block.status());
             if (block.isPermanentFailure()) {
                 if (ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now)) {
                     metrics.reply("bounced");
@@ -1462,6 +1580,54 @@ public class EmailReplySender {
             }
         }
         return applied;
+    }
+
+    /**
+     * Whether {@link #applyDeliveryReport} would look at this report at all: it
+     * names a reply this integration sent, and that reply's recipient. Reads only.
+     */
+    public boolean namesSentReply(String integrationId, DeliveryReport report) {
+        Optional<LedgerEntry> sent = reportedReply(integrationId, report);
+        if (sent.isEmpty()) {
+            return false;
+        }
+        for (DeliveryReport.Recipient block : report.recipients()) {
+            String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
+            if (address != null && address.equals(sent.get().recipient())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The reply row {@code report} is about, if it is one this integration sent.
+     */
+    private Optional<LedgerEntry> reportedReply(String integrationId, DeliveryReport report) {
+        if (report == null || report.originalMessageId() == null) {
+            return Optional.empty();
+        }
+        String original = MessageIds.parseFirst(report.originalMessageId()).orElse(report.originalMessageId().strip());
+        Optional<LedgerEntry> sent = ledger.findByMessage(integrationId, Direction.OUT, original);
+        if (sent.isEmpty() || sent.get().kind() != Kind.REPLY || sent.get().recipient() == null) {
+            return Optional.empty();
+        }
+        return sent;
+    }
+
+    /**
+     * The leading enhanced status code of a report's {@code Status} field, or
+     * {@code ?}. A reply's recipient can mail EDDI a delivery report of its own
+     * making, so the field is untrusted text, and what is kept here is shown to
+     * every editor of the integration and to the Platform Operator (the mail log's
+     * {@code reason}): a code, never the sender's words.
+     */
+    static String statusCode(String status) {
+        if (status == null) {
+            return "?";
+        }
+        Matcher matcher = ENHANCED_STATUS.matcher(status.strip());
+        return matcher.lookingAt() ? matcher.group(1) : "?";
     }
 
     // --- Reading the conversation --------------------------------------------
@@ -1590,7 +1756,9 @@ public class EmailReplySender {
      * address by hashing a list of candidates, as an unkeyed hash beside its domain
      * would allow — unless the deployment has neither a key nor a salt, where the
      * pseudonymizer falls back to an unsalted hash. The same token HITL
-     * notifications and GDPR erasure write for that address.
+     * notifications and refused-mail audits write for that address — but not the
+     * one GDPR erasure writes, which pseudonymises the user id (for a per-sender
+     * identity {@code email:<integrationId>:<address>}), not the bare address.
      */
     private String recipientPseudonym(String recipient) {
         return pseudonymizer.pseudonymFor(recipient.toLowerCase(Locale.ROOT));
@@ -1615,5 +1783,13 @@ public class EmailReplySender {
     /** Package-private for tests: whether a group reply is cached for retries. */
     boolean holdsGroupReply(String rowId) {
         return groupReplies.getIfPresent(rowId) != null;
+    }
+
+    /**
+     * Runs the group-reply cache's pending maintenance (eviction included) now, so
+     * a test can count what the bound left.
+     */
+    void cleanUpGroupReplies() {
+        groupReplies.cleanUp();
     }
 }

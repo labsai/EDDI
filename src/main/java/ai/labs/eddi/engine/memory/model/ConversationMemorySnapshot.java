@@ -125,6 +125,13 @@ public class ConversationMemorySnapshot {
      * filter and value.
      */
     private transient Long fenceToken;
+    /**
+     * The document size limit this write was checked against
+     * ({@code eddi.conversations.max-document-bytes}), or {@code null} when it was
+     * not. Never persisted: an append that is re-applied on top of another turn's
+     * append re-checks the merged document against it.
+     */
+    private transient Long maxDocumentBytes;
     private String conversationId;
     private String agentId;
     private Integer agentVersion;
@@ -173,6 +180,13 @@ public class ConversationMemorySnapshot {
      * by a turn; absent in documents written before it existed.
      */
     private String endReason;
+    /**
+     * The self-continuation the latest committed step decided on and that may not
+     * be armed yet — the outbox record the recovery sweep arms from (see
+     * {@link PendingContinuation}). {@code null} when the latest step did not
+     * decide to continue; derived from that step on every write.
+     */
+    private PendingContinuation pendingContinuation;
     private String hitlPausedWorkflowId;
     private int hitlPausedAbsoluteTaskIndex = -1;
     private Instant hitlPausedAt;
@@ -209,6 +223,13 @@ public class ConversationMemorySnapshot {
      * @see ai.labs.eddi.engine.memory.IConversationMemory#getPendingLongTermWrites()
      */
     private Set<String> pendingLongTermWrites = new LinkedHashSet<>();
+    /**
+     * When this conversation changed each owed key (epoch ms). Absent in older
+     * documents; a key without a time is treated as old.
+     *
+     * @see ai.labs.eddi.engine.memory.IConversationMemory#getPendingLongTermWritesSince()
+     */
+    private Map<String, Long> pendingLongTermWritesSince = new LinkedHashMap<>();
     private List<ConversationStepSnapshot> conversationSteps = new LinkedList<>();
     private Stack<ConversationStepSnapshot> redoCache = new Stack<>();
     /**
@@ -662,6 +683,14 @@ public class ConversationMemorySnapshot {
         this.endReason = endReason;
     }
 
+    public PendingContinuation getPendingContinuation() {
+        return pendingContinuation;
+    }
+
+    public void setPendingContinuation(PendingContinuation pendingContinuation) {
+        this.pendingContinuation = pendingContinuation;
+    }
+
     public String getHitlPausedWorkflowId() {
         return hitlPausedWorkflowId;
     }
@@ -783,6 +812,18 @@ public class ConversationMemorySnapshot {
         this.pendingLongTermWrites = pendingLongTermWrites == null ? new LinkedHashSet<>() : pendingLongTermWrites;
     }
 
+    /**
+     * Same aliasing contract as {@link #getPendingLongTermWrites()}: the snapshot
+     * is filled through this getter, see its Javadoc.
+     */
+    public Map<String, Long> getPendingLongTermWritesSince() {
+        return pendingLongTermWritesSince;
+    }
+
+    public void setPendingLongTermWritesSince(Map<String, Long> pendingLongTermWritesSince) {
+        this.pendingLongTermWritesSince = pendingLongTermWritesSince == null ? new LinkedHashMap<>() : pendingLongTermWritesSince;
+    }
+
     public List<ConversationStepSnapshot> getConversationSteps() {
         return conversationSteps;
     }
@@ -807,6 +848,17 @@ public class ConversationMemorySnapshot {
     @JsonProperty("_fence")
     public void setFence(Long fence) {
         this.fence = fence;
+    }
+
+    /** See {@link #maxDocumentBytes}. */
+    @JsonIgnore
+    public Long getMaxDocumentBytes() {
+        return maxDocumentBytes;
+    }
+
+    @JsonIgnore
+    public void setMaxDocumentBytes(Long maxDocumentBytes) {
+        this.maxDocumentBytes = maxDocumentBytes;
     }
 
     /** The fencing token this write carries; see {@link #fenceToken}. */

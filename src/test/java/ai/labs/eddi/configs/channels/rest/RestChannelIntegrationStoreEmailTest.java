@@ -7,20 +7,25 @@ package ai.labs.eddi.configs.channels.rest;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -28,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -186,6 +192,157 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("mail log: a stored send error is redacted before an editor sees it; its category still reads from the stored text")
+    void mailLogRedactsTheReason() {
+        var row = new IEmailMessageLedger.LedgerEntry("row-2", ID, IEmailMessageLedger.Kind.REPLY, IEmailMessageLedger.Direction.OUT,
+                "<r@x.example>", null, null, "out:k", "bob@example.com", IEmailMessageLedger.State.FAILED, 3, null, null, null,
+                "SEND: relay answered 401 for Authorization: Bearer hunter2secretTokenValue0123456789", Instant.parse("2026-11-17T10:00:00Z"),
+                Instant.parse("2026-11-17T10:00:01Z"), Instant.parse("2026-12-17T10:00:00Z"));
+
+        EmailLogView view = RestChannelIntegrationStore.logView(row);
+
+        assertFalse(view.reason().contains("hunter2secret"), view.reason());
+        assertEquals("SEND", view.reasonCategory());
+    }
+
+    @Test
+    @DisplayName("mail log: filters are parsed into the ledger query, rows mapped with their reason category, the cursor passed on")
+    void mailLog() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        var row = new IEmailMessageLedger.LedgerEntry("row-1", ID, IEmailMessageLedger.Kind.TRIGGER, IEmailMessageLedger.Direction.IN,
+                "<m@x.example>",
+                null, "imap:INBOX:1:1", "in:k", "alice@example.com", IEmailMessageLedger.State.REFUSED, 0, null, null, null,
+                "blocked:not_allowlisted", Instant.parse("2026-11-17T10:00:00Z"), Instant.parse("2026-11-17T10:00:01Z"),
+                Instant.parse("2026-12-17T10:00:00Z"));
+        var cursor = new IEmailMessageLedger.Cursor(Instant.parse("2026-11-17T09:00:00Z"), "row-0");
+        ArgumentCaptor<IEmailMessageLedger.LedgerQuery> query = ArgumentCaptor.forClass(IEmailMessageLedger.LedgerQuery.class);
+        when(support.mailLog(eq(ID), query.capture())).thenReturn(new IEmailMessageLedger.LedgerPage(List.of(row), "next"));
+
+        EmailLogView.Page page = sut.readEmailLog(ID, "in", "trigger", "refused", "blocked", "2026-11-17T00:00:00Z", null, "500", cursor.encode());
+
+        assertEquals("next", page.nextCursor());
+        EmailLogView view = page.rows().get(0);
+        assertEquals("blocked:not_allowlisted", view.reason());
+        assertEquals("blocked", view.reasonCategory());
+        assertEquals("alice@example.com", view.counterpart());
+        assertEquals("2026-11-17T10:00:00Z", view.createdAt());
+        var q = query.getValue();
+        assertEquals(IEmailMessageLedger.Direction.IN, q.direction());
+        assertEquals(IEmailMessageLedger.Kind.TRIGGER, q.kind());
+        assertEquals(IEmailMessageLedger.State.REFUSED, q.state());
+        assertEquals("blocked", q.reasonCategory());
+        assertEquals(Instant.parse("2026-11-17T00:00:00Z"), q.since());
+        assertNull(q.until());
+        assertEquals(IEmailMessageLedger.MAX_PAGE, q.limit(), "the limit is clamped");
+        assertEquals(cursor, q.after());
+        assertFalse(q.includeMarkers());
+    }
+
+    @Test
+    @DisplayName("mail log: blank parameters are no filter; a bad enum, instant or cursor is a 400, not a 500")
+    void mailLogBadParameters() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        ArgumentCaptor<IEmailMessageLedger.LedgerQuery> query = ArgumentCaptor.forClass(IEmailMessageLedger.LedgerQuery.class);
+        when(support.mailLog(eq(ID), query.capture())).thenReturn(new IEmailMessageLedger.LedgerPage(List.of(), null));
+
+        sut.readEmailLog(ID, "", null, " ", "", null, "", null, "");
+        var q = query.getValue();
+        assertNull(q.direction());
+        assertNull(q.state());
+        assertNull(q.reasonCategory());
+        assertNull(q.after());
+        assertEquals(50, q.limit());
+
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, "sideways", null, null, null, null, null, null, null));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, "LOST", null, null, null, null, null));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, "yesterday", null, null, null));
+        assertThrows(BadRequestException.class,
+                () -> sut.readEmailLog(ID, null, null, null, null, null, "+400000000-01-01T00:00:00Z", null, null));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, "1969-12-31T23:59:59Z", null, null, null));
+        String farCursor = new IEmailMessageLedger.Cursor(Instant.parse("+400000000-01-01T00:00:00Z"), "row-0").encode();
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, null, farCursor));
+        String nulCursor = new IEmailMessageLedger.Cursor(Instant.parse("2026-11-17T00:00:00Z"), "row" + (char) 0 + "x").encode();
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, null, nulCursor));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, null, "%%%"));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, "abc", null));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, null, "bm8tYmFy"));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, "blocked" + (char) 0 + "x", null, null, null, null));
+    }
+
+    @Test
+    @DisplayName("mail log: the reason filter takes a whole category only, so it cannot probe a reason the rows show redacted")
+    void mailLogReasonFilterCannotProbeHiddenText() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        ArgumentCaptor<IEmailMessageLedger.LedgerQuery> query = ArgumentCaptor.forClass(IEmailMessageLedger.LedgerQuery.class);
+        when(support.mailLog(eq(ID), query.capture())).thenReturn(new IEmailMessageLedger.LedgerPage(List.of(), null));
+
+        // A stored "SEND: relay answered 401 for Authorization: Bearer hunter2…" is
+        // shown redacted; a prefix of it as filter would say whether the guess is
+        // right.
+        for (String probe : List.of("SEND: relay answered 401 for Authorization: Bearer h", "SEND:", "blocked:not_allowlisted",
+                "loop:own_address", "SEND relay", "a".repeat(65))) {
+            assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, probe, null, null, null, null), probe);
+        }
+        verify(support, never()).mailLog(any(), any());
+
+        sut.readEmailLog(ID, null, null, null, " SEND ", null, null, null, null);
+        assertEquals("SEND", query.getValue().reasonCategory());
+        sut.readEmailLog(ID, null, null, null, "auth_temporary", null, null, null, null);
+        assertEquals("auth_temporary", query.getValue().reasonCategory());
+    }
+
+    @Test
+    @DisplayName("mail log lookup: the rows of one Message-ID, 404 when the ledger has none")
+    void mailLogLookup() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        var row = new IEmailMessageLedger.LedgerEntry("row-1", ID, IEmailMessageLedger.Kind.TRIGGER, IEmailMessageLedger.Direction.IN,
+                "<m@x.example>",
+                "conv-1", "imap:INBOX:1:1", "in:k", "alice@example.com", IEmailMessageLedger.State.DONE, 0, null, null, null, null,
+                Instant.parse("2026-11-17T10:00:00Z"), null, Instant.parse("2026-12-17T10:00:00Z"));
+        when(support.lookup(ID, "<m@x.example>")).thenReturn(List.of(row));
+        when(support.lookup(ID, "<gone@x.example>")).thenReturn(List.of());
+
+        var rows = sut.lookupEmailLog(ID, new EmailLogView.LookupRequest("<m@x.example>"));
+        assertEquals(1, rows.size());
+        assertEquals("conv-1", rows.get(0).conversationId());
+        assertNull(rows.get(0).reasonCategory());
+        assertNull(rows.get(0).updatedAt());
+        assertThrows(NotFoundException.class, () -> sut.lookupEmailLog(ID, new EmailLogView.LookupRequest("<gone@x.example>")));
+    }
+
+    @Test
+    @DisplayName("mail log: edit access is checked first; a caller without it reads nothing")
+    void mailLogNeedsEditAccess() throws Exception {
+        ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
+        doThrow(new ForbiddenException("no")).when(guard).requireAccess(eq(ID), eq(AccessLevel.EDIT), any());
+        @SuppressWarnings("unchecked")
+        Instance<EmailChannelSupport> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(support);
+        var guarded = new RestChannelIntegrationStore(channelStore, mock(IDocumentDescriptorStore.class), guard, instance);
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+
+        assertThrows(ForbiddenException.class, () -> guarded.readEmailLog(ID, null, null, null, null, null, null, null, null));
+        assertThrows(ForbiddenException.class, () -> guarded.lookupEmailLog(ID, new EmailLogView.LookupRequest("<m@x.example>")));
+        verify(support, never()).mailLog(any(), any());
+        verify(support, never()).lookup(any(), any());
+        verify(support, never()).lookup(any(), any());
+    }
+
+    @Test
+    @DisplayName("a channel that is not an email integration has no mail log")
+    void mailLogOnlyForEmail() throws Exception {
+        var slack = email(Map.of());
+        slack.setChannelType("slack");
+        when(channelStore.read(ID, 1)).thenReturn(slack);
+
+        assertThrows(NotFoundException.class, () -> sut.readEmailLog(ID, null, null, null, null, null, null, null, null));
+        assertThrows(NotFoundException.class, () -> sut.lookupEmailLog(ID, new EmailLogView.LookupRequest("<m@x.example>")));
+        verify(support, never()).mailLog(any(), any());
+        verify(support, never()).lookup(any(), any());
+    }
+
+    @Test
     @DisplayName("observeMode targets are refused for email")
     void observeModeRefused() {
         var config = email(Map.of());
@@ -205,8 +362,36 @@ class RestChannelIntegrationStoreEmailTest {
 
         sut.updateChannel(ID, 1, config);
 
-        verify(support).validateAgainstDeployment(config, ID);
+        verify(support).validateAgainstDeployment(eq(config), eq(ID), any());
         verify(support).afterSave(ID, config);
+    }
+
+    @Test
+    @DisplayName("update hands the stored version it replaces to the deployment checks, so unchanged targets are not re-inspected")
+    void updateEmailPassesStoredVersion() throws Exception {
+        var stored = email(Map.of());
+        when(channelStore.read(ID, 1)).thenReturn(stored);
+        var config = email(Map.of());
+        when(channelStore.update(eq(ID), eq(1), any())).thenReturn(2);
+
+        sut.updateChannel(ID, 1, config);
+
+        verify(support).validateAgainstDeployment(config, ID, stored);
+    }
+
+    @Test
+    @DisplayName("an update turning another channel type into email inspects every target: none of them received mail before")
+    void updateFromOtherChannelTypeInspectsAllTargets() throws Exception {
+        var stored = email(Map.of());
+        stored.setChannelType("slack");
+        stored.setPlatformConfig(new HashMap<>(Map.of("channelId", "C1")));
+        when(channelStore.read(ID, 1)).thenReturn(stored);
+        var config = email(Map.of());
+        when(channelStore.update(eq(ID), eq(1), any())).thenReturn(2);
+
+        sut.updateChannel(ID, 1, config);
+
+        verify(support).validateAgainstDeployment(config, ID, null);
     }
 
     @Test
@@ -217,6 +402,95 @@ class RestChannelIntegrationStoreEmailTest {
         sut.deleteChannel(ID, 1, false);
 
         verify(support).afterDelete(ID);
+    }
+
+    private static ChannelTarget second(String name) {
+        var target = new ChannelTarget();
+        target.setName(name);
+        target.setType(ChannelTarget.TargetType.AGENT);
+        target.setTargetId("agent-2");
+        return target;
+    }
+
+    private static String refusal(ChannelIntegrationConfiguration config, RestChannelIntegrationStore sut) {
+        return assertThrows(BadRequestException.class, () -> sut.createChannel(config)).getMessage();
+    }
+
+    @Test
+    @DisplayName("email targets: mentions, addresses and allowedSenders are stored normalised")
+    void emailTargetRulesNormalised() {
+        var config = email(Map.of("aliases", "finance-agent@contoso.com"));
+        var intake = config.getTargets().get(0);
+        intake.setMentions(List.of(" Finance ", "AP-team"));
+        intake.setAddresses(List.of("Finance-Agent@Contoso.com", "invoices+Urgent@contoso.com"));
+        intake.setAllowedSenders(List.of(" *@supplier.com ", "boss@contoso.com"));
+
+        assertEquals(201, sut.createChannel(config).getStatus());
+
+        assertEquals(List.of("finance", "ap-team"), intake.getMentions());
+        assertEquals(List.of("finance-agent@contoso.com", "invoices+urgent@contoso.com"), intake.getAddresses());
+        assertEquals(List.of("*@supplier.com", "boss@contoso.com"), intake.getAllowedSenders());
+    }
+
+    @Test
+    @DisplayName("email targets: bad or duplicate mentions, addresses the mailbox does not receive, bad sender patterns are refused")
+    void emailTargetRulesRefused() throws Exception {
+        var badHandle = email(Map.of());
+        badHandle.getTargets().get(0).setMentions(List.of("@finance"));
+        assertTrue(refusal(badHandle, sut).contains("mention '@finance' must be"));
+
+        var tooMany = email(Map.of());
+        tooMany.getTargets().get(0).setMentions(List.of("a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11"));
+        assertTrue(refusal(tooMany, sut).contains("at most 10 mentions"));
+
+        var duplicate = email(Map.of());
+        duplicate.getTargets().get(0).setMentions(List.of("finance"));
+        var other = second("other");
+        other.setMentions(List.of("FINANCE"));
+        duplicate.setTargets(List.of(duplicate.getTargets().get(0), other));
+        assertTrue(refusal(duplicate, sut).contains("Duplicate mention: 'finance'"));
+
+        var notReceived = email(Map.of());
+        notReceived.getTargets().get(0).setAddresses(List.of("finance@contoso.com"));
+        assertTrue(refusal(notReceived, sut).contains("must be listed in platformConfig.aliases or be a plus-address"));
+
+        var notAnAddress = email(Map.of());
+        notAnAddress.getTargets().get(0).setAddresses(List.of("finance"));
+        assertTrue(refusal(notAnAddress, sut).contains("is not a plain email address"));
+
+        var sharedAddress = email(Map.of());
+        sharedAddress.getTargets().get(0).setAddresses(List.of("invoices+x@contoso.com"));
+        var twin = second("twin");
+        twin.setAddresses(List.of("Invoices+X@contoso.com"));
+        sharedAddress.setTargets(List.of(sharedAddress.getTargets().get(0), twin));
+        assertTrue(refusal(sharedAddress, sut).contains("Duplicate target address"));
+
+        var badSender = email(Map.of());
+        badSender.getTargets().get(0).setAllowedSenders(List.of("supplier.com"));
+        assertTrue(refusal(badSender, sut).contains("allowedSenders entry 'supplier.com'"));
+        verify(channelStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("mentions, addresses and allowedSenders are email-only: refused on another channel type")
+    void emailTargetRulesOnlyForEmail() {
+        for (int i = 0; i < 3; i++) {
+            var slack = email(Map.of());
+            slack.setChannelType("slack");
+            slack.setPlatformConfig(new HashMap<>(Map.of("channelId", "C1")));
+            var target = slack.getTargets().get(0);
+            switch (i) {
+                case 0 -> target.setMentions(List.of("finance"));
+                case 1 -> target.setAddresses(List.of("a@contoso.com"));
+                default -> target.setAllowedSenders(List.of("*@contoso.com"));
+            }
+            assertTrue(refusal(slack, sut).contains("only supported for email integrations"));
+        }
+        var empty = email(Map.of());
+        empty.setChannelType("slack");
+        empty.setPlatformConfig(new HashMap<>(Map.of("channelId", "C1")));
+        empty.getTargets().get(0).setMentions(List.of());
+        assertEquals(201, sut.createChannel(empty).getStatus(), "an empty list says nothing");
     }
 
     @Test
