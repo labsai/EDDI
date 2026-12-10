@@ -45,7 +45,9 @@ public final class EmailSenderRoles {
 
     /** {@code targets} entry meaning every target of the integration. */
     public static final String ALL_TARGETS = "*";
-    /** The only role-level {@code approvalPolicy} accepted: the gate is per target. */
+    /**
+     * The only role-level {@code approvalPolicy} accepted: the gate is per target.
+     */
     public static final String APPROVAL_NONE = "none";
 
     public static final int MAX_ROLES = 20;

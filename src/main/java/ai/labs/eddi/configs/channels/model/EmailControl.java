@@ -339,8 +339,8 @@ public class EmailControl {
      *            intersected with what the agent has; absent for no restriction
      * @param approvalPolicy
      *            not settable per role: the approval gate is configured per target
-     *            ({@code ChannelTarget#approvalPolicy}); only {@code none}
-     *            is accepted here
+     *            ({@code ChannelTarget#approvalPolicy}); only {@code none} is
+     *            accepted here
      * @param sendOut
      *            reserved for send-out (phase C6); only {@code false} is accepted
      *            until it ships
