@@ -36,9 +36,9 @@ Usage (from the repository root):
 DeploymentManifestsTest runs the same comparison, so a stale copy fails the build.
 """
 
+import itertools
 import json
 import sys
-from itertools import accumulate, combinations
 from pathlib import Path
 
 SOURCE = Path("docs/monitoring")
@@ -47,9 +47,9 @@ ALERTS = "eddi-alerts.yml"
 # cluster mode; the kustomize monitoring component serves single-node EDDI.
 CLUSTER_ALERTS = "eddi-cluster-alerts.yml"
 DASHBOARDS = ("eddi-operations-dashboard.json", "eddi-grafana-dashboard.json")
-# Copied to Kubernetes in SPLIT_PARTS parts; see split_dashboard.
+# Copied to Kubernetes in PARTS parts; see split_dashboard.
 SPLIT_DASHBOARD = "eddi-full-metrics-dashboard.json"
-SPLIT_PARTS = 3
+PARTS = 3
 
 K8S = Path("k8s/overlays/monitoring")
 HELM_FILES = Path("helm/eddi/files")
@@ -83,45 +83,37 @@ def part_name(index: int) -> str:
 
 
 def split_dashboard(data: dict) -> list:
-    """Split a dashboard into SPLIT_PARTS parts at the row boundaries that keep
-    the largest part smallest.
+    """Split a dashboard into PARTS at the row boundaries that best balance their size.
 
     Only a top-level row starts a part, so a row and the panels it holds stay
-    together. Part 1 keeps the source uid, so links and bookmarks to the
-    dashboard still land; part k gets `<uid>-k`. Each part links to the others,
-    in order. Everything else is copied unchanged, so concatenating the parts'
-    panels gives back the source's panels exactly — DeploymentManifestsTest
-    checks that.
+    together. The cuts minimise the largest part. Part 1 keeps the source uid, so
+    links and bookmarks to the dashboard still land; part N gets `<uid>-N`. Each
+    part links to the others. Everything else is copied unchanged, so concatenating
+    the parts' panels gives back the source's panels exactly --
+    DeploymentManifestsTest checks that.
     """
     panels = data["panels"]
-    rows = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
+    candidates = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
     sizes = [compact_size({"p": p}) for p in panels]
-    starts = [0] + list(accumulate(sizes))
-
-    def largest(bounds: tuple) -> int:
-        edges = (0,) + bounds + (len(panels),)
-        return max(starts[b] - starts[a] for a, b in zip(edges, edges[1:]))
-
-    # Ties go to the earliest boundaries, so the choice is deterministic.
-    cuts = min(combinations(rows, SPLIT_PARTS - 1), key=largest)
-    edges = (0,) + cuts + (len(panels),)
-    chunks = [panels[a:b] for a, b in zip(edges, edges[1:])]
+    best = min(itertools.combinations(candidates, PARTS - 1),
+               key=lambda cuts: max(sum(sizes[a:b]) for a, b in zip((0,) + cuts, cuts + (len(panels),))))
+    bounds = (0,) + best + (len(panels),)
     uid, title = data["uid"], data["title"]
-    uids = [uid] + [f"{uid}-{index}" for index in range(2, SPLIT_PARTS + 1)]
+    uids = [uid] + [f"{uid}-{n}" for n in range(2, PARTS + 1)]
     parts = []
-    for index, chunk in enumerate(chunks, start=1):
+    for index in range(1, PARTS + 1):
         part = dict(data)
-        part["panels"] = chunk
+        part["panels"] = panels[bounds[index - 1]:bounds[index]]
         part["uid"] = uids[index - 1]
-        part["title"] = f"{title} ({index}/{SPLIT_PARTS})"
+        part["title"] = f"{title} ({index}/{PARTS})"
         part["links"] = list(data.get("links") or []) + [{
-            "title": f"{title} ({other}/{SPLIT_PARTS})",
+            "title": f"{title} ({other}/{PARTS})",
             "type": "link",
             "url": f"/d/{uids[other - 1]}",
             "icon": "dashboard",
             "keepTime": True,
             "includeVars": True,
-        } for other in range(1, SPLIT_PARTS + 1) if other != index]
+        } for other in range(1, PARTS + 1) if other != index]
         parts.append(part)
     return parts
 
