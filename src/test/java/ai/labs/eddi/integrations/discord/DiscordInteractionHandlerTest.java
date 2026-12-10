@@ -825,15 +825,15 @@ class DiscordInteractionHandlerTest {
                 Clock.systemUTC(), 1, groups, hitl);
         one.originalRetryDelay = Duration.ZERO;
         Accepted accepted = one.triage(APP, KEY, command("hello")).accepted();
-        assertTrue(one.handleAsync(accepted));
+        assertTrue(one.dispatch(accepted));
         assertTrue(started.await(5, TimeUnit.SECONDS));
-        assertEquals(false, one.handleAsync(accepted));
+        assertEquals(false, one.dispatch(accepted));
         assertEquals(1, interactions("busy"));
         release.countDown();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         boolean freed = false;
         while (!freed && System.nanoTime() < deadline) {
-            freed = one.handleAsync(accepted);
+            freed = one.dispatch(accepted);
             if (!freed) {
                 Thread.sleep(20);
             }

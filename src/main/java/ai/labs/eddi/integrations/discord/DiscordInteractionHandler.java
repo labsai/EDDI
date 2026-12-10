@@ -62,9 +62,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * integration's {@code commandName}.</li>
  * </ol>
  * A refusal is the ephemeral answer; anything else is deferred (type 5) and
- * handed to {@link #handleAsync}.
+ * handed to {@link #dispatch}.
  * <p>
- * <b>{@link #handleAsync} — in the background.</b> Run in a text channel, the
+ * <b>{@link #dispatch} — in the background.</b> Run in a text channel, the
  * command gets a thread: started from the deferred response message (the D1
  * spike), else from a message of the bot's own; the deferred message becomes a
  * one-line pointer to it. Run inside a thread, the thread is the conversation.
@@ -149,7 +149,7 @@ public class DiscordInteractionHandler {
 
     /**
      * The outcome of {@link #triage}: either an ephemeral refusal or an accepted
-     * interaction for {@link #handleAsync}.
+     * interaction for {@link #dispatch}.
      */
     public record Triage(String ephemeralText, Accepted accepted) {
         static Triage refuse(String text) {
@@ -361,7 +361,7 @@ public class DiscordInteractionHandler {
      *
      * @return {@code false} when it was not taken; the caller refuses it
      */
-    public boolean handleAsync(Accepted accepted) {
+    public boolean dispatch(Accepted accepted) {
         if (!turns.tryAcquire()) {
             metrics.interaction(DiscordMetrics.BUSY);
             return false;

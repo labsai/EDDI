@@ -191,7 +191,7 @@ public class RestDiscordWebhook {
         if (triage.accepted() == null) {
             return ephemeral(triage.ephemeralText());
         }
-        if (!interactions.handleAsync(triage.accepted())) {
+        if (!interactions.dispatch(triage.accepted())) {
             return ephemeral(DiscordInteractionHandler.BUSY_TEXT);
         }
         return Response.ok("{\"type\":5}", MediaType.APPLICATION_JSON).build();
@@ -221,7 +221,7 @@ public class RestDiscordWebhook {
             // genuine retry by Discord (for up to ten minutes, until it sees a 2xx) is
             // signed anew and processed again, which the event handlers tolerate: they
             // count, log and erase, all idempotent.
-            events.handleAsync(applicationId, verifyingKey, node.path("event"));
+            events.dispatch(applicationId, verifyingKey, node.path("event"));
         }
         return Response.noContent().build();
     }

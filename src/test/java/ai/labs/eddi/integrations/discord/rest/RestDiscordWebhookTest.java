@@ -81,7 +81,7 @@ class RestDiscordWebhookTest {
         when(cache.putIfAbsent(any(), any())).thenAnswer(inv -> seen.putIfAbsent(inv.getArgument(0), inv.getArgument(1)));
         when(cacheFactory.<String, Boolean>getCache(eq(CacheFactory.DISCORD_INTERACTION_DEDUP), any(Duration.class))).thenReturn(cache);
         when(router.integrationsDeclaringApplication("discord", APP)).thenReturn(List.of(integration("a", keys.publicKeyHex())));
-        when(interactions.handleAsync(any())).thenReturn(true);
+        when(interactions.dispatch(any())).thenReturn(true);
         webhook = new RestDiscordWebhook(router, new DiscordSignatureVerifier(), interactions, events, hitl, mapper, cacheFactory,
                 new DiscordMetrics(meters), 4096);
     }
@@ -261,7 +261,7 @@ class RestDiscordWebhookTest {
             Response response = interact(command);
             assertEquals(200, response.getStatus());
             assertEquals("{\"type\":5}", response.getEntity());
-            verify(interactions).handleAsync(accepted);
+            verify(interactions).dispatch(accepted);
         }
 
         @Test
@@ -276,7 +276,7 @@ class RestDiscordWebhookTest {
             JsonNode parse = body.path("data").path("allowed_mentions").path("parse");
             assertTrue(parse.isArray(), "the no-mentions policy is sent, not merely absent: " + body);
             assertTrue(parse.isEmpty());
-            verify(interactions, never()).handleAsync(any());
+            verify(interactions, never()).dispatch(any());
         }
 
         @Test
@@ -292,7 +292,7 @@ class RestDiscordWebhookTest {
         @DisplayName("when every turn slot is taken, the command gets a private busy answer")
         void busy() throws Exception {
             when(interactions.triage(anyString(), anyString(), any())).thenReturn(new Triage(null, new Accepted(null, null, Instant.now())));
-            when(interactions.handleAsync(any())).thenReturn(false);
+            when(interactions.dispatch(any())).thenReturn(false);
             JsonNode body = mapper.readTree((String) interact(command).getEntity());
             assertEquals(4, body.path("type").asInt());
             assertEquals(DiscordInteractionHandler.BUSY_TEXT, body.path("data").path("content").asText());
@@ -307,7 +307,7 @@ class RestDiscordWebhookTest {
             Response second = interact(command);
             assertEquals("{\"type\":5}", second.getEntity());
             verify(interactions, times(1)).triage(anyString(), anyString(), any());
-            verify(interactions, times(1)).handleAsync(any());
+            verify(interactions, times(1)).dispatch(any());
         }
 
         @Test
@@ -316,7 +316,7 @@ class RestDiscordWebhookTest {
             doThrow(new ClusterUnavailableException("NATS down")).when(dedupCache).putIfAbsent(any(), any());
             assertEquals(503, interact(command).getStatus());
             verify(interactions, never()).triage(anyString(), anyString(), any());
-            verify(interactions, never()).handleAsync(any());
+            verify(interactions, never()).dispatch(any());
             assertEquals(1.0, meters.counter("eddi_discord_requests_refused_total", "reason", "cluster_unavailable").count());
         }
     }
@@ -340,7 +340,7 @@ class RestDiscordWebhookTest {
         void anEventIs204AndDispatched() {
             String body = "{\"version\":1,\"application_id\":\"" + APP + "\",\"type\":1,\"event\":{\"type\":\"APPLICATION_AUTHORIZED\"}}";
             assertEquals(204, event(body).getStatus());
-            verify(events).handleAsync(eq(APP), eq(keys.publicKeyHex()), any(JsonNode.class));
+            verify(events).dispatch(eq(APP), eq(keys.publicKeyHex()), any(JsonNode.class));
         }
 
         @Test
@@ -359,7 +359,7 @@ class RestDiscordWebhookTest {
             String sig = keys.sign(ts, body);
             webhook.events(APP, sig, ts, body.getBytes(StandardCharsets.UTF_8));
             webhook.events(APP, sig, ts, body.getBytes(StandardCharsets.UTF_8));
-            verify(events, times(1)).handleAsync(eq(APP), anyString(), any(JsonNode.class));
+            verify(events, times(1)).dispatch(eq(APP), anyString(), any(JsonNode.class));
         }
 
         @Test

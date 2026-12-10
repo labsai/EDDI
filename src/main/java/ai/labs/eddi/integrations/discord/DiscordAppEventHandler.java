@@ -96,7 +96,7 @@ public class DiscordAppEventHandler {
      * @param verifyingKey
      *            the public key that verified the request
      */
-    public void handleAsync(String applicationId, String verifyingKey, JsonNode event) {
+    public void dispatch(String applicationId, String verifyingKey, JsonNode event) {
         executor.submit(OrgPropagation.wrap(() -> {
             try {
                 handle(applicationId, verifyingKey, event);

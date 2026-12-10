@@ -89,7 +89,7 @@ class DiscordAppEventHandlerTest {
 
     @Test
     @DisplayName("the async hand-off carries the submitter's org binding onto the worker thread")
-    void handleAsyncCarriesTheOrg() throws Exception {
+    void dispatchCarriesTheOrg() throws Exception {
         OrgId acme = OrgId.DEFAULT;
         var seen = new AtomicReference<Optional<OrgId>>();
         var done = new CountDownLatch(1);
@@ -99,7 +99,7 @@ class DiscordAppEventHandlerTest {
             return List.of();
         });
         var handler = handler(false);
-        OrgContext.runAs(acme, () -> handler.handleAsync(APP, KEY, mapper.createObjectNode().put("type", "APPLICATION_AUTHORIZED")));
+        OrgContext.runAs(acme, () -> handler.dispatch(APP, KEY, mapper.createObjectNode().put("type", "APPLICATION_AUTHORIZED")));
         assertTrue(done.await(10, TimeUnit.SECONDS));
         assertEquals(Optional.of(acme), seen.get());
     }
