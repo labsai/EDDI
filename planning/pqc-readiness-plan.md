@@ -173,7 +173,7 @@ Not tracked by any test. A checklist for the people who run deployments:
 
 | If | Then |
 |---|---|
-| A practical classical attack on Ed25519 is published or confirmed | Ship PQ-5g immediately. Report Ed25519 agent signatures not covered by a PQ-6 checkpoint as unverifiable, and those covered by one as legacy algorithm. Tell operators to rotate and **supersede**, and to revoke only keys they believe were actually forged with |
+| A practical classical attack on Ed25519 is published or confirmed | Ship PQ-5g immediately. Report Ed25519 agent signatures as unverifiable unless a PQ-6 checkpoint that covers them is independently dated (an export or publication of its root) from before the break; only those count as legacy algorithm. A checkpoint made after the break can cover an entry too and proves nothing about when the signature was made. Tell operators to rotate and **supersede**, and to revoke only keys they believe were actually forged with |
 | Same for P-256 or X25519 | Make the strict `jdk.tls.namedGroups` profile the image default (after the §3.2 compatibility check). Consider refusing P-256 S/MIME certificates and `ed25519-sha256` DKIM signatures by default. Restrict the OIDC allow-list to ≥ 3072-bit RSA or ES384 by default |
 | A base-image update drops `X25519MLKEM768` from the defaults, or Red Hat stops carrying the backport | The PQ-3.6 image test fails; hold the bump, or move to a JDK that implements the group (setting `jdk.tls.namedGroups` cannot restore it: the JDK drops names it does not know) |
 | Follow-up guidance (NSA, CISA, or the announced follow-up post) changes the picture | Re-read §1 and re-order §4 |

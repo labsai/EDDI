@@ -352,5 +352,10 @@ public final class CheckpointTestSupport {
         public synchronized Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion) {
             return checkpoints.tailMap(0L, true).descendingMap().values().stream().filter(c -> c.keyVersion() == keyVersion).findFirst();
         }
+
+        @Override
+        public synchronized List<Integer> signingKeyVersions() {
+            return checkpoints.tailMap(0L, true).values().stream().map(AuditCheckpoint::keyVersion).distinct().sorted().toList();
+        }
     }
 }

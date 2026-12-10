@@ -16,6 +16,7 @@ import com.mongodb.client.model.Indexes;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.bson.BsonValue;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * MongoDB implementation of {@link IAuditCheckpointStore}: collections
@@ -83,8 +85,13 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
      */
     private static final Bson SIGNABLE_INDEX = Filters.and(integral(L_INDEX), Filters.gte(L_INDEX, 0L));
 
+    /**
+     * A scalar integer. {@code $type} also matches an array that merely contains an
+     * integer, which the readers would then cast to a number whole; the array
+     * itself is excluded.
+     */
     private static Bson integral(String field) {
-        return Filters.or(Filters.type(field, "int"), Filters.type(field, "long"));
+        return Filters.and(Filters.or(Filters.type(field, "int"), Filters.type(field, "long")), Filters.not(Filters.type(field, "array")));
     }
 
     private final MongoCollection<Document> checkpoints;
@@ -242,6 +249,17 @@ public class MongoAuditCheckpointStore implements IAuditCheckpointStore {
                 .ofNullable(
                         checkpoints.find(Filters.and(IN_CHAIN, Filters.eq(F_KEY_VERSION, keyVersion))).sort(new Document(F_ID, -1)).limit(1).first())
                 .map(MongoAuditCheckpointStore::fromDocument);
+    }
+
+    @Override
+    public List<Integer> signingKeyVersions() {
+        Set<Integer> versions = new TreeSet<>();
+        for (BsonValue value : checkpoints.distinct(F_KEY_VERSION, IN_CHAIN, BsonValue.class)) {
+            if (value.isNumber()) {
+                versions.add(value.asNumber().intValue());
+            }
+        }
+        return List.copyOf(versions);
     }
 
     private static Document toDocument(AuditCheckpoint c) {

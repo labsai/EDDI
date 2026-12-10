@@ -184,6 +184,33 @@ public class AuditCheckpointKeys {
     }
 
     /**
+     * The key of {@code version} as the vault holds it now, bypassing the decoded
+     * cache. A write must be authorised by the live record: a cached pair is not
+     * proof the vault still holds it, and a warm node would otherwise sign where a
+     * cold one refuses. The cache is refreshed from the record, or emptied if the
+     * record is gone. Never creates a key.
+     *
+     * @throws CheckpointKeyException
+     *             if the vault is unavailable or the stored key is unusable
+     */
+    Optional<CheckpointKey> liveKey(int version) {
+        try {
+            Optional<String> stored = provider().readSystemValue(KEY_NAME_PREFIX + version);
+            if (stored.isEmpty()) {
+                cache.remove(version);
+                return Optional.empty();
+            }
+            CheckpointKey key = decode(version, stored.get());
+            cache.put(version, key);
+            return Optional.of(key);
+        } catch (CheckpointKeyException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new CheckpointKeyException("Could not read checkpoint key version " + version + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * The public half of key {@code version} if the vault holds one. Never creates
      * a key.
      *

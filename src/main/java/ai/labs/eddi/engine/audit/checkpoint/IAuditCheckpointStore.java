@@ -83,9 +83,12 @@ public interface IAuditCheckpointStore {
      * able to write to; a leaf row at any other position, or under a checkpoint row
      * outside the chain, is bound by no signed root.
      * <p>
-     * <strong>The store does not check signatures.</strong> A row returned here is
-     * a row, not yet a checkpoint: whether it covers the entry is for the caller to
-     * decide by verifying that checkpoint's signature, which
+     * <strong>The store checks nothing but the shape.</strong> A row returned here
+     * is a candidate, not coverage: the signature authenticates the checkpoint's
+     * statement, not the entry id stored beside a leaf hash. The caller must verify
+     * the checkpoint's signature, that the stored leaves at the signed positions
+     * hash to the signed root, and that the leaf recomputes from the entry as it is
+     * stored (or through its valid erasure marker), which
      * {@code AuditCheckpointService} does.
      *
      * @return for each entry that some such row lists, the numbers of those rows;
@@ -118,5 +121,12 @@ public interface IAuditCheckpointStore {
 
     /** Some checkpoint signed with this key version, or empty when none is. */
     Optional<AuditCheckpoint> anySignedWithKeyVersion(int keyVersion);
+
+    /**
+     * Every key version some checkpoint of the chain was signed with, ascending. A
+     * key set back to a lower version leaves the higher ones here, however far
+     * apart they are.
+     */
+    List<Integer> signingKeyVersions();
 
 }

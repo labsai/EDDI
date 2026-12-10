@@ -611,7 +611,8 @@ public class AuditCheckpointService {
      */
     private Optional<CheckpointKey> heldKeyOrRefuse() {
         int version = settings.keyVersion();
-        Optional<CheckpointKey> held = keys.existingKey(version);
+        // The live record, not the cache: see AuditCheckpointKeys#liveKey.
+        Optional<CheckpointKey> held = keys.liveKey(version);
         Optional<AuditCheckpoint> signed = checkpointStore.anySignedWithKeyVersion(version);
         if (signed.isPresent() && (held.isEmpty() || !held.get().keyId().equals(signed.get().keyId()))) {
             throw new CheckpointKeyException("Checkpoint " + signed.get().number() + " was signed with key version " + version + " (key id "
@@ -827,7 +828,11 @@ public class AuditCheckpointService {
             if (leaves.get(i).index() != i) {
                 return "Leaf " + i + " is missing";
             }
-            hashes.add(leaves.get(i).leafHash());
+            String leafHash = leaves.get(i).leafHash();
+            if (leafHash == null) {
+                return "A stored leaf hash is missing";
+            }
+            hashes.add(leafHash);
         }
         String root;
         try {

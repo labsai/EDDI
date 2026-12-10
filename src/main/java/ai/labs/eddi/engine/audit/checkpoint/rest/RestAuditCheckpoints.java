@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.TreeSet;
 
 /**
  * REST implementation of the audit checkpoints.
@@ -42,11 +43,6 @@ import java.util.Optional;
 public class RestAuditCheckpoints implements IRestAuditCheckpoints {
 
     static final int DEFAULT_LIST_LIMIT = 50;
-    /**
-     * The highest key version looked for beyond the configured one (a rollback
-     * leaves the later ones in the vault).
-     */
-    static final int MAX_KEY_VERSION_SCAN = 50;
     static final int MAX_LIST_LIMIT = 500;
     static final int DEFAULT_LEAF_LIMIT = 1_000;
     static final int MAX_LEAF_LIMIT = 10_000;
@@ -102,7 +98,13 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
     }
 
     /**
-     * Every key version from 1 up to the current one that the vault holds.
+     * Every key version the vault holds that a checkpoint was signed with or that
+     * lies at or below the current one.
+     * <p>
+     * The versions that signed come from the checkpoint store, not from a scan for
+     * consecutive numbers: after a rollback to a lower key-version, or a history
+     * with gaps, the higher versions' checkpoints still need their public keys for
+     * offline verification.
      *
      * @param createCurrent
      *            whether to create the current version when it does not exist
@@ -110,19 +112,15 @@ public class RestAuditCheckpoints implements IRestAuditCheckpoints {
     private List<PublicKeyView> publicKeys(boolean createCurrent) {
         List<PublicKeyView> result = new ArrayList<>();
         int current = settings.keyVersion();
-        // Past the current version too: after a rollback to a lower key-version the
-        // vault still holds the higher ones, and their checkpoints need those keys.
-        // Versions are consecutive from 1, so the first gap above the current one ends
-        // it.
-        for (int version = 1; version <= Math.max(current, MAX_KEY_VERSION_SCAN); version++) {
+        TreeSet<Integer> versions = new TreeSet<>(store.signingKeyVersions());
+        for (int version = 1; version <= current; version++) {
+            versions.add(version);
+        }
+        for (int version : versions) {
             Optional<PublicCheckpointKey> key = version == current && createCurrent
                     ? Optional.of(service.signingPublicKey())
                     : keys.existingPublicKey(version);
-            if (key.isPresent()) {
-                result.add(view(key.get(), version == current));
-            } else if (version > current) {
-                break;
-            }
+            key.ifPresent(k -> result.add(view(k, version == current)));
         }
         return result;
     }

@@ -1635,6 +1635,14 @@ public class RestScheduleStore implements IRestScheduleStore {
                 return systemGuard;
             }
         }
+        if (AuditCheckpointSchedules.isCheckpoint(stored.getMetadata()) && !resourceAccessGuard.isAdmin()) {
+            // Recovery stays open, but to eddi-admin: enabling an enabled schedule moves
+            // its next fire to a full interval from now, so an editor could keep pushing
+            // the deployment-wide checkpoint back. With workspace restrictions off the
+            // owner and manage checks below pass for an unowned system row.
+            return Response.status(Response.Status.FORBIDDEN).entity("Changing the audit checkpoint schedule (" + operation + ") requires eddi-admin.")
+                    .build();
+        }
         Response hitlGuard = requireAdminForHitl(stored, operation);
         if (hitlGuard != null) {
             return hitlGuard;

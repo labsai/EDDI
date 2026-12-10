@@ -375,6 +375,8 @@ export const READ_ENDPOINTS: readonly string[] = [
   // half never leaves the vault. `POST /auditstore/checkpoints`, which writes
   // one, is deliberately not granted: a read-only operator must not add to the
   // evidence chain, and the schedule does it anyway.
+  // `verify` checks one page: `allValid` covers only that page, so the chain is
+  // verified only once calls with `from=nextFrom` have run until it is null.
   "GET /auditstore/checkpoints/status",
   "GET /auditstore/checkpoints/verify",
   // Conversation ratings (EDDI 6.6.0+): what the people chatting thought of an

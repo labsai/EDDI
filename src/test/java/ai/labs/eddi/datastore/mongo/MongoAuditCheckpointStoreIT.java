@@ -137,4 +137,22 @@ class MongoAuditCheckpointStoreIT extends MongoTestBase implements AuditCheckpoi
         assertEquals(1, checkpointStore.count());
         assertEquals("cp", checkpointStore.latest().orElseThrow().id());
     }
+
+    /**
+     * {@code $type} also matches an array that merely contains an integer; such a
+     * position would be cast whole to a number when read. It is a stray leaf, not a
+     * position.
+     */
+    @Test
+    void anArrayHoldingAnInteger_isNotALeafPosition() {
+        checkpointStore.insertLeaves(List.of(new AuditCheckpointLeaf("cp", 0, "real", "aa".repeat(32), "bb".repeat(32))));
+        assertTrue(checkpointStore.commit(new AuditCheckpoint("cp", 0, "00".repeat(32), 0, 2, 1, "cd".repeat(32), 3, 2, "ef".repeat(32),
+                "ML-DSA-87", "c2ln", "eddi-audit-checkpoint-v1")));
+        getDatabase().getCollection("audit_checkpoint_leaves").insertOne(new Document("_id", "cp:array").append("checkpointId", "cp")
+                .append("index", List.of(1L)).append("entryId", "hidden").append("leafHash", "aa".repeat(32)));
+
+        assertEquals(List.of("real"), checkpointStore.leaves("cp", 0, 10).stream().map(AuditCheckpointLeaf::entryId).toList());
+        assertTrue(checkpointStore.coveringCheckpoints(List.of("hidden")).isEmpty());
+        assertEquals(1, checkpointStore.strayLeafCount("cp", 1));
+    }
 }

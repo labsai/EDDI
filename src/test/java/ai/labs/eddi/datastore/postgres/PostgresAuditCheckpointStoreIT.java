@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -98,6 +99,34 @@ class PostgresAuditCheckpointStoreIT extends PostgresTestBase implements AuditCh
         assertTrue(all.contains("UNIQUE INDEX audit_checkpoints_pkey ON public.audit_checkpoints USING btree (number)"), all);
         assertTrue(all.contains("audit_checkpoint_leaves USING btree (checkpoint_id, leaf_index)"), all);
         assertTrue(all.contains("idx_audit_checkpoint_leaves_entry"), all);
+    }
+
+    /**
+     * A table named like the checkpoint table but laid out differently (a
+     * knowledge-base vector table, say) is never taken for it, and is not touched.
+     */
+    @Test
+    void aForeignTableUnderTheCheckpointTableName_isRefused_andLeftAlone() throws Exception {
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP TABLE audit_checkpoints");
+            stmt.execute("CREATE TABLE audit_checkpoints (id TEXT PRIMARY KEY, embedding TEXT)");
+            stmt.execute("INSERT INTO audit_checkpoints VALUES ('doc-1', 'vector')");
+        }
+        try {
+            PostgresAuditCheckpointStore fresh = new PostgresAuditCheckpointStore(createDataSourceInstance());
+            IllegalStateException refused = assertThrows(IllegalStateException.class, fresh::count);
+            assertTrue(refused.getMessage().contains("not the audit checkpoint table"), refused.getMessage());
+            try (Connection conn = DATA_SOURCE.getConnection();
+                    Statement stmt = conn.createStatement();
+                    ResultSet rs = stmt.executeQuery("SELECT embedding FROM audit_checkpoints WHERE id = 'doc-1'")) {
+                assertTrue(rs.next() && "vector".equals(rs.getString(1)), "the foreign table keeps its data");
+            }
+        } finally {
+            try (Connection conn = DATA_SOURCE.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP TABLE audit_checkpoints");
+                stmt.execute(PostgresAuditCheckpointStore.CREATE_CHECKPOINTS);
+            }
+        }
     }
 
     /** The schema statements run on every start; a second store must not fail. */

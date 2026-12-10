@@ -81,6 +81,12 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
         this.dataSourceInstance = dataSourceInstance;
     }
 
+    /** The columns the store's statements read, per table. */
+    static final Map<String, List<String>> REQUIRED_COLUMNS = Map.of(
+            "audit_checkpoints", List.of("number", "id", "previous_hash", "from_ms", "to_ms", "leaf_count", "merkle_root", "created_ms",
+                    "key_version", "key_id", "algorithm", "signature", "format"),
+            "audit_checkpoint_leaves", List.of("checkpoint_id", "leaf_index", "entry_id", "leaf_hash", "signature_digest"));
+
     private synchronized void ensureSchema() {
         if (schemaInitialized) {
             return;
@@ -93,6 +99,19 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
                 stmt.execute(CREATE_LEAVES);
                 stmt.execute(CREATE_LEAF_ENTRY_INDEX);
             });
+            // CREATE TABLE IF NOT EXISTS leaves a table of the same name untouched,
+            // whatever
+            // its layout: a vector table of a knowledge base that was named
+            // audit_checkpoints before the name was reserved would be taken for the
+            // checkpoint table. It is left as it is, with its data, and the store refuses
+            // to run on it until the knowledge base's table is renamed.
+            for (Map.Entry<String, List<String>> table : REQUIRED_COLUMNS.entrySet()) {
+                if (!PostgresSchema.tableHasColumns(dataSourceInstance.get(), table.getKey(), table.getValue())) {
+                    throw new IllegalStateException("The table '" + table.getKey() + "' exists but is not the audit checkpoint table (columns "
+                            + table.getValue() + " expected); a knowledge-base vector table may already use the name. Rename that table, "
+                            + "then restart. Nothing in it was changed.");
+                }
+            }
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to initialize the audit checkpoint tables", e);
@@ -297,6 +316,23 @@ public class PostgresAuditCheckpointStore implements IAuditCheckpointStore {
         return query("SELECT " + COLUMNS + " FROM audit_checkpoints WHERE key_version = ? AND number >= 0 ORDER BY number DESC LIMIT 1",
                 (long) keyVersion).stream()
                 .findFirst();
+    }
+
+    @Override
+    public List<Integer> signingKeyVersions() {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn
+                        .prepareStatement("SELECT DISTINCT key_version FROM audit_checkpoints WHERE number >= 0 ORDER BY key_version");
+                ResultSet rs = ps.executeQuery()) {
+            List<Integer> versions = new ArrayList<>();
+            while (rs.next()) {
+                versions.add(rs.getInt(1));
+            }
+            return versions;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the audit checkpoint key versions", e);
+        }
     }
 
     private List<AuditCheckpoint> query(String sql, Long... parameters) {

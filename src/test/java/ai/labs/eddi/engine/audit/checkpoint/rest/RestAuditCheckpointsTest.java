@@ -195,6 +195,21 @@ class RestAuditCheckpointsTest {
     }
 
     @Test
+    void afterARollbackPastAGap_theKeyOfTheHigherVersionStillSignedWithIsServed() {
+        entries(2);
+        rest.writeCheckpointNow(null);
+        RestAuditCheckpoints third = rest(true, 3);
+        ledger.appendEntry(CheckpointTestSupport.entry("conv-1", 9, PAST.plusSeconds(50), "v5:key:h9", null));
+        third.writeCheckpointNow(null);
+
+        // key-version set back to 1: version 2 never existed, version 3 signed
+        List<PublicKeyView> served = rest(true, 1).getCheckpointKeys();
+
+        assertEquals(List.of(1, 3), served.stream().map(PublicKeyView::version).toList());
+        assertEquals(List.of(true, false), served.stream().map(PublicKeyView::current).toList());
+    }
+
+    @Test
     void status_reportsTheSwitchTheNewestCheckpointAndTheKeys_andNeverCreatesAKey() {
         StatusView empty = rest.getCheckpointStatus();
         assertTrue(empty.enabled());

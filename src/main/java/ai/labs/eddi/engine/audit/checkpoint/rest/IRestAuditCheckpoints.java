@@ -121,7 +121,10 @@ public interface IRestAuditCheckpoints {
      */
     @GET
     @Path("/verify")
-    @Operation(summary = "Verify audit checkpoints against the ledger.")
+    @Operation(summary = "Verify one page of audit checkpoints; allValid covers only that page, so repeat with from=nextFrom until nextFrom is null.",
+               description = "Verifies one page of checkpoints, `limit` at a time. `allValid` covers only the "
+                       + "checkpoints returned in this response: while `nextFrom` is not null the chain has NOT been verified to its end, so call again with "
+                       + "`from=nextFrom` until it is null before reporting the whole chain valid.")
     AuditCheckpointVerification verifyCheckpoints(@QueryParam("from")
     @DefaultValue("0") long from,
                                                   @QueryParam("limit")

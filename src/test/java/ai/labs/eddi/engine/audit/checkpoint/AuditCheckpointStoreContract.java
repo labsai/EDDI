@@ -76,8 +76,12 @@ public interface AuditCheckpointStoreContract {
     void deleteEntry(String entryId);
 
     private static AuditCheckpoint checkpoint(long number, String id) {
+        return checkpoint(number, id, 2);
+    }
+
+    private static AuditCheckpoint checkpoint(long number, String id, int keyVersion) {
         return new AuditCheckpoint(id, number, "ab".repeat(32), 1_000L * number, 1_000L * (number + 1), 3, "cd".repeat(32),
-                1_700_000_000_000L + number, 2, "ef".repeat(32), "ML-DSA-87", "c2lnbmF0dXJl".repeat(500), "eddi-audit-checkpoint-v1");
+                1_700_000_000_000L + number, keyVersion, "ef".repeat(32), "ML-DSA-87", "c2lnbmF0dXJl".repeat(500), "eddi-audit-checkpoint-v1");
     }
 
     private static List<AuditCheckpointLeaf> leaves(String checkpointId, String... entryIds) {
@@ -204,7 +208,9 @@ public interface AuditCheckpointStoreContract {
         store.insertLeaves(List.of(new AuditCheckpointLeaf("committed", -1, "below", "aa".repeat(32), null),
                 new AuditCheckpointLeaf("committed", 3, "beyond", "bb".repeat(32), null),
                 new AuditCheckpointLeaf("committed", 1_000_000, "far-beyond", "cc".repeat(32), null)));
-        assertTrue(store.commit(checkpoint(-1, "outside-the-chain")));
+        // a key version no checkpoint of the chain uses, so a lookup that ignores the
+        // chain would find this row
+        assertTrue(store.commit(checkpoint(-1, "outside-the-chain", 9)));
         store.insertLeaves(leaves("outside-the-chain", "planted"));
 
         assertEquals(Set.of("e0", "e1", "e2"),
@@ -215,7 +221,8 @@ public interface AuditCheckpointStoreContract {
                 store.coveringCheckpoints(List.of("e0", "e1", "e2", "below", "beyond", "far-beyond", "planted")));
         assertEquals(1, store.count());
         assertEquals(List.of(0L), store.list(0, 10).stream().map(AuditCheckpoint::number).toList());
-        assertTrue(store.anySignedWithKeyVersion(2).filter(c -> c.number() < 0).isEmpty());
+        assertTrue(store.anySignedWithKeyVersion(9).isEmpty());
+        assertEquals(List.of(2), store.signingKeyVersions());
         // The planted rows are invisible to the chain's own reads.
         assertEquals(0, store.latest().orElseThrow().number());
         assertEquals(List.of(0L), store.range(0, 10).stream().map(AuditCheckpoint::number).toList());
@@ -231,6 +238,16 @@ public interface AuditCheckpointStoreContract {
 
         assertEquals(1, store.anySignedWithKeyVersion(2).orElseThrow().number());
         assertTrue(store.anySignedWithKeyVersion(1).isEmpty());
+    }
+
+    @Test
+    default void everyKeyVersionThatSignedIsListed_withoutGaps() {
+        IAuditCheckpointStore store = checkpointStore();
+        assertEquals(List.of(), store.signingKeyVersions());
+        assertTrue(store.commit(checkpoint(0, "attempt-0")));
+        assertTrue(store.commit(checkpoint(1, "attempt-1")));
+
+        assertEquals(List.of(2), store.signingKeyVersions());
     }
 
     @Test

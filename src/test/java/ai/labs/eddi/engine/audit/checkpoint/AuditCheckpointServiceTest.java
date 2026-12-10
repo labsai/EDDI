@@ -389,6 +389,30 @@ class AuditCheckpointServiceTest {
             assertThrows(AuditCheckpointKeys.CheckpointKeyException.class, afterRestore::signingKey);
         }
 
+        /**
+         * A warm node must not sign from its decoded cache once the vault record is
+         * gone: a cold node refuses the same run.
+         */
+        @Test
+        void aKeyTheVaultNoLongerHolds_isNotSignedWithFromTheCache() {
+            Map<String, String> vaultValues = new ConcurrentHashMap<>();
+            keys = new AuditCheckpointKeys(CheckpointTestSupport.vault(vaultValues));
+            AuditCheckpointService warm = service(CheckpointTestSupport.settings(SETTLE, LOOKBACK, 100), null);
+            append(T0, 2);
+            assertEquals(Outcome.CREATED, warm.run(null).outcome());
+            assertFalse(vaultValues.isEmpty(), "the first run pinned the key");
+            clock.advance(Duration.ofHours(1));
+            append(T0.plus(Duration.ofMinutes(70)), 2);
+            vaultValues.clear();
+
+            AuditCheckpointKeys.CheckpointKeyException refused = assertThrows(AuditCheckpointKeys.CheckpointKeyException.class,
+                    () -> warm.run(null));
+
+            assertTrue(refused.getMessage().contains("holds no key of that version"), refused.getMessage());
+            assertTrue(vaultValues.isEmpty(), "no replacement key was created");
+            assertEquals(1, checkpoints.count());
+        }
+
         @Test
         void anotherKeyUnderAVersionThatAlreadySigned_isRefusedToo() {
             append(T0, 2);
@@ -989,6 +1013,18 @@ class AuditCheckpointServiceTest {
                     checkpoint.format()));
 
             assertEquals(Status.KEY_UNAVAILABLE, verifyOnly().status());
+        }
+
+        @Test
+        void aLeafWithoutAHash_failsTheRoot_insteadOfAbortingTheVerification() {
+            AuditCheckpointLeaf leaf = checkpoints.leaves(checkpoint.id(), 0, 10).get(1);
+            checkpoints.tamperLeaf(checkpoint.id(), 1,
+                    new AuditCheckpointLeaf(leaf.checkpointId(), leaf.index(), leaf.entryId(), null, leaf.signatureDigest()));
+
+            Result result = verifyOnly();
+
+            assertEquals(Status.ROOT_MISMATCH, result.status());
+            assertEquals(0, result.intactEntries());
         }
 
         @Test
