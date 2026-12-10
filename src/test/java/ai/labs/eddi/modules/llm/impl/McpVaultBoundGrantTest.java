@@ -10,6 +10,9 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
+import dev.langchain4j.invocation.InvocationContext;
+import dev.langchain4j.invocation.InvocationParameters;
+import dev.langchain4j.mcp.client.McpClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -24,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -179,5 +184,57 @@ class McpVaultBoundGrantTest {
         when(secrets.resolveValue(eq(KEY), any())).thenReturn("rotated");
         buildTransport(kept);
         verify(secrets, never()).resolveWithBinding(eq(KEY), any());
+    }
+
+    private static InvocationContext agentContext() {
+        return InvocationContext.builder()
+                .invocationParameters(InvocationParameters.from(Map.of(McpToolProviderManager.SECRET_ACCESS_PARAMETER, AGENT))).build();
+    }
+
+    @Test
+    @DisplayName("a cold client build is pinned to the calling agent's grant, and a rotation after the check is refused, unsent")
+    void coldBuildIsPinnedToTheCallingAgent() throws Exception {
+        when(secrets.credentialBinding(KEY, false)).thenReturn("v1:abc");
+        when(secrets.bindingAdmits(eq(KEY), eq("v1:abc"), eq(AGENT), anyString())).thenReturn(true);
+
+        var pinned = manager.coldBuildConfig(config(), McpToolProviderManager.cacheKey(config()), agentContext());
+
+        var vaultBound = assertInstanceOf(McpToolProviderManager.VaultBoundConfig.class, pinned);
+        assertEquals("v1:abc", vaultBound.vaultBinding());
+        assertEquals(McpToolProviderManager.cacheKey(config()), McpToolProviderManager.cacheKey(pinned), "same cache key");
+        // The secret was replaced after the check: the handshake's read is refused.
+        when(secrets.resolveWithBinding(eq(KEY), any())).thenReturn(new SecretResolver.BoundValue("replacement", "v1:def"));
+        var refused = assertThrows(ConnectionException.class, () -> buildTransport(pinned));
+        assertEquals(ConnectionException.Reason.SECRET_CHANGING, refused.getReason());
+        verify(secrets, never()).resolveValue(eq(KEY), any());
+    }
+
+    @Test
+    @DisplayName("a cold build for an agent the grant no longer admits is refused as a tool failure")
+    void coldBuildRefusesAnAgentTheGrantExcludes() {
+        when(secrets.credentialBinding(KEY, false)).thenReturn("v1:abc");
+        when(secrets.bindingAdmits(eq(KEY), eq("v1:abc"), eq(AGENT), anyString()))
+                .thenThrow(new SecretResolver.SecretNotGrantedException("not granted"));
+
+        assertThrows(McpToolProviderManager.McpGrantRefusedException.class,
+                () -> manager.coldBuildConfig(config(), McpToolProviderManager.cacheKey(config()), agentContext()));
+    }
+
+    @Test
+    @DisplayName("a warm client, or a call without an agent, keeps the retained config")
+    void warmOrAgentlessCallKeepsTheRetainedConfig() {
+        var warmed = new McpToolProviderManager(globals, secrets) {
+            @Override
+            McpClient buildClient(McpServerConfig config) {
+                return mock(McpClient.class);
+            }
+        };
+        var retained = config();
+        assertSame(retained, warmed.coldBuildConfig(retained, McpToolProviderManager.cacheKey(retained), null));
+
+        warmed.getOrCreateClient(retained);
+        assertSame(retained, warmed.coldBuildConfig(retained, McpToolProviderManager.cacheKey(retained), agentContext()),
+                "a warm client needs no pin");
+        verify(secrets, never()).credentialBinding(anyString(), anyBoolean());
     }
 }

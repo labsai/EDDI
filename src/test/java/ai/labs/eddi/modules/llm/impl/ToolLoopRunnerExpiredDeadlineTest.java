@@ -69,4 +69,31 @@ class ToolLoopRunnerExpiredDeadlineTest {
             Metrics.removeRegistry(meters);
         }
     }
+
+    @Test
+    @DisplayName("a turn cancelled while the credential lookup waited does not run the tool")
+    void cancelledTurnSkipsTheTool() {
+        var service = mock(ToolExecutionService.class);
+        var truncator = mock(ToolResponseTruncator.class);
+        when(truncator.truncateIfNeeded(any(), anyString(), anyString(), any(), any(), any(), any(), any())).thenAnswer(i -> i.getArgument(2));
+        var runner = new ToolLoopRunner(service, truncator, null, null, null, null, null, new ToolResultGuardrail(new SimpleMeterRegistry()));
+
+        // The deadline is still valid; only the cancel flag is raised.
+        IConversationMemory memory = mock(IConversationMemory.class);
+        when(memory.isCancelled()).thenReturn(true);
+
+        AtomicInteger executed = new AtomicInteger();
+        Map<String, ToolExecutor> executors = new HashMap<>();
+        executors.put("lookup", (req, id) -> "result " + executed.incrementAndGet());
+        var request = ToolExecutionRequest.builder().id("c1").name("lookup").arguments("{}").build();
+        var task = new LlmConfiguration.Task();
+        task.setId("t");
+
+        String result = runner.executeSingleToolCallResult(request, memory, new ArrayList<>(), executors, Map.of(), Map.of(), Map.of(), 100, null,
+                "conv-1", false, false, false, task, false, List.of(), new ArrayList<>());
+
+        assertEquals(0, executed.get(), "the tool must not run");
+        verifyNoInteractions(service);
+        assertTrue(result.contains("turn was cancelled"), result);
+    }
 }

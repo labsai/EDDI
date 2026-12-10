@@ -28,6 +28,7 @@ class ToolOutcomeClassifierTest {
             "Error: invalid arguments for tool 'x': bad|FAILED_TERMINAL", "Error: Tool 'x' not found|FAILED_TERMINAL",
             "Error: Budget exceeded for conversation c|NOT_EXECUTED",
             "Error: the turn deadline has passed; tool 'x' was not run|NOT_EXECUTED",
+            "Error: the turn was cancelled; tool 'x' was not run|NOT_EXECUTED",
             "Error calling A2A agent: the request could not be completed.|FAILED_RETRYABLE",
             "{\"error\": \"Connection refused\"}|FAILED_RETRYABLE", "{\"status\":\"NOT_EXECUTED\",\"reason\":\"capped\"}|NOT_EXECUTED",
             "{\"status\":\"DENIED\",\"reason\":\"no\"}|NOT_EXECUTED", "plain text answer|SUCCESS",

@@ -276,6 +276,7 @@ class A2ATaskCredentialWiringTest {
             when(connectionResolver.requireGrantedBinding(anyString(), eq(AGENT_A))).thenReturn("fingerprint-two");
             String second = ToolLoopRunner.credentialPartition(executor, "peer_lookup");
             assertNotNull(first, "a SERVICE credential is partitioned, not bypassed");
+            assertNotNull(second, "the second SERVICE credential is partitioned too, not bypassed");
             assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, first);
             assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, second);
             assertNotEquals(first, second, "a different credential is a different partition");

@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.McpServerConfig;
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
@@ -131,9 +132,30 @@ class McpResourceBridgeTest {
         var bridge = stubbed.resourceBridgeTools(config("dead", "http://127.0.0.1:9/mcp"), SecretAccess.outsideAgentGrants("test"));
         var request = ToolExecutionRequest.builder().name("dead_list_resources").arguments("{}").build();
 
-        String result = bridge.executors().get("dead_list_resources").execute(request, null);
-        assertTrue(result.startsWith("Error listing resources"), result);
-        assertTrue(result.contains("connection refused"), result);
+        // Thrown, not returned: a returned string is a result the tool-result cache may
+        // replay, which a refused or failed client build must never become.
+        var failure = assertThrows(ToolFailureException.class, () -> bridge.executors().get("dead_list_resources").execute(request, null));
+        assertTrue(failure.getMessage().startsWith("Error listing resources"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("connection refused"), failure.getMessage());
+    }
+
+    @Test
+    @DisplayName("a failed read is thrown, never returned as a cacheable result")
+    void failedReadIsThrown() {
+        McpClient exploding = mock(McpClient.class);
+        when(exploding.readResource(eq("eddi://x"), any(InvocationContext.class))).thenThrow(new RuntimeException("connection refused"));
+        var stubbed = new McpToolProviderManager(globalVariableResolver, secretResolver) {
+            @Override
+            McpClient getOrCreateClient(McpServerConfig config) {
+                return exploding;
+            }
+        };
+
+        var bridge = stubbed.resourceBridgeTools(config("dead", "http://127.0.0.1:9/mcp"), SecretAccess.outsideAgentGrants("test"));
+        var request = ToolExecutionRequest.builder().name("dead_read_resource").arguments("{\"uri\":\"eddi://x\"}").build();
+
+        var failure = assertThrows(ToolFailureException.class, () -> bridge.executors().get("dead_read_resource").execute(request, null));
+        assertTrue(failure.getMessage().startsWith("Error reading resource"), failure.getMessage());
     }
 
     @Test

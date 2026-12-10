@@ -1959,6 +1959,11 @@ class ToolLoopRunner {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
             notExecuted = true;
+        } else if (executor != null && memory != null && memory.isCancelled()) {
+            // The grant lookup above can wait; a turn cancelled meanwhile must neither
+            // be answered from the cache nor start an outbound call.
+            toolResult = "Error: the turn was cancelled; tool '" + toolRequest.name() + "' was not run";
+            notExecuted = true;
         } else if (executor != null) {
             int rateLimit = resolveRateLimit(toolRateLimits, toolRequest.name(), canonicalName, defaultRateLimit);
             Double priceOverride = resolveOverride(task.getToolPricing(), toolRequest.name(), canonicalName);

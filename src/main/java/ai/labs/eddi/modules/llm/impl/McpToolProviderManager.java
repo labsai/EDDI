@@ -1113,13 +1113,14 @@ public class McpToolProviderManager {
          * a successful one clears the server's failures, as a successful discovery
          * does.
          */
-        private McpClient leaseForCall() {
+        private McpClient leaseForCall(InvocationContext context) {
             boolean cached = clientCache.getIfPresent(key) != null;
             if (!cached && isCircuitOpen(key)) {
                 throw new IllegalStateException("MCP server '" + serverOf(key) + "' is unavailable: its circuit breaker is open after "
                         + CIRCUIT_FAILURE_THRESHOLD + " or more recent failures");
             }
-            McpClient client = leaseClient(serverConfig, key);
+            // A cold build is pinned to the calling agent's grant (see coldBuildConfig).
+            McpClient client = leaseClient(cached ? serverConfig : coldBuildConfig(serverConfig, key, context), key);
             if (!cached) {
                 recordSuccess(key);
             }
@@ -1128,7 +1129,7 @@ public class McpToolProviderManager {
 
         @Override
         public String execute(ToolExecutionRequest request, Object memoryId) {
-            McpClient client = leaseForCall();
+            McpClient client = leaseForCall(null);
             try {
                 return executorFor(client).execute(request, memoryId);
             } finally {
@@ -1138,7 +1139,7 @@ public class McpToolProviderManager {
 
         @Override
         public ToolExecutionResult executeWithContext(ToolExecutionRequest request, InvocationContext context) {
-            McpClient client = leaseForCall();
+            McpClient client = leaseForCall(context);
             try {
                 return executorFor(client).executeWithContext(request, context);
             } finally {
@@ -1148,7 +1149,7 @@ public class McpToolProviderManager {
 
         @Override
         public CompletableFuture<ToolExecutionResult> executeAsync(ToolExecutionRequest request, InvocationContext context) {
-            McpClient client = leaseForCall();
+            McpClient client = leaseForCall(context);
             CompletableFuture<ToolExecutionResult> result;
             try {
                 result = executorFor(client).executeAsync(request, context);
@@ -1438,15 +1439,20 @@ public class McpToolProviderManager {
         McpServerConfig retainedConfig = retained(serverConfig);
         ToolExecutor listExecutor = bridgeExecutor((_, invocation) -> {
             try {
-                McpClient client = leaseClient(retainedConfig, key);
+                McpClient client = leaseClient(coldBuildConfig(retainedConfig, key, invocation), key);
                 try {
                     return renderResourceList(client, serverName, invocation);
                 } finally {
                     releaseClient(key, client);
                 }
+            } catch (ToolFailureException e) {
+                throw e;
             } catch (Exception e) {
                 LOGGER.warnf("MCP list_resources failed for '%s': %s", sanitize(serverName), e.getMessage());
-                return "Error listing resources from MCP server '" + serverName + "': " + e.getMessage();
+                // Thrown, not returned: a returned string is a result the tool-result cache
+                // may keep, so a refused client build (the checked binding no longer
+                // current) would be replayed for the whole TTL. The model gets this text.
+                throw new ToolFailureException("Error listing resources from MCP server '" + serverName + "': " + e.getMessage());
             }
         });
         ToolExecutor readExecutor = bridgeExecutor((request, invocation) -> {
@@ -1455,15 +1461,17 @@ public class McpToolProviderManager {
                 return "Error: the 'uri' argument is required - call " + listName + " for the available uris.";
             }
             try {
-                McpClient client = leaseClient(retainedConfig, key);
+                McpClient client = leaseClient(coldBuildConfig(retainedConfig, key, invocation), key);
                 try {
                     return renderResourceContents(client.readResource(uri, invocation), uri, serverName);
                 } finally {
                     releaseClient(key, client);
                 }
+            } catch (ToolFailureException e) {
+                throw e;
             } catch (Exception e) {
                 LOGGER.warnf("MCP read_resource failed for '%s' uri '%s': %s", sanitize(serverName), sanitize(uri), e.getMessage());
-                return "Error reading resource '" + uri + "' from MCP server '" + serverName + "': " + e.getMessage();
+                throw new ToolFailureException("Error reading resource '" + uri + "' from MCP server '" + serverName + "': " + e.getMessage());
             }
         });
 
@@ -2191,6 +2199,34 @@ public class McpToolProviderManager {
         plain.setTimeoutMs(config.getTimeoutMs());
         plain.setApiKey(config.getApiKey());
         return plain;
+    }
+
+    /**
+     * The config a call leases its client with. A warm client is reused whatever
+     * the config says, so {@code retained} (without the secret state one discovery
+     * checked) is all it needs. A COLD build reads the static vault key for the
+     * handshake, under {@link #MCP_SESSION}, which is outside agent grants: a
+     * rotation landing after the call's own grant check would then send the
+     * replacement to an agent whose grant excludes it. So on a miss the config is
+     * bound again to the calling agent's grant, on one settled snapshot of the
+     * secret ({@link #vaultBound}), and the build refuses with SECRET_CHANGING when
+     * the record it reads is not that snapshot. Never stored: the durable config
+     * stays free of the state, so a rotation does not strand later rebuilds.
+     *
+     * @throws McpGrantRefusedException
+     *             when the grant no longer admits the agent
+     */
+    McpServerConfig coldBuildConfig(McpServerConfig retained, String key, InvocationContext context) {
+        if (context == null || context.invocationParameters() == null || clientCache.getIfPresent(key) != null
+                || !(context.invocationParameters().get(SECRET_ACCESS_PARAMETER) instanceof SecretAccess access)) {
+            return retained;
+        }
+        try {
+            return vaultBound(retained, access);
+        } catch (IllegalArgumentException e) {
+            throw new McpGrantRefusedException("Error: the MCP server '" + refusalLabel(retained) + "' cannot be used by this agent: "
+                    + e.getMessage());
+        }
     }
 
     /**
