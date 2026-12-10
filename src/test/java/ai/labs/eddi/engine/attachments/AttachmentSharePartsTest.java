@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -27,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -136,6 +138,35 @@ class AttachmentSharePartsTest {
         }
 
         @Test
+        void aPartIsNotResolved_whenNothingCouldBeSharedAnyway() throws Exception {
+            var atTheDepthLimit = new SharePolicy(5, 10, 3, 3, Set.of(), null, SplitConfig.defaults());
+
+            ShareResult result = service.share(A, listingOf(A, List.of()), List.of(new AttachmentSelector(PDF, "1-2", null, null)), B,
+                    ShareReason.DELEGATION, atTheDepthLimit, ShareParties.UNKNOWN);
+
+            assertTrue(result.shared().isEmpty());
+            verify(store, never()).load(any(), any());
+            assertEquals(1.0, registry.counter(AttachmentShareService.REFUSED_METER, "reason", Refusal.DEPTH.tag()).count());
+        }
+
+        @Test
+        void noMorePartsAreTriedThanOneCallMayShare() throws Exception {
+            List<AttachmentSelector> parts = new ArrayList<>();
+            for (int i = 0; i < 300; i++) {
+                parts.add(new AttachmentSelector(PDF, null, "u" + (100 + i), null));
+            }
+            var spied = spy(structure);
+            var counting = new AttachmentShareService(store, registry, null, spied);
+
+            ShareResult result = counting.share(A, listingOf(A, List.of()), parts, B, ShareReason.DELEGATION, policy(null),
+                    ShareParties.UNKNOWN);
+
+            assertTrue(result.shared().isEmpty());
+            verify(spied, times(5)).resolve(any(), any(), any(), any(), any(), any());
+            assertEquals(295.0, registry.counter(AttachmentShareService.REFUSED_METER, "reason", Refusal.FILES_PER_SHARE.tag()).count());
+        }
+
+        @Test
         void aPartOfANonPdf_isRefused() throws Exception {
             ShareResult result = service.share(A, listingOf(A, List.of()), List.of(new AttachmentSelector(TXT, "1-1", null, null)), B,
                     ShareReason.DELEGATION, policy(null), ShareParties.UNKNOWN);
@@ -234,6 +265,20 @@ class AttachmentSharePartsTest {
 
             assertEquals(AttachmentSelector.wholeFile(VIEW), result.shared().get(0).selector());
             verify(store).grantAccess(PDF, B);
+        }
+
+        @Test
+        void aRecordedView_isJudgedByItsRootsMimeType_too() throws Exception {
+            store.putDerived(VIEW, "figure-1.png", "image/png", PDF, Derivation.Kind.IMAGE);
+            Attachment view = new Attachment("image/png", "figure-1.png", 1, VIEW);
+            view.getMetadata().put(AttachmentSelector.META_DERIVED, "true");
+            view.getMetadata().put(AttachmentSelector.META_ROOT, PDF);
+            var imagesOnly = new SharePolicy(5, 10, 3, 0, Set.of("image/png"), null);
+
+            ShareResult result = shareNames(A, listingOf(A, List.of(view)), B, imagesOnly, "figure-1.png");
+
+            assertTrue(result.shared().isEmpty(), "the grant would be on the PDF, which the policy does not allow");
+            verify(store, never()).grantAccess(any(), any());
         }
 
         @Test

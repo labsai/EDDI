@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.changes.ChangeOrigin;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest.ResourceMapping;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult.WorkflowChange;
@@ -93,6 +95,14 @@ public class AgentCascadeService {
     @Inject
     RestAgentStore localAgentStore;
 
+    /**
+     * Binds origin {@code CASCADE} around the writes, so every version they produce
+     * is recorded as one cascade by the caller. Field-injected; {@code null} in
+     * tests built with {@code new}, which record nothing.
+     */
+    @Inject
+    ConfigChangeContext changeContext;
+
     @Inject
     public AgentCascadeService(IRestInterfaceFactory restInterfaceFactory, IRestAgentAdministration agentAdmin) {
         this.restInterfaceFactory = restInterfaceFactory;
@@ -149,6 +159,15 @@ public class AgentCascadeService {
      */
     public AgentCascadeResult cascade(String agentId, int agentVersion, List<ResourceMapping> mappings, boolean redeploy,
                                       Deployment.Environment environment, boolean compatible) {
+        if (changeContext == null) {
+            return cascadeInContext(agentId, agentVersion, mappings, redeploy, environment, compatible);
+        }
+        return ConfigChangeContext.supply(changeContext.derive(ChangeOrigin.CASCADE, "cascade"),
+                () -> cascadeInContext(agentId, agentVersion, mappings, redeploy, environment, compatible));
+    }
+
+    private AgentCascadeResult cascadeInContext(String agentId, int agentVersion, List<ResourceMapping> mappings, boolean redeploy,
+                                                Deployment.Environment environment, boolean compatible) {
         Map<String, String> newByOld = validate(mappings);
 
         IRestAgentStore agentStore = rest(IRestAgentStore.class);

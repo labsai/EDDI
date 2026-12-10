@@ -92,7 +92,7 @@ final class McpToolTiers {
                 "create_resource", "delete_resource", "apply_agent_changes", "list_agent_resources", "list_agent_triggers",
                 "create_agent_trigger", "update_agent_trigger", "delete_agent_trigger", "list_channel_integrations",
                 "read_channel_integration", "create_channel_integration", "update_channel_integration",
-                "delete_channel_integration", "run_email_self_test",
+                "delete_channel_integration", "list_email_senders", "update_email_senders", "run_email_self_test",
                 // McpGroupTools: group configuration, templates and the team backlog
                 "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task",
                 "list_team_backlog", "list_group_templates", "create_group_from_template",
@@ -110,7 +110,10 @@ final class McpToolTiers {
                 "list_alert_events", "acknowledge_alert_event",
                 // McpPricingTools: the catalog read only. Prices are a budget lever an
                 // administrator changes in the Manager (update_model_prices is ADMIN_ONLY)
-                "read_model_prices");
+                "read_model_prices",
+                // McpHealthTools: the health-profile write, EDIT on the agent per call,
+                // like the REST PUT /agents/{agentId}/health/profile
+                "update_agent_health_profile");
 
         // Operator-only
         put(tiers, McpRoles.ADMIN_ONLY,
@@ -152,6 +155,12 @@ final class McpToolTiers {
 
         // Team budget reads (McpTeamBudgetTools)
         put(tiers, McpRoles.BUDGET_READ, "read_team_budget", "list_team_budgets");
+
+        // Agent Health reads (McpHealthTools): the REST /agents/{agentId}/health and
+        // /health/agents tier. VIEW on the agent still applies per call
+        put(tiers, McpRoles.HEALTH_READ, "read_agent_health", "list_agent_health", "compare_agent_versions_health",
+                "list_agent_health_sessions", "suggest_outcome_mappings", "read_agent_health_profile",
+                "list_health_presets");
 
         return Collections.unmodifiableMap(tiers);
     }

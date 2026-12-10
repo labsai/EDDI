@@ -17,7 +17,8 @@
       "unparsedJudgment": "未能解析的裁决",
       "minorityReport": "少数意见",
       "finalAnswer": "最终答案",
-      "phase": "阶段"
+      "phase": "阶段",
+      "roundResult": "本轮结果"
     }
   },
   "Workforce": {

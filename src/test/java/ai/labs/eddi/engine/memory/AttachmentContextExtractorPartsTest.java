@@ -57,6 +57,9 @@ class AttachmentContextExtractorPartsTest {
     private static Map<String, Object> ref(Object... fields) {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("storageRef", REF);
+        if (fields.length % 2 != 0) {
+            throw new IllegalArgumentException("ref(...) takes name/value pairs");
+        }
         for (int i = 0; i < fields.length; i += 2) {
             value.put((String) fields[i], fields[i + 1]);
         }
@@ -81,8 +84,26 @@ class AttachmentContextExtractorPartsTest {
         }
 
         @Test
-        void nonStringPartFields_areIgnored() {
+        void nonStringPartFields_areKeptMarked_soThePartIsRefused_neverSentWhole() throws Exception {
             Attachment a = parse(ref("pages", 7, "unit", List.of("u1")));
+
+            assertTrue(AttachmentContextExtractor.hasPart(a), "a part was asked for");
+            assertFalse(AttachmentSelector.fromAttachment(a).isWholeFile());
+            assertEquals("7…", a.getMetadata().get(AttachmentSelector.META_PAGES));
+            assertEquals("[u1]…", a.getMetadata().get(AttachmentSelector.META_UNIT));
+
+            IAttachmentStore store = mock(IAttachmentStore.class);
+            when(store.getMetadata(eq(REF), eq(CONV))).thenReturn(new IAttachmentStore.Attachment(REF, "report.pdf", "application/pdf", 10, CONV));
+            var result = AttachmentContextExtractor.resolveAndGuard(List.of(a), store, CONV, 5);
+            assertTrue(result.attachments().isEmpty(), "never a whole-file fallback");
+            assertEquals(1, result.errors().size());
+        }
+
+        @Test
+        void nullPartFields_areAbsent() {
+            Map<String, Object> value = new LinkedHashMap<>(ref());
+            value.put("pages", null);
+            Attachment a = parse(value);
             assertTrue(AttachmentSelector.fromAttachment(a).isWholeFile());
         }
 
@@ -155,6 +176,26 @@ class AttachmentContextExtractorPartsTest {
 
             assertTrue(result.attachments().isEmpty(), "never a whole-file fallback");
             assertTrue(result.errors().get(0).contains("different split"), result.errors().get(0));
+        }
+
+        @Test
+        void refusedParts_useTheirSlots_soOneRequestCannotForceUnboundedResolution() {
+            AttachmentContextExtractor.PartResolver refusing = (s, c, u, p, sp) -> {
+                calls.add(new String[]{s});
+                throw new SelectorException(SelectorException.Reason.UNREADABLE, "the file could not be read");
+            };
+            List<Attachment> parsed = new ArrayList<>();
+            for (int i = 0; i < 500; i++) {
+                parsed.addAll(AttachmentContextExtractor.extractAttachments(context(ref("unit", "u1"))));
+            }
+
+            var result = AttachmentContextExtractor.resolveAndGuard(parsed, store, CONV, 5, refusing);
+
+            assertTrue(result.attachments().isEmpty());
+            assertEquals(5, calls.size(), "only as many parts are tried as the turn has slots");
+            assertTrue(result.errors().size() <= 5 + 21, "the skipped rest is summed up, not listed: " + result.errors().size());
+            assertTrue(result.errors().get(result.errors().size() - 1).startsWith("475 more attachment(s) skipped"),
+                    result.errors().get(result.errors().size() - 1));
         }
 
         @Test

@@ -11,11 +11,17 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.ErasureIncompleteException;
+import ai.labs.eddi.engine.health.HealthDirtyDays;
+import ai.labs.eddi.engine.health.IHealthOutcomeStore;
+import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
+import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.modules.llm.impl.StandaloneDynamicAgents;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,6 +31,7 @@ import org.jboss.logging.Logger;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -70,6 +77,13 @@ public class ConversationPurgeService {
     Instance<ISecretProvider> secretProvider;
 
     /**
+     * Tears down the standalone sub-agents of a deleted conversation.
+     * Field-injected for the same reason; null when the service is built by hand.
+     */
+    @Inject
+    Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
+
+    /**
      * Agent Health turn rows of an agent-test conversation, deleted with it (best
      * effort — they hold no content and expire on their own); every other purge
      * erases them through {@link #erasureGuard}. Field-injected like
@@ -77,6 +91,20 @@ public class ConversationPurgeService {
      */
     @Inject
     Instance<IHealthTurnStore> healthTurnStore;
+
+    /**
+     * Marks the days of deleted health rows for a re-roll; null when built by hand.
+     */
+    @Inject
+    Instance<HealthDirtyDays> healthDirtyDays;
+
+    /**
+     * Agent Health session outcomes of an agent-test conversation, deleted with its
+     * turn rows (best effort, like them); every other purge erases them through
+     * {@link #erasureGuard} ({@code HealthErasureWriter}). Null when built by hand.
+     */
+    @Inject
+    Instance<IHealthOutcomeStore> healthOutcomeStore;
 
     /**
      * The erasure guarantee for rows written asynchronously about the conversation
@@ -282,12 +310,21 @@ public class ConversationPurgeService {
             throw new ResourceStoreException("Could not delete every attachment, memory checkpoint and tool-journal entry of conversation "
                     + conversationId + "; the conversation was not deleted. Retry the delete.");
         }
+        // The agent, while the snapshot still names it: the fallback for re-rolling the
+        // health days when the deleted rows' days cannot be read.
+        String agentId = guarded ? null : agentOf(conversationId);
+        // While the snapshot still names them: the standalone sub-agents this
+        // conversation created and did not retain go with it. Best effort — a failure
+        // leaves the agent deployed and is logged, and does not keep the conversation.
+        if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
+            standaloneDynamicAgents.get().cleanup(conversationId);
+        }
         conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
         conversationDescriptorStore.deleteAllDescriptor(conversationId);
         if (!guarded) {
             // A guarded delete erased them through the erasure guard already
             // (HealthErasureWriter); an agent-test conversation's are deleted here.
-            deleteHealthTurns(conversationId);
+            deleteHealthTurns(conversationId, agentId);
         }
         LOGGER.infof("Conversation has been permanently deleted (conversationId=%s)", sanitize(conversationId));
     }
@@ -300,14 +337,63 @@ public class ConversationPurgeService {
      * by the daily orphan sweep of {@code HealthTurnRetention}.
      */
     void deleteHealthTurns(String conversationId) {
+        deleteHealthTurns(conversationId, null);
+    }
+
+    /**
+     * As above. The daily rows of the deleted rows' days are re-rolled; when the
+     * store cannot answer those days, every retained day of {@code agentId} is (see
+     * {@code HealthDirtyDays.markDeletedRows}). The rows are deleted even when the
+     * agent is unknown too (its lookup failed): they carry the conversation's and
+     * the agent's ids, so they do not wait for a sweep. Nothing can be re-rolled
+     * then, so the agent-test daily rows of those days keep the deleted counts
+     * until {@code eddi.health.daily-retention}, with a WARN; those rows hold
+     * counts only and are outside every default report origin. None of this ever
+     * blocks the conversation's own delete.
+     */
+    void deleteHealthTurns(String conversationId, String agentId) {
         if (healthTurnStore == null || !healthTurnStore.isResolvable()) {
             return;
         }
         try {
-            healthTurnStore.get().deleteByConversationId(conversationId);
+            HealthDeletedRows deleted = healthTurnStore.get().deleteConversationReturningDays(conversationId);
+            if (deleted != null && deleted.deleted() > 0 && healthDirtyDays != null && healthDirtyDays.isResolvable()) {
+                healthDirtyDays.get().markDeletedRows(conversationId, agentId == null ? List.of() : List.of(agentId), deleted);
+            }
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not delete the Agent Health rows of deleted conversation %s; they expire with the health retention: %s",
                     sanitize(conversationId), sanitize(e.getMessage()));
+            // Part of the rows may be gone already: have their days recomputed.
+            if (e instanceof HealthStoreException failure && failure.mayHaveDeleted() != null && healthDirtyDays != null
+                    && healthDirtyDays.isResolvable()) {
+                try {
+                    healthDirtyDays.get().markDeletedRows(conversationId, agentId == null ? List.of() : List.of(agentId), failure.mayHaveDeleted());
+                } catch (RuntimeException markFailure) {
+                    LOGGER.debugf("Could not mark the days of partly deleted Agent Health rows dirty: %s", markFailure.getMessage());
+                }
+            }
+        }
+        if (healthOutcomeStore == null || !healthOutcomeStore.isResolvable()) {
+            return;
+        }
+        try {
+            healthOutcomeStore.get().deleteByConversationId(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not delete the Agent Health sessions of deleted conversation %s; the orphan sweep or the health retention "
+                    + "removes them: %s", sanitize(conversationId), sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * The conversation's agent, best effort; {@code null} when it cannot be read.
+     */
+    private String agentOf(String conversationId) {
+        try {
+            Map<String, ConversationListingSummary> summaries = conversationMemoryStore.loadListingSummaries(List.of(conversationId));
+            ConversationListingSummary summary = summaries == null ? null : summaries.get(conversationId);
+            return summary == null ? null : summary.agentId();
+        } catch (Exception e) {
+            return null;
         }
     }
 

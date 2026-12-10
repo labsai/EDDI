@@ -324,6 +324,24 @@ public class ErasureGuard {
         }
     }
 
+    /**
+     * Which of {@code conversationIds} were erased (have a conversation tombstone
+     * that has not expired) — {@link #beforeWrite}'s conversation check for a
+     * writer that holds a batch of conversations and nothing else of them (no user,
+     * no capture time), in one read per bounded chunk instead of one per
+     * conversation.
+     *
+     * @throws RuntimeException
+     *             when the tombstones cannot be read: the caller fails closed and
+     *             writes none of them
+     */
+    public Set<String> erasedConversations(Collection<String> conversationIds) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Set.of();
+        }
+        return store.erasedKeys(Kind.CONVERSATION, conversationIds, clock.instant());
+    }
+
     /** {@code userKey}: the user's tombstone key ({@link #userKey}), or null. */
     private boolean erased(String userKey, String conversationId, Instant capturedAt) {
         Instant now = clock.instant();

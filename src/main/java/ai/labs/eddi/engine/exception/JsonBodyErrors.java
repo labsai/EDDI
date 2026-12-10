@@ -79,9 +79,11 @@ final class JsonBodyErrors {
         String line = newline >= 0 ? text.substring(0, newline) : text;
         // Jackson appends where an enclosing array or object started, as a source
         // description naming its own configuration features: noise for the sender.
-        int source = line.indexOf(" (for ");
-        if (source > 0) {
-            line = line.substring(0, source);
+        for (String noise : new String[]{" (for ", " (start marker at "}) {
+            int source = line.indexOf(noise);
+            if (source > 0) {
+                line = line.substring(0, source);
+            }
         }
         return line.length() > 200 ? line.substring(0, 200) + "…" : line;
     }

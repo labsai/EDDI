@@ -6,7 +6,9 @@ package ai.labs.eddi.configs.channels;
 
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
+import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import jakarta.annotation.security.RolesAllowed;
@@ -59,12 +61,24 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @PUT
     @Path("/{id}")
     @Consumes(MediaType.APPLICATION_JSON)
-    @Operation(description = "Update channel integration configuration.")
+    @Operation(description = "Update channel integration configuration. For an email integration, a save that empties a non-empty "
+            + "sender allowlist opens the integration to every sender: it is refused with 400 unless confirmOpen=true, and then answered "
+            + "with the warning email.allowlist-emptied. Every change to the sender lists is recorded in the audit ledger.")
     Response updateChannel(
                            @PathParam("id") String id,
                            @Parameter(name = "version", required = true, example = "1")
                            @QueryParam("version") Integer version,
+                           @Parameter(name = "confirmOpen", description = "Confirms emptying a non-empty email sender allowlist.")
+                           @QueryParam("confirmOpen") Boolean confirmOpen,
                            ChannelIntegrationConfiguration channelConfiguration);
+
+    /**
+     * {@link #updateChannel(String, Integer, Boolean, ChannelIntegrationConfiguration)}
+     * without confirming an emptied allowlist.
+     */
+    default Response updateChannel(String id, Integer version, ChannelIntegrationConfiguration channelConfiguration) {
+        return updateChannel(id, version, null, channelConfiguration);
+    }
 
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
@@ -102,6 +116,51 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Operation(description = "Clear one suppressed address of an email integration, so replies to it are sent again. The body is "
             + "{\"address\": \"...\"}; 204 when an entry was removed, 404 when the address was not suppressed. Needs edit access.")
     Response clearEmailSuppression(@PathParam("id") String id, EmailSuppressionView.ClearRequest request);
+
+    @GET
+    @Path("/{id}/email-log")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "The mail log of an email integration, newest first: every mail it received or sent in the ledger's retention "
+            + "(30 days by default), its state and, for a mail it did not act on, the reason (e.g. blocked:not_allowlisted). No subjects or "
+            + "bodies. Filters: direction (IN|OUT), kind (TRIGGER|REPLY|NOTIFY|NOTICE), state, reason (a whole reason category such as 'blocked' or 'loop', the reasonCategory of a row; anything else is a 400), "
+            + "since/until (ISO-8601), limit (default 50, clamped to 1-200); pass nextCursor as 'after' for the next page. Needs edit access.")
+    EmailLogView.Page readEmailLog(@PathParam("id") String id,
+                                   @QueryParam("direction") String direction,
+                                   @QueryParam("kind") String kind,
+                                   @QueryParam("state") String state,
+                                   @QueryParam("reason") String reason,
+                                   @QueryParam("since") String since,
+                                   @QueryParam("until") String until,
+                                   @QueryParam("limit") String limit,
+                                   @QueryParam("after") String after);
+
+    @POST
+    @Path("/{id}/email-log/lookup")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Look up one message in an email integration's mail log by its Message-ID — why EDDI did or did not answer "
+            + "a mail. The body is {\"messageId\": \"<...@...>\"}; returns the row of that id (an inbound mail, or a reply or notice EDDI sent, which has its own Message-ID; the conversationId links a mail to its reply), 404 when the "
+            + "ledger has none. Read-only. Needs edit access.")
+    List<EmailLogView> lookupEmailLog(@PathParam("id") String id, EmailLogView.LookupRequest request);
+
+    @GET
+    @Path("/{id}/email-senders")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Read the sender allowlist and blocklist of an email integration's current version: "
+            + "{\"version\", \"allow\": [...], \"block\": [...]}. An empty allowlist allows every sender. Needs view access.")
+    EmailSenderLists.View readEmailSenders(@PathParam("id") String id);
+
+    @POST
+    @Path("/{id}/email-senders")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Add and remove sender-list entries of an email integration without rewriting it. The body is "
+            + "{\"expectedVersion\", \"add\": {\"allow\": [...], \"block\": [...]}, \"remove\": {...}, \"reason\", \"confirmOpen\"}; "
+            + "entries are user@domain, *@domain or *@*.domain. A change is a new version of the integration, saved like any "
+            + "other; entries that change nothing are reported, not refused. 409 with the current lists when expectedVersion is "
+            + "not the current version; 400 for an invalid entry, an entry on both lists, more than 200 entries, or removing "
+            + "the last allowlist entry without confirmOpen: true. Needs edit access.")
+    Response updateEmailSenders(@PathParam("id") String id, EmailSenderLists.UpdateRequest request);
 
     @POST
     @Path("/{id}/email-self-test")

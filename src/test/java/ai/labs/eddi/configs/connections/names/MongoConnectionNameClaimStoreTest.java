@@ -7,12 +7,16 @@ package ai.labs.eddi.configs.connections.names;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.result.DeleteResult;
 import com.mongodb.client.result.UpdateResult;
@@ -36,8 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -61,6 +67,9 @@ class MongoConnectionNameClaimStoreTest {
         MongoDatabase database = mock(MongoDatabase.class);
         claims = mock(MongoCollection.class);
         when(database.getCollection("connection_name_claims")).thenReturn(claims);
+        // The lookup reads the primary at majority; the stubs below answer it.
+        when(claims.withReadPreference(ReadPreference.primary())).thenReturn(claims);
+        when(claims.withReadConcern(ReadConcern.MAJORITY)).thenReturn(claims);
         store = new MongoConnectionNameClaimStore(database);
     }
 
@@ -124,6 +133,7 @@ class MongoConnectionNameClaimStoreTest {
         when(claims.find(any(Bson.class))).thenReturn(iterable);
 
         assertEquals(new NameClaim(TENANT, NAME, "t", "c1"), store.find(TENANT, NAME).orElseThrow());
+        verify(claims).withReadPreference(ReadPreference.primary());
     }
 
     @Test
@@ -193,6 +203,165 @@ class MongoConnectionNameClaimStoreTest {
         Map<String, BsonValue> filter = capturedDeleteFilter();
         assertEquals("c1", filter.get("connectionId").asString().getValue());
         assertEquals(NAME, filter.get("name").asString().getValue());
+    }
+
+    @Test
+    @DisplayName("takeOver — clears every mark, so the next holder inherits none")
+    void takeOverClearsTheMarks() {
+        updateOneMatches(1L);
+
+        store.takeOver(new NameClaim(TENANT, NAME, "old-token", "c1"), "new-token", Duration.ofMinutes(2));
+
+        BsonDocument unset = capturedUpdate().getDocument("$unset");
+        assertTrue(unset.containsKey("reliedOnConnectionId") && unset.containsKey("withdrawingConnectionId") && unset.containsKey("reliants")
+                && unset.containsKey("abandonedConnectionId"), unset.toJson());
+    }
+
+    @Test
+    @DisplayName("find — maps the marks; a mark naming another connection than the claim holds is unset")
+    void findMapsTheMarks() {
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(iterable.first()).thenReturn(new Document("tenantId", TENANT).append("name", NAME).append("token", "t").append("connectionId", "c1")
+                .append("reliedOnConnectionId", "c1").append("withdrawingConnectionId", "c0").append("abandonedConnectionId", "c0")
+                .append("reliants", List.of(new Document("connectionId", "c0").append("token", "import-a"), "malformed")));
+        when(claims.find(any(Bson.class))).thenReturn(iterable);
+
+        NameClaim claim = store.find(TENANT, NAME).orElseThrow();
+
+        assertTrue(claim.reliedOn());
+        assertTrue(claim.permanentlyReliedOn());
+        assertFalse(claim.withdrawing());
+        assertFalse(claim.abandoned());
+        assertEquals(List.of(new IConnectionNameClaimStore.Reliant("c0", "import-a")), claim.reliants());
+    }
+
+    @Test
+    @DisplayName("find — a provisional reliance on the held connection is a reliance")
+    void findMapsAProvisionalReliance() {
+        FindIterable<Document> iterable = mock(FindIterable.class);
+        when(iterable.first()).thenReturn(new Document("tenantId", TENANT).append("name", NAME).append("token", "t").append("connectionId", "c1")
+                .append("reliants", List.of(new Document("connectionId", "c1").append("token", "import-a"))));
+        when(claims.find(any(Bson.class))).thenReturn(iterable);
+
+        NameClaim claim = store.find(TENANT, NAME).orElseThrow();
+
+        assertTrue(claim.reliedOn());
+        assertFalse(claim.permanentlyReliedOn());
+    }
+
+    @Test
+    @DisplayName("markReliedOn — one findOneAndUpdate with a conditional pipeline, answered from the document it left")
+    void markReliedOnIsOneConditionalWrite() {
+        when(claims.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class)))
+                .thenReturn(new Document("tenantId", TENANT).append("name", NAME).append("token", "t").append("connectionId", "c1")
+                        .append("reliants", List.of(new Document("connectionId", "c1").append("token", "import-a"))));
+
+        assertEquals(IConnectionNameClaimStore.Reliance.MARKED, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<List<Bson>> pipeline = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<FindOneAndUpdateOptions> options = ArgumentCaptor.forClass(FindOneAndUpdateOptions.class);
+        verify(claims).findOneAndUpdate(filter.capture(), pipeline.capture(), options.capture());
+        Map<String, BsonValue> clauses = conjunction(filter.getValue());
+        assertEquals(List.of("tenantId", "name"), List.copyOf(clauses.keySet()), "the whole claim, so the answer covers every case");
+        assertEquals(ReturnDocument.AFTER, options.getValue().getReturnDocument());
+        String json = render(pipeline.getValue().getFirst()).getDocument("$set").getDocument("reliants").toJson();
+        assertTrue(json.contains("\"$literal\": \"c1\""), "the id is a literal, never a field path: " + json);
+        assertTrue(json.contains("\"$ne\": [\"$withdrawingConnectionId\", \"$connectionId\"]"), "never over a withdrawal: " + json);
+        assertTrue(json.contains("\"$setUnion\""), "marking again under the same token adds nothing: " + json);
+        assertTrue(json.contains("\"token\": \"import-a\""), "the reliance is filed under the import's token: " + json);
+    }
+
+    @Test
+    @DisplayName("markReliedOn — withdrawing, another holder and no claim are told apart")
+    void markReliedOnReportsEveryCase() {
+        when(claims.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(
+                new Document("connectionId", "c1").append("withdrawingConnectionId", "c1"), new Document("connectionId", "c2"), null);
+
+        assertEquals(IConnectionNameClaimStore.Reliance.WITHDRAWING, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+        assertEquals(IConnectionNameClaimStore.Reliance.OTHER_HOLDER, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+        assertEquals(IConnectionNameClaimStore.Reliance.NO_CLAIM, store.markReliedOn(TENANT, NAME, "c1", "import-a"));
+    }
+
+    @Test
+    @DisplayName("withdraw — matched only on the held connection not yet withdrawn ($ne: an absent mark is unset); one stage decides "
+            + "between the withdrawal and the give-up, and the document it left tells which")
+    void withdrawIsConditional() {
+        when(claims.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(
+                new Document("connectionId", "c1").append("withdrawingConnectionId", "c1"),
+                new Document("connectionId", "c1").append("abandonedConnectionId", "c1"), null);
+
+        assertEquals(IConnectionNameClaimStore.Withdrawal.WITHDRAWN, store.withdraw(TENANT, NAME, "c1"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.LEFT_TO_RELIERS, store.withdraw(TENANT, NAME, "c1"));
+        assertEquals(IConnectionNameClaimStore.Withdrawal.REFUSED, store.withdraw(TENANT, NAME, "c1"));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<List<Bson>> pipeline = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<FindOneAndUpdateOptions> options = ArgumentCaptor.forClass(FindOneAndUpdateOptions.class);
+        verify(claims, times(3)).findOneAndUpdate(filter.capture(), pipeline.capture(), options.capture());
+        String json = render(filter.getValue()).toJson();
+        assertTrue(json.contains("\"connectionId\": \"c1\""), json);
+        assertTrue(json.contains("\"withdrawingConnectionId\": {\"$ne\": \"c1\"}"), json);
+        assertEquals(1, pipeline.getValue().size(), "one stage: both fields read the claim as it was");
+        BsonDocument set = render(pipeline.getValue().getFirst()).getDocument("$set");
+        assertTrue(set.containsKey("withdrawingConnectionId") && set.containsKey("abandonedConnectionId"), set.toJson());
+        assertTrue(set.toJson().contains("\"$reliedOnConnectionId\""), "a permanent reliance counts: " + set.toJson());
+        assertTrue(set.toJson().contains("\"$$this.connectionId\""), "so does a provisional one: " + set.toJson());
+        assertEquals(ReturnDocument.AFTER, options.getValue().getReturnDocument());
+    }
+
+    @Test
+    @DisplayName("confirmReliance — removes the token's entry and sets the permanent mark, answered from the document it left")
+    void confirmRelianceMovesTheEntry() {
+        when(claims.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class)))
+                .thenReturn(new Document("connectionId", "c1").append("reliedOnConnectionId", "c1"), new Document("connectionId", "c2"), null);
+
+        assertTrue(store.confirmReliance(TENANT, NAME, "c1", "import-a"));
+        assertFalse(store.confirmReliance(TENANT, NAME, "c1", "import-a"), "another holder");
+        assertFalse(store.confirmReliance(TENANT, NAME, "c1", "import-a"), "no claim");
+
+        ArgumentCaptor<List<Bson>> pipeline = ArgumentCaptor.forClass(List.class);
+        verify(claims, times(3)).findOneAndUpdate(any(Bson.class), pipeline.capture(), any(FindOneAndUpdateOptions.class));
+        BsonDocument set = render(pipeline.getValue().getFirst()).getDocument("$set");
+        assertTrue(set.getDocument("reliants").toJson().contains("\"$filter\""), set.toJson());
+        assertTrue(set.getDocument("reliants").toJson().contains("\"import-a\""), set.toJson());
+        assertTrue(set.getDocument("reliedOnConnectionId").toJson().contains("\"$literal\": \"c1\""), set.toJson());
+    }
+
+    @Test
+    @DisplayName("releaseReliance — two stages (remove, then decide the hand-off from what is left), answered from the claim as it was")
+    void releaseRelianceDecidesTheHandOffFromTheClaimBefore() {
+        Document abandonedLastReliant = new Document("connectionId", "c1").append("abandonedConnectionId", "c1").append("reliants",
+                List.of(new Document("connectionId", "c1").append("token", "import-a")));
+        Document anotherReliant = new Document("connectionId", "c1").append("abandonedConnectionId", "c1").append("reliants",
+                List.of(new Document("connectionId", "c1").append("token", "import-a"),
+                        new Document("connectionId", "c1").append("token", "import-b")));
+        when(claims.findOneAndUpdate(any(Bson.class), anyList(), any(FindOneAndUpdateOptions.class))).thenReturn(abandonedLastReliant,
+                anotherReliant, null);
+
+        assertTrue(store.releaseReliance(TENANT, NAME, "c1", "import-a"));
+        assertFalse(store.releaseReliance(TENANT, NAME, "c1", "import-a"), "import-b still relies on it");
+        assertFalse(store.releaseReliance(TENANT, NAME, "c1", "import-a"), "no claim");
+
+        ArgumentCaptor<List<Bson>> pipeline = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<FindOneAndUpdateOptions> options = ArgumentCaptor.forClass(FindOneAndUpdateOptions.class);
+        verify(claims, times(3)).findOneAndUpdate(any(Bson.class), pipeline.capture(), options.capture());
+        assertEquals(2, pipeline.getValue().size(), "the hand-off reads the reliances the first stage left");
+        assertTrue(render(pipeline.getValue().get(1)).getDocument("$set").containsKey("withdrawingConnectionId"));
+        assertEquals(ReturnDocument.BEFORE, options.getValue().getReturnDocument());
+    }
+
+    @Test
+    @DisplayName("cancelWithdrawal — undoes only a withdrawal of the held connection")
+    void cancelWithdrawalIsConditional() {
+        updateOneMatches(0L);
+
+        assertFalse(store.cancelWithdrawal(TENANT, NAME, "c1"));
+
+        Map<String, BsonValue> filter = capturedUpdateFilter();
+        assertEquals("c1", filter.get("connectionId").asString().getValue());
+        assertEquals("c1", filter.get("withdrawingConnectionId").asString().getValue());
+        assertTrue(capturedUpdate().getDocument("$unset").containsKey("withdrawingConnectionId"));
     }
 
     private void updateOneMatches(long matched) {

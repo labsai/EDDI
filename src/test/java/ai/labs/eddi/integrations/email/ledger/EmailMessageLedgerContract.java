@@ -42,7 +42,7 @@ interface EmailMessageLedgerContract {
     /** Every field a row may store — and no body, subject or MIME. */
     Set<String> ALLOWED_FIELDS = Set.of("id", "integrationid", "kind", "direction", "messageid", "conversationid", "sourceref",
             "idempotencykey", "recipient", "state", "attempts", "nextattemptat", "claimtoken", "providerid", "lasterror", "createdat",
-            "updatedat", "expiresat", "signed");
+            "updatedat", "expiresat", "threadkey", "approvalstate", "contenthash", "signed");
 
     IEmailMessageLedger ledger();
 
@@ -480,6 +480,40 @@ interface EmailMessageLedgerContract {
                 createdAt.plus(Duration.ofDays(30)));
     }
 
+    static LedgerEntry threadReply(String integrationId, String conversationId, String threadKey, State state, Instant createdAt) {
+        return new LedgerEntry(UUID.randomUUID().toString(), integrationId, Kind.REPLY, Direction.OUT, "<eddi." + UUID.randomUUID() + "@contoso.com>",
+                conversationId, "row-1|1|reply", UUID.randomUUID().toString(), "alice@example.com", state, 1, createdAt, null, null, null, createdAt,
+                createdAt, createdAt.plus(Duration.ofDays(30)), threadKey);
+    }
+
+    @Test
+    @DisplayName("replies: the thread key is stored, survives transitions, and counts a thread's replies across its conversations")
+    default void threadKeyCount() {
+        Instant since = NOW.minus(Duration.ofHours(1));
+        LedgerEntry first = threadReply("int-1", "conv-a", "t-1", State.SENT, NOW.minusSeconds(30));
+        LedgerEntry second = threadReply("int-1", "conv-b", "t-1", State.PENDING, NOW.minusSeconds(20));
+        LedgerEntry suppressed = threadReply("int-1", "conv-c", "t-1", State.SUPPRESSED, NOW.minusSeconds(10));
+        LedgerEntry old = threadReply("int-1", "conv-a", "t-1", State.SENT, NOW.minus(Duration.ofHours(2)));
+        LedgerEntry otherThread = threadReply("int-1", "conv-a", "t-2", State.SENT, NOW);
+        LedgerEntry otherIntegration = threadReply("int-2", "conv-z", "t-1", State.SENT, NOW);
+        LedgerEntry legacy = threadReply("int-1", "conv-a", null, State.SENT, NOW);
+        for (LedgerEntry row : List.of(first, second, suppressed, old, otherThread, otherIntegration, legacy)) {
+            assertTrue(ledger().insertIfAbsent(row));
+        }
+
+        assertEquals("t-1", ledger().findById(first.id()).orElseThrow().threadKey());
+        assertNull(ledger().findById(legacy.id()).orElseThrow().threadKey(), "rows written before the key existed have none");
+        assertEquals(2, ledger().countByThreadSince("int-1", "t-1", Kind.REPLY, since), "two conversations, one thread");
+        assertEquals(0, ledger().countByThreadSince("int-1", "t-1", Kind.NOTIFY, since));
+        assertEquals(1, ledger().countByThreadSince("int-2", "t-1", Kind.REPLY, since), "the key is per integration");
+        assertEquals(0, ledger().countByThreadSince("int-1", null, Kind.REPLY, since), "no key, no count");
+
+        assertTrue(ledger().transition(first.id(), State.SENT, State.FAILED, null, null, "BOUNCED", false, NOW));
+        assertEquals("t-1", ledger().findById(first.id()).orElseThrow().threadKey(), "a transition keeps the key");
+        List<LedgerEntry> claimed = ledger().claimDue(Kind.REPLY, NOW, NOW.plusSeconds(300), 10);
+        assertTrue(claimed.stream().anyMatch(r -> r.id().equals(second.id()) && "t-1".equals(r.threadKey())), "a claim returns the key");
+    }
+
     @Test
     @DisplayName("replies: a conversation's first and latest turn, its sent replies, and the per-thread count that skips suppressed rows")
     default void conversationRowsAndThreadCount() {
@@ -526,5 +560,41 @@ interface EmailMessageLedgerContract {
         assertEquals(State.FAILED, after.state());
         assertEquals("BOUNCED: 5.1.1", after.lastError());
         assertEquals("conv-9", after.conversationId());
+    }
+
+    @Test
+    @DisplayName("approval hold: its own fields, changed only conditionally, untouched by a transition, a deferral or a claim")
+    default void approvalHold() {
+        LedgerEntry row = inbound("int-1", "<held@example.com>", "alice@example.com", NOW);
+        ledger().insertIfAbsent(row);
+        String hash = "0123456789abcdef".repeat(4);
+
+        assertTrue(ledger().transitionApproval(row.id(), null, "email_gate:awaiting_start", hash, NOW));
+        assertFalse(ledger().transitionApproval(row.id(), null, "email_gate:awaiting_start", hash, NOW), "only from the expected state");
+        assertTrue(ledger().transition(row.id(), State.RECEIVED, State.DONE, "conv-h", null, "email_gate:awaiting_start", false, NOW));
+
+        LedgerEntry held = ledger().findById(row.id()).orElseThrow();
+        assertEquals("email_gate:awaiting_start", held.approvalState());
+        assertEquals(hash, held.contentHash());
+        assertEquals(List.of(row.id()), ledger().findByApprovalState("email_gate:awaiting_start", NOW, 10).stream().map(LedgerEntry::id).toList(),
+                "a held row without a due time is found");
+
+        assertTrue(ledger().transitionApproval(row.id(), "email_gate:awaiting_start", "email_gate:start_approved", null, NOW));
+        assertTrue(ledger().transition(row.id(), State.DONE, State.RECEIVED, null, NOW, "email_gate:start_approved", false, NOW));
+        // A deferral and a claim rewrite lastError; the approval stays.
+        assertTrue(ledger().transition(row.id(), State.RECEIVED, State.RECEIVED, null, NOW.plusSeconds(60), "conversation_busy", false, NOW));
+        assertTrue(ledger().transition(row.id(), State.RECEIVED, State.CLAIMED, null, NOW.plusSeconds(60), null, true, NOW));
+        LedgerEntry claimed = ledger().findById(row.id()).orElseThrow();
+        assertNull(claimed.lastError());
+        assertEquals("email_gate:start_approved", claimed.approvalState());
+        assertEquals(hash, claimed.contentHash(), "a null hash keeps the recorded one");
+        assertTrue(ledger().findByApprovalState("email_gate:awaiting_start", NOW, 10).isEmpty());
+
+        LedgerEntry later = inbound("int-1", "<later@example.com>", "alice@example.com", NOW);
+        ledger().insertIfAbsent(later);
+        ledger().transitionApproval(later.id(), null, "email_gate:awaiting_start", hash, NOW);
+        ledger().transition(later.id(), State.RECEIVED, State.DONE, "conv-l", NOW.plusSeconds(600), "email_gate:awaiting_start", false, NOW);
+        assertTrue(ledger().findByApprovalState("email_gate:awaiting_start", NOW, 10).isEmpty(), "not due before its next look");
+        assertEquals(1, ledger().findByApprovalState("email_gate:awaiting_start", NOW.plusSeconds(601), 10).size());
     }
 }

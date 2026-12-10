@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.rag.model;
 import ai.labs.eddi.secrets.VaultReferencePlacement;
 import ai.labs.eddi.utils.EndpointParameters;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -64,7 +65,37 @@ public final class EmbeddingParameters {
             "gemini", Set.of("apiKey"),
             "vertex", Set.of());
 
+    /**
+     * The model each provider's builder uses when neither {@code model} nor
+     * {@code modelName} is set. One table, read by the model factory and by
+     * {@link VectorSpace}: an omitted model and the default written out are the
+     * same model, and must compare as such.
+     */
+    private static final Map<String, String> DEFAULT_MODELS = Map.of(
+            "openai", "text-embedding-3-small",
+            "ollama", "nomic-embed-text",
+            "mistral", "mistral-embed",
+            "bedrock", "amazon.titan-embed-text-v2:0",
+            "cohere", "embed-english-v3.0",
+            "gemini", "gemini-embedding-2",
+            "vertex", "text-embedding-005");
+
+    /**
+     * Azure OpenAI's {@code deploymentName} when it is omitted (Azure takes no
+     * {@code model}).
+     */
+    public static final String AZURE_DEFAULT_DEPLOYMENT = "text-embedding-3-small";
+
     private EmbeddingParameters() {
+    }
+
+    /**
+     * The model {@code provider}'s builder uses when none is configured; empty for
+     * an unknown provider and for {@code azure-openai}, which names a deployment
+     * instead ({@link #AZURE_DEFAULT_DEPLOYMENT}).
+     */
+    public static String defaultModel(String provider) {
+        return provider == null ? "" : DEFAULT_MODELS.getOrDefault(provider.trim().toLowerCase(Locale.ROOT), "");
     }
 
     /** The parameters {@code provider} honours; empty for an unknown provider. */
