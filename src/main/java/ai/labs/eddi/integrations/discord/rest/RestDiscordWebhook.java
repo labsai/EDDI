@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordApiClient;
 import ai.labs.eddi.integrations.discord.DiscordAppEventHandler;
@@ -86,6 +87,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 // Discord sends no EDDI credential; every request is authenticated by its
 // Ed25519 signature here (the HTTP policy permits the path).
 @PermitAll
+@OrgBound
 public class RestDiscordWebhook {
 
     private static final Logger LOGGER = Logger.getLogger(RestDiscordWebhook.class);

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.discord.DiscordChannelType;
 import ai.labs.eddi.integrations.discord.DiscordCommandRegistrar;
@@ -29,6 +30,7 @@ import java.util.List;
  * @since 6.7.0
  */
 @ApplicationScoped
+@OrgBound
 public class RestDiscordCommands implements IRestDiscordCommands {
 
     private final IRestChannelIntegrationStore channels;

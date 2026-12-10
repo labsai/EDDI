@@ -17,3 +17,13 @@
   them). `scripts/sync-monitoring-assets.py` now writes an object of scalars (`gridPos`, `datasource`)
   on one line in the parts, and places the split on the escaped size of the written copy. All panels
   are kept; the parts escape to about 240 KB and 230 KB.
+
+### Second merge of main (2026-12-10)
+
+- `origin/main` merged again (the attachment quota reservations and the email approval gate). The operator
+  revision is 104 (main's 103 plus this PR's prompt change); the Discord block in the operator prompt is
+  now a one-line pointer to the `discord` docs page, to stay inside the 125,000-character budget.
+- `RestDiscordWebhook` and `RestDiscordCommands` carry `@OrgBound` like the Teams and Slack resources
+  (`OrgEntryPointBindingTest` requires every entry point to declare its plane).
+- `DiscordInteractionHandlerTest.anOutageOfTheTargetCacheIsReported` expects the edit of the deferred
+  message, which is how a command run inside a thread answers.

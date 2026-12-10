@@ -6037,6 +6037,9 @@
       "honorReplyTo": "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
       "allowlistEmptied": "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
       "allowlistBroad": "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
+      "approvalPolicyNone": "Saved, but a target whose agent can act has no approval policy: mail runs its tools under the agent's own tool approvals only. Consider \"Approve every action\".",
+      "ruleCallsRefused": "Saved. A target with an approval policy has rule-driven HTTP or MCP calls: a mail turn refuses them unless Read-only tools names them.",
+      "readOnlyEverything": "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. Name the read-only tools instead. The agent's own tool approvals still apply.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
       "smimeNoCertificate": "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
       "smimeCertificateUnusable": "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
@@ -6092,6 +6095,26 @@
     "targetAddressesHint": "Mail to one of these in To or Cc routes here first. Each must be an alias of the integration or a plus-address of its mailbox (invoices+finance@…).",
     "targetAllowedSenders": "Allowed senders for this target",
     "targetAllowedSendersHint": "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
+    "approval": {
+      "policyLabel": "Approval before acting",
+      "policy": {
+        "none": "No approval (agent's own tool approvals only)",
+        "actions": "Approve every action",
+        "firstContact": "Approve actions and a sender's first mail",
+        "everyTurn": "Approve every mail before the agent runs"
+      },
+      "hint": {
+        "none": "Mail runs the agent's tools under the agent's own tool approvals only.",
+        "actions": "The agent reads and answers; every tool call not listed as read-only waits for an approver.",
+        "firstContact": "As \"Approve every action\", and a sender's first mail to this target waits before the agent runs.",
+        "everyTurn": "Every mail waits for an approver before the agent runs; rejected mail is answered with the reply below."
+      },
+      "readOnlyLabel": "Read-only tools",
+      "readOnlyHint": "Tool-approval patterns a mail may use without the email gate's approval, such as http.get:* or lookup_order. {{productName}} cannot tell what changes something: list only tools that do not. The agent's own tool approvals still apply.",
+      "rejectedReplyLabel": "Reply when rejected",
+      "rejectedReplyPlaceholder": "Your request was not approved.",
+      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies."
+    },
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
     "selfTest": {

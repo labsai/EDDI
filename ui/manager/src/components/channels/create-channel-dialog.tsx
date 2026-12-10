@@ -125,7 +125,7 @@ export function CreateChannelDialog({
             signingSecret: signingSecret.trim(),
           },
       ...(isEmail && emailControl ? { emailControl } : {}),
-      targets: [createDefaultTarget(targetAgentId.trim())],
+      targets: [createDefaultTarget(targetAgentId.trim(), isEmail)],
       defaultTargetName: "default",
     };
 

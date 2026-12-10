@@ -760,7 +760,8 @@ class DiscordInteractionHandlerTest {
         when(router.resolveThreadTarget("discord", CHANNEL, APP + "|" + THREAD))
                 .thenThrow(new ClusterUnavailableException("NATS is down (test)"));
         handler.handle(triage(inThread("more")).accepted());
-        verify(api).createMessage(eq(integration), anyString(), eq(DiscordInteractionHandler.THREAD_STATE_UNAVAILABLE));
+        // a command run inside a thread answers as the edit of the deferred message
+        verify(api).editOriginal(eq(integration), any(), eq(DiscordInteractionHandler.THREAD_STATE_UNAVAILABLE));
         verify(threads, never()).open(anyString(), anyString(), anyString());
         verify(conversationService, never()).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
     }
