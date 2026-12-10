@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
@@ -27,6 +28,7 @@ import org.mockito.InOrder;
 import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -143,6 +145,36 @@ class RestScheduleStoreTurnOriginTest {
 
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(updated("s1").getMetadata()));
         assertEquals("rewritten", updated("s1").getMetadata().get("note"));
+    }
+
+    @Test
+    @DisplayName("an edit keeps the email gate a check-back carries, and its body cannot set one")
+    void updateKeepsStoredEmailGate() throws Exception {
+        Map<String, Object> gate = Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"));
+        ScheduleConfiguration stored = schedule("s1");
+        stored.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, gate)));
+        when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+        ScheduleConfiguration body = schedule("s1");
+        body.setMetadata(new HashMap<>(Map.of("note", "rewritten", EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none"))));
+
+        assertEquals(200, rest.updateSchedule("s1", body).getStatus());
+
+        assertEquals(gate, updated("s1").getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+        assertEquals("rewritten", updated("s1").getMetadata().get("note"));
+    }
+
+    @Test
+    @DisplayName("a body cannot add an email gate to a schedule that has none")
+    void updateDropsABodyGate() throws Exception {
+        ScheduleConfiguration stored = schedule("s1");
+        stored.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)));
+        when(scheduleStore.readSchedule("s1")).thenReturn(stored);
+        ScheduleConfiguration body = schedule("s1");
+        body.setMetadata(new HashMap<>(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none"))));
+
+        assertEquals(200, rest.updateSchedule("s1", body).getStatus());
+
+        assertNull(updated("s1").getMetadata().get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
     }
 
     @Test

@@ -3631,7 +3631,8 @@
       "newer": "최신",
       "same": "서로 다른 두 버전을 선택하세요.",
       "olderWindow": "이전 버전의 마지막",
-      "needTwo": "이 에이전트에는 버전이 하나뿐이라 아직 비교할 것이 없습니다."
+      "needTwo": "이 에이전트에는 버전이 하나뿐이라 아직 비교할 것이 없습니다.",
+      "noTurns": "v{{version}}은(는) 해당 기간에 턴이 없어 값이 없습니다."
     },
     "profile": {
       "open": "프로필",
@@ -3658,6 +3659,7 @@
       "overrideReason": "이유",
       "overrideReasonPlaceholder": "이 지표를 무시하는 이유는 무엇인가요?",
       "removeOverride": "예외 제거",
+      "removeThreshold": "{{measure}} 임계값 제거",
       "addOverride": "예외 추가",
       "green": "{{measure}}: 초록 임계값",
       "red": "{{measure}}: 빨강 임계값",
@@ -3719,7 +3721,8 @@
       "worse": "악화",
       "vsBaseline": "이전 기간 대비",
       "significant": "유의미",
-      "notSignificant": "정상 변동 범위 내"
+      "notSignificant": "유의하지 않음 또는 데이터 부족",
+      "untested": "유의성 검정 안 함"
     },
     "critical": "핵심 지표: 에이전트의 상태를 좌우합니다",
     "informational": "참고용",
@@ -3750,7 +3753,8 @@
       "selfReported": "자체 보고",
       "selfReportedHint": "에이전트 자신의 모델이 문제가 해결되었다고 보고했습니다. 근거가 약합니다.",
       "shareNote": "해결된 세션의 출처",
-      "whatMeans": "이 분류는 무슨 뜻인가요?"
+      "whatMeans": "이 분류는 무슨 뜻인가요?",
+      "withheld": "결과가 확인된 세션이 너무 적어 구성 비율을 표시하지 않습니다. 출처별 세션 수:"
     },
     "restricted": "이 섹션에 접근할 권한이 없습니다.",
     "noMeasures": "이 섹션에는 아직 지표가 없습니다.",
@@ -3759,9 +3763,9 @@
     "coverage": "결과 커버리지 {{value}}",
     "sessions": {
       "reviewDisabledTitle": "이 버전에서는 대화 검토가 꺼져 있습니다",
-      "reviewDisabledBody": "상태 수치에는 필요하지 않지만, 그 근거가 된 세션을 나열하려면 필요합니다. 에이전트 설정에서 대화 검토를 켜고 새 버전을 배포하세요.",
-      "forbiddenTitle": "이 에이전트의 대화를 읽을 권한이 없습니다",
-      "forbiddenBody": "세션을 나열하려면 에이전트의 대화를 읽을 권한이 필요합니다. 에이전트 소유자에게 접근 권한을 요청하세요.",
+      "reviewDisabledBody": "상태 수치에는 필요하지 않지만 그 근거가 되는 세션을 나열하려면 필요합니다. 에이전트 설정에서 대화 검토를 켜고 새 버전을 배포하거나, 켜진 버전을 선택하세요.",
+      "forbiddenTitle": "이 에이전트를 관리하는 사람만 세션을 나열할 수 있습니다",
+      "forbiddenBody": "세션을 나열하려면 대화 검토와 마찬가지로 에이전트에 대한 편집 권한이 필요합니다. 상태 수치 자체는 에이전트를 볼 수 있는 모든 사람이 볼 수 있습니다. 에이전트 소유자에게 권한을 요청하세요.",
       "title": "세션",
       "empty": "일치하는 세션이 없습니다.",
       "started": "시작",
@@ -3774,11 +3778,14 @@
       "open": "열기",
       "more": "다음 페이지",
       "evidence": "근거: {{list}}",
-      "previous": "이전 페이지"
+      "previous": "이전 페이지",
+      "notJudged": "이 출처는 결과를 평가하지 않습니다",
+      "provisionalHint": "아직 비활성 기간 안입니다. 이후 턴이 이 결과를 바꿀 수 있습니다.",
+      "reviewScope": "대화 검토가 켜진 버전의 세션만 표시됩니다."
     },
     "noTrend": "추세를 보여 줄 만큼 데이터가 있는 날이 충분하지 않습니다.",
     "seriesError": "일부 추세를 불러오지 못했습니다.",
-    "sparklineLabel": "기간 중 {{label}}, {{min}}에서 {{max}}까지",
+    "sparklineLabel": "기간 중 {{label}}: {{min}}~{{max}} 범위",
     "noReasons": "주의가 필요한 지표가 없습니다.",
     "overview": {
       "noStatus": "아직 상태를 사용할 수 없습니다",
@@ -3794,7 +3801,8 @@
       "sortTraffic": "트래픽",
       "incident_other": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
       "loadMore": "더 보기",
-      "incident_one": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}"
+      "incident_one": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
+      "emptyStatus": "이 배포에서는 아직 에이전트 상태를 계산하지 않아 상태 필터와 일치하는 에이전트가 없습니다."
     },
     "measures": {
       "agentFailureRate": "에이전트로 인한 실패",
@@ -3818,7 +3826,8 @@
       "engagedSessions": "상호작용이 있는 세션",
       "distinctUsers": "고유 사용자",
       "returningUserShare": "재방문 사용자",
-      "turnsPerSession": "세션당 턴"
+      "turnsPerSession": "세션당 턴",
+      "apdexWithT": "응답 시간(Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "신뢰성",
@@ -6028,6 +6037,9 @@
       "honorReplyTo": "저장했지만 답장이 DMARC가 인증하지 않는 Reply-To 주소로 갑니다: 허용된 도메인에서 인증된 메일을 보낼 수 있는 사람은 누구나 답장이 갈 곳을 정할 수 있습니다.",
       "allowlistEmptied": "저장했지만 허용 목록이 비었습니다. 모든 발신자가 에이전트를 실행할 수 있습니다. 제한은 발신자 인증뿐이며, 그것도 인증이 활성화된 경우에만 적용됩니다.",
       "allowlistBroad": "저장했지만 허용 목록 항목 하나가 공개 접미사 전체(*@*.co.uk 등) 또는 이 통합의 자체 도메인을 허용합니다. 정확한 주소를 사용하세요.",
+      "approvalPolicyNone": "저장되었지만, 에이전트가 작업할 수 있는 대상에 승인 정책이 없습니다. 메일은 에이전트 자체 도구 승인 범위에서만 도구를 실행합니다. \"모든 작업 승인\"을 고려하세요.",
+      "ruleCallsRefused": "저장되었습니다. 승인 정책이 있는 대상에 규칙 기반 HTTP 또는 MCP 호출이 있습니다. 읽기 전용 도구에 포함되지 않으면 메일 턴은 이를 거부합니다.",
+      "readOnlyEverything": "저장되었지만 승인 정책이 있는 대상의 읽기 전용 도구 패턴이 모든 도구와 일치합니다(예: *). 메일 턴의 도구 호출은 이메일 게이트의 승인을 기다리지 않습니다. 대신 읽기 전용 도구를 개별적으로 지정하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
       "mailboxNotLinked": "저장되었지만 메일함이 아직 전용 메일함 연결에 연결되지 않아 읽을 수 없습니다. 관리자가 연결 → 메일함 권한에서 연결합니다.",
       "smimeNoCertificate": "저장했지만 메일이 서명 없이 나갑니다. S/MIME 서명이 켜져 있으나 SMIME_SIGNING 연결이 지정되지 않았습니다. S/MIME 서명에서 연결을 추가하거나 서명을 끄세요.",
       "smimeCertificateUnusable": "저장했지만 S/MIME 인증서로 이 메일함의 메일에 서명할 수 없습니다(주소 불일치, 키 용도 누락, 만료 또는 불완전한 체인). 그래서 메일이 서명 없이 나갑니다.",
@@ -6083,6 +6095,26 @@
     "targetAddressesHint": "받는 사람(To) 또는 참조(Cc)에 이 주소 중 하나가 있는 메일은 가장 먼저 여기로 전달됩니다. 각 주소는 통합의 별칭이거나 메일함의 플러스 주소(invoices+finance@…)여야 합니다.",
     "targetAllowedSenders": "이 대상에 허용된 발신자",
     "targetAllowedSendersHint": "설정하면 메일이 어떻게 전달되었든, 이 중 하나와 일치하는 인증된 발신자만 이 대상에 도달합니다. 그 밖의 발신자는 거부되며, 대신 기본 대상으로 보내지지 않습니다.",
+    "approval": {
+      "policyLabel": "실행 전 승인",
+      "policy": {
+        "none": "승인 없음 (에이전트 자체 도구 승인만)",
+        "actions": "모든 작업 승인",
+        "firstContact": "작업과 발신자의 첫 메일 승인",
+        "everyTurn": "에이전트 실행 전 모든 메일 승인"
+      },
+      "hint": {
+        "none": "메일은 에이전트 자체 도구 승인 범위에서만 도구를 실행합니다.",
+        "actions": "에이전트는 읽고 답변합니다. 읽기 전용으로 등록되지 않은 모든 도구 호출은 승인을 기다립니다.",
+        "firstContact": "\"모든 작업 승인\"과 같으며, 이 대상으로 보낸 발신자의 첫 메일은 에이전트 실행 전에 대기합니다.",
+        "everyTurn": "모든 메일은 에이전트 실행 전에 승인을 기다립니다. 거부된 메일에는 아래 답장이 전송됩니다."
+      },
+      "readOnlyLabel": "읽기 전용 도구",
+      "readOnlyHint": "메일이 이메일 게이트의 승인 없이 사용할 수 있는 도구 승인 패턴(예: http.get:* 또는 lookup_order). {{productName}}는 무엇이 변경을 일으키는지 알 수 없으므로 아무것도 변경하지 않는 도구만 등록하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
+      "rejectedReplyLabel": "거부 시 답장",
+      "rejectedReplyPlaceholder": "요청이 승인되지 않았습니다.",
+      "rejectedReplyHint": "대화 모드에서만 전송됩니다. 트리거 모드는 답장하지 않습니다."
+    },
     "mailboxLinked": "이 메일함은 연결에 연결되어 있습니다.",
     "mailboxNotLinked": "이 메일함은 아직 연결에 연결되지 않아 읽을 수 없습니다. 연결 → 메일함 권한에서 연결하세요.",
     "selfTest": {

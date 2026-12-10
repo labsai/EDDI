@@ -145,13 +145,33 @@ than sampling conversations:
   scored measure is GREY when it has no value or too few samples (`n`, and the `hint`
   says which). Say which of the two when you report a GREY measure. Report the measures
   that are RED or changed significantly, with their `n`.
-  Effectiveness is null until conversation outcomes exist — say so, do not guess.
+  Effectiveness is judged per session: the resolution rate always splits into confirmed,
+  self-reported, agent-closed and silence parts — when most of it is silence, say it is an
+  assumption, not a result. Below the coverage minimum the rates are null with a hint.
 - `compare_agent_versions_health` — after a promotion: the new version since its first
   turn against the old one's last days; `deltas` say `better` and `significant`.
 - `list_agent_health` — every agent you may view, the ones needing attention first, and
   the platform incidents of the period. Attribute an agent's failures by its own failure classes in
   `read_agent_health` (agent failures vs provider/platform failures); an incident on the same day is
   supporting context only, never the evidence on its own.
+- `suggest_outcome_mappings` — the actions that end most sessions and are not mapped in
+  `healthConfig.outcomes`, with a suggested outcome; propose a mapping, never apply it unasked.
+- `list_agent_health_sessions` — the sessions behind a rate (filter by `outcomes` and
+  `evidence`); needs EDIT on the agent and conversation review on the version, else the
+  error says `FORBIDDEN` or `REVIEW_DISABLED`.
+
+Lead with the `status` (`NEEDS_ATTENTION`, `WATCH`, `HEALTHY`, `NOT_ENOUGH_DATA`) and its
+`reasons`; an INFO reason "rests mostly on silence" must be passed on whenever you quote the
+resolution rate. How the status is judged is the agent's health profile:
+
+- `read_agent_health_profile` — preset, critical measures, thresholds, budgets, SLO and
+  overrides (`stored: false` means only the preset's defaults); `list_health_presets` lists
+  `support`, `sales`, `assistant`, `task`.
+- `update_agent_health_profile` — stores a profile (EDIT on the agent), replacing the stored one.
+  Read it first and send back what is stored with your change, leaving out every field its
+  `defaulted` list names (a `thresholds.<measure>` entry means that one threshold): those come
+  from the preset, and sending them pins today's values. Never loosen thresholds to make an
+  agent look healthy, only when the admin asks.
 
 `read_docs("agent-health")` has every measure's definition.
 
@@ -231,6 +251,14 @@ audit trail → server log → the configuration that produced it. Follow
   log. A `CONFLICT` means someone changed it meanwhile — read again. Removing the last allowlist
   entry lets every sender in and needs `confirmOpen: true`: only when the user asked for exactly
   that. A conversation an email started can never call these tools.
+  Each email AGENT target may set `approvalPolicy` (`none`, `actions`, `firstContact`,
+  `everyTurn`), `readOnlyTools` (tool-approval patterns such as `http.get:*`) and
+  `rejectedReply` — set them in the target of `update_channel_integration`. Under `actions` every
+  tool call of a mail turn not in `readOnlyTools` waits for approval even if the agent exempts it;
+  `firstContact` and `everyTurn` also hold the mail before the agent runs. Those pauses are
+  ordinary approvals (`list_pending_approvals`, `resume_conversation`). Not on GROUP targets.
+  Relay the warnings `email.approval-policy-none`, `email.rule-calls-refused` and
+  `email.read-only-everything` (a `readOnlyTools` pattern such as `*` matches every tool).
 - **Groups** of agents: [groups.md](references/groups.md).
 - **User memory and GDPR** (admin): reads as in the `eddi` skill; writes are
   `upsert_user_memory`, `delete_user_memory`, `delete_all_user_memories`; requests from a

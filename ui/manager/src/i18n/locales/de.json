@@ -3631,7 +3631,8 @@
       "newer": "Neuer",
       "same": "Wählen Sie zwei verschiedene Versionen.",
       "olderWindow": "Letzte Zeit der älteren Version",
-      "needTwo": "Dieser Agent hat nur eine Version, es gibt also noch nichts zu vergleichen."
+      "needTwo": "Dieser Agent hat nur eine Version, es gibt also noch nichts zu vergleichen.",
+      "noTurns": "v{{version}} hat in seinem Zeitfenster keine Turns und daher keine Werte."
     },
     "profile": {
       "open": "Profil",
@@ -3658,6 +3659,7 @@
       "overrideReason": "Begründung",
       "overrideReasonPlaceholder": "Warum wird dieser Messwert ignoriert?",
       "removeOverride": "Ausnahme entfernen",
+      "removeThreshold": "Schwellenwert für {{measure}} entfernen",
       "addOverride": "Ausnahme hinzufügen",
       "green": "{{measure}}: Schwellenwert für Grün",
       "red": "{{measure}}: Schwellenwert für Rot",
@@ -3719,7 +3721,8 @@
       "worse": "schlechter",
       "vsBaseline": "gegenüber dem Vorzeitraum",
       "significant": "signifikant",
-      "notSignificant": "im normalen Schwankungsbereich"
+      "notSignificant": "nicht signifikant oder zu wenige Daten",
+      "untested": "nicht auf Signifikanz geprüft"
     },
     "critical": "Kritischer Messwert: bestimmt den Status des Agents",
     "informational": "Zur Information",
@@ -3750,7 +3753,8 @@
       "selfReported": "Selbst gemeldet",
       "selfReportedHint": "Das eigene Modell des Agents meldete das Problem als gelöst. Schwacher Beleg.",
       "shareNote": "Woher die gelösten Sitzungen stammen",
-      "whatMeans": "Was bedeutet das?"
+      "whatMeans": "Was bedeutet das?",
+      "withheld": "Die Aufteilung wird zurückgehalten, solange zu wenige Sitzungen ein bekanntes Ergebnis haben. Sitzungen pro Quelle:"
     },
     "restricted": "Sie haben keinen Zugriff auf diesen Bereich.",
     "noMeasures": "In diesem Bereich gibt es noch keine Messwerte.",
@@ -3759,9 +3763,9 @@
     "coverage": "Ergebnisabdeckung {{value}}",
     "sessions": {
       "reviewDisabledTitle": "Die Unterhaltungsprüfung ist für diese Version ausgeschaltet",
-      "reviewDisabledBody": "Die Gesundheitswerte brauchen sie nicht, die Auflistung der Sitzungen dahinter aber schon. Aktivieren Sie die Unterhaltungsprüfung in der Konfiguration des Agents und deployen Sie eine neue Version.",
-      "forbiddenTitle": "Sie dürfen die Unterhaltungen dieses Agents nicht lesen",
-      "forbiddenBody": "Zum Auflisten der Sitzungen ist die Berechtigung zum Lesen der Unterhaltungen des Agents nötig. Bitten Sie den Eigentümer des Agents um Zugriff.",
+      "reviewDisabledBody": "Die Gesundheitswerte brauchen sie nicht, das Auflisten der zugrunde liegenden Sitzungen aber schon. Aktivieren Sie die Konversationsprüfung in der Konfiguration des Agents und stellen Sie eine neue Version bereit, oder wählen Sie eine Version, bei der sie aktiv ist.",
+      "forbiddenTitle": "Nur Personen, die diesen Agent pflegen, können seine Sitzungen auflisten",
+      "forbiddenBody": "Das Auflisten von Sitzungen erfordert Bearbeitungsrechte für den Agent, genau wie das Prüfen seiner Konversationen. Die Gesundheitswerte selbst sind für alle sichtbar, die den Agent ansehen dürfen. Bitten Sie den Besitzer des Agents um Zugriff.",
       "title": "Sitzungen",
       "empty": "Keine passenden Sitzungen.",
       "started": "Beginn",
@@ -3774,11 +3778,14 @@
       "open": "Öffnen",
       "more": "Nächste Seite",
       "evidence": "Beleg: {{list}}",
-      "previous": "Vorherige Seite"
+      "previous": "Vorherige Seite",
+      "notJudged": "Für diese Herkunft werden keine Ergebnisse bewertet",
+      "provisionalHint": "Noch innerhalb des Inaktivitätsfensters: ein späterer Turn kann dieses Ergebnis ändern.",
+      "reviewScope": "Es werden nur Sitzungen von Versionen aufgelistet, bei denen die Konversationsprüfung aktiviert ist."
     },
     "noTrend": "Zu wenige Tage mit Daten für einen Trend.",
     "seriesError": "Einige Trends konnten nicht geladen werden.",
-    "sparklineLabel": "{{label}} im Zeitraum, von {{min}} bis {{max}}",
+    "sparklineLabel": "{{label}} im Zeitraum, zwischen {{min}} und {{max}}",
     "noReasons": "Kein Messwert braucht Aufmerksamkeit.",
     "overview": {
       "noStatus": "Status noch nicht verfügbar",
@@ -3794,7 +3801,8 @@
       "sortTraffic": "Aufkommen",
       "incident_one": "{{failureClass}}: {{count}} Agent, {{from}} bis {{to}}",
       "incident_other": "{{failureClass}}: {{count}} Agents, {{from}} bis {{to}}",
-      "loadMore": "Mehr laden"
+      "loadMore": "Mehr laden",
+      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter."
     },
     "measures": {
       "agentFailureRate": "Vom Agent verursachte Fehler",
@@ -3818,7 +3826,8 @@
       "engagedSessions": "Aktive Sitzungen",
       "distinctUsers": "Verschiedene Nutzer",
       "returningUserShare": "Wiederkehrende Nutzer",
-      "turnsPerSession": "Turns pro Sitzung"
+      "turnsPerSession": "Turns pro Sitzung",
+      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "Zuverlässigkeit",
@@ -6028,6 +6037,9 @@
       "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht.",
       "allowlistEmptied": "Gespeichert, aber die Allowlist ist jetzt leer: Jeder Absender kann den Agenten starten, begrenzt nur durch die Absender-Authentifizierung, und nur wenn sie aktiviert ist.",
       "allowlistBroad": "Gespeichert, aber ein Allowlist-Eintrag lässt ein ganzes öffentliches Suffix (etwa *@*.co.uk) oder die eigene Domain dieser Integration zu. Verwenden Sie lieber genaue Adressen.",
+      "approvalPolicyNone": "Gespeichert, aber ein Ziel, dessen Agent handeln kann, hat keine Freigaberichtlinie: Mails nutzen seine Tools nur unter den eigenen Tool-Freigaben des Agenten. Erwägen Sie „Jede Aktion freigeben“.",
+      "ruleCallsRefused": "Gespeichert. Ein Ziel mit Freigaberichtlinie hat regelgesteuerte HTTP- oder MCP-Aufrufe: Ein Mail-Turn verweigert sie, sofern „Nur lesende Tools“ sie nicht nennt.",
+      "readOnlyEverything": "Gespeichert, aber ein Muster unter „Nur lesende Tools“ eines Ziels mit Freigaberichtlinie passt auf jedes Tool (etwa *): Kein Tool-Aufruf eines Mail-Turns wartet auf die Freigabe des E-Mail-Gates. Nennen Sie stattdessen die nur lesenden Tools. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
       "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen.",
       "smimeNoCertificate": "Gespeichert, aber Mail geht unsigniert hinaus: S/MIME-Signierung ist an, und keine SMIME_SIGNING-Verbindung ist angegeben. Fügen Sie unter S/MIME-Signierung eine hinzu oder schalten Sie die Signierung aus.",
       "smimeCertificateUnusable": "Gespeichert, aber das S/MIME-Zertifikat kann die Mail dieses Postfachs nicht signieren (falsche Adresse, fehlende Schlüsselverwendung, abgelaufen oder unvollständige Kette), daher geht Mail unsigniert hinaus.",
@@ -6083,6 +6095,26 @@
     "targetAddressesHint": "E-Mails an eine dieser Adressen in An oder Cc gehen zuerst hierher. Jede muss ein Alias der Integration oder eine Plus-Adresse ihres Postfachs sein (invoices+finance@…).",
     "targetAllowedSenders": "Erlaubte Absender für dieses Ziel",
     "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet.",
+    "approval": {
+      "policyLabel": "Freigabe vor dem Handeln",
+      "policy": {
+        "none": "Keine Freigabe (nur die Tool-Freigaben des Agenten)",
+        "actions": "Jede Aktion freigeben",
+        "firstContact": "Aktionen und die erste Mail eines Absenders freigeben",
+        "everyTurn": "Jede Mail freigeben, bevor der Agent läuft"
+      },
+      "hint": {
+        "none": "Mails nutzen die Tools des Agenten nur unter dessen eigenen Tool-Freigaben.",
+        "actions": "Der Agent liest und antwortet; jeder Tool-Aufruf, der nicht als nur lesend gelistet ist, wartet auf eine Freigabe.",
+        "firstContact": "Wie „Jede Aktion freigeben“, und die erste Mail eines Absenders an dieses Ziel wartet, bevor der Agent läuft.",
+        "everyTurn": "Jede Mail wartet auf eine Freigabe, bevor der Agent läuft; abgelehnte Mails erhalten die Antwort unten."
+      },
+      "readOnlyLabel": "Nur lesende Tools",
+      "readOnlyHint": "Tool-Freigabe-Muster, die eine Mail ohne Freigabe des E-Mail-Gates nutzen darf, etwa http.get:* oder lookup_order. {{productName}} erkennt nicht, was etwas verändert: Listen Sie nur Tools, die nichts ändern. Die eigenen Tool-Freigaben des Agenten gelten weiterhin.",
+      "rejectedReplyLabel": "Antwort bei Ablehnung",
+      "rejectedReplyPlaceholder": "Ihre Anfrage wurde nicht freigegeben.",
+      "rejectedReplyHint": "Wird nur im Konversationsmodus gesendet; der Trigger-Modus antwortet nie."
+    },
     "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
     "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen.",
     "selfTest": {

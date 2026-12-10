@@ -112,7 +112,8 @@ public final class StoreParameterChecks {
      */
     static final Set<String> EDDI_TABLES = Set.of(
             "agent_triggers", "alert_events", "alert_rules", "alert_windows", "approval_decisions", "attachment_chunks", "attachment_grants",
-            "attachment_grants_backfill", "attachments", "audit_ledger", "audit_samples", "autonomy_state", "branding", "branding_assets",
+            "attachment_grants_backfill", "attachment_reservations", "attachments", "audit_ledger", "audit_samples", "autonomy_state", "branding",
+            "branding_assets",
             "connection_grants", "connection_name_claims",
             "connection_oauth_states", "connection_settings", "config_changes", "conversation_checkpoints", "conversation_memories",
             "conversation_ratings",
@@ -120,7 +121,8 @@ public final class StoreParameterChecks {
             "eddi_schedules", "email_mailbox_notices", "email_mailbox_state",
             "email_message_ledger", "email_suppressions", "erasure_meta", "erasure_pending_removals", "erasure_tombstones", "gdpr_erased_subjects",
             "global_variables",
-            "group_lesson_history", "group_outcomes", "health_daily", "health_daily_fence", "health_dirty", "health_markers", "health_rollup_state",
+            "group_lesson_history", "group_outcomes", "health_alert_state", "health_daily", "health_daily_fence", "health_dirty", "health_markers",
+            "health_outcomes", "health_pending_marks", "health_profiles", "health_report_links", "health_rollup_state",
             "health_turns",
             "hitl_tool_execution_journal", "migration_log", "model_price_catalog", "org_platform_state", "rag_ingested_files",
             "rag_ingestion_documents",

@@ -25,6 +25,7 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.integrations.email.EmailMailboxPoller;
 import ai.labs.eddi.integrations.email.EmailPollSchedules;
@@ -1146,8 +1147,8 @@ public class ScheduleFireExecutor {
             HealthRollupService.Result result = healthRollupService.run();
             worthLogging = !result.isEmpty();
             if (worthLogging) {
-                LOGGER.debugf("[SCHEDULE] Health rollup: days=%d, rows=%d, skipped=%d, failed=%d, superseded=%d, pending=%d", result.days(),
-                        result.rows(), result.skipped(), result.failed(), result.superseded(), result.pending());
+                LOGGER.debugf("[SCHEDULE] Health rollup: sessions=%d, days=%d, rows=%d, skipped=%d, failed=%d, superseded=%d, pending=%d",
+                        result.sessions(), result.days(), result.rows(), result.skipped(), result.failed(), result.superseded(), result.pending());
             }
         } catch (Exception e) {
             status = ScheduleConfiguration.FireStatus.FAILED.name();
@@ -1155,10 +1156,14 @@ public class ScheduleFireExecutor {
             worthLogging = true;
             LOGGER.warnf(e, "[SCHEDULE] Health rollup failed (schedule %s)", schedule.getId());
         }
+        // An interrupted outcome wait leaves the flag set; park it so the FAILED fire
+        // log can check out a store connection, then restore it (see restoreInterrupt).
+        boolean interrupted = Thread.interrupted();
         if (!worthLogging) {
+            restoreInterrupt(interrupted);
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
-        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", false);
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", interrupted);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
@@ -1491,11 +1496,41 @@ public class ScheduleFireExecutor {
         }
         // A check-back a mail-started turn booked starts a conversation that is just as
         // tainted (email plan v3 §5.3).
-        context = TurnOrigin.withOrigin(context, TurnOrigin.fromMetadata(schedule.getMetadata()));
+        String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
+        context = TurnOrigin.withOrigin(context, origin);
+        // ... and runs under the email gate of the turn that booked it: the tool
+        // overlay and the rule-call refusal apply from CONVERSATION_START on. The
+        // value carries no preRun on purpose: the new conversation records the gate,
+        // and the scheduled message - the turn the mail influenced - inherits
+        // everyTurn's wait (EmailApprovalGate#preRunRequested), so it is held on its
+        // own step and runs after the approval instead of being lost with a paused
+        // start. Only for a tainted schedule: the gate is armed only with the taint.
+        if (origin != null) {
+            Context gate = EmailApprovalGate.startContextValue(carriedGateOf(schedule));
+            if (gate != null) {
+                context.put(EmailApprovalGate.CONTEXT_KEY, gate);
+            }
+        }
 
         var result = conversationService.startConversation(env, schedule.getAgentId(), userId, context);
 
         return result.conversationId();
+    }
+
+    /**
+     * The email gate a check-back carries in its metadata
+     * ({@link EmailApprovalGate#SCHEDULE_METADATA_KEY}), or null for none. A value
+     * that is not a map cannot be read, and an unreadable gate fails closed (an
+     * unknown policy name parses to the fail-closed gate).
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> carriedGateOf(ScheduleConfiguration schedule) {
+        Map<String, Object> metadata = schedule.getMetadata();
+        Object carried = metadata == null ? null : metadata.get(EmailApprovalGate.SCHEDULE_METADATA_KEY);
+        if (carried == null) {
+            return null;
+        }
+        return carried instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of("policy", "unreadable");
     }
 
     /**

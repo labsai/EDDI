@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -83,7 +84,7 @@ class MongoHealthTurnStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("the erasure- and rollup-relevant reads go to the primary at majority, never the client default")
+    @DisplayName("the erasure-, rollup- and outcome-relevant reads go to the primary at majority, never the client default")
     void erasureRelevantReadsAreCommitted() {
         MongoCollection<Document> primary = mock(MongoCollection.class);
         MongoCollection<Document> committed = mock(MongoCollection.class);
@@ -101,6 +102,8 @@ class MongoHealthTurnStoreTest {
         when(committed.find(any(Bson.class))).thenReturn(found);
         when(found.iterator()).thenReturn(rows);
         when(found.projection(any())).thenReturn(found);
+        when(found.sort(any())).thenReturn(found);
+        when(found.limit(anyInt())).thenReturn(found);
         when(committed.deleteMany(any())).thenReturn(DeleteResult.acknowledged(1));
         when(collection.deleteMany(any())).thenReturn(DeleteResult.acknowledged(1));
 
@@ -117,9 +120,13 @@ class MongoHealthTurnStoreTest {
         });
         store.forEachConversationUpdatedSince(since, 10, conversation -> {
         });
+        // The outcome evaluation's feed and step ranges: an empty range from a
+        // lagging secondary would delete the sessions stored for it.
+        store.conversationsUpdatedBetween(since, null, since.plusSeconds(3600), 10);
+        store.findByConversationSteps("conv", 0, 5, 10);
 
-        verify(committed, times(5)).aggregate(anyList());
-        verify(committed, times(2)).find(any(Bson.class));
+        verify(committed, times(6)).aggregate(anyList());
+        verify(committed, times(3)).find(any(Bson.class));
         verify(collection, never()).aggregate(anyList());
         verify(collection, never()).find(any(Bson.class));
     }
