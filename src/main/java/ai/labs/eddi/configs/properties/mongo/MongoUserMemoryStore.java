@@ -388,6 +388,11 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         RuntimeUtilities.checkNotNull(entryId, "entryId");
         RuntimeUtilities.checkNotNull(entry, "entry");
         IUserMemoryStore.rejectReservedKey(entry.key());
+        if (!ObjectId.isValid(entryId)) {
+            // Names no entry here (the PostgreSQL store's ids are UUID text): nothing
+            // was read under it, so nothing is replaced.
+            return false;
+        }
         entry = entry.asStatement();
         Bson update = Updates.combine(Updates.set(FIELD_VALUE, entry.value()), Updates.set(FIELD_CATEGORY, entry.category()),
                 Updates.set(FIELD_VISIBILITY, entry.visibility().name()), Updates.set(FIELD_GROUP_IDS, entry.groupIds()),
@@ -395,8 +400,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 Updates.set(FIELD_LAST_WRITER_AGENT_ID, writerOf(entry)),
                 Updates.set(FIELD_ASSESSMENT, entry.assessment().name()), Updates.set(FIELD_SUPERSEDED_BY, entry.supersededBy()),
                 Updates.set(FIELD_SOURCE_ENTRY_IDS, entry.sourceEntryIds()), Updates.set(FIELD_UPDATED_AT, Instant.now().toString()));
+        // Judged by the match, like setAssessmentIfUnchanged: the condition is what
+        // decides, not whether the new updatedAt string happens to differ.
         return memoriesCollection.updateOne(and(eq(FIELD_ID, new ObjectId(entryId)), updatedAtIs(expectedUpdatedAt)), update)
-                .getModifiedCount() == 1;
+                .getMatchedCount() == 1;
     }
 
     /**

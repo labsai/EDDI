@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
 import { ChevronDown, ChevronRight, GitCompareArrows, HeartPulse, LayoutList, Link2, SlidersHorizontal } from "lucide-react";
-import type { HealthQuery, MeasureUnit } from "@eddi/app-kit/lib/api/health";
+import { laterHealthPhasesAvailable, type HealthQuery, type MeasureUnit } from "@eddi/app-kit/lib/api/health";
 import { useAgentHealth } from "./use-agent-health";
 import { isApiError, Button, Skeleton, getErrorMessage } from "./deps";
 import { ChecksStrip } from "./checks-strip";
@@ -46,7 +46,10 @@ type Dialog = "compare" | "profile" | "reports" | "suggestions" | null;
  * then status and top reasons, one card per section, the checks, and the
  * actions: compare versions, edit the profile, owner report links, export.
  * `canEdit` gates the profile and the report links (the backend enforces it
- * too); everything else needs only the VIEW that reaching this page implies.
+ * too) and the sessions drill-down, which needs EDIT on top of review being
+ * enabled; everything else needs only the VIEW that reaching this page implies.
+ * The profile, report links and export are hidden until their backend phases
+ * land (see `laterHealthPhasesAvailable`).
  */
 export function AgentHealthPanel({
   agentId,
@@ -60,23 +63,19 @@ export function AgentHealthPanel({
   defaultOpen?: boolean;
 }) {
   const { t } = useTranslation();
-  const { hash } = useLocation();
+  const { hash, key: locationKey } = useLocation();
   const sectionRef = useRef<HTMLElement>(null);
   // `#health` (the overview's link) opens the section and brings it into view.
   const linked = hash === "#health";
   const [open, setOpen] = useState(() => linked || readOpen(defaultOpen));
-  // The initializer runs once, so a mounted, closed panel would otherwise only
-  // scroll when the hash becomes `#health`: open it on that transition, during
-  // render (React's "adjusting state when a prop changes"). The toggle is
-  // unaffected while the hash stays the same.
-  const [prevLinked, setPrevLinked] = useState(linked);
-  if (linked !== prevLinked) {
-    setPrevLinked(linked);
-    if (linked) setOpen(true);
-  }
+  // Also when the panel is already mounted and collapsed: navigating to `#health`
+  // (again — each navigation has its own location key) reopens it, which enables the
+  // query, and scrolls to it. Opening by link is not remembered as a preference.
   useEffect(() => {
-    if (linked) sectionRef.current?.scrollIntoView?.({ block: "start" });
-  }, [linked]);
+    if (!linked) return;
+    setOpen(true);
+    sectionRef.current?.scrollIntoView?.({ block: "start" });
+  }, [linked, locationKey]);
   const [filters, setFilters] = useState<HealthFilterState>({ period: "30d", version: null, origins: [] });
   const [dialog, setDialog] = useState<Dialog>(null);
   const [drill, setDrill] = useState<DrillFilter | null>(null);
@@ -87,13 +86,10 @@ export function AgentHealthPanel({
   );
   // Nothing is requested while the section is collapsed.
   const health = useAgentHealth(agentId, query, open);
+  // No placeholder summary (see `useAgentHealth`): while a new selection loads
+  // there is no summary and so no section card, which keeps the trends and the
+  // drill-down on the query of the summary they sit beside.
   const data = health.data;
-  // The query the shown summary belongs to. While a new selection loads, the
-  // summary is the previous one (`keepPreviousData`), so the trends and the
-  // drill-down must stay on the previous query too, or 30-day figures would sit
-  // beside 7-day trends. It moves on once the new summary has arrived.
-  const [settledQuery, setSettledQuery] = useState<HealthQuery>(query);
-  if (data && !health.isPlaceholderData && settledQuery !== query) setSettledQuery(query);
 
   const info = useMemo(() => {
     const units: Record<string, MeasureUnit> = {};
@@ -116,6 +112,8 @@ export function AgentHealthPanel({
   const forbidden = health.isError && isApiError(health.error) && health.error.status === 403;
   const canReadQuality = data?.sections.quality ? !data.sections.quality.restricted : false;
   const bodyId = useId();
+  // Profile (H4), report links (H4b) and export (H5) have no backend endpoint yet.
+  const laterPhases = laterHealthPhasesAvailable();
 
   return (
     <section ref={sectionRef} id="health" className="rounded-xl border border-border bg-card p-4" data-testid="agent-health-panel">
@@ -137,7 +135,7 @@ export function AgentHealthPanel({
                 <GitCompareArrows aria-hidden="true" />
                 {t("health.compare.open", "Compare versions")}
               </Button>
-              {canEdit && (
+              {canEdit && laterPhases && (
                 <>
                   <Button size="sm" variant="outline" onClick={() => setDialog("profile")} data-testid="health-open-profile">
                     <SlidersHorizontal aria-hidden="true" />
@@ -149,7 +147,7 @@ export function AgentHealthPanel({
                   </Button>
                 </>
               )}
-              <ExportButtons agentId={agentId} period={filters.period} disabled={forbidden} />
+              {laterPhases && <ExportButtons agentId={agentId} period={filters.period} disabled={forbidden} />}
             </div>
           </div>
 
@@ -187,7 +185,7 @@ export function AgentHealthPanel({
                     agentId={agentId}
                     sectionId={id}
                     section={data.sections[id]!}
-                    query={settledQuery}
+                    query={query}
                     onDrill={setDrill}
                     onMapOutcomes={() => setDialog("suggestions")}
                   />
@@ -198,11 +196,11 @@ export function AgentHealthPanel({
         </div>
       )}
 
-      <SessionsDialog open={drill !== null} onClose={() => setDrill(null)} agentId={agentId} query={settledQuery} filter={drill} />
+      <SessionsDialog open={drill !== null} onClose={() => setDrill(null)} agentId={agentId} query={query} filter={drill} canEdit={canEdit} />
       <OutcomeSuggestionsDialog open={dialog === "suggestions"} onClose={() => setDialog(null)} agentId={agentId} />
       <CompareDialog open={dialog === "compare"} onClose={() => setDialog(null)} agentId={agentId} latestVersion={latestVersion} />
-      {canEdit && <ProfileDialog open={dialog === "profile"} onClose={() => setDialog(null)} agentId={agentId} info={info} />}
-      {canEdit && <ReportLinksDialog open={dialog === "reports"} onClose={() => setDialog(null)} agentId={agentId} canReadQuality={canReadQuality} />}
+      {canEdit && laterPhases && <ProfileDialog open={dialog === "profile"} onClose={() => setDialog(null)} agentId={agentId} info={info} />}
+      {canEdit && laterPhases && <ReportLinksDialog open={dialog === "reports"} onClose={() => setDialog(null)} agentId={agentId} canReadQuality={canReadQuality} />}
     </section>
   );
 }

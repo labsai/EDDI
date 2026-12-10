@@ -56,13 +56,14 @@ class McpToolAuditCoverageTest {
             "list_user_memories", "search_user_memories", "get_memory_by_key", "count_user_memories",
             // the rest (list_team_cadences is not here: it reconciles cadence runs)
             "get_eddi_version", "list_vault_keys", "read_model_prices", "list_docs", "read_docs", "read_lesson_consolidation", "read_team_budget",
-            "list_team_budgets", "list_alert_events", "list_conversation_ratings", "summarize_conversation_ratings",
+            "list_team_budgets", "list_alert_events", "list_health_presets", "read_agent_health_profile", "list_conversation_ratings",
+            "summarize_conversation_ratings",
             "count_ratings_needing_attention", "summarize_approvals", "list_autonomy_recommendations", "get_autonomy_state",
             "count_pending_audit_samples", "list_pending_approvals", "get_approval_status", "list_group_pending_approvals",
             "list_all_group_pending_approvals", "get_group_approval_status", "get_agent_test_run", "list_agent_test_runs",
             // agent health: GET-only IRestAgentHealth / IRestHealthPortfolio reads of the
             // rollup
-            "read_agent_health", "list_agent_health", "compare_agent_versions_health");
+            "read_agent_health", "list_agent_health", "compare_agent_versions_health", "list_agent_health_sessions", "suggest_outcome_mappings");
 
     /**
      * Reads with a deterministic, system-driven write the caller does not direct:

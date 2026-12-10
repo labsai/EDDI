@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.teams.rest;
 
 import io.quarkus.security.identity.IdentityProviderManager;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.security.identity.request.AnonymousAuthenticationRequest;
 import io.quarkus.vertx.http.runtime.security.ChallengeData;
@@ -35,6 +36,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * @since 6.7.0
  */
 @ApplicationScoped
+@OrgNeutral("lets the Teams webhook path through by path alone; reads no org data")
 public class TeamsWebhookAuthMechanism implements HttpAuthenticationMechanism {
 
     static final String MESSAGES_PATH = "/integrations/teams/messages";
