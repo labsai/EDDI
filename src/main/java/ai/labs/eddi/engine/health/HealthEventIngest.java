@@ -101,7 +101,7 @@ public class HealthEventIngest {
     public static final String REASON_ERASURE_CHECK_UNAVAILABLE = "erasure_check_unavailable";
     public static final String REASON_CONFIG_UNAVAILABLE = "config_unavailable";
     /** The refusals a retry can clear: a request refused only for these is 503. */
-    static final Set<String> RETRYABLE = Set.of(REASON_ERASURE_CHECK_UNAVAILABLE, REASON_CONFIG_UNAVAILABLE);
+    static final Set<String> RETRYABLE = Set.of(REASON_ERASURE_CHECK_UNAVAILABLE, REASON_CONFIG_UNAVAILABLE, REASON_HASHING_UNAVAILABLE);
 
     /** How far in the future an event's {@code at} may lie (clock skew). */
     static final Duration FUTURE_SKEW = Duration.ofMinutes(5);

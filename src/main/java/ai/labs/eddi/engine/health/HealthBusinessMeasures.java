@@ -72,7 +72,8 @@ public final class HealthBusinessMeasures {
                            double exposureRatio, String hint) {
         String label = outcome == null || HealthConfig.NO_OUTCOME.equals(outcome) ? type : type + " → " + outcome;
         if (current == null) {
-            return new Measure(PREFIX + type, label, HealthDefaults.INFORMATIONAL, false, "count", null, 0, null, null, null, false, "GREY", null,
+            return new Measure(PREFIX + type, label, HealthDefaults.INFORMATIONAL, false, "count", null, 0, null, null, null, false, true, "GREY",
+                    null,
                     null, hint == null ? HINT_UNAVAILABLE : hint);
         }
         long byReference = 0;
@@ -105,6 +106,6 @@ public final class HealthBusinessMeasures {
                 new BreakdownEntry("byConversationId", "Matched by conversation id", (double) byConversation, byConversation),
                 new BreakdownEntry("valueSum", "Sum of values", valued > 0 ? sum : null, valued));
         return new Measure(PREFIX + type, label, HealthDefaults.INFORMATIONAL, false, "count", (double) count, count, null, before, delta,
-                significant, "GREY", null, breakdown, count == 0 ? HINT_NONE : null);
+                significant, true, "GREY", null, breakdown, count == 0 ? HINT_NONE : null);
     }
 }

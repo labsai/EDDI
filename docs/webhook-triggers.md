@@ -254,7 +254,11 @@ the routing by `triggers`.
   stored counts as a duplicate and takes no room in the backlog, also when it
   is full. `accepted` does not count an event
   that a conversation delete starting during the request removed again. A
-  repeat of an accepted delivery is `200 {"duplicate": true}`.
+  repeat of an accepted delivery is `200 {"duplicate": true}`. That includes a
+  repeat of a `202` that refused some events: the repeat does not list them, so
+  to resend only the refused events send them as a **new delivery** (a new
+  outer CloudEvent `id`, a signature over the reduced batch); keep each
+  business event's inner `id`, so an event stored meanwhile is still a duplicate.
 
 ## What the agent sees
 

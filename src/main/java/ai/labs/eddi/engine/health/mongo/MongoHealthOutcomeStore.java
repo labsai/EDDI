@@ -149,6 +149,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
     static final String REFS_INDEX = "idx_health_outcomes_refs";
     /** MongoDB {@code IndexOptionsConflict} and {@code IndexKeySpecsConflict}. */
     private static final int INDEX_OPTIONS_CONFLICT = 85;
+    private static final int INDEX_NOT_FOUND = 27;
     private static final int INDEX_KEY_SPECS_CONFLICT = 86;
     static final String FIELD_AFTER = "afterId";
     static final String FIELD_REPLAY_AT = "replayAt";
@@ -193,7 +194,14 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
             if (e.getErrorCode() != INDEX_OPTIONS_CONFLICT && e.getErrorCode() != INDEX_KEY_SPECS_CONFLICT) {
                 throw e;
             }
-            outcomes.dropIndex(REFS_INDEX);
+            try {
+                outcomes.dropIndex(REFS_INDEX);
+            } catch (MongoCommandException dropped) {
+                // IndexNotFound: another node converted the index first
+                if (dropped.getErrorCode() != INDEX_NOT_FOUND) {
+                    throw dropped;
+                }
+            }
             outcomes.createIndex(keys, options);
         }
     }
@@ -687,7 +695,7 @@ public class MongoHealthOutcomeStore implements IHealthOutcomeStore {
         pipeline.add(Aggregates.limit(Math.max(1, limit)));
         try {
             List<HealthOutcome> found = new ArrayList<>();
-            for (Document document : outcomes.aggregate(pipeline)) {
+            for (Document document : committed().aggregate(pipeline)) {
                 found.add(fromDocument(document));
             }
             return found;

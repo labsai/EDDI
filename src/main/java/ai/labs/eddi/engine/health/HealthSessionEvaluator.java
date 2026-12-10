@@ -137,9 +137,13 @@ public final class HealthSessionEvaluator {
         }
     }
 
-    /** The event that happened last decides: by {@code at}, then by receipt. */
+    /**
+     * The event that happened last decides: by {@code at}, then by receipt, then by
+     * id (a batch without explicit times ties on the first two).
+     */
     static final Comparator<HealthEvent> EVENT_ORDER = Comparator.comparing(HealthEvent::at, Comparator.nullsFirst(Comparator.naturalOrder()))
-            .thenComparing(HealthEvent::receivedAt, Comparator.nullsFirst(Comparator.naturalOrder()));
+            .thenComparing(HealthEvent::receivedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+            .thenComparing(HealthEvent::id, Comparator.nullsFirst(Comparator.naturalOrder()));
 
     private HealthSessionEvaluator() {
     }

@@ -210,6 +210,7 @@ class HealthExportTest {
         assertEquals(5.0, placed.baseline(), "scaled to the exposure");
         assertEquals(35.0, placed.delta());
         assertTrue(placed.significant());
+        assertTrue(placed.tested(), "a count measure runs the significance test, so the Manager must not say it was not tested");
         assertEquals("order.placed → RESOLVED", placed.label());
         assertEquals(30.0, placed.breakdown().get(0).value());
         assertEquals(10.0, placed.breakdown().get(1).value());

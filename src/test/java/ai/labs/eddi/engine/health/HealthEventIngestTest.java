@@ -63,6 +63,9 @@ class HealthEventIngestTest {
     }
 
     static Map<String, Object> item(Object... keyValues) {
+        if (keyValues.length % 2 != 0) {
+            throw new IllegalArgumentException("item(...) takes key/value pairs");
+        }
         Map<String, Object> m = new LinkedHashMap<>();
         for (int i = 0; i < keyValues.length; i += 2) {
             m.put((String) keyValues[i], keyValues[i + 1]);
@@ -112,7 +115,7 @@ class HealthEventIngestTest {
         HealthEventIngest noSalt = new HealthEventIngest(store, policy, HealthRefHasher.withSalt(null), settings,
                 new HealthMetrics(new SimpleMeterRegistry()), Clock.fixed(NOW, ZoneOffset.UTC));
         HealthEventIngest.Result r = noSalt.ingest("int", List.of("a2"), "order.placed", item("ref", Map.of("orderId", "A-1")));
-        assertEquals(422, r.status());
+        assertEquals(503, r.status(), "an unreadable salt clears on its own: retryable");
         assertEquals(HealthEventIngest.REASON_HASHING_UNAVAILABLE, r.refused().get(0).get("reason"));
         verify(store, never()).insert(anyCollection());
     }

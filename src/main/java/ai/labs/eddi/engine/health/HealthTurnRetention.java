@@ -346,19 +346,23 @@ public class HealthTurnRetention {
                 continue;
             }
             removed += turnRows;
+            // Business events go before the sessions: a session row is the sweeps' only
+            // way back to the conversation, so it stays until the events are gone and a
+            // failed delete here is retried by the next sweep.
+            IHealthEventStore businessEvents = events();
+            if (businessEvents != null) {
+                try {
+                    removed += businessEvents.deleteByConversationId(conversationId);
+                } catch (RuntimeException e) {
+                    counts[FAILED_DELETES]++;
+                    continue;
+                }
+            }
             if (sessions != null) {
                 // Session outcomes are not rolled up into daily rows: deleting them
                 // marks no day, and a failure here cannot skip the turn rows' marks.
                 try {
                     removed += sessions.deleteByConversationId(conversationId);
-                } catch (RuntimeException e) {
-                    counts[FAILED_DELETES]++;
-                }
-            }
-            IHealthEventStore businessEvents = events();
-            if (businessEvents != null) {
-                try {
-                    removed += businessEvents.deleteByConversationId(conversationId);
                 } catch (RuntimeException e) {
                     counts[FAILED_DELETES]++;
                 }

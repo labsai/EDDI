@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.health.postgres;
 
+import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthEventStore;
 import ai.labs.eddi.engine.health.model.HealthEvent;
@@ -112,11 +113,13 @@ public class PostgresHealthEventStore implements IHealthEventStore {
         if (schemaInitialized) {
             return;
         }
-        try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            for (String index : CREATE_INDEXES) {
-                statement.execute(index);
-            }
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresHealthEventStore", statement -> {
+                statement.execute(CREATE_TABLE);
+                for (String index : CREATE_INDEXES) {
+                    statement.execute(index);
+                }
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
