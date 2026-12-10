@@ -180,6 +180,10 @@ public class ConnectionResolver {
         }
         if (connection.getOauth() != null) {
             fingerprint.append('|').append(expansion.of(connection.getOauth().clientCredentialReference(connection.getAuthType())));
+            // The identity the token is issued for: narrowing the scopes, or changing the
+            // audience or token endpoint, under the same client secret deletes the old
+            // grant, and a result fetched under the broader one must not be reused for it.
+            fingerprint.append('|').append(OAuthConfig.identityFingerprint(connection.getOauth()));
         }
         return fingerprint.toString();
     }

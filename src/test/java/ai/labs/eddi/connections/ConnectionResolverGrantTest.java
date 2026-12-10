@@ -401,8 +401,22 @@ class ConnectionResolverGrantTest {
 
         verify(tokens).accessToken(minted.capture(), any());
         assertEquals("${vault:client-secret}", minted.getValue().getOauth().getClientSecret());
-        assertTrue(discovered.bindingFingerprint().endsWith("|${vault:client-secret}"), discovered.bindingFingerprint());
+        assertTrue(discovered.bindingFingerprint().contains("|${vault:client-secret}|"), discovered.bindingFingerprint());
         assertEquals("${vars:crm-token}", connection.getOauth().getClientSecret(), "the registry's document is not changed");
+    }
+
+    @Test
+    @DisplayName("narrowing an OAuth connection's scopes under the same client secret is another binding, so a cached result is not reused")
+    void narrowedScopesAreAnotherBinding() {
+        var connection = oauthService();
+        connection.getOauth().setScopes(List.of("Mail.Read", "Mail.Send"));
+        register(connection);
+        String broad = resolver.bindingFingerprint("${connection:exo}");
+        assertEquals(broad, resolver.bindingFingerprint("${connection:exo}"), "an unchanged identity keeps its binding");
+
+        connection.getOauth().setScopes(List.of("Mail.Read"));
+
+        assertTrue(!broad.equals(resolver.bindingFingerprint("${connection:exo}")), "the same secret, other scopes: another binding");
     }
 
     @Test

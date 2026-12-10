@@ -68,6 +68,15 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     private static final String META_SEQ = "seq";
     private static final String SEQ_FIELD = "metadata." + META_SEQ;
     private static final String COUNTER_ID = "ingestedFileSeq";
+    /**
+     * Set on a copy from the moment its bytes are written until its sequence is
+     * committed. A staged copy is invisible to every read, listing and count, so an
+     * upload the caller is later told failed can never have been ingested. A copy
+     * written before this marker existed has none and is visible.
+     */
+    private static final String META_STAGED = "staged";
+    private static final String STAGED_FIELD = "metadata." + META_STAGED;
+    private static final Bson NOT_STAGED = Filters.ne(STAGED_FIELD, true);
     private static final String VERSION_SEPARATOR = ":";
     private static final Bson ORDER = Sorts.ascending(SEQ_FIELD, "uploadDate", "_id");
 
@@ -94,7 +103,8 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
         Document metadata = new Document(META_SOURCE_KEY, sourceKey)
                 .append(META_FILE_ID, fileId)
                 .append(META_MIME_TYPE, mimeType)
-                .append(META_CONTENT_HASH, hash);
+                .append(META_CONTENT_HASH, hash)
+                .append(META_STAGED, true);
 
         try {
             // What is already there is noted first, then the replacement is written,
@@ -103,7 +113,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             // leaving the source with a document row and no bytes behind it; deleting
             // a snapshot rather than "everything that is not mine" means two uploads
             // of the same name racing leave a spare copy instead of leaving none.
-            Set<ObjectId> previous = objectIdsOf(byFileId(sourceKey, fileId));
+            Set<ObjectId> previous = objectIdsOf(visibleByFileId(sourceKey, fileId));
             ObjectId copy = bucket.uploadFromStream(fileName, new ByteArrayInputStream(content),
                     new GridFSUploadOptions().metadata(metadata));
             long seq;
@@ -129,7 +139,7 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
         // as the operator's one file, rather than twice.
         Map<String, StoredFile> newestByFileId = new LinkedHashMap<>();
         try {
-            for (GridFSFile file : bucket.find(Filters.eq("metadata." + META_SOURCE_KEY, sourceKey))
+            for (GridFSFile file : bucket.find(Filters.and(Filters.eq("metadata." + META_SOURCE_KEY, sourceKey), NOT_STAGED))
                     // _id breaks the tie: three uploads inside one millisecond share
                     // an uploadDate, and an ambiguous sort makes the list order — and
                     // which copy counts as current — a coin toss.
@@ -193,10 +203,14 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
      * The sequence is taken from a counter in the database as an upload completes,
      * so a copy that completed after {@code listed} was read always has a higher
      * one, whatever clock the instance that wrote it runs on; ordering by
-     * {@code uploadDate} could not promise that across instances. A listed copy
-     * with no sequence (written before sequences existed, or listed in the instant
-     * before its own was committed) supersedes nothing that can be proved, so only
-     * that copy is deleted.
+     * {@code uploadDate} could not promise that across instances.
+     * </p>
+     * <p>
+     * A copy with no sequence that is not staged was written before sequences
+     * existed. Every sequenced copy is newer than it, so deleting a sequenced
+     * version takes those too, and deleting a legacy version takes the legacy
+     * copies sorting before it. A copy still being uploaded is staged, hence never
+     * taken for a legacy one.
      */
     @Override
     public boolean deleteVersion(String sourceKey, StoredFile listed) {
@@ -217,18 +231,46 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
         }
         ObjectId target = new ObjectId(parts[0]);
         try {
+            // The id alone names a copy of any source: it must be this source's, this
+            // file's, before anything — it or a spare of it — is deleted.
+            GridFSFile targetFile = bucket.find(Filters.and(Filters.eq("_id", target),
+                    visibleByFileId(sourceKey, listed.fileId()))).first();
+            if (targetFile == null) {
+                return false;
+            }
+            Bson noSeq = Filters.exists(SEQ_FIELD, false);
             if (listedSeq != null) {
-                // Only copies the sequence proves superseded; the filter is the store's
-                // own number, never a timestamp.
-                for (GridFSFile older : bucket.find(Filters.and(byFileId(sourceKey, listed.fileId()),
-                        Filters.lt(SEQ_FIELD, listedSeq)))) {
-                    deleteIfPresent(older.getObjectId());
+                // The store's own number proves the copies below it superseded; a copy
+                // without one predates sequences and is older than every sequenced copy.
+                deleteCopies(bucket.find(Filters.and(visibleByFileId(sourceKey, listed.fileId()),
+                        Filters.or(Filters.lt(SEQ_FIELD, listedSeq), noSeq))));
+            } else {
+                // A listed legacy copy: only legacy copies sorting before it are provably
+                // superseded. A copy being uploaded now is staged, so it is not mistaken
+                // for one.
+                for (GridFSFile older : bucket.find(Filters.and(visibleByFileId(sourceKey, listed.fileId()), noSeq))
+                        .sort(ORDER)) {
+                    if (isOlder(older, targetFile)) {
+                        deleteIfPresent(older.getObjectId());
+                    }
                 }
             }
             return deleteIfPresent(target);
         } catch (RuntimeException e) {
             throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);
         }
+    }
+
+    private void deleteCopies(Iterable<GridFSFile> copies) {
+        for (GridFSFile copy : copies) {
+            deleteIfPresent(copy.getObjectId());
+        }
+    }
+
+    /** The order {@link #ORDER} gives copies that carry no sequence. */
+    private static boolean isOlder(GridFSFile candidate, GridFSFile reference) {
+        int byDate = candidate.getUploadDate().compareTo(reference.getUploadDate());
+        return byDate != 0 ? byDate < 0 : candidate.getObjectId().compareTo(reference.getObjectId()) < 0;
     }
 
     /**
@@ -245,7 +287,8 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             throw new IllegalStateException("The sequence counter did not answer");
         }
         long seq = ((Number) counter.get("value")).longValue();
-        if (files.updateOne(Filters.eq("_id", copy), Updates.set(SEQ_FIELD, seq)).getMatchedCount() == 0) {
+        if (files.updateOne(Filters.eq("_id", copy), Updates.combine(Updates.set(SEQ_FIELD, seq), Updates.unset(STAGED_FIELD)))
+                .getMatchedCount() == 0) {
             throw new IllegalStateException("The uploaded copy vanished before it was sequenced");
         }
         return seq;
@@ -293,7 +336,8 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             // one file to the operator, and counting it twice would push a source
             // over its own limit for reasons nobody can see.
             Document totals = files.aggregate(List.of(
-                    new Document("$match", new Document("metadata." + META_SOURCE_KEY, sourceKey)),
+                    new Document("$match", new Document("metadata." + META_SOURCE_KEY, sourceKey)
+                            .append(STAGED_FIELD, new Document("$ne", true))),
                     new Document("$sort", new Document(SEQ_FIELD, 1).append("uploadDate", 1).append("_id", 1)),
                     new Document("$group", new Document("_id", "$metadata." + META_FILE_ID)
                             .append("length", new Document("$last", "$length"))),
@@ -312,13 +356,17 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
 
     /** The current copy: the last one written wins. */
     private GridFSFile newest(String sourceKey, String fileId) {
-        return bucket.find(byFileId(sourceKey, fileId)).sort(Sorts.descending(SEQ_FIELD, "uploadDate", "_id")).first();
+        return bucket.find(visibleByFileId(sourceKey, fileId)).sort(Sorts.descending(SEQ_FIELD, "uploadDate", "_id")).first();
     }
 
     private Set<ObjectId> objectIdsOf(Bson filter) {
         return bucket.find(filter).into(new ArrayList<>()).stream()
                 .map(GridFSFile::getObjectId)
                 .collect(Collectors.toSet());
+    }
+
+    private static Bson visibleByFileId(String sourceKey, String fileId) {
+        return Filters.and(byFileId(sourceKey, fileId), NOT_STAGED);
     }
 
     private static Bson byFileId(String sourceKey, String fileId) {

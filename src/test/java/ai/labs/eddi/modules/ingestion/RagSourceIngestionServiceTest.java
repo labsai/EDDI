@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -1375,7 +1376,7 @@ class RagSourceIngestionServiceTest {
         @DisplayName("a file listing that fails does not hold back the vectors' removal; the files stay owed on their own (#1179)")
         void aFailedFileListingDoesNotBlockTheVectors() throws Exception {
             var source = uploadSource("src-files");
-            var failing = new java.util.concurrent.atomic.AtomicBoolean(false);
+            var failing = new AtomicBoolean(false);
             fileStore = new InMemoryIngestedFileStore() {
                 @Override
                 public synchronized List<StoredFile> list(String sourceKey) {
