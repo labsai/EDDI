@@ -64,4 +64,4 @@ and gives up tool calls on those models.
 - **Review follow-up:** the test helper `params(...)` now rejects an odd argument count with an `IllegalArgumentException` instead of an out-of-bounds read. The Platform Operator revision moved to 100 on the merge with main.
 - **CodeRabbit follow-up:** the Responses request now sends `store: false` when `store` is unset, instead of leaving the field out (the Responses API stores by default, which the Chat Completions path never did). Covered on the wire, sync and streaming.
 - **CodeRabbit follow-up:** `include: ["reasoning.encrypted_content"]` is now sent for the reasoning families with `store: true` too, because the tool loop never continues a stored response; `reasoningInclude` no longer looks at `store`.
-- **Merge with main:** the Platform Operator revision moved to 103; the unused `store` column was removed from the `includeRule` test.
+- **Merge with main:** the Platform Operator revision moved to 106; the unused `store` column was removed from the `includeRule` test.
