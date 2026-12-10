@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -92,9 +93,9 @@ class HealthLateWriteWindowTest {
         dirtyStore = new FakeDirtyStore();
         dailyStore = mock(IHealthDailyStore.class);
         doAnswer(inv -> {
-            daily.put(inv.getArgument(1), List.copyOf(inv.<List<HealthTurnAggregate>>getArgument(2)));
-            return null;
-        }).when(dailyStore).replaceDay(any(), any(), any());
+            daily.put(inv.getArgument(1), List.copyOf(inv.<List<HealthTurnAggregate>>getArgument(3)));
+            return true;
+        }).when(dailyStore).replaceDay(any(), any(), anyLong(), any());
         Instance<IHealthDirtyDayStore> dirtyInstance = mock(Instance.class);
         when(dirtyInstance.get()).thenReturn(dirtyStore);
         Instance<IHealthTurnStore> turnInstance = mock(Instance.class);
@@ -544,6 +545,13 @@ class HealthLateWriteWindowTest {
         @Override
         public synchronized Optional<LocalDate> earliestPending(String agentId, Instant markedBefore) {
             return entries.values().stream().filter(e -> e.agentId().equals(agentId) && e.markedAt().isBefore(markedBefore))
+                    .map(HealthDirtyDay::day).min(Comparator.naturalOrder());
+        }
+
+        @Override
+        public synchronized Optional<LocalDate> earliestPendingFrom(String agentId, LocalDate from, Instant markedBefore) {
+            return entries.values().stream()
+                    .filter(e -> e.agentId().equals(agentId) && !e.day().isBefore(from) && (e.markedAt().isBefore(markedBefore) || e.attempts() > 0))
                     .map(HealthDirtyDay::day).min(Comparator.naturalOrder());
         }
 

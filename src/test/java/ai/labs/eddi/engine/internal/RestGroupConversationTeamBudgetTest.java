@@ -51,7 +51,7 @@ class RestGroupConversationTeamBudgetTest {
     private RestGroupConversation rest;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         groupService = mock(IGroupConversationService.class);
         jsonSerialization = mock(IJsonSerialization.class);
         var identity = mock(SecurityIdentity.class);

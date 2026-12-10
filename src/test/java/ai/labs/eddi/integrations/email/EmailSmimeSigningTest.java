@@ -69,7 +69,7 @@ class EmailSmimeSigningTest {
 
     void certificate(SmimeTestCertificates.Leaf leaf) throws Exception {
         String pem = SmimeTestCertificates.pem(SmimeTestCertificates.issue(leaf));
-        when(resolver.resolveSmimeSigning(eq(REFERENCE), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
+        when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", pem, null));
     }
 
     @Nested
@@ -104,7 +104,7 @@ class EmailSmimeSigningTest {
         @Test
         @DisplayName("a connection that cannot be resolved holds the mail")
         void unresolvable() {
-            when(resolver.resolveSmimeSigning(eq(REFERENCE), any()))
+            when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any()))
                     .thenThrow(new ConnectionException(ConnectionException.Reason.NOT_FOUND, "Connection 'cert' does not exist."));
             assertThrows(MailSendException.class, () -> signing.prepare("i", settings(EmailControl.SignMode.REQUIRED, "cert"), mime));
         }
@@ -112,7 +112,7 @@ class EmailSmimeSigningTest {
         @Test
         @DisplayName("material that is not a certificate holds the mail")
         void unreadable() {
-            when(resolver.resolveSmimeSigning(eq(REFERENCE), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", "garbage", null));
+            when(resolver.resolveSmimeSigning(eq(REFERENCE), any(), any())).thenReturn(new ConnectionResolver.SmimeMaterial("cert", "garbage", null));
             assertThrows(MailSendException.class, () -> signing.prepare("i", settings(EmailControl.SignMode.REQUIRED, "cert"), mime));
         }
     }

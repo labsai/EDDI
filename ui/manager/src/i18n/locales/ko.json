@@ -3604,6 +3604,9 @@
     "selectGroup": "그룹 선택…",
     "unknownGroup": "{{id}} (찾을 수 없음)",
     "plaintextSecret": "{{fields}}을(를) 시크릿 볼트에 저장하고 ${vault:…}로 참조하세요. 평문 자격 증명은 저장되지 않습니다.",
+    "confirmOpenTitle": "마지막 허용 발신자를 제거할까요?",
+    "confirmOpenDesc": "허용 목록이 비어 있으면 모든 발신자가 에이전트를 실행할 수 있습니다. 제한은 발신자 인증뿐이며, 그것도 인증이 활성화된 경우에만 적용됩니다. 이 변경은 감사 로그에 기록됩니다.",
+    "confirmOpenConfirm": "저장하고 열기",
     "plaintextStored": "이 채널은 {{fields}}을(를) 평문으로 저장하고 있습니다. 시크릿 볼트로 옮긴 뒤 저장하여 참조로 바꾸세요.",
     "triggerReserved": "\"help\"는 예약어입니다. 봇이 대상 목록으로 응답하므로 트리거로 사용할 수 없습니다.",
     "triggerDuplicate": "이 트리거는 이미 이 대상에 있습니다.",
@@ -3628,7 +3631,8 @@
       "newer": "최신",
       "same": "서로 다른 두 버전을 선택하세요.",
       "olderWindow": "이전 버전의 마지막",
-      "needTwo": "이 에이전트에는 버전이 하나뿐이라 아직 비교할 것이 없습니다."
+      "needTwo": "이 에이전트에는 버전이 하나뿐이라 아직 비교할 것이 없습니다.",
+      "noTurns": "v{{version}}은(는) 해당 기간에 턴이 없어 값이 없습니다."
     },
     "profile": {
       "open": "프로필",
@@ -3655,6 +3659,7 @@
       "overrideReason": "이유",
       "overrideReasonPlaceholder": "이 지표를 무시하는 이유는 무엇인가요?",
       "removeOverride": "예외 제거",
+      "removeThreshold": "{{measure}} 임계값 제거",
       "addOverride": "예외 추가",
       "green": "{{measure}}: 초록 임계값",
       "red": "{{measure}}: 빨강 임계값",
@@ -3716,7 +3721,8 @@
       "worse": "악화",
       "vsBaseline": "이전 기간 대비",
       "significant": "유의미",
-      "notSignificant": "정상 변동 범위 내"
+      "notSignificant": "유의하지 않음 또는 데이터 부족",
+      "untested": "유의성 검정 안 함"
     },
     "critical": "핵심 지표: 에이전트의 상태를 좌우합니다",
     "informational": "참고용",
@@ -3747,7 +3753,8 @@
       "selfReported": "자체 보고",
       "selfReportedHint": "에이전트 자신의 모델이 문제가 해결되었다고 보고했습니다. 근거가 약합니다.",
       "shareNote": "해결된 세션의 출처",
-      "whatMeans": "이 분류는 무슨 뜻인가요?"
+      "whatMeans": "이 분류는 무슨 뜻인가요?",
+      "withheld": "결과가 확인된 세션이 너무 적어 구성 비율을 표시하지 않습니다. 출처별 세션 수:"
     },
     "restricted": "이 섹션에 접근할 권한이 없습니다.",
     "noMeasures": "이 섹션에는 아직 지표가 없습니다.",
@@ -3756,9 +3763,9 @@
     "coverage": "결과 커버리지 {{value}}",
     "sessions": {
       "reviewDisabledTitle": "이 버전에서는 대화 검토가 꺼져 있습니다",
-      "reviewDisabledBody": "상태 수치에는 필요하지 않지만, 그 근거가 된 세션을 나열하려면 필요합니다. 에이전트 설정에서 대화 검토를 켜고 새 버전을 배포하세요.",
-      "forbiddenTitle": "이 에이전트의 대화를 읽을 권한이 없습니다",
-      "forbiddenBody": "세션을 나열하려면 에이전트의 대화를 읽을 권한이 필요합니다. 에이전트 소유자에게 접근 권한을 요청하세요.",
+      "reviewDisabledBody": "상태 수치에는 필요하지 않지만 그 근거가 되는 세션을 나열하려면 필요합니다. 에이전트 설정에서 대화 검토를 켜고 새 버전을 배포하거나, 켜진 버전을 선택하세요.",
+      "forbiddenTitle": "이 에이전트를 관리하는 사람만 세션을 나열할 수 있습니다",
+      "forbiddenBody": "세션을 나열하려면 대화 검토와 마찬가지로 에이전트에 대한 편집 권한이 필요합니다. 상태 수치 자체는 에이전트를 볼 수 있는 모든 사람이 볼 수 있습니다. 에이전트 소유자에게 권한을 요청하세요.",
       "title": "세션",
       "empty": "일치하는 세션이 없습니다.",
       "started": "시작",
@@ -3771,11 +3778,14 @@
       "open": "열기",
       "more": "다음 페이지",
       "evidence": "근거: {{list}}",
-      "previous": "이전 페이지"
+      "previous": "이전 페이지",
+      "notJudged": "이 출처는 결과를 평가하지 않습니다",
+      "provisionalHint": "아직 비활성 기간 안입니다. 이후 턴이 이 결과를 바꿀 수 있습니다.",
+      "reviewScope": "대화 검토가 켜진 버전의 세션만 표시됩니다."
     },
     "noTrend": "추세를 보여 줄 만큼 데이터가 있는 날이 충분하지 않습니다.",
     "seriesError": "일부 추세를 불러오지 못했습니다.",
-    "sparklineLabel": "기간 중 {{label}}, {{min}}에서 {{max}}까지",
+    "sparklineLabel": "기간 중 {{label}}: {{min}}~{{max}} 범위",
     "noReasons": "주의가 필요한 지표가 없습니다.",
     "overview": {
       "noStatus": "아직 상태를 사용할 수 없습니다",
@@ -3791,7 +3801,8 @@
       "sortTraffic": "트래픽",
       "incident_other": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
       "loadMore": "더 보기",
-      "incident_one": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}"
+      "incident_one": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
+      "emptyStatus": "이 배포에서는 아직 에이전트 상태를 계산하지 않아 상태 필터와 일치하는 에이전트가 없습니다."
     },
     "measures": {
       "agentFailureRate": "에이전트로 인한 실패",
@@ -3815,7 +3826,8 @@
       "engagedSessions": "상호작용이 있는 세션",
       "distinctUsers": "고유 사용자",
       "returningUserShare": "재방문 사용자",
-      "turnsPerSession": "세션당 턴"
+      "turnsPerSession": "세션당 턴",
+      "apdexWithT": "응답 시간(Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "신뢰성",
@@ -4922,7 +4934,8 @@
       "thumbprintFormat": "올바른 길이의 지문이 아닙니다. x5t#S256에는 SHA-256 지문, x5t에는 SHA-1 지문이 필요합니다 — 16진수 또는 base64url로 입력하세요.",
       "thumbprintRequiredEntra": "Microsoft Entra는 인증서 지문으로만 키를 식별합니다. 앱 등록에 업로드한 인증서의 지문을 붙여 넣으세요.",
       "accountCheckRequired": "전용 메일함 연결은 연결된 계정이 해당 메일함인지 확인하는 방법을 지정해야 합니다.",
-      "accountCheckOriginRequired": "허용 출처에 https://gmail.googleapis.com을 추가하세요. 메일함의 계정은 Gmail API에서 읽습니다."
+      "accountCheckOriginRequired": "허용 출처에 https://gmail.googleapis.com을 추가하세요. 메일함의 계정은 Gmail API에서 읽습니다.",
+      "originNotSmtp": "서명 인증서에는 서명할 메일의 SMTP 릴레이를 나열합니다: smtps://host 또는 smtp://host:587."
     },
     "backToList": "연결 목록으로 돌아가기",
     "headerSecret": "저장된 비밀 값",
@@ -4995,7 +5008,11 @@
       "unlinkTitle": "이 메일함의 연결을 해제할까요?",
       "unlinkBody": "{{address}}은(는) 더 이상 이 연결로 읽을 수 없으며, 메일함을 다시 연결할 때까지 해당 이메일 통합은 연결되지 않음으로 실패합니다.",
       "linked": "메일함이 \"{{name}}\"에 연결되었습니다. 해당 이메일 통합은 다음 폴링부터 메일을 읽습니다."
-    }
+    },
+    "smimeHint": "먼저 인증서를 볼트에 저장하세요. base64로 인코딩된 PKCS#12(.p12/.pfx) 키 저장소이거나, 개인 키 뒤에 인증서 체인이 이어지는 PEM 텍스트입니다. 인증서는 이 인증서로 서명하는 메일함 주소로 발급되어야 합니다.",
+    "smimeCertificate": "인증서와 개인 키",
+    "smimePassword": "키 저장소 또는 키 비밀번호(선택)",
+    "smimeOriginsHint": "이 인증서가 서명할 수 있는 메일의 SMTP 릴레이를 나열하세요. 예: smtp://smtp.office365.com:587 또는 smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "모든 작업 공간",
@@ -5655,7 +5672,28 @@
       "title": "테스트 실행",
       "turn": "턴 {{index}}",
       "repetition": "반복 {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} 통과(필요: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} 통과(필요: {{needed}})",
+      "callArguments": "인수",
+      "approvals": "승인",
+      "captured": "캡처한 값",
+      "argumentsOmitted": "(인수가 기록되지 않음)",
+      "argumentsTruncated": "(잘림)",
+      "approvalUndecided": "결정되지 않음",
+      "value": {
+        "APPROVED": "승인됨",
+        "REJECTED": "거부됨",
+        "TIMEOUT": "시간 초과",
+        "MOCKED": "모의",
+        "LIVE": "실제",
+        "NOT_EXECUTED": "실행 안 됨",
+        "BLOCKED": "차단됨",
+        "TOOL_CALL": "도구 호출",
+        "RULE": "규칙",
+        "WAIT_INDEFINITELY": "무기한 대기",
+        "AUTO_APPROVE": "자동 승인",
+        "AUTO_REJECT": "자동 거부",
+        "ABORT": "중단"
+      }
     },
     "suiteVersion": "스위트 v{{version}}",
     "status": {
@@ -5988,16 +6026,22 @@
       "targetAddressInvalid": "각 대상 주소는 올바른 이메일 주소여야 합니다.",
       "targetAddressNotReceived": "메일함이 받을 수 있도록 대상 주소는 별칭 중 하나이거나 메일함 주소의 플러스 주소여야 합니다.",
       "targetAddressDuplicate": "각 대상 주소는 하나의 대상만 가리킬 수 있습니다.",
-      "targetAllowedSendersInvalid": "대상의 각 허용 발신자는 user@domain, *@domain 또는 *@*.domain이어야 합니다."
+      "targetAllowedSendersInvalid": "대상의 각 허용 발신자는 user@domain, *@domain 또는 *@*.domain이어야 합니다.",
+      "smimeConnectionRequired": "서명 'required'에는 서명 연결이 필요합니다. 없으면 보내는 모든 메일이 보류됩니다.",
+      "smimeConnectionInvalid": "연결 이름에는 문자, 숫자, '.', '_', '-'만 쓸 수 있습니다."
     },
     "warning": {
       "openTrigger": "저장했지만 인터넷의 누구나 이 에이전트를 실행시킬 수 있습니다. 발신자 허용 목록이 없고 인증되지 않은 메일도 처리됩니다.",
       "toolsWithoutApprovals": "저장했지만 이 통합이 대상으로 하는 에이전트에 도구가 있고 도구 승인이 없습니다. 메일 내용은 신뢰할 수 없는 입력이므로, 무언가를 변경하는 도구에 hitlConfig.toolApprovals를 추가하세요.",
       "aiDisclosureDisabled": "저장했지만 답장에 더 이상 AI가 작성했다는 내용이 표시되지 않습니다. EU AI 법과 같은 투명성 규정은 사람들이 AI와 대화하고 있음을 알아야 한다고 요구합니다.",
       "honorReplyTo": "저장했지만 답장이 DMARC가 인증하지 않는 Reply-To 주소로 갑니다: 허용된 도메인에서 인증된 메일을 보낼 수 있는 사람은 누구나 답장이 갈 곳을 정할 수 있습니다.",
-      "allowlistEmptied": "저장했지만 허용 목록이 비었습니다. 발신자 인증 외에는 제한 없이 모든 발신자가 에이전트를 실행할 수 있습니다.",
+      "allowlistEmptied": "저장했지만 허용 목록이 비었습니다. 모든 발신자가 에이전트를 실행할 수 있습니다. 제한은 발신자 인증뿐이며, 그것도 인증이 활성화된 경우에만 적용됩니다.",
       "allowlistBroad": "저장했지만 허용 목록 항목 하나가 공개 접미사 전체(*@*.co.uk 등) 또는 이 통합의 자체 도메인을 허용합니다. 정확한 주소를 사용하세요.",
-      "mailboxNotLinked": "저장되었지만 메일함이 아직 전용 메일함 연결에 연결되지 않아 읽을 수 없습니다. 관리자가 연결 → 메일함 권한에서 연결합니다."
+      "mailboxNotLinked": "저장되었지만 메일함이 아직 전용 메일함 연결에 연결되지 않아 읽을 수 없습니다. 관리자가 연결 → 메일함 권한에서 연결합니다.",
+      "smimeNoCertificate": "저장했지만 메일이 서명 없이 나갑니다. S/MIME 서명이 켜져 있으나 SMIME_SIGNING 연결이 지정되지 않았습니다. S/MIME 서명에서 연결을 추가하거나 서명을 끄세요.",
+      "smimeCertificateUnusable": "저장했지만 S/MIME 인증서로 이 메일함의 메일에 서명할 수 없습니다(주소 불일치, 키 용도 누락, 만료 또는 불완전한 체인). 그래서 메일이 서명 없이 나갑니다.",
+      "smimeCertificateExpiring": "저장했습니다. S/MIME 인증서가 30일 이내에 만료됩니다. 갱신하고 SMIME_SIGNING 연결을 업데이트하세요.",
+      "smimeUntrustedChain": "저장했지만 S/MIME 인증서가 공개적으로 신뢰할 수 있는 루트로 이어지지 않아, 수신자의 메일 클라이언트에서 서명이 신뢰할 수 없다고 표시됩니다."
     },
     "defaultTargetHint": "기본 대상은 플러스 태그(invoices+urgent@…)나 제목이 다른 대상의 트리거와 일치하지 않는 모든 메일을 받습니다. 생성 후 대상을 더 추가할 수 있습니다.",
     "triggerLabel": "플러스 태그 또는 제목 단어",
@@ -6031,6 +6075,10 @@
     "replyTemplateHint": "에이전트의 답변을 감쌉니다. 답변은 텍스트로 삽입되며 템플릿으로 실행되지 않습니다. 변수:",
     "noteDkim": "답장에는 메일함 도메인에 대해 발신 메일에 DKIM 서명을 하는 메일 서버와 해당 도메인의 DMARC 레코드가 필요합니다. {{productName}}은(는) 서명하지 않습니다. 이것이 없으면 답장이 스팸으로 분류되거나 거부됩니다. Exchange Online과 대부분의 호스팅 업체는 도메인에 DKIM을 활성화하면 제출된 메일에 서명합니다.",
     "noteBounces": "영구적으로 반송된 답장은 해당 주소를 이 통합의 수신 거부 목록에 추가하며, 관리자가 해제할 때까지 {{productName}}은(는) 그 주소로 아무것도 보내지 않습니다(POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "ownerDigest": "일일 메일 요약",
+    "ownerDigestOff": "끄기",
+    "ownerDigestDaily": "매일",
+    "ownerDigestHint": "매일: 허용된 소유자 주소로 전날(UTC) 받은 메일 수를 결과별로 정리한 메일이 하루에 한 번 발송됩니다(주소나 내용은 포함되지 않음). 시스템 메일러가 구성되어 있고, 소유자 주소가 수신자 도메인 정책을 통과하며, 전날 루프 거부 외의 받은 메일이 있을 때만 발송됩니다.",
     "addressingSection": "수신 지정",
     "actWhen": "처리 대상",
     "actWhenAddressed": "{{productName}}을(를) 수신자로 지정한 메일만",
@@ -6045,7 +6093,52 @@
     "targetAllowedSenders": "이 대상에 허용된 발신자",
     "targetAllowedSendersHint": "설정하면 메일이 어떻게 전달되었든, 이 중 하나와 일치하는 인증된 발신자만 이 대상에 도달합니다. 그 밖의 발신자는 거부되며, 대신 기본 대상으로 보내지지 않습니다.",
     "mailboxLinked": "이 메일함은 연결에 연결되어 있습니다.",
-    "mailboxNotLinked": "이 메일함은 아직 연결에 연결되지 않아 읽을 수 없습니다. 연결 → 메일함 권한에서 연결하세요."
+    "mailboxNotLinked": "이 메일함은 아직 연결에 연결되지 않아 읽을 수 없습니다. 연결 → 메일함 권한에서 연결하세요.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM이 사용자의 도메인으로 서명합니다",
+        "dkimUnaligned": "DKIM이 다른 도메인으로 서명합니다",
+        "dkimMissing": "DKIM 서명 없음",
+        "dkimInconclusive": "DKIM: Microsoft 365 내부에서는 판단할 수 없음",
+        "dkimFailed": "DKIM 서명을 검증할 수 없음",
+        "dkimDnsTemporary": "DNS 조회 실패",
+        "smimeVerified": "S/MIME 서명 검증됨",
+        "smimeMissing": "S/MIME 서명이 필요했지만 도착하지 않음",
+        "smimeOff": "S/MIME 서명 없음",
+        "smimeInvalid": "S/MIME 서명을 검증할 수 없음",
+        "smimeWrongSigner": "S/MIME 인증서가 다른 주소용임",
+        "smimeUntrustedRoot": "S/MIME 서명은 확인되었지만 루트가 공개적으로 신뢰되지 않음",
+        "smimeChainBroken": "S/MIME 서명은 확인되었지만 인증서 체인이 끊어져 있음",
+        "dmarcPresent": "DMARC 레코드가 게시됨",
+        "dmarcAbsent": "DMARC 레코드 없음",
+        "dmarcUnknown": "DMARC를 확인할 수 없음",
+        "sendFailed": "테스트 메일을 보낼 수 없음",
+        "testExpired": "테스트 메일이 돌아오지 않음"
+      },
+      "rateLimited": "자체 테스트는 시간당 최대 5회입니다. 나중에 다시 시도하세요.",
+      "hint": "메일함에서 자신에게 SMTP 릴레이를 통해 짧은 메일 한 통을 보내고, 다음 폴링에서 읽어 들여 공급자가 어떻게 서명하는지(DKIM, DMARC)와 S/MIME 서명이 유효한지 알려 줍니다. 에이전트 대화는 시작하지 않습니다.",
+      "noSmtp": "먼저 SMTP 호스트를 설정하고 저장하세요. 테스트는 이를 통해 전송됩니다.",
+      "unsaved": "테스트는 저장된 설정을 사용합니다. 변경 사항을 테스트하려면 먼저 저장하세요.",
+      "run": "자체 테스트 실행",
+      "waiting": "테스트 메일을 보냈습니다. 다음 메일함 폴링에서 읽어 들이기를 기다리는 중…",
+      "done": "테스트 메일이 돌아왔습니다.",
+      "expired": "테스트 메일이 15분 안에 돌아오지 않았습니다.",
+      "sendFailed": "테스트 메일을 보낼 수 없었습니다.",
+      "sentSigned": "(S/MIME 서명하여 보냄)",
+      "sentUnsigned": "(서명 없이 보냄)",
+      "title": "발송 상태 자체 테스트"
+    },
+    "sendingSection": "발송(SMTP)",
+    "smtpTriggerHint": "답장하지 않는 트리거 모드에서는 선택 사항이며, 릴레이는 발송 상태 자체 테스트에만 사용됩니다.",
+    "smimeSection": "S/MIME 서명",
+    "smimeSign": "보내는 메일에 서명",
+    "smimeSignOn": "켜짐 — 인증서가 구성되어 있으면 서명(기본값)",
+    "smimeSignRequired": "필수 — 서명 없는 메일은 절대 보내지 않음",
+    "smimeSignOff": "꺼짐",
+    "smimeSignRequiredHint": "인증서가 없거나 만료되었거나 일치하지 않으면 보내는 메일을 보류하고 소유자에게 알립니다. 서명 없이 나가는 메일은 없습니다.",
+    "smimeSignHint": "수신자의 메일 클라이언트는 서명된 메일을 이 메일함에서 온 것으로 표시합니다. 시스템 메일러가 보내는 메일(소유자 알림)은 서명되지 않습니다.",
+    "smimeConnection": "서명 인증서 연결",
+    "smimeConnectionHint": "메일함 주소로 발급된 인증서를 담은 SMIME_SIGNING 연결의 이름입니다. 해당 허용 목록에 SMTP 출처가 있어야 합니다."
   },
   "emailSenders": {
     "loading": "발신자 목록을 불러오는 중…",
@@ -6380,5 +6473,46 @@
     "approved": "변경이 승인되어 적용되었습니다",
     "rejected": "변경이 거부되었습니다. 아무것도 적용되지 않았습니다",
     "approveBlockedDirty": "먼저 할당량 편집 내용을 저장하거나 페이지를 새로 고쳐 버리세요. 승인 후에 저장하면 승인된 할당량을 덮어씁니다."
+  },
+  "emailLog": {
+    "title": "메일 로그",
+    "description": "로그 보존 기간(배포에서 변경하지 않았다면 30일) 동안 이 통합이 받거나 보낸 모든 메일과 메일이 처리되지 않은 이유입니다. 메일 로그는 제목과 본문을 저장하지 않습니다.",
+    "lookupLabel": "Message-ID 조회",
+    "lookupAction": "조회",
+    "lookupHint": "메일 클라이언트의 \"원본 보기\" 또는 \"소스 보기\"에서 확인할 수 있는 메일의 Message-ID 헤더입니다.",
+    "lookupNotFound": "로그에 이 Message-ID의 메일이 없습니다. 가져온 적이 없거나(다른 폴더, 스팸) 로그 보존 기간보다 오래된 메일입니다.",
+    "directionIn": "수신",
+    "directionOut": "발신",
+    "allDirections": "모든 방향",
+    "allStates": "모든 상태",
+    "allReasons": "모든 사유",
+    "colTime": "시간",
+    "colDirection": "방향",
+    "colCounterpart": "발신자 / 수신자",
+    "colState": "상태",
+    "colReason": "사유",
+    "colConversation": "대화",
+    "empty": "로그에 메일이 없습니다",
+    "emptyHint": "이 필터와 일치하는 항목이 없거나 통합이 아직 메일을 가져오지 않았습니다.",
+    "loadMore": "더 보기"
+  },
+  "teamsChannel": {
+    "appId": "Microsoft 앱 ID",
+    "appIdHint": "필수. Azure Bot의 Microsoft 앱 ID입니다.",
+    "tenantId": "테넌트 ID",
+    "tenantIdHint": "필수. 봇의 단일 테넌트 앱 등록이 속한 Entra 테넌트입니다.",
+    "connection": "연결",
+    "connectionHint": "필수. 같은 앱 ID에 대한 SERVICE OAuth 클라이언트 자격 증명 연결로, 테넌트의 토큰 URL과 범위 https://api.botframework.com/.default를 사용합니다. 저장 시 증명을 위해 토큰을 하나 받습니다.",
+    "allowedTenantIds": "추가 허용 테넌트",
+    "allowedTenantIdsHint": "선택 사항, 쉼표로 구분. 비워 두면 봇 자신의 테넌트만 허용합니다.",
+    "conversationId": "채널 또는 그룹 채팅 ID",
+    "conversationIdHint": "선택 사항. 이 통합이 응답하는 19:… 대화입니다. 개인 채팅을 처리하려면 비워 두세요.",
+    "downloadFailed": "앱 패키지를 다운로드할 수 없습니다(HTTP {{status}}).",
+    "saveBeforeDownload": "앱 패키지를 다운로드하려면 채널을 Teams 통합으로 저장하세요.",
+    "packageVersion": "패키지 버전",
+    "packageVersionHint": "설치된 앱을 업데이트할 때마다 올리세요. 버전이 올라가지 않은 업데이트는 Teams가 거부합니다. 숫자 세 개(예: 1.0.1).",
+    "endpointHint": "이 URL을 Azure Bot의 구성 → 메시징 엔드포인트 필드에 붙여 넣으세요. 모든 Teams 통합이 공유합니다.",
+    "appPackageHint": "Teams(앱 → 앱 관리 → 앱 업로드) 또는 Teams 관리 센터에서 앱 패키지를 업로드하세요.",
+    "downloadAppPackage": "앱 패키지 다운로드"
   }
 }

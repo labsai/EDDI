@@ -276,7 +276,17 @@ public class HealthErasureWriter implements AsyncErasureWriter {
     }
 
     private long eraseTurns(String conversationId) {
-        HealthDeletedRows deleted = store.deleteConversationReturningDays(conversationId);
+        HealthDeletedRows deleted;
+        try {
+            deleted = store.deleteConversationReturningDays(conversationId);
+        } catch (HealthStoreException e) {
+            // The delete may have removed rows before it failed: their days still need
+            // recomputing, or the daily rows keep counts a retry no longer finds.
+            if (e.mayHaveDeleted() != null) {
+                markDeleted(conversationId, List.of(), e.mayHaveDeleted());
+            }
+            throw e;
+        }
         if (deleted == null) {
             // Nothing to mark; countForConversation still verifies the rows are gone.
             return 0;
@@ -323,6 +333,12 @@ public class HealthErasureWriter implements AsyncErasureWriter {
         }
     }
 
+    /**
+     * The conversation's turn rows and markers, its sessions and its pending rating
+     * mark ({@link IHealthOutcomeStore#countByConversationId}): a mark a shutdown
+     * kept while the delete ran fails the verification, so the delete is retried
+     * rather than reported complete with it left behind.
+     */
     @Override
     public long countForConversation(String conversationId) {
         IHealthOutcomeStore sessions = resolved(outcomes);

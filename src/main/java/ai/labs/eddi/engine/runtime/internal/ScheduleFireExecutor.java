@@ -47,6 +47,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -253,6 +254,25 @@ public class ScheduleFireExecutor {
      * @return the completed fire log
      */
     public ScheduleFireLog fire(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
+        // A schedule a tainted turn created or changed carries the origin taint (email
+        // plan v3 §5.3), and so does all its fire does — every branch, the team cadence
+        // discussion and the conversation strategies alike — on top of whatever taint
+        // the thread already has (a manual fire from a tainted request).
+        String origin = TurnOrigin.fromMetadata(schedule.getMetadata());
+        if (origin == null) {
+            return fireBound(schedule, instanceId, attemptNumber);
+        }
+        try {
+            return TurnOrigin.callWith(origin, () -> fireBound(schedule, instanceId, attemptNumber));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            // fireBound records every failure as a fire log; nothing checked escapes it.
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private ScheduleFireLog fireBound(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
         Map<String, Object> md = schedule.getMetadata();
         if (HitlSchedules.isHitlTimeout(md)) {
             // HITL timeout fast-path — isolate exceptions and record a fire log for
@@ -1126,8 +1146,8 @@ public class ScheduleFireExecutor {
             HealthRollupService.Result result = healthRollupService.run();
             worthLogging = !result.isEmpty();
             if (worthLogging) {
-                LOGGER.debugf("[SCHEDULE] Health rollup: sessions=%d, days=%d, rows=%d, skipped=%d, failed=%d, pending=%d", result.sessions(),
-                        result.days(), result.rows(), result.skipped(), result.failed(), result.pending());
+                LOGGER.debugf("[SCHEDULE] Health rollup: sessions=%d, days=%d, rows=%d, skipped=%d, failed=%d, superseded=%d, pending=%d",
+                        result.sessions(), result.days(), result.rows(), result.skipped(), result.failed(), result.superseded(), result.pending());
             }
         } catch (Exception e) {
             status = ScheduleConfiguration.FireStatus.FAILED.name();
@@ -1135,10 +1155,14 @@ public class ScheduleFireExecutor {
             worthLogging = true;
             LOGGER.warnf(e, "[SCHEDULE] Health rollup failed (schedule %s)", schedule.getId());
         }
+        // An interrupted outcome wait leaves the flag set; park it so the FAILED fire
+        // log can check out a store connection, then restore it (see restoreInterrupt).
+        boolean interrupted = Thread.interrupted();
         if (!worthLogging) {
+            restoreInterrupt(interrupted);
             return fireLogOf(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0);
         }
-        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", false);
+        return recordFire(null, schedule, startedAt, status, instanceId, null, errorMessage, attemptNumber, 0.0, "health rollup", interrupted);
     }
 
     private ScheduleFireLog fireHitlAutonomyMaintenance(ScheduleConfiguration schedule, String instanceId, int attemptNumber) {
@@ -1734,6 +1758,11 @@ public class ScheduleFireExecutor {
      * state of a conversation whose timed-out attempt is still running reads
      * {@code READY}. Once that turn has stopped and left no record of the
      * occurrence, the reset is allowed.
+     * <p>
+     * The record is looked up under every key the run's attempts can have used
+     * ({@link #storedRunIdsOf}), not only the one a polled retry would use next: a
+     * dead-lettered row whose last attempt was a manual fire committed that turn
+     * under the click's own key.
      */
     public boolean occurrenceMayStillLandIn(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
@@ -1745,8 +1774,18 @@ public class ScheduleFireExecutor {
                 return true;
             }
             ConversationMemorySnapshot existing = loadPersistentConversation(schedule, conversationId);
-            return existing != null && (existing.getConversationState() == ConversationState.IN_PROGRESS
-                    || occurrenceRecordedIn(existing, runIdOf(schedule)));
+            if (existing == null) {
+                return false;
+            }
+            if (existing.getConversationState() == ConversationState.IN_PROGRESS) {
+                return true;
+            }
+            for (String runId : storedRunIdsOf(schedule)) {
+                if (occurrenceRecordedIn(existing, runId)) {
+                    return true;
+                }
+            }
+            return false;
         } catch (Exception e) {
             LOGGER.warnf("[SCHEDULE] Could not read persistent conversation %s of schedule %s: %s", sanitize(conversationId),
                     sanitize(schedule.getId()), e.getMessage());
@@ -1766,12 +1805,18 @@ public class ScheduleFireExecutor {
      * within {@link #END_WAIT}. The end runs in the conversation's turn order
      * ({@code IConversationService.endInTurnOrder}). One that is running or paused
      * on a human is left as it is, for the same reason a rollover leaves it, and so
-     * is one the schedule does not own (another agent's, another user's, or gone).
-     * Never throws.
+     * is one the schedule does not own (another agent's, another user's, gone, or
+     * the conversation an agent check-back was booked into: that one is the user's
+     * chat, which the check-back only continues). Never throws.
      */
     public boolean endPersistentConversation(ScheduleConfiguration schedule) {
         String conversationId = schedule != null ? schedule.getPersistentConversationId() : null;
         if (conversationId == null || conversationId.isBlank()) {
+            return false;
+        }
+        if (FollowUpTools.continuesBookersConversation(schedule)) {
+            LOGGER.debugf("[SCHEDULE] Check-back %s continues conversation %s it did not create — not ended", sanitize(schedule.getId()),
+                    sanitize(conversationId));
             return false;
         }
         try {
@@ -1944,6 +1989,30 @@ public class ScheduleFireExecutor {
             return recorded;
         }
         return run;
+    }
+
+    /**
+     * Every run id the attempts of a stored row's current run can have sent their
+     * turns under, for a check made outside a fire (the reset). A fire knows its
+     * one run id ({@link #runIdOf}); a row read later does not know which kind of
+     * attempt ran last. The run of its due time always counts. So does the run id a
+     * manual fire recorded on the row before sending its turn, when it belongs to
+     * that due time and the row is still on that run
+     * ({@link ScheduleConfiguration.FireStatus#holdsUnresolvedRun}) - including a
+     * {@code DEAD_LETTERED} row, which {@link #runIdOf} never sees (a requeue makes
+     * it {@code PENDING} first) and so never reads the record for. Both can hold a
+     * turn: a polled attempt under the plain id, then a "fire now" of the failed
+     * row under its own.
+     */
+    static List<String> storedRunIdsOf(ScheduleConfiguration schedule) {
+        Instant due = schedule.getNextFire();
+        String run = schedule.getId() + "@" + (due == null ? "none" : Long.toString(due.toEpochMilli()));
+        String recorded = schedule.getOccurrenceRunId();
+        ScheduleConfiguration.FireStatus status = schedule.getFireStatus();
+        if (status != null && status.holdsUnresolvedRun() && recorded != null && recorded.startsWith(run + "#")) {
+            return List.of(run, recorded);
+        }
+        return List.of(run);
     }
 
     /**

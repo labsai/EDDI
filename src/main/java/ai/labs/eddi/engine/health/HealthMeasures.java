@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.health;
 import ai.labs.eddi.engine.health.HealthDefaults.Definition;
 import ai.labs.eddi.engine.health.HealthDefaults.Direction;
 import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
+import ai.labs.eddi.engine.health.model.HealthProfile.MeasureOverride;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.report.HealthReports.BreakdownEntry;
@@ -15,6 +16,7 @@ import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
 import ai.labs.eddi.engine.health.report.HealthReports.Interval;
 import ai.labs.eddi.engine.health.report.HealthReports.Measure;
 import ai.labs.eddi.engine.health.report.HealthReports.Section;
+import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -50,6 +52,9 @@ public final class HealthMeasures {
     static final String HINT_RATINGS_UNAVAILABLE = "Ratings could not be read";
     static final String HINT_MIXED_APDEX = "Days of this period were rolled up with different Apdex thresholds (eddi.health.apdex-t)";
     static final String HINT_USAGE_UNAVAILABLE = "Older than the turn-row retention: people and sessions are not counted";
+    static final String HINT_NOT_ROLLED_UP = "Not rolled up yet: the sessions are counted, their spend is not";
+    static final String HINT_NO_TURNS = "This version has no turns in this window";
+    static final String HINT_APDEX_T_CHANGED = "Not compared: the two periods were rolled up with different Apdex thresholds (eddi.health.apdex-t)";
 
     /** Rating counts of a period (conversation ratings and reply thumbs). */
     public record RatingStats(long conversationRatings, Double conversationAverage, long thumbsUp, long thumbsDown) {
@@ -223,20 +228,33 @@ public final class HealthMeasures {
      *            the period's sessions, or {@code null} when they cannot be counted
      *            (older than the retention, or not readable); sessions, engaged
      *            sessions and turns per session come from here when present
+     * @param noTurns
+     *            the period holds no turn at all (a compare side whose version has
+     *            none): every measure is {@code null}, never a measured zero
      */
-    public record PeriodData(Totals totals, HealthUsage usage, RatingStats ratings, double exposureDays, OutcomeStats outcomes) {
+    public record PeriodData(Totals totals, HealthUsage usage, RatingStats ratings, double exposureDays, OutcomeStats outcomes, boolean noTurns) {
         public PeriodData {
             totals = totals == null ? Totals.EMPTY : totals;
         }
 
         /** Without outcomes. */
         public PeriodData(Totals totals, HealthUsage usage, RatingStats ratings, double exposureDays) {
-            this(totals, usage, ratings, exposureDays, null);
+            this(totals, usage, ratings, exposureDays, null, false);
+        }
+
+        /** With outcomes, and turns. */
+        public PeriodData(Totals totals, HealthUsage usage, RatingStats ratings, double exposureDays, OutcomeStats outcomes) {
+            this(totals, usage, ratings, exposureDays, outcomes, false);
         }
 
         /** Two such periods compare at equal exposure. */
         public PeriodData(Totals totals, HealthUsage usage, RatingStats ratings) {
-            this(totals, usage, ratings, 1.0, null);
+            this(totals, usage, ratings, 1.0, null, false);
+        }
+
+        /** A period without a single turn, at the given exposure. */
+        public static PeriodData withoutTurns(double exposureDays) {
+            return new PeriodData(Totals.EMPTY, null, null, exposureDays, null, true);
         }
     }
 
@@ -278,6 +296,14 @@ public final class HealthMeasures {
      *            {@code restricted} and empty
      */
     public static Map<String, Object> sections(PeriodData current, PeriodData baseline, boolean qualityRestricted) {
+        return sections(current, baseline, qualityRestricted, null);
+    }
+
+    /**
+     * Every section with its measures, banded and flagged critical by the agent's
+     * effective health profile ({@code null}: the measure definitions' defaults).
+     */
+    public static Map<String, Object> sections(PeriodData current, PeriodData baseline, boolean qualityRestricted, EffectiveHealthProfile profile) {
         Map<String, List<Measure>> bySection = new LinkedHashMap<>();
         for (String section : HealthDefaults.SECTIONS) {
             bySection.put(section, new ArrayList<>());
@@ -286,7 +312,7 @@ public final class HealthMeasures {
             if (qualityRestricted && HealthDefaults.QUALITY.equals(definition.section())) {
                 continue;
             }
-            bySection.get(definition.section()).add(measure(definition.id(), current, baseline));
+            bySection.get(definition.section()).add(measure(definition.id(), current, baseline, profile));
         }
         Map<String, Object> sections = new LinkedHashMap<>();
         for (Map.Entry<String, List<Measure>> entry : bySection.entrySet()) {
@@ -310,12 +336,26 @@ public final class HealthMeasures {
 
     /** One measure; {@code baseline} may be null. Unknown ids answer null. */
     public static Measure measure(String id, PeriodData current, PeriodData baseline) {
-        Definition d = HealthDefaults.of(id);
-        if (d == null) {
+        return measure(id, current, baseline, null);
+    }
+
+    /**
+     * One measure under an agent's effective health profile: its thresholds, its
+     * critical flag and its kind (a budget makes a cost measure scored). A measure
+     * an active override ignores keeps its band and says so in its hint. With
+     * {@code profile == null} the definitions' defaults apply.
+     */
+    public static Measure measure(String id, PeriodData current, PeriodData baseline, EffectiveHealthProfile profile) {
+        Definition base = HealthDefaults.of(id);
+        if (base == null) {
             return null;
         }
+        Definition d = profile == null
+                ? base
+                : new Definition(base.id(), base.section(), base.label(), profile.kind(base), profile.critical(base.id()), base.unit(),
+                        base.direction(), base.minSample(), base.sampleNoun(), profile.thresholds(base.id()));
         Stat now = stat(id, current);
-        Stat before = baseline == null ? null : stat(id, baseline);
+        Stat before = baseline == null || !comparable(id, current, baseline) ? null : stat(id, baseline);
         Double baselineValue = before == null ? null : before.value();
         double ratio = baseline == null ? 1.0 : exposureRatio(current, baseline);
         if (before != null && before.test() instanceof Count && baselineValue != null) {
@@ -327,6 +367,9 @@ public final class HealthMeasures {
         boolean significant = before != null && significant(d, now, before, ratio);
         String band = "GREY";
         String hint = now.hint();
+        if (hint == null && now.value() != null && baseline != null && before == null) {
+            hint = HINT_APDEX_T_CHANGED;
+        }
         if (now.value() != null) {
             if (now.n() < d.minSample()) {
                 hint = hint != null ? hint : "Fewer than " + d.minSample() + " " + d.sampleNoun() + " in this period";
@@ -334,8 +377,71 @@ public final class HealthMeasures {
                 band = HealthDefaults.band(now.value(), d.thresholds());
             }
         }
+        MeasureOverride ignored = profile == null ? null : profile.ignored(d.id());
+        if (ignored != null) {
+            String note = "Ignored in the status until " + ignored.until() + ": " + ignored.reason();
+            hint = hint == null ? note : hint + ". " + note;
+        }
         return new Measure(d.id(), label(d, current), d.kind(), d.critical(), d.unit(), now.value(), now.n(), now.interval(), baselineValue, delta,
-                significant, band, HealthDefaults.SCORED.equals(d.kind()) ? d.thresholds() : null, now.breakdown(), hint);
+                significant, TESTED.contains(d.id()), band, HealthDefaults.SCORED.equals(d.kind()) ? d.thresholds() : null, now.breakdown(), hint);
+    }
+
+    /**
+     * The measures that have a significance test at all — derived, not listed: each
+     * measure is built once over {@link #probe()}, a period in which every source
+     * has data and the outcome coverage is complete, and it counts as tested when
+     * that build carries a test ({@link Proportion}, {@link Mean}, {@link Count})
+     * rather than {@link NoTest}. So a measure is tested exactly when the way it is
+     * computed can ever be tested, whatever a given period holds.
+     */
+    static final Set<String> TESTED;
+
+    static {
+        TESTED = derivedTested();
+    }
+
+    /**
+     * {@link #TESTED}, derived; a measure whose probe build fails counts as not
+     * tested (and is logged) rather than failing the class's initialisation — which
+     * would take every health view down with it.
+     */
+    static Set<String> derivedTested() {
+        Set<String> tested = new TreeSet<>();
+        PeriodData probe;
+        try {
+            probe = probe();
+        } catch (RuntimeException e) {
+            Logger.getLogger(HealthMeasures.class).errorf("Could not build the significance probe; no measure is marked tested: %s",
+                    e.getMessage());
+            return Set.of();
+        }
+        for (String id : HealthDefaults.MEASURES.keySet()) {
+            try {
+                if (!(stat0(id, probe).test() instanceof NoTest)) {
+                    tested.add(id);
+                }
+            } catch (RuntimeException e) {
+                Logger.getLogger(HealthMeasures.class).errorf("Could not probe measure %s for a significance test; marked untested: %s", id,
+                        e.getMessage());
+            }
+        }
+        return Set.copyOf(tested);
+    }
+
+    /** A period in which every measure can be computed. */
+    static PeriodData probe() {
+        List<Long> buckets = new ArrayList<>();
+        for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+            buckets.add(10L);
+        }
+        Totals totals = new Totals(1000, 10, 20, 5, Map.of("TRANSIENT", 3L), Map.of("TURN_ERROR", 10L), 12.5, 50_000, 3, 900, 700, 150, buckets,
+                Set.of(4000L));
+        HealthUsage usage = new HealthUsage(200, 150, 1000, 120, 40);
+        RatingStats ratings = new RatingStats(60, 0.8, 50, 10);
+        OutcomeStats outcomes = OutcomeStats
+                .of(List.of(new HealthOutcomeCount(null, null, HealthOutcomes.RESOLVED, "agent_action", true, false, 100, 600),
+                        new HealthOutcomeCount(null, null, HealthOutcomes.ESCALATED, "agent_action", true, false, 50, 300)), 0.5);
+        return new PeriodData(totals, usage, ratings, 7.0, outcomes);
     }
 
     /**
@@ -355,18 +461,25 @@ public final class HealthMeasures {
             if (qualityRestricted && HealthDefaults.QUALITY.equals(d.section())) {
                 continue;
             }
+            if (!comparable(d.id(), to, from)) {
+                continue;
+            }
             Stat a = stat(d.id(), from);
             Stat b = stat(d.id(), to);
             if (a.value() == null || b.value() == null) {
                 continue;
             }
-            double delta = b.value() - a.value();
+            double ratio = exposureRatio(to, from);
+            // A count is compared at equal exposure, as against a baseline: a version
+            // live for 3 days is held against 3 days' worth of the other's 14.
+            double fromAtExposure = b.test() instanceof Count ? a.value() * ratio : a.value();
+            double delta = b.value() - fromAtExposure;
             Boolean better = switch (d.direction()) {
                 case HIGHER -> delta > 0 ? Boolean.TRUE : delta < 0 ? Boolean.FALSE : null;
                 case LOWER -> delta < 0 ? Boolean.TRUE : delta > 0 ? Boolean.FALSE : null;
                 case NONE -> null;
             };
-            deltas.add(new CompareDelta(d.id(), a.value(), b.value(), delta, significant(d, b, a, exposureRatio(to, from)), better));
+            deltas.add(new CompareDelta(d.id(), a.value(), b.value(), delta, significant(d, b, a, ratio), better));
         }
         return deltas;
     }
@@ -399,6 +512,20 @@ public final class HealthMeasures {
      */
     static double exposureRatio(PeriodData current, PeriodData baseline) {
         return current.exposureDays() > 0 && baseline.exposureDays() > 0 ? current.exposureDays() / baseline.exposureDays() : 1.0;
+    }
+
+    /**
+     * Whether a measure of two periods may be compared: Apdex only when both were
+     * rolled up with the same threshold T — a score at T = 2 s against one at T = 4
+     * s is no change of the agent. Each period alone keeps its score.
+     */
+    static boolean comparable(String id, PeriodData a, PeriodData b) {
+        if (!"apdex".equals(id)) {
+            return true;
+        }
+        Set<Long> ta = a.totals().apdexTs();
+        Set<Long> tb = b.totals().apdexTs();
+        return ta.isEmpty() || tb.isEmpty() || ta.equals(tb);
     }
 
     /** The Apdex label names its T; other labels are the definition's. */
@@ -464,6 +591,9 @@ public final class HealthMeasures {
             "costPerResolvedSession", "sessions", "engagedSessions", "turnsPerSession", "costPerSession", "ratingResponseRate");
 
     static Stat stat(String id, PeriodData data) {
+        if (data.noTurns() && !"resolutionRate".equals(id)) {
+            return Stat.none(HINT_NO_TURNS);
+        }
         Stat stat = stat0(id, data);
         OutcomeStats o = data.outcomes();
         if (o != null && o.pending() != null && OUTCOME_MEASURES.contains(id)) {
@@ -510,7 +640,11 @@ public final class HealthMeasures {
                     ? Stat.none(HINT_RATINGS_UNAVAILABLE)
                     : proportion(r.thumbsUp(), r.thumbsUp() + r.thumbsDown(), null);
             case "guardrailTripRate" -> ratio(t.guardrailTrips(), t.turns());
-            case "costPerSession" -> sessions == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : ratio(t.costUsd(), sessions);
+            // Spend comes from the daily rows, sessions from the session rows: before the
+            // rollup has covered any of the counted turns, the spend is unknown, not $0.
+            case "costPerSession" -> sessions == null
+                    ? Stat.none(HINT_USAGE_UNAVAILABLE)
+                    : sessions > 0 && t.turns() == 0 ? Stat.none(HINT_NOT_ROLLED_UP) : ratio(t.costUsd(), sessions);
             case "tokensPerTurn" -> ratio(t.totalTokens(), t.turns());
             case "sessions" -> sessions == null ? Stat.none(HINT_USAGE_UNAVAILABLE) : count(sessions);
             case "engagedSessions" -> o != null

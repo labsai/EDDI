@@ -787,7 +787,10 @@
     "reloadPage": "重新加载页面",
     "deleteMembersKeptOpenConversations": "这些成员智能体因有活跃会话而被保留：{{names}}。",
     "deleteGroupDeletedState": "群组已删除。",
-    "deleteGroupKeptState": "群组已保留。"
+    "deleteGroupKeptState": "群组已保留。",
+    "inputDisabledNoAnswer": "讨论已结束，但没有得出答案",
+    "stateNoAnswer": "无答案",
+    "stateRoundFailed": "本轮失败"
   },
   "taskBoard": {
     "failed": "失败",
@@ -893,7 +896,9 @@
     "slackNotifyIntegration": "Slack 集成名称",
     "slackNotifyPlaceholder": "ops-slack",
     "slackNotifyOffHint": "关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。",
-    "slackNotifyHint": "指定的 Slack 频道集成会发布与 Slack 发起的暂停相同的审批卡片——计划运行、团队节奏、Webhook、REST 和 MCP 也同样适用。由该集成自身的设置决定频道（hitlApprovalChannel）、谁可以点击按钮（hitlApproverUserIds）以及是否显示审批上下文。请求在其他地方被决定后，卡片会随之更新。关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。"
+    "slackNotifyHint": "指定的 Slack 频道集成会发布与 Slack 发起的暂停相同的审批卡片——计划运行、团队节奏、Webhook、REST 和 MCP 也同样适用。由该集成自身的设置决定频道（hitlApprovalChannel）、谁可以点击按钮（hitlApproverUserIds）以及是否显示审批上下文。请求在其他地方被决定后，卡片会随之更新。关闭时使用部署默认集成（eddi.slack.hitl.notify.default-integration）；未设置时，只有由 Slack 消息发起的暂停会通过其来源集成收到卡片。",
+    "discussionStopping": "正在停止讨论——当前这一轮发言结束后即停止",
+    "discussionAlreadyEnded": "讨论已经结束"
   },
   "chatDrawer": {
     "timeout": "部署超时"
@@ -990,14 +995,16 @@
       "basic": "用户名与密码",
       "clientCredentials": "OAuth 服务账户",
       "authorizationCode": "OAuth 用户登录",
-      "jwtBearer": "签名密钥服务账号"
+      "jwtBearer": "签名密钥服务账号",
+      "smimeSigning": "邮件签名证书"
     },
     "choice": {
       "staticBody": "一个固定请求头，对所有人相同 —— X-Api-Key，或 Authorization: Bearer …",
       "basicBody": "HTTP Basic。编码由 {{productName}} 完成，因此密码仍是保险库中的独立条目，可以单独轮换。",
       "clientCredentialsBody": "智能体以自身身份登录。一个访问令牌供所有人共享，并自动续期。",
       "authorizationCodeBody": "每个人关联自己的账户，智能体以该用户身份行事。需要开启登录并配置保险库。",
-      "jwtBearerBody": "代理使用私钥而非密钥以自身身份登录——例如 Google 服务账号。所有人共用一个访问令牌。"
+      "jwtBearerBody": "代理使用私钥而非密钥以自身身份登录——例如 Google 服务账号。所有人共用一个访问令牌。",
+      "smimeSigningBody": "电子邮件集成用来为外发邮件签名的 S/MIME 证书。它不会被发送到任何地方：签名中只携带公钥证书。"
     },
     "binding": {
       "perUser": "按用户",

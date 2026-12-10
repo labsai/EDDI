@@ -222,14 +222,16 @@ public final class HealthSessionEvaluator {
 
     private static HealthOutcome session(Input in, List<HealthTurn> rows, int sessionNo, Integer firstOutput, List<HealthEvent> events) {
         HealthTurn last = rows.get(rows.size() - 1);
-        Instant startedAt = null;
-        Instant endedAt = null;
+        // A session holds at least one row: start from it, so neither time is ever
+        // null.
+        Instant startedAt = last.startedAt();
+        Instant endedAt = last.activeUntil();
         double cost = 0;
         int failures = 0;
         boolean engaged = false;
         for (HealthTurn t : rows) {
-            startedAt = startedAt == null || t.startedAt().isBefore(startedAt) ? t.startedAt() : startedAt;
-            endedAt = endedAt == null || t.activeUntil().isAfter(endedAt) ? t.activeUntil() : endedAt;
+            startedAt = t.startedAt().isBefore(startedAt) ? t.startedAt() : startedAt;
+            endedAt = t.activeUntil().isAfter(endedAt) ? t.activeUntil() : endedAt;
             cost += positive(t.costUsd()) + positive(t.discardedCostUsd());
             if (t.failed() && !t.interrupted()) {
                 failures++;

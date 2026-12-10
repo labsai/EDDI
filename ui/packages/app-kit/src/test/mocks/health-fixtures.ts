@@ -15,14 +15,23 @@ import type {
  * Fixtures for the Agent Health mocks, shaped like planning/agent-health-api.md.
  * Each scenario is keyed by an agent id (see {@link HEALTH_AGENTS}); any other
  * id answers the healthy agent, so a page that links to "agent1" still works.
+ *
+ * The default is what the H3 backend sends: `status: null` for every agent (the
+ * status arrives with H4). Only the scenarios marked "H4" carry a status, to
+ * exercise the ring, the reasons and the portfolio badges ahead of that phase.
  */
 
 export const HEALTH_AGENTS = {
   healthy: "health-healthy",
+  /** H4: the healthy agent with the status the backend sends from H4 on. */
+  healthyH4: "health-healthy-h4",
+  /** H4: a status of NEEDS_ATTENTION with its reasons. */
   attention: "health-attention",
   noData: "health-nodata",
   restricted: "health-restricted",
+  /** No status, as every agent until H4 (the default); kept as a named scenario for the portfolio. */
   preH4: "health-preh4",
+  /** H4: a WATCH status for a resolution rate mostly assumed from silence. */
   silence: "health-silence",
   noReview: "health-noreview",
   forbidden: "health-forbidden",
@@ -30,6 +39,12 @@ export const HEALTH_AGENTS = {
   paged: "health-paged",
   /** The whole health endpoint answers 403. */
   denied: "health-denied",
+  /** The health endpoint answers 404 (unknown agent). */
+  missing: "health-missing",
+  /** Outcome coverage is below the minimum: the rates are withheld (null) but `n` stays. */
+  lowCoverage: "health-lowcoverage",
+  /** The outcome evaluation is catching up: values are kept and carry a hint. */
+  evaluating: "health-evaluating",
   /** Unknown section, unknown measure id, null value with a delta. */
   unknown: "health-unknown",
 } as const;
@@ -60,11 +75,16 @@ function reliability(over: Record<string, Partial<Measure>> = {}): HealthSection
     measures: [
       measure({ id: "agentFailureRate", label: "Agent-caused failures", unit: "ratio", value: 0.004, n: 4210, interval: { low: 0.002, high: 0.007 }, baseline: 0.005, delta: -0.001, critical: true, thresholds: lower(0.01, 0.03), ...over.agentFailureRate }),
       measure({ id: "platformFailureRate", label: "Platform failures", kind: "INFORMATIONAL", unit: "ratio", value: 0.011, n: 4210, band: "GREY", ...over.platformFailureRate }),
-      measure({ id: "apdex", label: "Apdex", unit: "score", value: 0.93, n: 4210, thresholds: higher(0.85, 0.7), ...over.apdex }),
+      // The label names the Apdex threshold T; there is no separate field for it.
+      measure({ id: "apdex", label: "Response time (Apdex, T = 4 s)", unit: "score", value: 0.93, n: 4210, thresholds: higher(0.85, 0.7), ...over.apdex }),
+      // No variance to test: `significant` is always false, even with a delta.
       measure({ id: "turnDurationP95", label: "Turn duration (p95)", unit: "ms", value: 3200, n: 4210, baseline: 3100, delta: 100, thresholds: lower(4000, 8000), ...over.turnDurationP95 }),
     ],
   };
 }
+
+/** The band of `outcomeCoverage` under the H3 thresholds (green ≥ 0.8, red ≤ 0.5). */
+const coverageBand = (coverage: number): Measure["band"] => (coverage >= 0.8 ? "GREEN" : coverage <= 0.5 ? "RED" : "AMBER");
 
 function effectiveness(over: Record<string, Partial<Measure>> = {}, coverage = 0.82): HealthSection {
   return {
@@ -83,9 +103,11 @@ function effectiveness(over: Record<string, Partial<Measure>> = {}, coverage = 0
         ],
         ...over.resolutionRate,
       }),
-      measure({ id: "escalationRate", label: "Escalation", unit: "ratio", value: 0.08, n: 1820, thresholds: lower(0.1, 0.25), ...over.escalationRate }),
-      measure({ id: "abandonmentRate", label: "Abandonment", unit: "ratio", value: 0.12, n: 1820, band: "AMBER", thresholds: lower(0.1, 0.25), ...over.abandonmentRate }),
-      measure({ id: "outcomeCoverage", label: "Outcome coverage", unit: "ratio", value: coverage, n: 1820, thresholds: higher(0.5, 0.2), band: coverage >= 0.5 ? "GREEN" : "RED", ...over.outcomeCoverage }),
+      // H3: escalation and abandonment have no thresholds until health profiles (H4), so no band either.
+      measure({ id: "escalationRate", label: "Escalation", unit: "ratio", value: 0.08, n: 1820, band: "GREY", ...over.escalationRate }),
+      measure({ id: "abandonmentRate", label: "Abandonment", unit: "ratio", value: 0.12, n: 1820, band: "GREY", ...over.abandonmentRate }),
+      // H3: green from 0.8, red at or below 0.5, amber between; never significant.
+      measure({ id: "outcomeCoverage", label: "Outcome coverage", unit: "ratio", value: coverage, n: 1820, thresholds: higher(0.8, 0.5), band: coverageBand(coverage), ...over.outcomeCoverage }),
     ],
   };
 }
@@ -137,7 +159,8 @@ const baseHealth = (agentId: string, agentName: string): AgentHealth => ({
   baseline: { from: "2026-09-12", to: "2026-10-11" },
   version: null,
   origins: ["api", "v1", "email"],
-  status: "HEALTHY",
+  // H3: no agent has a status until H4.
+  status: null,
   reasons: [],
   preset: "support",
   generatedAt: "2026-11-10T09:00:00Z",
@@ -179,8 +202,14 @@ export function healthFor(agentId: string): AgentHealth {
       h.checks = [{ id: "goldenSuite", label: "Golden conversations", state: "FAIL", at: "2026-10-20T12:00:00Z", stale: true, version: 7 }];
       return h;
     }
+    case HEALTH_AGENTS.healthyH4: {
+      const h = baseHealth(agentId, "Support");
+      h.status = "HEALTHY";
+      return h;
+    }
     case HEALTH_AGENTS.noData: {
       const h = baseHealth(agentId, "Brand New Agent");
+      // H4: the status that says why the measures are grey.
       h.status = "NOT_ENOUGH_DATA";
       const grey = (m: Measure): Measure => ({ ...m, value: null, n: 4, band: "GREY", interval: null, delta: null, baseline: null, significant: false, hint: "Fewer than 30 engaged sessions" });
       for (const id of ["reliability", "effectiveness", "efficiency"] as const) {
@@ -192,6 +221,27 @@ export function healthFor(agentId: string): AgentHealth {
     case HEALTH_AGENTS.restricted: {
       const h = baseHealth(agentId, "Viewer-only Agent");
       h.sections.quality = { restricted: true, measures: [] };
+      return h;
+    }
+    case HEALTH_AGENTS.lowCoverage: {
+      const h = baseHealth(agentId, "Few Outcomes");
+      const hint = "Outcome coverage is 32 %, below the minimum of 50 %";
+      const withheld = (m: Measure): Measure => ({ ...m, value: null, interval: null, delta: null, baseline: null, significant: false, band: "GREY", hint });
+      h.sections.effectiveness = effectiveness({}, 0.32);
+      const eff = h.sections.effectiveness;
+      eff.measures = eff.measures.map((m) => {
+        if (m.id === "outcomeCoverage") return { ...m, value: 0.32, n: 1820, band: "RED" as const };
+        const w = withheld(m);
+        // Every part is null, too, but the sessions behind each source are counted.
+        return m.id === "resolutionRate" ? { ...w, breakdown: (m.breakdown ?? []).map((b) => ({ ...b, value: null })) } : w;
+      });
+      return h;
+    }
+    case HEALTH_AGENTS.evaluating: {
+      const h = baseHealth(agentId, "Catching Up");
+      const hint = "Outcomes are still being evaluated (through 2026-11-02)";
+      const eff = h.sections.effectiveness!;
+      eff.measures = eff.measures.map((m) => ({ ...m, hint }));
       return h;
     }
     case HEALTH_AGENTS.preH4: {
@@ -247,19 +297,36 @@ export const MARKERS: HealthMarker[] = [
   { id: "m-125", at: "2026-10-28T08:00:00Z", kind: "QUOTA_CHANGE", label: "Quota raised" },
 ];
 
-export function days(count: number, end = "2026-11-10"): string[] {
+/** The last day of every mocked period (the fixtures' "today"). */
+export const MOCK_TODAY = "2026-11-10";
+
+export function days(count: number, end = MOCK_TODAY): string[] {
   const last = Date.parse(`${end}T00:00:00Z`);
   return Array.from({ length: count }, (_, i) => new Date(last - (count - 1 - i) * 86_400_000).toISOString().slice(0, 10));
 }
 
-export function seriesFor(measureId: string, base: number, unit: Series["unit"], count = 30): Series {
+/** Daily points; `allNull` answers a measure with no daily values yet (a point per day, every value null). */
+export function seriesFor(measureId: string, base: number, unit: Series["unit"], count = 30, allNull = false): Series {
   const points: SeriesPoint[] = days(count).map((day, i) => {
+    if (allNull) return { day, value: null, n: 0 };
     // One empty day, as the contract promises ("a point with value null, n 0").
     if (i === 7) return { day, value: null, n: 0 };
     const wobble = Math.sin(i / 3) * 0.1 + (i > 22 ? -0.15 : 0);
     return { day, value: Math.max(0, base * (1 + wobble)), n: 100 + i };
   });
   return { measure: measureId, group: null, unit, points };
+}
+
+/**
+ * A period of `count` days ending {@link MOCK_TODAY}, and the baseline of equal length before it,
+ * as the contract computes them for `period=7d|30d|90d`.
+ */
+export function periodFor(count: number): { period: AgentHealth["period"]; baseline: AgentHealth["baseline"] } {
+  const span = days(count * 2);
+  return {
+    period: { from: span[count]!, to: span[span.length - 1]!, days: count },
+    baseline: { from: span[0]!, to: span[count - 1]! },
+  };
 }
 
 // ── Compare, portfolio, sessions ──────────────────────────────────
@@ -338,7 +405,17 @@ function item(agentId: string, agentName: string, partial: Partial<PortfolioItem
   };
 }
 
-export function portfolioFixture(): Portfolio {
+/**
+ * The portfolio as the backend sends it in a phase. H3 (the default, what the backend sends now): no agent has a
+ * status or a reason. H4: the scenarios' statuses and top reasons, for the badges and the status filter.
+ */
+export function portfolioFixture(phase: "H3" | "H4" = "H3"): Portfolio {
+  const portfolio = h4Portfolio();
+  if (phase === "H4") return portfolio;
+  return { ...portfolio, items: portfolio.items.map((i) => ({ ...i, status: null, topReason: null })) };
+}
+
+function h4Portfolio(): Portfolio {
   return {
     items: [
       item(HEALTH_AGENTS.attention, "Order Bot", { platformIncident: true }),
@@ -346,15 +423,30 @@ export function portfolioFixture(): Portfolio {
       item(HEALTH_AGENTS.healthy, "Support", {}),
       item(HEALTH_AGENTS.preH4, "Pre-status Agent", { sessions: 90, sessionsDelta: null }),
       item(HEALTH_AGENTS.noData, "Brand New Agent", { sessions: 12, sessionsDelta: null, keyMeasures: [] }),
+      // The period reaches past the turn-row retention: sessions cannot be counted, and the cost says why it has no value.
+      item(HEALTH_AGENTS.evaluating, "Long Window", {
+        sessions: null,
+        sessionsDelta: null,
+        hint: "Sessions cannot be counted beyond the 90-day turn retention.",
+        keyMeasures: [
+          measure({ id: "costPerSession", label: "Cost per session", unit: "usd", value: null, n: 0, band: "GREY", hint: "Sessions cannot be counted for this period" }),
+        ],
+      }),
     ],
-    platformIncidents: [{ from: "2026-11-08T02:00:00Z", to: "2026-11-08T03:30:00Z", failureClass: "RATE_LIMITED", agents: 12 }],
+    // Incidents are detected per day: `from` and `to` are days, not instants.
+    platformIncidents: [{ from: "2026-11-08", to: "2026-11-08", failureClass: "RATE_LIMITED", agents: 12 }],
     nextCursor: null,
+    // Always sent (HealthReports.Portfolio): the caller sees no more agents than one portfolio looks at.
+    agentsTruncated: false,
   };
 }
 
 export const SESSION_ROWS: HealthSessionRow[] = [
+  // `sessionNo` is the step index the session starts at: 0 for a conversation's first session, the index of its first turn for a later one.
   { conversationId: "conv-aa", sessionNo: 0, startedAt: "2026-11-09T10:00:00Z", endedAt: "2026-11-09T10:05:00Z", agentVersion: 8, origin: "api", engaged: true, outcome: "ABANDONED", evidence: "inferred", provisional: false, turns: 6, costUsd: 0.031, failures: 1 },
   { conversationId: "conv-bb", sessionNo: 0, startedAt: "2026-11-09T11:00:00Z", endedAt: "2026-11-09T11:08:00Z", agentVersion: 8, origin: "v1", engaged: true, outcome: "ASSUMED_RESOLVED", evidence: "silence", provisional: false, turns: 4, costUsd: 0.02, failures: 0 },
-  { conversationId: "conv-cc", sessionNo: 1, startedAt: "2026-11-09T12:00:00Z", endedAt: null, agentVersion: 8, origin: "email", engaged: true, outcome: "RESOLVED", evidence: "external_event", provisional: true, turns: 9, costUsd: null, failures: 0 },
-  { conversationId: "conv-dd", sessionNo: 0, startedAt: "2026-11-09T13:00:00Z", endedAt: "2026-11-09T13:02:00Z", agentVersion: 7, origin: "api", engaged: true, outcome: "ASSUMED_RESOLVED", evidence: "agent_closed", provisional: false, turns: 3, costUsd: 0.011, failures: 0 },
+  { conversationId: "conv-cc", sessionNo: 17, startedAt: "2026-11-09T12:00:00Z", endedAt: null, agentVersion: 8, origin: "email", engaged: true, outcome: "RESOLVED", evidence: "self_reported", provisional: true, turns: 9, costUsd: null, failures: 0 },
+  { conversationId: "conv-dd", sessionNo: 3, startedAt: "2026-11-09T13:00:00Z", endedAt: "2026-11-09T13:02:00Z", agentVersion: 7, origin: "api", engaged: true, outcome: "ASSUMED_RESOLVED", evidence: "agent_closed", provisional: false, turns: 3, costUsd: 0.011, failures: 0 },
+  // An origin that is not judged: no outcome, no evidence. Listed only when that origin is asked for.
+  { conversationId: "conv-ee", sessionNo: 0, startedAt: "2026-11-09T14:00:00Z", endedAt: "2026-11-09T14:01:00Z", agentVersion: 8, origin: "schedule", engaged: true, outcome: null, evidence: null, provisional: false, turns: 2, costUsd: 0.004, failures: 0 },
 ];

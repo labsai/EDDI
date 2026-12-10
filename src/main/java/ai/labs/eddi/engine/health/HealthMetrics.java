@@ -66,8 +66,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * hand-off queue had no room for, or whose mark the store refused, tagged
  * {@code result}: {@code deferred} (the conversation is marked once the
  * hand-off thread catches up, or by the node's next outcome pass) or
- * {@code dropped} (the deferred set was full too: the mark is lost and a
- * rate-limited WARN says so). Both should stay at zero.</li>
+ * {@code dropped} (the deferred set was full too, or a shutdown could not keep
+ * it for the next pass: the mark is lost and a WARN says so), or
+ * {@code trimmed} (a mark a shutdown kept for the next pass, removed again
+ * because the kept marks of repeated shutdowns exceeded their bound — the
+ * oldest go first, with a WARN). All should stay at zero.</li>
  * </ul>
  * No tag carries an agent id: one series per agent is what the health store is
  * for, not Prometheus.
@@ -114,8 +117,15 @@ public class HealthMetrics {
     static final String RATING_OVERFLOW = "eddi.health.outcomes.rating.overflow";
     /** A rating mark the full hand-off queue refused, deferred to its thread. */
     static final String RESULT_DEFERRED = "deferred";
-    /** A rating mark lost: the queue and the deferred set were both full. */
+    /**
+     * A rating mark lost: the queue and the deferred set were both full, or a
+     * shutdown could not keep it for the next pass.
+     */
     static final String RESULT_DROPPED = "dropped";
+    /**
+     * A rating mark a shutdown kept, removed again by the bound on all kept marks.
+     */
+    static final String RESULT_TRIMMED = "trimmed";
 
     private final MeterRegistry registry;
     private final Counter recorded;
@@ -158,6 +168,7 @@ public class HealthMetrics {
         }
         ratingOverflow0(RESULT_DEFERRED);
         ratingOverflow0(RESULT_DROPPED);
+        ratingOverflow0(RESULT_TRIMMED);
     }
 
     /** Counts business events by what became of them. */
@@ -174,6 +185,13 @@ public class HealthMetrics {
     /** A rating change the outcome hand-off queue had no room for. */
     void ratingMarkOverflow(String result) {
         ratingOverflow0(result).increment();
+    }
+
+    /** {@code count} rating marks with the same result. */
+    void ratingMarkOverflow(String result, long count) {
+        if (count > 0) {
+            ratingOverflow0(result).increment(count);
+        }
     }
 
     private Counter ratingOverflow0(String result) {

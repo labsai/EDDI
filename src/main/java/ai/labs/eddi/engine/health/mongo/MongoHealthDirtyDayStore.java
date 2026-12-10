@@ -36,7 +36,10 @@ import java.util.UUID;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
+import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.lt;
+import static com.mongodb.client.model.Filters.or;
 
 /**
  * MongoDB implementation of {@link IHealthDirtyDayStore}: collection
@@ -149,6 +152,20 @@ public class MongoHealthDirtyDayStore implements IHealthDirtyDayStore {
         try {
             Document first = dirty.find(and(eq(FIELD_AGENT, agentId), lt(FIELD_MARKED, Date.from(markedBefore)))).sort(Sorts.ascending(FIELD_DAY))
                     .first();
+            return first == null ? Optional.empty() : Optional.of(LocalDate.parse(first.getString(FIELD_DAY)));
+        } catch (MongoException e) {
+            throw new HealthStoreException("Could not read dirty health days", e);
+        }
+    }
+
+    @Override
+    public Optional<LocalDate> earliestPendingFrom(String agentId, LocalDate from, Instant markedBefore) {
+        try {
+            // Days are stored as ISO strings (YYYY-MM-DD), which order as the dates do.
+            Document first = dirty
+                    .find(and(eq(FIELD_AGENT, agentId), gte(FIELD_DAY, from.toString()),
+                            or(lt(FIELD_MARKED, Date.from(markedBefore)), gt(FIELD_ATTEMPTS, 0))))
+                    .sort(Sorts.ascending(FIELD_DAY)).first();
             return first == null ? Optional.empty() : Optional.of(LocalDate.parse(first.getString(FIELD_DAY)));
         } catch (MongoException e) {
             throw new HealthStoreException("Could not read dirty health days", e);

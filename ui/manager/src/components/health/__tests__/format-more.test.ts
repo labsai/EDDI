@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { drillForMeasure, drillForResolution } from "../drill";
-import { formatAge, formatDays, formatDelta, formatShortDate, formatSignedPercent, resolutionSplit } from "../format";
+import { formatAge, formatDays, formatDelta, formatShortDate, formatSignedPercent, isUntestable, resolutionSplit } from "../format";
 import { chunkMeasures } from "../use-agent-health";
-import { fromInput, parseDecimal, toInput, unmatchedViolations } from "../profile-utils";
+import { fromInput, localeDecimalSeparator, parseDecimal, toInput, unmatchedViolations } from "../profile-utils";
 
 describe("formatDelta with a translated unit", () => {
   it("uses the given percentage-point label", () => {
@@ -140,6 +140,25 @@ describe("parseDecimal", () => {
     expect(parseDecimal(text)).toBe(value);
   });
 
+  it.each([
+    ["1,000", ".", 1000],
+    ["1.000", ".", 1],
+    ["1,000", ",", 1],
+    ["1.000", ",", 1000],
+    ["1.234.567", ",", 1234567],
+    ["0,500", ".", 0.5],
+    ["0.500", ",", 0.5],
+    ["1,5", ".", 1.5],
+    ["12,25", ".", 12.25],
+  ] as const)("reads the ambiguous %s by the language's decimal separator %s as %d", (text, sep, value) => {
+    expect(parseDecimal(text, sep)).toBe(value);
+  });
+
+  it("takes the decimal separator from the locale", () => {
+    expect(localeDecimalSeparator("en")).toBe(".");
+    expect(localeDecimalSeparator("de")).toBe(",");
+  });
+
   it("tells empty from not-a-number", () => {
     expect(parseDecimal("")).toBeUndefined();
     expect(parseDecimal("  ")).toBeUndefined();
@@ -148,11 +167,33 @@ describe("parseDecimal", () => {
     expect(parseDecimal("1.2.3")).toBeNaN();
   });
 
+  it.each(["1,2,3", "12,34,567", "1,2,3.5", "1.2,5", "1,23.5"])("rejects %s, whose groups are not of three digits", (text) => {
+    expect(parseDecimal(text, ".")).toBeNaN();
+    expect(parseDecimal(text, ",")).toBeNaN();
+  });
+
   it("converts percentages for ratio fields in both directions", () => {
     expect(fromInput("70", "ratio")).toBe(0.7);
     expect(fromInput("0,5", "usd")).toBe(0.5);
     expect(toInput(0.7, "ratio")).toBe("70");
     expect(toInput(0.5, "usd")).toBe("0.5");
+  });
+
+  describe("editing an existing decimal in a comma-decimal language", () => {
+    afterEach(() => document.documentElement.removeAttribute("lang"));
+
+    it("shows the language's decimal mark, so an appended digit stays a decimal", () => {
+      document.documentElement.lang = "de";
+      const shown = toInput(1.23, "usd");
+      expect(shown).toBe("1,23");
+      expect(fromInput(`${shown}4`, "usd")).toBe(1.234);
+      expect(toInput(0.5, "usd")).toBe("0,5");
+    });
+
+    it("keeps the point in English", () => {
+      document.documentElement.lang = "en";
+      expect(fromInput(`${toInput(1.23, "usd")}4`, "usd")).toBe(1.234);
+    });
   });
 });
 
@@ -178,5 +219,56 @@ describe("unmatchedViolations", () => {
       draft,
     );
     expect(rest.map((v) => v.message)).toEqual(["b", "d", "f"]);
+  });
+});
+
+describe("a withheld resolution rate", () => {
+  const parts = ["confirmed", "selfReported", "agentClosed", "silence"].map((key) => ({ key, label: key, value: null, n: 10 }));
+
+  it("is withheld when the measure and every part are null, and keeps the counts", () => {
+    const split = resolutionSplit({ value: null, breakdown: parts })!;
+    expect(split.withheld).toBe(true);
+    expect(split.parts.map((p) => p.n)).toEqual([10, 10, 10, 10]);
+    expect(split.mostlySilence).toBe(false);
+  });
+
+  it("is not withheld when there is a value, or when a legacy caller passes no value at all", () => {
+    expect(resolutionSplit({ value: 0.5, breakdown: [{ key: "confirmed", label: "c", value: 0.5, n: 3 }] })!.withheld).toBe(false);
+    expect(resolutionSplit({ breakdown: [{ key: "confirmed", label: "c", value: 0.5, n: 3 }] })!.withheld).toBe(false);
+  });
+});
+
+describe("measures the backend never tests for significance", () => {
+  it("names them by id", () => {
+    expect(isUntestable({ id: "turnDurationP95" })).toBe(true);
+    expect(isUntestable({ id: "costPerSession" })).toBe(true);
+    expect(isUntestable({ id: "agentFailureRate" })).toBe(false);
+    expect(isUntestable({ id: "costPerResolvedSession" })).toBe(true);
+  });
+
+  it("prefers the backend's explicit tested flag over the id list", () => {
+    expect(isUntestable({ id: "agentFailureRate", tested: false })).toBe(true);
+    expect(isUntestable({ id: "costPerSession", tested: true })).toBe(false);
+  });
+
+  it("is not withheld-for-coverage when no session is behind any part", () => {
+    const parts = ["confirmed", "selfReported", "agentClosed", "silence"].map((key) => ({ key, label: key, value: null, n: 0 }));
+    expect(resolutionSplit({ value: null, breakdown: parts })).toBeNull();
+  });
+});
+
+describe("formatShortDate with a bare day", () => {
+  it("shows the UTC day in a time zone behind UTC", () => {
+    const before = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    try {
+      // Midnight UTC is the evening of the 7th in Los Angeles; a day (period, incident) must stay the 8th.
+      expect(formatShortDate("2026-11-08")).toMatch(/\b8\b/);
+      // An instant is shown where the person is.
+      expect(formatShortDate("2026-11-08T03:00:00Z")).toMatch(/\b7\b/);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
   });
 });

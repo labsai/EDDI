@@ -1548,8 +1548,11 @@ jobs:
           path: target/failsafe-reports/
           retention-days: 14
 
-      # Both agents' execution data: the failsafe JaCoCo agent (jacoco-it.exec) and
-      # quarkus-jacoco inside the @QuarkusTest application (jacoco-quarkus.exec).
+      # Integration-test execution data. Since Quarkus 4 the quarkus-jacoco extension's
+      # offline runtime and the failsafe JaCoCo agent are the same JaCoCo version, so
+      # the @QuarkusTest probes are recorded by the agent's runtime into jacoco-it.exec
+      # and no separate jacoco-quarkus.exec is written. It is still uploaded (and
+      # merged by the pom) for the day the two versions differ again.
       - name: Upload integration-test coverage data
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -1639,11 +1642,14 @@ jobs:
       # JaCoCo's merge and check goals skip with an info line when a data file is
       # absent, so a renamed or empty artifact would turn the gate into a check of
       # less data — or of nothing — that still reports green. Refuse to run without
-      # all three.
+      # both. jacoco-quarkus.exec is not required: since Quarkus 4 its data is part of
+      # jacoco-it.exec (see the upload step in Integration Tests). That the @QuarkusTest
+      # data really is in there is proven after the merge, by "The integration data
+      # holds the @QuarkusTest-only classes".
       - name: Every execution-data file is present
         run: |
           set -euo pipefail
-          for f in target/jacoco.exec target/jacoco-it.exec target/jacoco-quarkus.exec; do
+          for f in target/jacoco.exec target/jacoco-it.exec; do
             if [ ! -s "$f" ]; then
               echo "::error::$f is missing or empty, so the merged coverage gate would grade incomplete data"
               exit 1
@@ -1667,6 +1673,40 @@ jobs:
             echo "::error::target/site/jacoco-merged/jacoco.csv is missing: the merged report did not run, so the gate graded nothing"
             exit 1
           fi
+
+      # The presence check above cannot see whether jacoco-it.exec still carries the
+      # quarkus-jacoco probes of the @QuarkusTest application; without them the IT data
+      # covers about a third fewer classes and the merged gate would still pass. So the
+      # integration-only report (never the merged one: unit tests cover these classes
+      # too) must credit each canary below. They were picked from the Quarkus 3.40 data,
+      # where they appear in jacoco-quarkus.exec and in no failsafe-agent data: they run
+      # only inside the @QuarkusTest app, no IT constructs them, and as @ApplicationScoped
+      # beans with only an injecting constructor ArC rewrites their bytecode (it adds a
+      # no-args constructor), so a plain agent's data would not match target/classes.
+      # BuildQualityGatesTest pins this list and checks each class still exists.
+      - name: The integration data holds the @QuarkusTest-only classes
+        run: |
+          set -euo pipefail
+          csv=target/site/jacoco-it/jacoco.csv
+          if [ ! -s "$csv" ]; then
+            echo "::error::$csv is missing: the integration-only report did not run"
+            exit 1
+          fi
+          for cls in \
+            ai.labs.eddi.engine.internal,RestAgentEngine \
+            ai.labs.eddi.engine.internal,ConversationService \
+            ai.labs.eddi.configs.agents.rest,RestAgentStore; do
+            covered=$(awk -F, -v key="$cls" '$2 "," $3 == key { print $5 }' "$csv")
+            if ! [[ "$covered" =~ ^[0-9]+$ ]]; then
+              echo "::error::$csv has no single row for $cls, so it cannot show that the @QuarkusTest data is there"
+              exit 1
+            fi
+            if [ "$covered" -eq 0 ]; then
+              echo "::error::$cls has no covered instruction in the integration data: the @QuarkusTest (quarkus-jacoco) probes did not reach jacoco-it.exec"
+              exit 1
+            fi
+            echo "$cls: $covered instructions covered by integration tests"
+          done
 
       - name: Upload integration coverage report
         if: always()
@@ -3247,7 +3287,10 @@ jobs:
     if: needs.detect-changes.outputs.code == 'true'
     env:
       EDDI_IMAGE: labsai/eddi:ci
-      COMPOSE: ui/manager/docker-compose.integration-keycloak.yml
+      # The operator overlay adds the model stub (and turns the vault on) for the
+      # operator-under-OIDC step at the end; the auth tier uses neither. Two -f
+      # pairs, so it is expanded unquoted below.
+      COMPOSE_FILES: -f ui/manager/docker-compose.integration-keycloak.yml -f ui/manager/docker-compose.integration-operator.yml
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -3280,7 +3323,7 @@ jobs:
         run: npm run realm:test
 
       - name: Start EDDI, MongoDB and Keycloak
-        run: docker compose -f "$COMPOSE" up -d --wait
+        run: docker compose $COMPOSE_FILES up -d --wait
         timeout-minutes: 6
 
       - name: Wait for EDDI health
@@ -3293,7 +3336,7 @@ jobs:
             sleep 2
           done
           echo "::error::Backend did not become healthy within 120s"
-          docker compose -f "$COMPOSE" logs
+          docker compose $COMPOSE_FILES logs
           exit 1
 
       # One install for both apps at the npm workspaces root (ui/package.json).
@@ -3313,9 +3356,27 @@ jobs:
         working-directory: ui/manager
         run: npm run test:e2e:auth
 
+      # The Platform Operator activated under this Keycloak with
+      # authMode "caller-identity": the administrator signs in through the login
+      # page, both canaries pass, a read tool call answers, and an approved write
+      # is audited under the signed-in user's name (e2e/operator/*.oidc.spec.ts).
+      # Here rather than in e2e-operator because this job already has Keycloak and
+      # the realm up; it costs one ~30 s Playwright run on the same stack. The auth
+      # report is moved aside first, since the next run overwrites playwright-report/.
+      - name: Activate the operator under Keycloak
+        if: ${{ !cancelled() }}
+        working-directory: ui/manager
+        env:
+          # The browser drives the Manager EDDI serves on :7070, and the
+          # onboarding seed in e2e/storage-state.json is re-pointed at this port.
+          PORT: "7070"
+        run: |
+          if [ -d playwright-report ]; then mv playwright-report playwright-report-auth; fi
+          npm run test:e2e:operator-oidc
+
       - name: Collect logs
         if: ${{ !cancelled() }}
-        run: docker compose -f "$COMPOSE" logs > auth-logs.txt 2>&1
+        run: docker compose $COMPOSE_FILES logs > auth-logs.txt 2>&1
 
       - name: Upload report
         if: ${{ !cancelled() }}
@@ -3324,13 +3385,14 @@ jobs:
           name: auth-e2e-report
           path: |
             ui/manager/playwright-report/
+            ui/manager/playwright-report-auth/
             auth-logs.txt
           if-no-files-found: ignore
           retention-days: 14
 
       - name: Tear down
         if: always()
-        run: docker compose -f "$COMPOSE" down -v
+        run: docker compose $COMPOSE_FILES down -v
 
   # ─── Job 3e: Operator Activation E2E ────────────────────────────
   # The Platform Operator activated through the shipped Manager against the image
@@ -3348,12 +3410,21 @@ jobs:
   #
   # MongoDB only: provisioning is not a datastore concern, and the Postgres leg
   # of e2e-fullstack already proves the store swap.
+  #
+  # A second step upgrades a REAL older operator: the previous release's image
+  # (ui/manager/e2e/operator/previous-release.json) activates it through its own
+  # Manager, then this image replaces that container on the same MongoDB volume
+  # and the current Manager upgrades it (operator-real-upgrade.upgrade.spec.ts).
+  # It shares this job rather than taking one of its own: the image download,
+  # npm ci and the browser install are most of a job's cost, and it needs all three.
   e2e-operator:
     name: Operator Activation E2E
     runs-on: ubuntu-latest
     # Bounded so a stalled runner fails in minutes rather than at GitHub's
-    # 6-hour default. The test itself takes under a minute.
-    timeout-minutes: 20
+    # 6-hour default. The activation test takes under a minute; the real upgrade
+    # (two full cycles of: previous release up, activate, swap, upgrade) took
+    # 2.2-2.5 minutes on a laptop, plus the previous release's image pull here.
+    timeout-minutes: 35
     needs: [detect-changes, build-image]
     if: needs.detect-changes.outputs.code == 'true'
     env:
@@ -3424,6 +3495,29 @@ jobs:
         if: ${{ !cancelled() }}
         run: docker compose $COMPOSE_FILES logs > operator-logs.txt 2>&1
 
+      # The upgrade spec brings up its own stack on the same ports (7070, 8089),
+      # so the activation stack goes first. Its report is kept apart, because the
+      # next Playwright run overwrites playwright-report/.
+      - name: Stop the activation stack
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose $COMPOSE_FILES down -v
+          if [ -d ui/manager/playwright-report ]; then mv ui/manager/playwright-report ui/manager/playwright-report-activation; fi
+          if [ -f ui/manager/test-results.json ]; then mv ui/manager/test-results.json ui/manager/test-results-activation.json; fi
+
+      # Starts the previous release, activates the operator through ITS Manager,
+      # swaps in this image on the same MongoDB volume and upgrades it. The spec
+      # drives docker compose itself (project eddi-operator-upgrade) and writes
+      # each cycle's compose logs to ui/manager/test-results/.
+      - name: Upgrade a real older operator
+        if: ${{ !cancelled() }}
+        working-directory: ui/manager
+        env:
+          PORT: "7070"
+          E2E_AGAINST_BACKEND: "1"
+          OPERATOR_UPGRADE_PROJECT: eddi-operator-upgrade
+        run: npm run test:e2e:operator-upgrade
+
       - name: Upload report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -3431,14 +3525,19 @@ jobs:
           name: operator-e2e-report
           path: |
             ui/manager/playwright-report/
+            ui/manager/playwright-report-activation/
             ui/manager/test-results.json
+            ui/manager/test-results-activation.json
+            ui/manager/test-results/operator-upgrade-*-logs.txt
             operator-logs.txt
           if-no-files-found: ignore
           retention-days: 14
 
       - name: Tear down
         if: always()
-        run: docker compose $COMPOSE_FILES down -v
+        run: |
+          docker compose $COMPOSE_FILES down -v
+          docker compose -p eddi-operator-upgrade $COMPOSE_FILES -f ui/manager/docker-compose.integration-operator-upgrade.yml down -v
 
   # ─── Job 3a-gate: E2E Gate ──────────────────────────────────────
   # The requirable form of e2e-fullstack. A matrix job's check names carry the
@@ -3610,7 +3709,8 @@ jobs:
     #                     failure was authorization still built and published
     #   e2e-operator      the Platform Operator activated against that image with
     #                     a stub model — the only job that sends the operator's
-    #                     real prompt and allow-list to setup-api
+    #                     real prompt and allow-list to setup-api — and a real
+    #                     operator of the previous release upgraded by it
     #   e2e-gate          the E2E jobs' own verdict, the check branch protection
     #                     names — so a job added to the gate cannot be forgotten
     #                     here
@@ -4374,7 +4474,10 @@ jobs:
   notify-slack:
     name: Slack Notification
     runs-on: ubuntu-latest
-    if: always()
+    # Not for merge-queue entries: each is a throwaway ref the queue builds and
+    # deletes, and a red one is reported on the PR, which leaves the queue. The
+    # push to main that a passing entry turns into notifies as before.
+    if: always() && github.event_name != 'merge_group'
     needs:
       [detect-changes, build-and-test, integration-test, coverage-gate, ui-gate, build-image, e2e-fullstack, e2e-auth, docker, smoke-test, codeql, trivy-scan, gitleaks, preflight-check, preflight-push, post-release]
 

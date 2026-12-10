@@ -17,7 +17,8 @@
       "unparsedJudgment": "คำตัดสินที่อ่านค่าไม่ได้",
       "minorityReport": "ความเห็นเสียงข้างน้อย",
       "finalAnswer": "คำตอบสุดท้าย",
-      "phase": "เฟส"
+      "phase": "เฟส",
+      "roundResult": "ผลของรอบ"
     }
   },
   "Workforce": {

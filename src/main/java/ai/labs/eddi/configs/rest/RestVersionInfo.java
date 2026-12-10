@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -361,7 +362,7 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
                 // flagging a history row left the current descriptor saying
                 // deleted=false and the listing still showing a resource whose every
                 // version had just been erased.
-                markDescriptorDeleted(id, currentDescriptorVersion(id, version));
+                markDescriptorDeleted(id, currentDescriptorVersion(id, version), ChangeKind.DELETE_PERMANENT);
             } else {
                 resourceStore.delete(id, version);
                 // Resolved the same way as the permanent branch, and for the same
@@ -371,7 +372,7 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
                 // row flagged while the CURRENT v4 row stayed deleted=false — the
                 // phantom listing this flagging exists to remove, surviving on the soft
                 // path because only the permanent one resolved the descriptor.
-                markDescriptorDeleted(id, currentDescriptorVersion(id, version));
+                markDescriptorDeleted(id, currentDescriptorVersion(id, version), ChangeKind.DELETE);
             }
             return Response.ok().build();
         } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
@@ -480,12 +481,14 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
      * error response.
      * </p>
      */
-    private void markDescriptorDeleted(String id, Integer version) {
+    private void markDescriptorDeleted(String id, Integer version, ChangeKind kind) {
         try {
             DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, version);
-            if (descriptor != null && !descriptor.isDeleted()) {
+            // A permanent delete of a resource that was soft-deleted before still
+            // writes, so that it is recorded: the flag is already set, the change is not.
+            if (descriptor != null && (!descriptor.isDeleted() || kind == ChangeKind.DELETE_PERMANENT)) {
                 descriptor.setDeleted(true);
-                documentDescriptorStore.setDescriptor(id, version, descriptor);
+                documentDescriptorStore.setDescriptor(id, version, descriptor, kind);
             }
         } catch (Exception e) {
             // id is a path parameter and the store message quotes it back, so both are

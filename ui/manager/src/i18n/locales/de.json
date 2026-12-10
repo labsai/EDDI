@@ -3604,6 +3604,9 @@
     "selectGroup": "Gruppe auswählen …",
     "unknownGroup": "{{id}} (nicht gefunden)",
     "plaintextSecret": "Legen Sie {{fields}} im Secrets-Tresor ab und referenzieren Sie es als ${vault:…} — Zugangsdaten im Klartext werden nicht gespeichert.",
+    "confirmOpenTitle": "Den letzten erlaubten Absender entfernen?",
+    "confirmOpenDesc": "Mit einer leeren Allowlist kann jeder Absender den Agenten auslösen, begrenzt nur durch die Absender-Authentifizierung, und nur wenn sie aktiviert ist. Die Änderung wird im Audit-Log festgehalten.",
+    "confirmOpenConfirm": "Speichern und öffnen",
     "plaintextStored": "Dieser Channel speichert {{fields}} im Klartext. Legen Sie es im Secrets-Tresor ab und speichern Sie, um es durch eine Referenz zu ersetzen.",
     "triggerReserved": "„help“ ist reserviert: Der Bot beantwortet es mit der Liste der Ziele und kann daher kein Trigger sein.",
     "triggerDuplicate": "Dieser Trigger ist bei diesem Ziel bereits vorhanden.",
@@ -3628,7 +3631,8 @@
       "newer": "Neuer",
       "same": "Wählen Sie zwei verschiedene Versionen.",
       "olderWindow": "Letzte Zeit der älteren Version",
-      "needTwo": "Dieser Agent hat nur eine Version, es gibt also noch nichts zu vergleichen."
+      "needTwo": "Dieser Agent hat nur eine Version, es gibt also noch nichts zu vergleichen.",
+      "noTurns": "v{{version}} hat in seinem Zeitfenster keine Turns und daher keine Werte."
     },
     "profile": {
       "open": "Profil",
@@ -3655,6 +3659,7 @@
       "overrideReason": "Begründung",
       "overrideReasonPlaceholder": "Warum wird dieser Messwert ignoriert?",
       "removeOverride": "Ausnahme entfernen",
+      "removeThreshold": "Schwellenwert für {{measure}} entfernen",
       "addOverride": "Ausnahme hinzufügen",
       "green": "{{measure}}: Schwellenwert für Grün",
       "red": "{{measure}}: Schwellenwert für Rot",
@@ -3716,7 +3721,8 @@
       "worse": "schlechter",
       "vsBaseline": "gegenüber dem Vorzeitraum",
       "significant": "signifikant",
-      "notSignificant": "im normalen Schwankungsbereich"
+      "notSignificant": "nicht signifikant oder zu wenige Daten",
+      "untested": "nicht auf Signifikanz geprüft"
     },
     "critical": "Kritischer Messwert: bestimmt den Status des Agents",
     "informational": "Zur Information",
@@ -3747,7 +3753,8 @@
       "selfReported": "Selbst gemeldet",
       "selfReportedHint": "Das eigene Modell des Agents meldete das Problem als gelöst. Schwacher Beleg.",
       "shareNote": "Woher die gelösten Sitzungen stammen",
-      "whatMeans": "Was bedeutet das?"
+      "whatMeans": "Was bedeutet das?",
+      "withheld": "Die Aufteilung wird zurückgehalten, solange zu wenige Sitzungen ein bekanntes Ergebnis haben. Sitzungen pro Quelle:"
     },
     "restricted": "Sie haben keinen Zugriff auf diesen Bereich.",
     "noMeasures": "In diesem Bereich gibt es noch keine Messwerte.",
@@ -3756,9 +3763,9 @@
     "coverage": "Ergebnisabdeckung {{value}}",
     "sessions": {
       "reviewDisabledTitle": "Die Unterhaltungsprüfung ist für diese Version ausgeschaltet",
-      "reviewDisabledBody": "Die Gesundheitswerte brauchen sie nicht, die Auflistung der Sitzungen dahinter aber schon. Aktivieren Sie die Unterhaltungsprüfung in der Konfiguration des Agents und deployen Sie eine neue Version.",
-      "forbiddenTitle": "Sie dürfen die Unterhaltungen dieses Agents nicht lesen",
-      "forbiddenBody": "Zum Auflisten der Sitzungen ist die Berechtigung zum Lesen der Unterhaltungen des Agents nötig. Bitten Sie den Eigentümer des Agents um Zugriff.",
+      "reviewDisabledBody": "Die Gesundheitswerte brauchen sie nicht, das Auflisten der zugrunde liegenden Sitzungen aber schon. Aktivieren Sie die Konversationsprüfung in der Konfiguration des Agents und stellen Sie eine neue Version bereit, oder wählen Sie eine Version, bei der sie aktiv ist.",
+      "forbiddenTitle": "Nur Personen, die diesen Agent pflegen, können seine Sitzungen auflisten",
+      "forbiddenBody": "Das Auflisten von Sitzungen erfordert Bearbeitungsrechte für den Agent, genau wie das Prüfen seiner Konversationen. Die Gesundheitswerte selbst sind für alle sichtbar, die den Agent ansehen dürfen. Bitten Sie den Besitzer des Agents um Zugriff.",
       "title": "Sitzungen",
       "empty": "Keine passenden Sitzungen.",
       "started": "Beginn",
@@ -3771,11 +3778,14 @@
       "open": "Öffnen",
       "more": "Nächste Seite",
       "evidence": "Beleg: {{list}}",
-      "previous": "Vorherige Seite"
+      "previous": "Vorherige Seite",
+      "notJudged": "Für diese Herkunft werden keine Ergebnisse bewertet",
+      "provisionalHint": "Noch innerhalb des Inaktivitätsfensters: ein späterer Turn kann dieses Ergebnis ändern.",
+      "reviewScope": "Es werden nur Sitzungen von Versionen aufgelistet, bei denen die Konversationsprüfung aktiviert ist."
     },
     "noTrend": "Zu wenige Tage mit Daten für einen Trend.",
     "seriesError": "Einige Trends konnten nicht geladen werden.",
-    "sparklineLabel": "{{label}} im Zeitraum, von {{min}} bis {{max}}",
+    "sparklineLabel": "{{label}} im Zeitraum, zwischen {{min}} und {{max}}",
     "noReasons": "Kein Messwert braucht Aufmerksamkeit.",
     "overview": {
       "noStatus": "Status noch nicht verfügbar",
@@ -3791,7 +3801,8 @@
       "sortTraffic": "Aufkommen",
       "incident_one": "{{failureClass}}: {{count}} Agent, {{from}} bis {{to}}",
       "incident_other": "{{failureClass}}: {{count}} Agents, {{from}} bis {{to}}",
-      "loadMore": "Mehr laden"
+      "loadMore": "Mehr laden",
+      "emptyStatus": "Agent-Status werden in dieser Installation noch nicht berechnet, daher passt kein Agent zu einem Statusfilter."
     },
     "measures": {
       "agentFailureRate": "Vom Agent verursachte Fehler",
@@ -3815,7 +3826,8 @@
       "engagedSessions": "Aktive Sitzungen",
       "distinctUsers": "Verschiedene Nutzer",
       "returningUserShare": "Wiederkehrende Nutzer",
-      "turnsPerSession": "Turns pro Sitzung"
+      "turnsPerSession": "Turns pro Sitzung",
+      "apdexWithT": "Antwortzeit (Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "Zuverlässigkeit",
@@ -4922,7 +4934,8 @@
       "thumbprintFormat": "Kein Fingerabdruck der richtigen Länge: x5t#S256 braucht den SHA-256-Fingerabdruck, x5t den SHA-1-Fingerabdruck — als Hex oder base64url.",
       "thumbprintRequiredEntra": "Microsoft Entra erkennt den Schlüssel nur am Fingerabdruck seines Zertifikats. Fügen Sie den Fingerabdruck des Zertifikats ein, das Sie in der App-Registrierung hochgeladen haben.",
       "accountCheckRequired": "Eine Verbindung für dedizierte Postfächer muss angeben, wie geprüft wird, dass das verknüpfte Konto das Postfach ist.",
-      "accountCheckOriginRequired": "Fügen Sie https://gmail.googleapis.com zu den erlaubten Origins hinzu: Das Konto des Postfachs wird über die Gmail-API gelesen."
+      "accountCheckOriginRequired": "Fügen Sie https://gmail.googleapis.com zu den erlaubten Origins hinzu: Das Konto des Postfachs wird über die Gmail-API gelesen.",
+      "originNotSmtp": "Ein Signaturzertifikat nennt die SMTP-Relays, deren Mail es signiert: smtps://host oder smtp://host:587."
     },
     "backToList": "Zurück zu den Verbindungen",
     "headerSecret": "Gespeichertes Geheimnis",
@@ -4995,7 +5008,11 @@
       "unlinkTitle": "Dieses Postfach trennen?",
       "unlinkBody": "{{address}} ist über diese Verbindung nicht mehr lesbar, und seine E-Mail-Integration schlägt als nicht verbunden fehl, bis das Postfach erneut verknüpft wird.",
       "linked": "Postfach mit „{{name}}“ verknüpft. Seine E-Mail-Integration liest ab der nächsten Abfrage E-Mails."
-    }
+    },
+    "smimeHint": "Legen Sie das Zertifikat zuerst im Tresor ab: einen base64-kodierten PKCS#12-Schlüsselspeicher (.p12/.pfx) oder PEM-Text mit dem privaten Schlüssel, gefolgt von der Zertifikatskette. Das Zertifikat muss auf die Postfachadresse ausgestellt sein, die damit signiert.",
+    "smimeCertificate": "Zertifikat und privater Schlüssel",
+    "smimePassword": "Passwort des Schlüsselspeichers oder Schlüssels (optional)",
+    "smimeOriginsHint": "Nennen Sie die SMTP-Relays, deren Mail dieses Zertifikat signieren darf, z. B. smtp://smtp.office365.com:587 oder smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "Alle Arbeitsbereiche",
@@ -5655,7 +5672,28 @@
       "title": "Testlauf",
       "turn": "Runde {{index}}",
       "repetition": "Wiederholung {{index}}",
-      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})"
+      "repetitionsPassed": "{{passed}}/{{total}} bestanden (erforderlich: {{needed}})",
+      "callArguments": "Argumente",
+      "approvals": "Freigaben",
+      "captured": "Erfasst",
+      "argumentsOmitted": "(Argumente nicht aufgezeichnet)",
+      "argumentsTruncated": "(gekürzt)",
+      "approvalUndecided": "nicht entschieden",
+      "value": {
+        "APPROVED": "Genehmigt",
+        "REJECTED": "Abgelehnt",
+        "TIMEOUT": "Zeitüberschreitung",
+        "MOCKED": "Gemockt",
+        "LIVE": "Echt",
+        "NOT_EXECUTED": "Nicht ausgeführt",
+        "BLOCKED": "Blockiert",
+        "TOOL_CALL": "Tool-Aufruf",
+        "RULE": "Regel",
+        "WAIT_INDEFINITELY": "Unbegrenzt warten",
+        "AUTO_APPROVE": "Automatisch genehmigen",
+        "AUTO_REJECT": "Automatisch ablehnen",
+        "ABORT": "Abbrechen"
+      }
     },
     "suiteVersion": "Suite v{{version}}",
     "status": {
@@ -5988,16 +6026,22 @@
       "targetAddressInvalid": "Jede Zieladresse muss eine gültige E-Mail-Adresse sein.",
       "targetAddressNotReceived": "Eine Zieladresse muss einer der Aliase oder eine Plus-Adresse der Postfachadresse sein, damit das Postfach sie empfängt.",
       "targetAddressDuplicate": "Jede Zieladresse kann nur ein Ziel adressieren.",
-      "targetAllowedSendersInvalid": "Jeder erlaubte Absender eines Ziels muss user@domain, *@domain oder *@*.domain sein."
+      "targetAllowedSendersInvalid": "Jeder erlaubte Absender eines Ziels muss user@domain, *@domain oder *@*.domain sein.",
+      "smimeConnectionRequired": "Signierung „required“ braucht eine Signaturverbindung: ohne sie würde jede ausgehende Mail zurückgehalten.",
+      "smimeConnectionInvalid": "Ein Verbindungsname enthält nur Buchstaben, Ziffern, '.', '_' und '-'."
     },
     "warning": {
       "openTrigger": "Gespeichert, aber jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und nicht authentifizierte E-Mails werden verarbeitet.",
       "toolsWithoutApprovals": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat Tools ohne Tool-Freigaben. E-Mail-Inhalt ist nicht vertrauenswürdige Eingabe: Fügen Sie hitlConfig.toolApprovals für Tools hinzu, die etwas verändern.",
       "aiDisclosureDisabled": "Gespeichert, aber Antworten sagen nicht mehr, dass eine KI sie geschrieben hat. Transparenzregeln wie der EU AI Act erwarten, dass Menschen wissen, dass sie mit einer KI sprechen.",
       "honorReplyTo": "Gespeichert, aber Antworten gehen an die Reply-To-Adresse, die DMARC nicht authentifiziert: Wer authentifizierte E-Mails von einer erlaubten Domain senden kann, bestimmt, wohin die Antwort geht.",
-      "allowlistEmptied": "Gespeichert, aber die Allowlist ist jetzt leer: Jeder Absender kann den Agenten starten, begrenzt nur durch die Absender-Authentifizierung.",
+      "allowlistEmptied": "Gespeichert, aber die Allowlist ist jetzt leer: Jeder Absender kann den Agenten starten, begrenzt nur durch die Absender-Authentifizierung, und nur wenn sie aktiviert ist.",
       "allowlistBroad": "Gespeichert, aber ein Allowlist-Eintrag lässt ein ganzes öffentliches Suffix (etwa *@*.co.uk) oder die eigene Domain dieser Integration zu. Verwenden Sie lieber genaue Adressen.",
-      "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen."
+      "mailboxNotLinked": "Gespeichert, aber das Postfach ist noch nicht mit seiner Verbindung für dedizierte Postfächer verknüpft und kann daher nicht gelesen werden. Ein Administrator verknüpft es unter Verbindungen → Postfach-Berechtigungen.",
+      "smimeNoCertificate": "Gespeichert, aber Mail geht unsigniert hinaus: S/MIME-Signierung ist an, und keine SMIME_SIGNING-Verbindung ist angegeben. Fügen Sie unter S/MIME-Signierung eine hinzu oder schalten Sie die Signierung aus.",
+      "smimeCertificateUnusable": "Gespeichert, aber das S/MIME-Zertifikat kann die Mail dieses Postfachs nicht signieren (falsche Adresse, fehlende Schlüsselverwendung, abgelaufen oder unvollständige Kette), daher geht Mail unsigniert hinaus.",
+      "smimeCertificateExpiring": "Gespeichert. Das S/MIME-Zertifikat läuft innerhalb von 30 Tagen ab: erneuern Sie es und aktualisieren Sie die SMIME_SIGNING-Verbindung.",
+      "smimeUntrustedChain": "Gespeichert, aber das S/MIME-Zertifikat führt zu keiner öffentlich vertrauenswürdigen Stammzertifizierungsstelle, daher zeigen die Mailprogramme der Empfänger die Signatur als nicht vertrauenswürdig an."
     },
     "defaultTargetHint": "Das Standardziel erhält jede E-Mail, deren Plus-Tag (invoices+urgent@…) oder Betreff zu keinem Trigger eines anderen Ziels passt. Weitere Ziele können Sie nach dem Erstellen hinzufügen.",
     "triggerLabel": "Plus-Tags oder Betreffwörter",
@@ -6031,6 +6075,10 @@
     "replyTemplateHint": "Umschließt die Antwort des Agenten, die als Text eingefügt und nie als Vorlage ausgeführt wird. Variablen:",
     "noteDkim": "Antworten brauchen einen Mailserver, der ausgehende E-Mails für die Domain des Postfachs mit DKIM signiert, und einen DMARC-Eintrag für diese Domain — {{productName}} signiert nicht. Ohne beides landen Antworten im Spam oder werden abgelehnt. Exchange Online und die meisten Hoster signieren eingelieferte E-Mails, sobald DKIM für die Domain aktiviert ist.",
     "noteBounces": "Eine Antwort, die dauerhaft unzustellbar ist, setzt die Adresse auf die Sperrliste dieser Integration, und {{productName}} sendet ihr nichts mehr, bis ein Administrator den Eintrag löscht (POST /channelstore/channels/<id>/email-suppressions/clear).",
+    "ownerDigest": "Täglicher Mail-Bericht",
+    "ownerDigestOff": "Aus",
+    "ownerDigestDaily": "Täglich",
+    "ownerDigestHint": "Täglich: Zulässige Inhaberadressen erhalten einmal am Tag eine E-Mail mit den eingehenden Mail-Zahlen des vorigen UTC-Tags nach Ergebnis (keine Adressen, keine Inhalte). Sie wird nur gesendet, wenn der Systemmailer konfiguriert ist, eine Inhaberadresse die Empfängerdomain-Richtlinie erfüllt und am Vortag andere Mail als Schleifen-Ablehnungen eingegangen ist.",
     "addressingSection": "Adressierung",
     "actWhen": "Reagieren auf",
     "actWhenAddressed": "Nur E-Mails, die {{productName}} adressieren",
@@ -6045,7 +6093,52 @@
     "targetAllowedSenders": "Erlaubte Absender für dieses Ziel",
     "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet.",
     "mailboxLinked": "Dieses Postfach ist mit der Verbindung verknüpft.",
-    "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen."
+    "mailboxNotLinked": "Dieses Postfach ist noch nicht mit der Verbindung verknüpft und kann daher nicht gelesen werden. Verknüpfen Sie es unter Verbindungen → Postfach-Berechtigungen.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM signiert für Ihre Domain",
+        "dkimUnaligned": "DKIM signiert für eine andere Domain",
+        "dkimMissing": "Keine DKIM-Signatur",
+        "dkimInconclusive": "DKIM: innerhalb von Microsoft 365 nicht aussagekräftig",
+        "dkimFailed": "DKIM-Signatur lässt sich nicht prüfen",
+        "dkimDnsTemporary": "DNS-Abfrage fehlgeschlagen",
+        "smimeVerified": "S/MIME-Signatur geprüft",
+        "smimeMissing": "S/MIME-Signatur erwartet, keine angekommen",
+        "smimeOff": "Nicht S/MIME-signiert",
+        "smimeInvalid": "S/MIME-Signatur lässt sich nicht prüfen",
+        "smimeWrongSigner": "S/MIME-Zertifikat gilt für eine andere Adresse",
+        "smimeUntrustedRoot": "S/MIME-Signatur geprüft; das Stammzertifikat ist nicht öffentlich vertrauenswürdig",
+        "smimeChainBroken": "S/MIME-Signatur geprüft, aber die Zertifikatskette ist unterbrochen",
+        "dmarcPresent": "DMARC-Eintrag veröffentlicht",
+        "dmarcAbsent": "Kein DMARC-Eintrag",
+        "dmarcUnknown": "DMARC konnte nicht geprüft werden",
+        "sendFailed": "Die Testmail konnte nicht gesendet werden",
+        "testExpired": "Die Testmail kam nicht zurück"
+      },
+      "rateLimited": "Höchstens 5 Selbsttests pro Stunde. Versuchen Sie es später erneut.",
+      "hint": "Sendet eine kurze Mail vom Postfach an sich selbst über sein SMTP-Relay, liest sie beim nächsten Abruf zurück und zeigt, wie Ihr Anbieter sie signiert (DKIM, DMARC) und ob die S/MIME-Signatur gültig ist. Sie startet nie eine Agentenkonversation.",
+      "noSmtp": "Legen Sie zuerst einen SMTP-Host fest und speichern Sie: der Test wird darüber gesendet.",
+      "unsaved": "Der Test verwendet die gespeicherten Einstellungen; speichern Sie Ihre Änderungen zuerst, um sie zu testen.",
+      "run": "Selbsttest ausführen",
+      "waiting": "Testmail gesendet. Warte auf den nächsten Postfachabruf, der sie zurückliest…",
+      "done": "Die Testmail ist zurückgekommen.",
+      "expired": "Die Testmail kam nicht innerhalb von 15 Minuten zurück.",
+      "sendFailed": "Die Testmail konnte nicht gesendet werden.",
+      "sentSigned": "(S/MIME-signiert gesendet)",
+      "sentUnsigned": "(unsigniert gesendet)",
+      "title": "Selbsttest der Versandgesundheit"
+    },
+    "sendingSection": "Versand (SMTP)",
+    "smtpTriggerHint": "Im Trigger-Modus, der nie antwortet, optional: das Relay wird nur für den Selbsttest der Versandgesundheit genutzt.",
+    "smimeSection": "S/MIME-Signierung",
+    "smimeSign": "Ausgehende Mail signieren",
+    "smimeSignOn": "An — signieren, wenn ein Zertifikat konfiguriert ist (Standard)",
+    "smimeSignRequired": "Erforderlich — nie unsignierte Mail senden",
+    "smimeSignOff": "Aus",
+    "smimeSignRequiredHint": "Ein fehlendes, abgelaufenes oder nicht passendes Zertifikat hält ausgehende Mail zurück und benachrichtigt die Verantwortlichen; nichts geht unsigniert hinaus.",
+    "smimeSignHint": "Die Mailprogramme der Empfänger zeigen signierte Mail als von diesem Postfach kommend an. Mail des Systemmailers (Hinweise an Verantwortliche) wird nicht signiert.",
+    "smimeConnection": "Verbindung des Signaturzertifikats",
+    "smimeConnectionHint": "Der Name einer SMIME_SIGNING-Verbindung mit einem auf die Postfachadresse ausgestellten Zertifikat; ihre Allowlist muss den SMTP-Ursprung enthalten."
   },
   "emailSenders": {
     "loading": "Absenderlisten werden geladen…",
@@ -6380,5 +6473,46 @@
     "approved": "Änderung genehmigt und angewendet",
     "rejected": "Änderung abgelehnt; nichts wurde angewendet",
     "approveBlockedDirty": "Speichern Sie zuerst Ihre Quota-Änderungen oder laden Sie die Seite neu, um sie zu verwerfen: Wenn Sie sie nach einer Genehmigung speichern, überschreiben sie die genehmigte Quota."
+  },
+  "emailLog": {
+    "title": "Mail-Protokoll",
+    "description": "Jede Mail, die diese Integration innerhalb der Aufbewahrungsfrist des Protokolls (30 Tage, sofern das Deployment sie nicht geändert hat) empfangen oder gesendet hat, und warum eine Mail nicht bearbeitet wurde. Das Mail-Protokoll speichert weder Betreff noch Text.",
+    "lookupLabel": "Message-ID nachschlagen",
+    "lookupAction": "Nachschlagen",
+    "lookupHint": "Der Message-ID-Header der Mail, aus „Original anzeigen“ oder „Quelltext anzeigen“ des Mailprogramms.",
+    "lookupNotFound": "Keine Mail mit dieser Message-ID im Protokoll. Sie wurde nie abgerufen (anderer Ordner, Spam) oder ist älter als die Aufbewahrungsdauer des Protokolls.",
+    "directionIn": "Ein",
+    "directionOut": "Aus",
+    "allDirections": "Alle Richtungen",
+    "allStates": "Alle Zustände",
+    "allReasons": "Alle Gründe",
+    "colTime": "Zeit",
+    "colDirection": "Richtung",
+    "colCounterpart": "Absender / Empfänger",
+    "colState": "Zustand",
+    "colReason": "Grund",
+    "colConversation": "Konversation",
+    "empty": "Keine Mail im Protokoll",
+    "emptyHint": "Nichts passt zu diesen Filtern, oder die Integration hat noch keine Mail abgerufen.",
+    "loadMore": "Mehr laden"
+  },
+  "teamsChannel": {
+    "appId": "Microsoft-App-ID",
+    "appIdHint": "Erforderlich. Die Microsoft-App-ID des Azure Bots.",
+    "tenantId": "Mandanten-ID",
+    "tenantIdHint": "Erforderlich. Der Entra-Mandant der Single-Tenant-App-Registrierung des Bots.",
+    "connection": "Verbindung",
+    "connectionHint": "Erforderlich. Eine SERVICE-Verbindung mit OAuth Client Credentials für dieselbe App-ID, mit der Token-URL des Mandanten und dem Scope https://api.botframework.com/.default. Beim Speichern wird zum Nachweis ein Token abgerufen.",
+    "allowedTenantIds": "Weitere erlaubte Mandanten",
+    "allowedTenantIdsHint": "Optional, durch Kommas getrennt. Leer bedeutet: nur der eigene Mandant des Bots.",
+    "conversationId": "Kanal- oder Gruppenchat-ID",
+    "conversationIdHint": "Optional. Eine 19:…-Unterhaltung, in der diese Integration antwortet. Leer lassen, um persönliche Chats zu bedienen.",
+    "downloadFailed": "Das App-Paket konnte nicht heruntergeladen werden (HTTP {{status}}).",
+    "saveBeforeDownload": "Speichern Sie den Kanal als Teams-Integration, um sein App-Paket herunterzuladen.",
+    "packageVersion": "Paketversion",
+    "packageVersionHint": "Erhöhen Sie sie bei jedem Update einer installierten App: Teams lehnt ein Update ab, dessen Version nicht gestiegen ist. Drei Zahlen, z. B. 1.0.1.",
+    "endpointHint": "Fügen Sie diese URL im Azure Bot unter Konfiguration → Messaging-Endpunkt ein. Alle Teams-Integrationen nutzen sie gemeinsam.",
+    "appPackageHint": "Laden Sie das App-Paket in Teams hoch (Apps → Apps verwalten → App hochladen) oder im Teams Admin Center.",
+    "downloadAppPackage": "App-Paket herunterladen"
   }
 }

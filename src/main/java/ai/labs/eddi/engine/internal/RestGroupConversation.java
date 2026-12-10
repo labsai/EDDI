@@ -27,10 +27,12 @@ import ai.labs.eddi.engine.internal.groups.HumanTieBreakEngine;
 import ai.labs.eddi.engine.internal.groups.PendingHumanInputView;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.smallrye.common.annotation.RunOnVirtualThread;
@@ -74,6 +76,7 @@ import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
  * @author ginccc
  */
 @ApplicationScoped
+@OrgBound
 public class RestGroupConversation implements IRestGroupConversation {
 
     private static final Logger LOGGER = Logger.getLogger(RestGroupConversation.class);
@@ -425,14 +428,15 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (ForbiddenException e) {
             throw e;
         } catch (IGroupConversationService.GroupDiscussionException e) {
-            // Another operation (follow-up / continue / close) is mid-flight — a retryable
+            // Another operation (follow-up / continue / close) is mid-flight, or a
+            // dynamically created agent could not be cleaned up yet — a retryable
             // conflict, not a server error. Curated body: never surface the raw exception
             // text to the client (CodeQL: information exposure through an error message);
             // the detail is logged server-side with the id sanitized.
             LOGGER.infof("Delete of group conversation %s conflicted: %s",
                     sanitize(groupConversationId), sanitize(e.getMessage()));
             return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
-                    .entity("Group conversation is busy — another operation is in progress. Please retry.")
+                    .entity("Group conversation is busy — another operation is in progress, or its agents are still being cleaned up. Please retry.")
                     .build();
         } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
             throw sneakyThrow(e);
@@ -869,9 +873,12 @@ public class RestGroupConversation implements IRestGroupConversation {
             // ${caller:...} reference fails closed — on this path alone, since
             // startAndDiscussAsync captures for a streamed start the same way.
             final CallerIdentity caller = callerIdentityContext.captureOrCurrent();
+            // The origin taint likewise (email plan v3 §5.3): read from the request here,
+            // bound again around the continuation, which taints the discussion with it.
+            final String origin = TurnOrigin.current();
             executorService.submit(callerIdentityContext.withIdentity(caller, () -> {
                 try {
-                    groupConversationService.continueDiscussion(gcId, request.question(), listener);
+                    TurnOrigin.callWith(origin, () -> groupConversationService.continueDiscussion(gcId, request.question(), listener));
                 } catch (TeamBudgetRefusedException e) {
                     LOGGER.infof("Continue streaming on %s refused (team budget, %s)", sanitize(gcId), e.reason());
                     listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(budgetRefusalText(e)));

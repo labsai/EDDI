@@ -69,6 +69,18 @@ class HealthErasureWriterTest {
     }
 
     @Test
+    @DisplayName("a delete that fails part-way still marks the days it may have removed, then fails the erasure")
+    void partialDeleteMarksItsDays() throws Exception {
+        HealthDirtyDays dirty = mock(HealthDirtyDays.class);
+        HealthErasureWriter marking = new HealthErasureWriter(recorder, store, instance(dirty), instance(mock(IConversationMemoryStore.class)));
+        HealthDeletedRows partial = new HealthDeletedRows(0L, Map.of("agent", Set.of(LocalDate.of(2026, 11, 10))));
+        when(store.deleteConversationReturningDays("conv")).thenThrow(new HealthStoreException("down", null, partial));
+
+        assertThrows(HealthStoreException.class, () -> marking.eraseConversation("conv"));
+        verify(dirty).markDeletedRows("conv", List.of(), partial);
+    }
+
+    @Test
     @DisplayName("every delete marks the days of the deleted rows dirty, the conversation's agent the fallback for unknown days")
     void marksDeletedDays() throws Exception {
         HealthDirtyDays dirty = mock(HealthDirtyDays.class);

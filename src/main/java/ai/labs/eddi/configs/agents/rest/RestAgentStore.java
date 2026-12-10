@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -19,15 +20,18 @@ import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
 import ai.labs.eddi.configs.rest.ResourceInUseGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
+import ai.labs.eddi.engine.health.HealthAgentCleanup;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.engine.health.HealthRefDeclarations;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
+import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
@@ -75,6 +79,7 @@ import static jakarta.ws.rs.core.Response.Status.BAD_REQUEST;
  */
 
 @ApplicationScoped
+@OrgBound
 public class RestAgentStore implements IRestAgentStore {
     private static final String WORKFLOW_URI = IRestWorkflowStore.resourceURI;
     private static final String SIGNING_KEYS_PATH = "/agentstore/agents/{id}/signing-keys";
@@ -164,6 +169,14 @@ public class RestAgentStore implements IRestAgentStore {
      */
     @Inject
     SlackNotifyAccess slackNotifyAccess;
+
+    /**
+     * Agent Health's administrative rows of a deleted agent — report links,
+     * profile, alert states. Field-injected and null-checked: the tests build this
+     * class by hand.
+     */
+    @Inject
+    Instance<HealthAgentCleanup> healthCleanup;
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -340,6 +353,8 @@ public class RestAgentStore implements IRestAgentStore {
         agentConfiguration.setIdentity(stored != null ? stored.getIdentity() : null);
         validateSecurityFlags(id, agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
+        // The version the carry-over check reads (stored) is the version updated.
+        requireMayAuthorProvider(agentConfiguration, stored);
         Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
         return withHealthWarnings(response, agentConfiguration);
@@ -473,6 +488,22 @@ public class RestAgentStore implements IRestAgentStore {
     }
 
     /**
+     * The agent's Dream settings name an LLM provider: a restricted one needs an
+     * administrator unless the replaced version already had it — see
+     * {@link LlmProviderAuthorPolicy}.
+     */
+    private void requireMayAuthorProvider(AgentConfiguration candidate, AgentConfiguration stored) {
+        if (llmProviderAuthorPolicy != null) {
+            llmProviderAuthorPolicy.requireMayAuthor(candidate, stored, "agent");
+        }
+    }
+
+    // Field-injected so the direct constructions in tests keep compiling; null
+    // there, which skips the check.
+    @Inject
+    LlmProviderAuthorPolicy llmProviderAuthorPolicy;
+
+    /**
      * As {@link #storedCurrentVersion}, for a version already resolved — so an
      * update takes its engine-owned fields from the same version it checks and
      * replaces.
@@ -494,6 +525,7 @@ public class RestAgentStore implements IRestAgentStore {
         RatingConfigValidator.validate(agentConfiguration);
         HealthConfigValidator.validate(agentConfiguration);
         requireWorkflowsExist(agentConfiguration);
+        requireMayAuthorProvider(agentConfiguration, null);
         requireSlackNotifyUse(agentConfiguration);
         // A new agent's identity is not the caller's to declare either: no vault key
         // can exist for an id that does not exist yet, so any key in the body is one
@@ -547,6 +579,7 @@ public class RestAgentStore implements IRestAgentStore {
             RedactionMarkerGuard.requireNone(agentConfig);
             RatingConfigValidator.validate(agentConfig);
             HealthConfigValidator.validate(agentConfig);
+            requireMayAuthorProvider(agentConfig, null);
             // The copy is an agent a person made, not one create_sub_agent
             // provisioned: it must not inherit the original's provenance.
             agentConfig.setDynamicOrigin(null);
@@ -761,6 +794,11 @@ public class RestAgentStore implements IRestAgentStore {
         // Clearing first would strip a still-live Agent of the capabilities that
         // capabilityMatch rules and A2A discovery route on, with no error anywhere.
         capabilityRegistryService.unregister(id);
+
+        // Same reason: only once the delete went through. Never throws.
+        if (healthCleanup != null && healthCleanup.isResolvable()) {
+            healthCleanup.get().agentDeleted(id, Boolean.TRUE.equals(permanent));
+        }
 
         // Permanent deletes ONLY, and only for Agents that actually declare key
         // material.
@@ -1402,7 +1440,7 @@ public class RestAgentStore implements IRestAgentStore {
             descriptor.setLastModifiedOn(new Date());
             descriptor.setResource(RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion));
             DescriptorAccess.rebuildIndex(descriptor);
-            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor);
+            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             log.errorf(e, "Agent %s was saved as version %d, but its descriptor could not be moved from version %d", sanitize(id), toVersion,
                     fromVersion);

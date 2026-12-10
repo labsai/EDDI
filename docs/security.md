@@ -275,7 +275,62 @@ When OIDC is enabled, the following permission rules apply (see `application.pro
 | `/.well-known/agent-card.json`, `/.well-known/agent.json`, `/a2a/agents/*/agent.json`, `/a2a/agents/*/.well-known/agent-card.json` | **Permit** (GET) — A2A Agent Card discovery: a peer agent fetches these before it has any credential |
 | `/.well-known/capabilities`, `/.well-known/capabilities/skills` | **Permit** (GET) — A2A capability discovery, and additionally gated by `eddi.a2a.capabilities.public` (default `false`, which answers 404) |
 | `/mcp`, `/mcp/*`, `/secretstore`, `/secretstore/*` | **Authenticated** — named explicitly rather than inheriting the catch-all, so a future permit rule cannot open them by accident; `HighValueSurfaceGuard` refuses a production boot if either is reachable unauthenticated |
+| `/health/reports/*` | **Permit** (GET/HEAD) — Agent Health [owner report links](agent-health.md#owner-report-links): the link's token is the credential. See [below](#agent-health-owner-reports) |
 | `/*` (catch-all) | **Authenticated** — All other API endpoints require a valid Bearer token |
+
+#### Agent Health owner reports
+
+`GET /health/reports/{token}` is unauthenticated on purpose: a business owner
+without a Manager account reads an agent's health through a link an editor
+created. The rule `health-report` permits exactly `GET` and `HEAD` of
+`/health/reports/*` — the portfolio (`/health/agents`), the presets and every
+`/agents/{agentId}/health/*` endpoint, link creation and revocation included,
+stay behind the catch-all. What protects it:
+
+- **The token** is 256 random bits (`SecureRandom`, base64url), shown once in the
+  creation response. Only its SHA-256 is stored and a request is answered by a
+  hash lookup in a unique index: no stored value is a usable link, and no token
+  is compared character by character.
+- **No enumeration**: a malformed (never looked up), unknown, expired or revoked
+  token gets the same `404`. Links expire after 1–90 days and can be revoked.
+- **Rate limits** per node, ordered so that junk never costs a real link: a
+  malformed token is a 404 before any limit; a token not recently found is
+  charged, before its database lookup, to 10 lookups a minute per client
+  address and 60 in all (refunded when it turns out to be live); only a found
+  link is charged to its 30 reads a minute and the 300 a minute for all found
+  reports. `429` with `Retry-After` beyond. The client address is the remote
+  address as Quarkus resolves it — a forwarded one only from a proxy in
+  `quarkus.http.proxy.trusted-proxies`, never a raw `X-Forwarded-For`.
+- **The creator's authority is re-checked on every read**: where workspaces
+  are enforced (`eddi.workspaces.enabled=true` with authentication on), the
+  link shows only while its creator still holds `EDIT` on the agent (ownership,
+  grants, shares and the agent's space as they are now; the creator's teams as
+  they were at creation). Losing `EDIT` makes the link a 404. Without workspace
+  enforcement (the default) there is no per-agent access to re-check. Either
+  way, with authentication on, a link whose creator was erased (GDPR) is a 404. **What revoking a person does
+  not do**: their roles and team memberships live in their identity provider
+  and cannot be re-checked without their sign-in, so removing someone's
+  `eddi-editor` role, or removing them from a team, does not end their links.
+  Revoke them (`DELETE /agents/{agentId}/health/reports`, per agent) when a
+  person leaves. Erasing the person (GDPR) does end them.
+- **What it shows**: the link's sections of the §1 report shape and the brand,
+  with the status judged over those sections only — no drill-down,
+  conversation ids, user ids, series, hints or marker ids; `quality` only when
+  the creator could read the agent's ratings.
+- **Headers**: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (the
+  token is in the page URL; it replaces the deployment-wide value instead of
+  adding a second header), `X-Robots-Tag: noindex`; no cookie, no CORS of its
+  own.
+- **The token is in the URL path** — of the report, `/health/reports/<token>`,
+  and of the Manager page the link's URL names,
+  `/manage/health-report/<token>`. EDDI scrubs it from its trace spans on both
+  paths (`HealthReportSpanScrubber`); a reverse proxy's access log is the
+  proxy's to mask — exclude both `/manage/health-report/` and
+  `/health/reports/`, or redact the token segment.
+- Creation and revocation need `EDIT` on the agent and are logged and recorded
+  in the audit ledger without the token. The Platform Operator cannot create
+  or revoke links (its tool results are kept in conversation memory and the
+  audit ledger).
 
 > **`@PermitAll` does not make a path public.** Quarkus evaluates these path policies *before* declarative RBAC, so an endpoint annotated `@PermitAll` but not named in a `permit` rule still answers `401`. That ordering is also why the discovery document above needs its own rule: quarkus-oidc serves it from a Vert.x filter at priority 50, and authorization runs at 100 — higher first.
 
@@ -318,6 +373,26 @@ A reference — `${vault:…}`, `${vars:…}`, `${connection:…}`, `${caller:�
 **Nor a vault secret, through a model parameter.** A `${vault:…}` in a chat model's, embedding model's or vector store's parameters is resolved only where the provider takes a credential (`apiKey`, `customHeaders`, `password`, …); in `modelName`, `model`, `baseUrl` or any other parameter it is refused before anything is resolved: written literally, at save time with a `400` (an agent upgrade or sync instead skips that extension, lists it as failed and answers `207 Multi-Status`); and at build time — after `${vars:…}` expansion, so also when a variable expands to one — with an error naming only the parameter. Resolved into the model name, the secret would come back in the provider's "model does not exist" error, in `taskErrors` and in the `gen_ai.request.model` span attribute. The credentials a chat model was built with are also scrubbed by value from `taskErrors`, the failure summary and `llm:error:<taskId>`. The per-provider list is in [Secrets Vault → Model parameters: credentials only](secrets-vault.md#model-parameters-credentials-only).
 
 Server-side work started by an editor reads the unredacted document, with the same access check: RAG ingestion (so a knowledge base whose key is a literal still ingests) and agent upgrade and sync (`StructuralMatcher` compares against, and `UpgradeExecutor` writes back, the target's stored values — an export's `${vault:REDACTED}` placeholder is replaced by the target's own key, never by the marker). A sync **source** read from a peer through a non-admin credential does carry the marker, so its affected resources are refused rather than stored. The upgrade and sync **previews** those reads feed are redacted again at the REST boundary for anyone who is not `eddi-admin` (`PreviewRedaction`), so an editor's preview shows the marker where the stored document holds a literal.
+
+### LLM provider settings only an administrator may author
+
+Some LLM settings reach further than the agent they configure, so with `authorization.enabled=true` only an `eddi-admin` may save or import them (`LlmProviderAuthorPolicy`). Everyone else gets `403` with a JSON `error` naming the setting:
+
+- **Restricted providers** — `eddi.llm.restricted-providers`, default `bedrock,gemini-vertex,oracle-genai,jlama`, and for a knowledge base's `embeddingProvider` `eddi.llm.restricted-embedding-providers`, default `bedrock,vertex`. Bedrock, Vertex and OCI authenticate with the server's own ambient identity (the AWS default credential chain, Google application default credentials, an OCI config profile), so whoever writes the config spends the operator's cloud account; Jlama downloads any Hugging Face model into the shared JVM.
+- **Jlama paths** — `modelCachePath` and `workingDirectory` decide where the server writes gigabytes of weights. With `eddi.llm.jlama.model-dir` set they must resolve under it after lexical normalisation (no `..` escape, no absolute path elsewhere, no sibling that merely shares the prefix); without it only an administrator may set them. They are judged wherever Jlama may run on them: a Jlama element, a cascade step that runs on Jlama, and an element whose provider is a variable or template, which could resolve to Jlama. The base directory is also enforced when the model is built, for every config: a path outside it is replaced by the base (`modelCachePath`) or dropped (`workingDirectory`).
+- **Content logging** — `logRequests`, `logResponses`, `logRequestsAndResponses` write prompts and responses, other users' conversations included, to the server log. Anything but an explicit `false` counts as on. `eddi.llm.content-logging.editors-allowed=true` lets editors set them.
+
+The check is a scan of the whole document, so a provider counts wherever it is named: an LLM task, a cascade step, a judge, a guardrail's `provider` parameter, a summary's `llmProvider`, a RAG's `embeddingProvider`, an agent's Dream settings and a group's LLM settings (context-window and stance summaries, lesson consolidation). It runs on REST create, update, JSON Patch and duplicate of LLM, RAG, agent and group configurations, on every resource an import or upgrade creates directly, and on `setup_agent`, which writes through the LLM store.
+
+**A provider must be named literally.** An LLM task's, cascade step's and judge's `type` is expanded through `${vars:…}` at run time, so a provider field holding a variable or a template (`${vars:p}`, `{context.p}`) is refused from a non-administrator like a restricted provider — matching is case- and whitespace-insensitive, so `" Bedrock "` counts too. Independently of who wrote the config, and whether or not `authorization.enabled` is set, a type that reaches a restricted provider only through a variable is not resolved when the model is built: the registry refuses it as an unsupported type (`ProviderTypes`). And `create_sub_agent` never lets the model pick a restricted provider other than its parent's own, whatever `allowedModels` lists.
+
+**A stored setting carries over.** A setting the version being replaced already had, exactly, passes — a logging flag on the same task (by `id`), a restricted provider with the same pointing parameters; each setting bound to the task and step that sets it, so an approval on one task never carries over to another, and a document that repeats a task `id` carries nothing over; an element without an `id` (a task, a cascade step) keeps its setting only while it is unchanged (its content: the order its keys are written in does not count) — edit it as an administrator, or give the task an `id`, which covers the task's own fields but not its cascade steps: a step has no `id` field, so an edit to a step that carries such a setting always needs an administrator; a cascade step counts with the provider and parameters it runs with (an untyped step runs on its task's type; a step of its task's provider inherits all the task's parameters, a step of another provider only the vendor-neutral ones such as the model name and sampling settings, never an endpoint or credential, as at run time; its own parameters overlay them); so do the two models that run on a restricted task's own provider with only the model swapped, `toolResponseLimits.summarizerModel` and the `llmModel` of a `conversationSummary` that names no `llmProvider`; Vertex's `publisher` (its legacy spelling of `location`), OCI's `servingType` and Azure OpenAI's `deploymentName` count as pointing parameters: an editor may change the prompt or temperature of an administrator's Bedrock agent, but not point it at another model, region, profile or credential, and not add a restricted provider elsewhere. A duplicate or an import that creates a resource is a new document and carries nothing over. Documents an administrator stored keep working, except one: a task, cascade-step or judge `type` that reaches a restricted provider only through `${vars:…}` is refused when the model is built, whoever saved it, because whoever controls the global variable controls the provider — write that provider type literally.
+
+**Known limit: a pointing parameter read from a variable.** The check compares the text of the configuration, so a restricted provider's model, region, endpoint, profile, deployment or credential parameter written as `${vars:…}` carries over as that reference, and the value it resolves to is never checked. `ChatModelRegistry` expands `${vars:…}` in every model parameter when the model is built, after the authoring check, and writing a global variable invalidates the model cache. An `eddi-editor` may write the deployment-wide `default` tenant while workspace enforcement is off (only `platform.*` keys and values holding a vault or connection reference are admin-only), and a space's own variables under enforcement. Such an editor can therefore re-point an administrator's Bedrock, Vertex or OCI task at another model, region or endpoint by editing the variable, not the config. `ProviderTypes` covers this for `type` only. Until it is closed, write a restricted provider's pointing parameters literally, or keep them in variables only an administrator can write. Closing it (refusing such a parameter at build time, as for `type`) is tracked in [#1621](https://github.com/labsai/EDDI/issues/1621); it can break stored configs and will ship with its own upgrade note.
+
+A merge import that replaces such a configuration checks first that the original could be written back if a later step failed, and refuses up front when it could not.
+
+**Upgrade note.** An administrator-authored config whose `type` reaches a restricted provider only through `${vars:…}` is refused when its model is built after the upgrade; write the provider type literally. What that does depends on where the `type` sits. An LLM task's or a cascade step's model is not built, so the task (or that step) fails. A cascade **judge** so refused fails the cascade too, before any step runs, with an error that names the judge's `type` — it no longer runs without the judge and returns an unjudged answer. The one exception is a cascade with `heuristic.fallbackWhenJudgeUnavailable=true`: its author chose the heuristic for an unavailable judge, so the heuristic scores the answers and the refusal is only logged. Check your judges' types before upgrading. The restricted providers are those in `eddi.llm.restricted-providers` — by default `bedrock`, `gemini-vertex`, `oracle-genai` and `jlama`; if you added others, check your configured list before upgrading. Editors can no longer create or re-point these configurations, nor turn content logging on. `setup_agent` (and the REST `/administration/agents/setup`) is admin-only whatever the provider, so an editor cannot call it at all; for an administrator it goes through the same LLM store and is never refused by this check.
 
 ### RestAgentManagement Gate
 

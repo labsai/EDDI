@@ -39,14 +39,18 @@ import org.mockito.MockitoAnnotations;
 
 import java.util.Map;
 import java.util.Stack;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -139,6 +143,24 @@ class ConversationServiceHealthStartTest {
         conversationService.startConversation(ENV, AGENT_ID, USER_ID, Map.of());
 
         verify(recorder, times(1)).record(eq(memory), eq(CONVERSATION_ID), isNull(), anyLong(), eq(false), eq(true), eq(true));
+    }
+
+    @Test
+    @DisplayName("the start turn is registered in flight while its descriptor is written, and deregistered once it returned")
+    void startTurnIsRegisteredWhileItsDescriptorIsWritten() throws Exception {
+        doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+        var signalled = new AtomicBoolean();
+        // A cancel that finds the conversation once its descriptor is written.
+        doAnswer(invocation -> {
+            signalled.set(conversationService.signalLocalInFlight(CONVERSATION_ID));
+            return null;
+        }).when(conversationSetup).createConversationDescriptor(any(), any(), any(), any(), any(), any());
+
+        conversationService.startConversation(ENV, AGENT_ID, USER_ID, Map.of());
+
+        assertTrue(signalled.get(), "the cancel found the start turn running");
+        verify(memory).setCancelled(true);
+        assertFalse(conversationService.signalLocalInFlight(CONVERSATION_ID), "and it is no longer registered once it returned");
     }
 
     @Test

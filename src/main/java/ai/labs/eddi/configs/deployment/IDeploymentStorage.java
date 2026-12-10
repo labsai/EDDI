@@ -19,7 +19,44 @@ import java.util.List;
  */
 public interface IDeploymentStorage {
 
+    /**
+     * Writes the record's status. Clears any write token (see the overload): every
+     * ordinary deploy or undeploy is a newer decision than the write that left it.
+     */
     void setDeploymentInfo(String environment, String agentId, Integer agentVersion, DeploymentInfo.DeploymentStatus deploymentStatus);
+
+    /**
+     * Sets the record undeployed and stamps it with {@code writeToken} - only while
+     * it still says deployed, as one storage-level step. The token stays on the
+     * record until its next write. A sub-agent teardown stamps the records it marks
+     * undeployed this way, so a later {@link #setDeployedIfUnchanged} can tell its
+     * own write from any newer decision about the same record, and an undeploy
+     * decided just before it is never stamped.
+     *
+     * @return whether the record was set undeployed
+     */
+    boolean setUndeployedIfDeployed(String environment, String agentId, Integer agentVersion, String writeToken);
+
+    /**
+     * Sets the record deployed - only while it still says undeployed and carries
+     * {@code writeToken}, as one storage-level step. Any write since the stamped
+     * one (a deploy, an undeploy, a delete) removed the token, and that newer
+     * decision stands.
+     *
+     * @return whether the record was set deployed
+     */
+    boolean setDeployedIfUnchanged(String environment, String agentId, Integer agentVersion, String writeToken);
+
+    /**
+     * Removes the write token from every record of {@code agentId} that still says
+     * undeployed and carries one, in every environment and version, as one
+     * storage-level step; the status is not changed and nothing else is touched.
+     * After it, no {@link #setDeployedIfUnchanged} of an earlier token matches: an
+     * explicit undeploy uses it to supersede the restores an earlier teardown left.
+     *
+     * @return how many records lost their token
+     */
+    long clearWriteTokensOfUndeployed(String agentId);
 
     DeploymentInfo readDeploymentInfo(String environment, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException;
 
