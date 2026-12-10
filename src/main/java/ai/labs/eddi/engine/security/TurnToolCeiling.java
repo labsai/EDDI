@@ -90,6 +90,8 @@ public final class TurnToolCeiling {
             List.of("agents", "*", "start", "$"),
             // say something in a conversation (POST /agents/{conversationId})
             List.of("agents", "*", "$"),
+            // the streaming form of a turn, its resume, and a re-run of the last step
+            List.of("agents", "*", "stream", "$"), List.of("agents", "*", "resume", "stream", "$"), List.of("agents", "*", "rerun", "$"),
             // group discussions and their follow-ups
             List.of("groups", "*", "conversations", "**"),
             // managed agents, and the OpenAI-compatible adapter (chat/completions)

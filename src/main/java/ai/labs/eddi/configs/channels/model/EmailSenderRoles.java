@@ -241,7 +241,7 @@ public final class EmailSenderRoles {
             // named, or through "*" / no targets at all.
             List<String> reachable = allTargets ? List.copyOf(targetsByName.keySet()) : targets;
             for (String name : reachable) {
-                ChannelTarget target = targetsByName.get(name.toLowerCase(Locale.ROOT));
+                ChannelTarget target = targetsByName.get(name.trim().toLowerCase(Locale.ROOT));
                 if (target != null && target.getType() == ChannelTarget.TargetType.GROUP) {
                     errors.add(where + ": target '" + target.getName() + "' is a group, and a role with a tools restriction cannot reach "
                             + "a group (its members use their own tools). Give the role targets without groups, or drop its tools.");

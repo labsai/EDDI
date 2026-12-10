@@ -583,8 +583,15 @@ class ConversationStepRunner {
         // discarded. Rebuild the turn over the current document instead.
         IConversationMemory conversationMemory = submittedMemory;
         Callable<Void> executeConversation = submittedExecution;
-        IConversationMemory reloaded = reloadIfSuperseded(conversationId, submittedMemory, loggingContext,
-                persisted != null ? persisted.revision() : null, persisted != null);
+        IConversationMemory reloaded;
+        try {
+            reloaded = reloadIfSuperseded(conversationId, submittedMemory, loggingContext, persisted != null ? persisted.revision() : null,
+                    persisted != null);
+        } catch (CeilingRefreshFailedException e) {
+            LOGGER.warnf("Turn of conversation %s not run: %s — reporting it as busy; the input was not consumed", sanitize(conversationId),
+                    e.getMessage());
+            return skipAsBusy(submittedMemory, loggingContext, skipNotifier);
+        }
         if (reloaded != null && rebuildTurn == null) {
             conversationService.contextLogger.setLoggingContext(loggingContext);
             LOGGER.infof("Skipping queued rerun of conversation %s: another turn committed while it was queued, so the step "
@@ -2224,17 +2231,40 @@ class ConversationStepRunner {
             }
             IConversationMemory reloaded = loadConversationMemory(conversationId);
             if (reloaded == null) {
+                failClosedUnderCeiling(memory, "the current conversation could not be loaded");
                 return null;
             }
             conversationService.contextLogger.setLoggingContext(loggingContext);
             LOGGER.debugf("Queued turn of conversation %s was loaded at revision %d; the conversation is now at %d — "
                     + "running it on the current document", sanitize(conversationId), memory.getRevision(), reloaded.getRevision());
             return reloaded;
+        } catch (CeilingRefreshFailedException e) {
+            throw e;
         } catch (Exception e) {
+            failClosedUnderCeiling(memory, "whether it is current could not be checked: " + e.getMessage());
             conversationService.contextLogger.setLoggingContext(loggingContext);
             LOGGER.warnf("Could not check whether the queued turn of conversation %s is current (%s) — running it on the "
                     + "memory it was submitted with", sanitize(conversationId), e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * A turn under a tool ceiling runs with the ceiling its submitted snapshot
+     * carried; a turn queued ahead may have narrowed it since. When the current
+     * document cannot be read, such a turn does not run on the stale (wider)
+     * ceiling: it is reported busy and retried.
+     */
+    private static void failClosedUnderCeiling(IConversationMemory memory, String why) {
+        if (memory.getToolCeiling() != null) {
+            throw new CeilingRefreshFailedException(why);
+        }
+    }
+
+    /** The refresh of a turn's tool ceiling failed; the turn must not run. */
+    static final class CeilingRefreshFailedException extends RuntimeException {
+        CeilingRefreshFailedException(String message) {
+            super(message);
         }
     }
 

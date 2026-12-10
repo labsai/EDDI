@@ -255,6 +255,25 @@ class ConversationServiceQueuedTurnTest {
     }
 
     @Test
+    @DisplayName("a turn under a tool ceiling whose refresh fails is answered busy, not run on the wider ceiling it was submitted with")
+    void ceilingRefreshFailureIsAnsweredBusy() throws Exception {
+        var atRequest = snapshot(ConversationState.READY, 1L, 1);
+        atRequest.setToolCeiling(java.util.Set.of("a", "b"));
+        doReturn(atRequest).doThrow(new IllegalStateException("pool timeout")).when(conversationMemoryStore)
+                .loadConversationMemorySnapshot(CONVERSATION_ID);
+        storeHolds(ConversationState.READY, 2L);
+        IConversation conversation = mock(IConversation.class);
+        stubContinueConversation(conversation);
+
+        ConversationResponseHandler handler = assertDoesNotThrow(this::runQueuedSay);
+
+        verify(conversation, never()).say(anyString(), any());
+        ArgumentCaptor<SimpleConversationMemorySnapshot> skipped = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+        verify(handler).onSkipped(skipped.capture());
+        assertEquals(ConversationState.IN_PROGRESS, skipped.getValue().getConversationState());
+    }
+
+    @Test
     @DisplayName("RT-2: a store failure on the two-read fallback is answered busy as well")
     void storeFailureOnTheFallbackIsAnsweredBusy() throws Exception {
         doReturn(snapshot(ConversationState.READY, 1L, 1)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);

@@ -49,6 +49,9 @@ class TurnToolCeilingRequestTest {
         underCeiling(Set.of("delegate"));
         assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/agents/child/start")).isPresent());
         assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/agents/conv-1")).isPresent());
+        assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/agents/conv-1/rerun")).isPresent());
+        assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/agents/conv-1/stream")).isPresent());
+        assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/agents/conv-1/resume/stream")).isPresent());
         assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/groups/g1/conversations")).isPresent());
         assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/a2a/agents/x")).isPresent());
         assertTrue(TurnToolCeiling.refuseRequest("POST", URI.create("http://localhost:7070/schedulestore/schedules")).isPresent());

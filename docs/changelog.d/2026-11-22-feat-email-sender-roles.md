@@ -127,6 +127,7 @@ gate semantics; sender roles sit on top. `emailControl` now carries both `smime`
 - **Manager:** the sender-roles editor sends the version its draft was started from, so a refresh that loads a newer
   version produces a 409 instead of overwriting another admin's change. The hints and docs say the anonymous
   no-tools guarantee holds once roles are active.
+- **Review round:** the tool ceiling also refuses `POST /agents/{id}/stream`, `/resume/stream` and `/rerun`; a check-back's booked ceiling survives a schedule edit that replaces `metadata`; a queued turn under a ceiling whose refresh of the current conversation fails is answered busy instead of running on the wider ceiling it was submitted with; a padded GROUP target name is found by the role validation; the Manager editor rejects unknown keys, locks while Apply is pending, warns on leaving with unsaved role edits, and keeps the stored roles when it adopts a newer version after an S/MIME edit.
 - **Operator:** revision 104 (the roles read endpoint is in its allow-list; no prompt text added, the docs page "email-integration" covers roles; the fingerprint is refreshed from CI).
 
 Not changed here, because the code is not this branch's: the sender-list audit and descriptor behaviour, the Postgres

@@ -5865,7 +5865,7 @@ export const backupSyncHandlers = [
     HttpResponse.json({
       version: 1,
       senderRoles: [{ role: "customer", senders: ["*@customer-a.com"] }],
-      rolePolicies: { customer: { targets: ["support"], tools: ["kb_search"] } },
+      rolePolicies: { customer: { targets: ["intake"], tools: ["kb_search"] } },
     }),
   ),
 

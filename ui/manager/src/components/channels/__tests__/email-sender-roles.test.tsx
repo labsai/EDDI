@@ -114,5 +114,7 @@ describe("EmailSenderRolesEditor", () => {
     expect(parseRolesDocument("{}")).toEqual({ senderRoles: [], rolePolicies: {} });
     expect(parseRolesDocument("[]")).toBeNull();
     expect(parseRolesDocument('{"senderRoles": {}}')).toBeNull();
+    // a misspelled key must not become a valid empty replacement
+    expect(parseRolesDocument('{"senderRoles":[],"rolePolices":{"default":{"tools":[]}}}')).toBeNull();
   });
 });

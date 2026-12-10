@@ -104,6 +104,17 @@ describe("adoptStoredVersion", () => {
   });
 });
 
+describe("adoptStoredVersion emailControl", () => {
+  type Mail = { emailControl?: Record<string, unknown>; platformConfig: Record<string, string> };
+  it("keeps the stored sender roles while preserving an independent S/MIME edit", () => {
+    const base: Mail = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: ["kb_search"] } } }, platformConfig: {} };
+    const draft: Mail = { emailControl: { ...base.emailControl, smime: { connection: "b" } }, platformConfig: {} };
+    const stored: Mail = { emailControl: { smime: { connection: "a" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } }, platformConfig: {} };
+    const merged = adoptStoredVersion(draft, base, stored);
+    expect(merged.emailControl).toEqual({ smime: { connection: "b" }, senderRoles: [{ role: "r" }], rolePolicies: { r: { tools: [] } } });
+  });
+});
+
 describe("adoptStoredVersion routing", () => {
   type Routed = { targets: { name: string }[]; defaultTargetName: string; platformConfig: Record<string, string> };
   const routed = (names: string[], def: string): Routed => ({ targets: names.map((name) => ({ name })), defaultTargetName: def, platformConfig: {} });

@@ -112,6 +112,19 @@ export function adoptStoredVersion<
     }
     if (!same(draft[k], base[k])) next[key] = draft[k];
   }
+  // The sender roles are applied on their own and never edited in the draft: whatever
+  // else the user changed in emailControl (the S/MIME connection), the roles are the
+  // stored ones, or the next ordinary save would write the old policy back.
+  const storedControl = (stored as Record<string, unknown>).emailControl as Record<string, unknown> | undefined;
+  const mergedControl = next.emailControl as Record<string, unknown> | undefined;
+  if (mergedControl && mergedControl !== storedControl) {
+    const merged: Record<string, unknown> = { ...mergedControl };
+    for (const key of ["senderRoles", "rolePolicies"]) {
+      if (storedControl && key in storedControl) merged[key] = storedControl[key];
+      else delete merged[key];
+    }
+    next.emailControl = merged;
+  }
   const platformConfig: Record<string, string> = { ...stored.platformConfig };
   // Over the union of both key sets: a key the user cleared on this page is in
   // the base but not in the draft, and must not come back from the store.

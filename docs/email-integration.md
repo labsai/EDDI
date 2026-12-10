@@ -886,8 +886,9 @@ in the integration's typed `emailControl` object, next to `platformConfig`:
 - **First matching entry wins**, so the list is ordered: put the narrow patterns first.
 - **A role binds to the authenticated sender only**: the `From` of an aligned DKIM pass, read from the signed view
   after the sender lists, `requireAuthentication` and replay protection have run. A `From` that is merely claimed —
-  an unaligned pass, a failure, no signature — never earns a role, and a replayed copy of a signed mail is refused as
-  a replay before any role is looked at.
+  an unaligned pass, a failure, no signature — never earns a role, and a replayed copy of an authenticated, signed mail is refused as
+  a replay before any role is looked at. (With `requireAuthentication: false` an unaligned signed mail skips the signature replay
+  check; a copy whose unsigned `Message-ID` differs is a new mail and resolves as `anonymous`.)
 - An authenticated sender no entry names is role **`default`**; an unauthenticated mail (only possible with
   `requireAuthentication: false`) is role **`anonymous`**. Both may have a policy; without one, `default` is today's
   behaviour, and `anonymous` reaches every target but **never gets a tool**, whatever is stored — once roles are active. With no `senderRoles` and no `rolePolicies` there is no ceiling at all, and unauthenticated mail (only possible with `requireAuthentication: false`) reaches the agent's own tools.
@@ -935,7 +936,7 @@ and, best effort (a disabled or full audit ledger drops the entry; the version h
 changed policy which fields (`policy~:customer[targets,tools,cap]`) — by role and field name, never an address — and
 the reason. The MCP tools are `list_email_roles` and `update_email_roles`. A
 whole-document save that leaves `emailControl` out while the stored version has roles is refused, so a client that
-does not know the field cannot drop them silently (a body that carries only `emailControl.smime` is refused the same way); remove them on purpose with `update_email_roles` / `PUT .../email-roles` and `{}`. Like every
+does not know the field cannot drop them silently (a body that carries only `emailControl.smime` is refused the same way); remove them on purpose with `update_email_roles` and `{}` as its `roles` argument (the version goes in `expectedVersion`), or `PUT .../email-roles` with `{"expectedVersion": <current version>}` and no roles. Like every
 channel write, a conversation that an email started can never change the roles: the tool and the path are on the
 [escalation guard](#managing-senders)'s lists. The Manager shows the roles under the sender lists; the Platform
 Operator can read them but not change them.

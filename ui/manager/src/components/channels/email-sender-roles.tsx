@@ -5,6 +5,7 @@ import { AlertTriangle } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
+import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useEmailRoles, useUpdateEmailRoles } from "@/hooks/use-channels";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
 import type { EmailRolePolicy } from "@/lib/api/channels";
@@ -47,6 +48,8 @@ export function EmailSenderRolesEditor({
   // and another admin's change would be overwritten instead of answered with a 409.
   const [baseVersion, setBaseVersion] = useState<number | null>(null);
   const [reason, setReason] = useState("");
+  // An edit of the roles alone is unsaved work too: leaving or reloading must warn.
+  useUnsavedChangesGuard(canEdit && text !== null && data !== undefined && text !== toText({ senderRoles: data.senderRoles, rolePolicies: data.rolePolicies }));
 
   if (isError && !data) {
     return (
@@ -166,7 +169,7 @@ export function EmailSenderRolesEditor({
         data-testid="email-roles-json"
         className="h-48 w-full rounded-md border border-border bg-background p-2 font-mono text-xs"
         value={current}
-        disabled={disabled}
+        disabled={disabled || mutation.isPending}
         spellCheck={false}
         onChange={(e) => {
           if (text === null) setBaseVersion(data.version);
@@ -196,6 +199,7 @@ export function EmailSenderRolesEditor({
             id={`${uid}-reason`}
             data-testid="email-roles-reason"
             value={reason}
+            disabled={mutation.isPending}
             maxLength={500}
             onChange={(e) => setReason(e.target.value)}
           />
@@ -203,7 +207,7 @@ export function EmailSenderRolesEditor({
             <Button type="button" size="sm" data-testid="email-roles-apply" disabled={disabled || mutation.isPending || !parsed} onClick={apply}>
               {t("emailRoles.apply", "Apply role changes")}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => { setText(null); setBaseVersion(null); }} data-testid="email-roles-discard">
+            <Button type="button" size="sm" variant="ghost" disabled={mutation.isPending} onClick={() => { setText(null); setBaseVersion(null); }} data-testid="email-roles-discard">
               {t("emailRoles.discard", "Discard")}
             </Button>
           </div>

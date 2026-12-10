@@ -119,6 +119,16 @@ class EmailSenderRolesTest {
     }
 
     @Test
+    @DisplayName("a group target whose configured name is padded is still found, so a restricted role cannot reach it")
+    void restrictedRoleNoPaddedGroup() {
+        List<ChannelTarget> padded = List.of(target(" Team ", ChannelTarget.TargetType.GROUP));
+        var control = control(List.of(new SenderRole("customer", List.of("*@a.com"))),
+                Map.of("customer", policy(List.of("Team"), List.of(), null)));
+        String message = assertThrows(IllegalArgumentException.class, () -> EmailSenderRoles.validate(control, padded, 50)).getMessage();
+        assertTrue(message.contains("is a group"));
+    }
+
+    @Test
     @DisplayName("a role with tools reaching a group through \"*\" or no targets is refused too")
     void restrictedRoleNoGroupByWildcard() {
         var roles = List.of(new SenderRole("customer", List.of("*@a.com")));

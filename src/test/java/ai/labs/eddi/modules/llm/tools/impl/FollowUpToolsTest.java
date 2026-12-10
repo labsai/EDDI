@@ -266,6 +266,20 @@ class FollowUpToolsTest {
     }
 
     @Test
+    void carryCheckBackMarkers_keepsTheBookedToolCeilingWhenTheBodyReplacesMetadata() {
+        ScheduleConfiguration stored = new ScheduleConfiguration();
+        stored.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE,
+                FollowUpTools.METADATA_TARGET, FollowUpTools.TARGET_AGENT, "toolCeiling_",
+                List.of("kb_search"))));
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(new LinkedHashMap<>());
+
+        FollowUpTools.carryCheckBackMarkers(stored, body);
+
+        assertEquals(List.of("kb_search"), body.getMetadata().get(ai.labs.eddi.engine.security.TurnToolCeiling.CONTEXT_KEY));
+    }
+
+    @Test
     void inAGroupDiscussionOnlyTheAgentTargetIsOffered() throws Exception {
         assertFalse(parse(tools(null, true).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
         assertTrue(parse(tools(null, true).scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());
