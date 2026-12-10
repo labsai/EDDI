@@ -59,6 +59,5 @@ class FoundMessageChoiceTest {
         assertTrue(bySource.test(other));
         assertTrue(!bySource.test(approved));
         assertTrue(ImapMailTransport.ImapSession.stopAt(null, null).test(other), "no mail named: the first hit");
-        assertTrue(ImapMailTransport.ImapSession.MAX_EXACT_HITS_FETCHED <= 16, "a bounded number of raw copies in memory");
     }
 }

@@ -178,8 +178,8 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed({"eddi-admin", "eddi-editor", "eddi-approver"})
     @Operation(description = "The mail of an email integration held for review instead of dropped (emailControl.onRefused): "
-            + "{integrationId, integrationName, items: [{rowId, sender, authVerdict, heldFor, heldAt, expiresAt, runAndAllowOffered, "
-            + "runsAnonymously}], truncated}, oldest first. No content: open one with GET .../email-held/{rowId}. Needs edit access to the "
+            + "{\"integrationId\", \"integrationName\", \"items\": [{\"rowId\", \"sender\", \"authVerdict\", \"heldFor\", \"heldAt\", \"expiresAt\", "
+            + "\"runAndAllowOffered\", \"runsAnonymously\"}], \"truncated\"}, oldest first. No content: open one with GET .../email-held/{rowId}. Needs edit access to the "
             + "integration, or to be one of its reviewers (emailControl.review.reviewers; by default eddi-approver).")
     EmailHeldMailView.Queue readHeldEmail(@PathParam("id") String id, @QueryParam("limit")
     @DefaultValue("50") Integer limit);

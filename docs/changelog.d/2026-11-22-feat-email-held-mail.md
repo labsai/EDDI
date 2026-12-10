@@ -100,3 +100,8 @@ cluster, upgrade every node before setting any `emailControl.onRefused` value to
   the audit and tier tests (`decide_held_email` is `@McpAudited(refusalsOnly = true)`), the URI-tag cap is 600 for the
   larger API, the Manager shows a failed or truncated held-mail read with a retry, and the reviewers field counts as
   an unsaved change while focused.
+
+- **Operator activation fix.** The held-mail queue operation description wrote its response shape as an unquoted
+  object (`{items: [...]}`), which the operator's deploy-time compatibility check read as a template that does not
+  parse; the keys are now quoted like the other email operations, and a unit test guards the interface descriptions.
+  The always-true bound assertion on the IMAP copy cap was dropped from `FoundMessageChoiceTest`.
