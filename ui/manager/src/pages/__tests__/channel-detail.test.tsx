@@ -485,15 +485,21 @@ describe("ChannelDetailPage — email integration", () => {
     defaultTargetName: "default",
   };
 
+  // Registered in the same call, so it wins over a per-test `:id` handler, which
+  // would otherwise answer the descriptors request with the channel itself.
+  function installHandlers(...handlers: Parameters<typeof server.use>) {
+    server.use(...handlers, http.get("*/channelstore/channels/descriptors", () => HttpResponse.json([])));
+  }
+
   function useEmailChannel() {
-    server.use(http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)));
+    installHandlers(http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)));
   }
 
   it("edits the sender lists on their own, then reloads the version that change wrote", async () => {
     // A targeted change is a new version: staying on the old one would let the
     // next whole-document save write the old lists back.
     const versions: string[] = [];
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", ({ request }) => {
         const version = new URL(request.url).searchParams.get("version") ?? "";
         versions.push(version);
@@ -519,7 +525,7 @@ describe("ChannelDetailPage — email integration", () => {
   it("blocks Save while the version a sender change wrote has not loaded, so the old lists are not written back", async () => {
     let failedVersionReads = 0;
     let updates = 0;
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", ({ request }) => {
         if (new URL(request.url).searchParams.get("version") === "2") {
           failedVersionReads += 1;
@@ -548,7 +554,7 @@ describe("ChannelDetailPage — email integration", () => {
 
   it("adopts the stored version after a sender change, so the next save carries the stored host and the new lists", async () => {
     let saved: { platformConfig?: Record<string, string> } | undefined;
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", ({ request }) =>
         HttpResponse.json(
           new URL(request.url).searchParams.get("version") === "2"
@@ -595,7 +601,7 @@ describe("ChannelDetailPage — email integration", () => {
 
   it("keeps unapplied sender entries across a page save, which unmounts their editor", async () => {
     useEmailChannel();
-    server.use(
+    installHandlers(
       http.put("*/channelstore/channels/:id", () =>
         new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } }),
       ),
@@ -614,7 +620,7 @@ describe("ChannelDetailPage — email integration", () => {
 
   it("unblocks Save when a version newer than the sender change loads", async () => {
     let failedVersionReads = 0;
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", ({ request }) => {
         if (new URL(request.url).searchParams.get("version") === "2") {
           failedVersionReads += 1;
@@ -645,7 +651,7 @@ describe("ChannelDetailPage — email integration", () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     let answered = false;
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
       http.post("*/channelstore/channels/:id/email-senders", async () => {
         await held;
@@ -682,7 +688,7 @@ describe("ChannelDetailPage — email integration", () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     let answered = false;
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
       http.post("*/channelstore/channels/:id/email-senders", async () => {
         await held;
@@ -747,7 +753,7 @@ describe("ChannelDetailPage — email integration", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     let answered = false;
     const versions: string[] = [];
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", ({ request }) => {
         versions.push(new URL(request.url).searchParams.get("version") ?? "");
         return HttpResponse.json(emailChannel);
@@ -787,7 +793,7 @@ describe("ChannelDetailPage — email integration", () => {
 
   it("does not keep Save blocked on another channel when a sender change's version failed to load", async () => {
     let failedVersionReads = 0;
-    server.use(
+    installHandlers(
       http.get("*/channelstore/channels/:id", ({ request }) => {
         if (new URL(request.url).searchParams.get("version") === "2") {
           failedVersionReads += 1;
@@ -827,7 +833,7 @@ describe("ChannelDetailPage — email integration", () => {
   it("saves the fixed mode and transport keys and toasts the save-time warning", async () => {
     let saved: { platformConfig?: Record<string, string> } | undefined;
     useEmailChannel();
-    server.use(
+    installHandlers(
       http.put("*/channelstore/channels/:id", async ({ request }) => {
         saved = (await request.json()) as typeof saved;
         return new HttpResponse(null, {
@@ -852,7 +858,7 @@ describe("ChannelDetailPage — email integration", () => {
   it("edits a target's mentions, addresses and allowed senders, saves them, and keeps an existing integration on actWhen always", async () => {
     let saved: { platformConfig?: Record<string, string>; targets?: Record<string, unknown>[] } | undefined;
     useEmailChannel();
-    server.use(
+    installHandlers(
       http.put("*/channelstore/channels/:id", async ({ request }) => {
         saved = (await request.json()) as typeof saved;
         return new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } });
@@ -882,7 +888,7 @@ describe("ChannelDetailPage — email integration", () => {
   it("refuses a target address the mailbox does not receive, without a request", async () => {
     let requests = 0;
     useEmailChannel();
-    server.use(
+    installHandlers(
       http.put("*/channelstore/channels/:id", () => {
         requests += 1;
         return new HttpResponse(null, { status: 200 });
@@ -901,7 +907,7 @@ describe("ChannelDetailPage — email integration", () => {
   it("refuses to save an email integration the backend would reject, without a request", async () => {
     let requests = 0;
     useEmailChannel();
-    server.use(
+    installHandlers(
       http.put("*/channelstore/channels/:id", () => {
         requests += 1;
         return new HttpResponse(null, { status: 200 });
