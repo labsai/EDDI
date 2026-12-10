@@ -41,8 +41,10 @@ Held back, not in this commit:
   migration.
 - **vitest at the `ui/` root**: the regenerated lockfile nested vitest under every workspace, so the hoisted `@testing-library/jest-dom` lost its `Assertion` augmentation (`toBeInTheDocument` TS2339 in the UI typechecks). `ui/package.json` now lists vitest as a root devDependency so one copy is hoisted again.
 - **Lockfile platform entries**: the regenerated `ui/package-lock.json` had dropped the optional per-platform packages (`lightningcss-*`, `@rolldown/binding-*`, `fsevents`, `napi-windows-process-start-time`), so every `npm ci` in CI failed with "Missing ... from lock file". The entries are restored.
+- **coverage-v8 hoisted**: the lockfile nested `@vitest/coverage-v8` under `manager/` and `workforce/`, so the root vitest could not resolve it (`ERR_MODULE_NOT_FOUND` in every UI Manager Unit shard). It is hoisted to the root entry again.
+- **MCP SSE cap**: `maxMessageSize` is `Integer.MAX_VALUE - 5`, because langchain4j adds the `data:` length as an int and `Integer.MAX_VALUE` wrapped negative, rejecting every SSE reply.
 
 ```decision-log
-| 2026-11-30 | Lift langchain4j's MCP transport message cap (maxMessageSize = Integer.MAX_VALUE) | EDDI's eddi.llm.max-response-bytes on BoundedJdkHttpClient stays the single, operator-configurable bound; the library's fixed 20 MiB would silently override it | Keeping the 20 MiB default (silently lowers the configured cap); mirroring the EDDI cap into it (two caps that measure different things) |
+| 2026-11-30 | Lift langchain4j's MCP transport message cap (maxMessageSize = Integer.MAX_VALUE - 5) | EDDI's eddi.llm.max-response-bytes on BoundedJdkHttpClient stays the single, operator-configurable bound; the library's fixed 20 MiB would silently override it | Keeping the 20 MiB default (silently lowers the configured cap); mirroring the EDDI cap into it (two caps that measure different things) |
 | 2026-11-30 | Pass eddi.nats.tls.verify-hostname to jnats' tlsVerifyHostname | jnats 2.27 verifies host names by default; without it the documented opt-out stopped working | Leaving jnats' default on regardless of the setting |
 ```
