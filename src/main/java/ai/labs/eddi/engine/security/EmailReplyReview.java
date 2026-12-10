@@ -198,7 +198,7 @@ public final class EmailReplyReview {
     }
 
     /** The draft of the pending review on the current step of {@code memory}. */
-    public static String draftOf(IConversationMemory memory) {
+    public static String draftOfMemory(IConversationMemory memory) {
         try {
             IData<Object> datum = memory.getCurrentStep().getData(MARKER);
             return datum == null ? null : draftOf(datum.getResult());

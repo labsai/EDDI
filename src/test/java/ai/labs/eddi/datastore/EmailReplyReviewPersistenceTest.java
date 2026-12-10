@@ -112,7 +112,7 @@ class EmailReplyReviewPersistenceTest extends MongoTestBase {
         IConversationMemory loaded = load(store, conversationId);
         assertTrue(EmailReplyReview.armed(loaded), backend + ": still armed after a reload");
         assertTrue(EmailReplyReview.pending(loaded), backend);
-        assertEquals(DRAFT, EmailReplyReview.draftOf(loaded), backend + ": the decision compares against the stored draft");
+        assertEquals(DRAFT, EmailReplyReview.draftOfMemory(loaded), backend + ": the decision compares against the stored draft");
         assertEquals("The reply waits for review.", EmailReplyReview.reasonOf(loaded), backend);
 
         var snapshot = store.loadConversationMemorySnapshot(conversationId);

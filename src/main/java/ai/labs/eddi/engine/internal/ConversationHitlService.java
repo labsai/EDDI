@@ -2116,7 +2116,7 @@ class ConversationHitlService {
      */
     static String ruleDraftOf(IConversationMemory memory) {
         // A reply review's draft is the whole reply, which an edit replaces.
-        String reply = EmailReplyReview.draftOf(memory);
+        String reply = EmailReplyReview.draftOfMemory(memory);
         if (reply != null) {
             return reply;
         }
@@ -2537,7 +2537,7 @@ class ConversationHitlService {
      */
     static void addReplyReviewContext(IConversationMemory memory) {
         try {
-            String draft = EmailReplyReview.draftOf(memory);
+            String draft = EmailReplyReview.draftOfMemory(memory);
             if (draft == null) {
                 return;
             }

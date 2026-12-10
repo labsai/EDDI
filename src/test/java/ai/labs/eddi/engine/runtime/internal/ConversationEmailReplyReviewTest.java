@@ -132,7 +132,7 @@ class ConversationEmailReplyReviewTest {
         assertEquals("The reply waits for review.", memory.getHitlPauseReason());
         verify(firstManager).executeLifecycle(any(), any());
         verify(lastManager).executeLifecycle(any(), any());
-        assertEquals("Your refund is on its way.", EmailReplyReview.draftOf(memory));
+        assertEquals("Your refund is on its way.", EmailReplyReview.draftOfMemory(memory));
         assertEquals(EmailReplyReview.PENDING, output(EmailReplyReview.OUTPUT_KEY));
     }
 
@@ -149,7 +149,7 @@ class ConversationEmailReplyReviewTest {
         answer.set("Your refund is on its way.");
         conversation().say("please refund order 7", mailTurn(true));
 
-        assertEquals("Hello, I am the refund desk.\n\nYour refund is on its way.", EmailReplyReview.draftOf(memory));
+        assertEquals("Hello, I am the refund desk.\n\nYour refund is on its way.", EmailReplyReview.draftOfMemory(memory));
     }
 
     @Test
@@ -263,14 +263,14 @@ class ConversationEmailReplyReviewTest {
 
         conversation().say("please refund order 7", mailTurn(true));
         assertEquals("TOOL_CALL", memory.getHitlPauseType());
-        assertNull(EmailReplyReview.draftOf(memory), "the tool pause is not the review");
+        assertNull(EmailReplyReview.draftOfMemory(memory), "the tool pause is not the review");
 
         conversation().resume(decision(HitlVerdict.APPROVED, null));
 
         verify(lastManager).executeLifecycleFromIndex(any(), eq(0));
         assertEquals(ConversationState.AWAITING_HUMAN, memory.getConversationState());
         assertEquals("RULE", memory.getHitlPauseType());
-        assertEquals("Your refund is on its way.", EmailReplyReview.draftOf(memory));
+        assertEquals("Your refund is on its way.", EmailReplyReview.draftOfMemory(memory));
     }
 
     @Test
@@ -294,7 +294,7 @@ class ConversationEmailReplyReviewTest {
         when(lastManager.reviseAnswerAt(any(), eq(0), any())).thenReturn(true);
 
         conversation().say("please refund order 7", mailTurn(true));
-        assertNull(EmailReplyReview.draftOf(memory), "the agent's rule pause comes first");
+        assertNull(EmailReplyReview.draftOfMemory(memory), "the agent's rule pause comes first");
 
         var reject = decision(HitlVerdict.REJECTED, null);
         reject.setNote("Say when it arrives.");
@@ -302,7 +302,7 @@ class ConversationEmailReplyReviewTest {
 
         verify(lastManager).executeLifecycleFromIndex(any(), eq(1));
         assertEquals(ConversationState.AWAITING_HUMAN, memory.getConversationState(), "the revision's reply waits for review");
-        assertEquals("Your refund is on its way.", EmailReplyReview.draftOf(memory));
+        assertEquals("Your refund is on its way.", EmailReplyReview.draftOfMemory(memory));
     }
 
     @Test
@@ -357,12 +357,12 @@ class ConversationEmailReplyReviewTest {
         context.put(EmailApprovalGate.CONTEXT_KEY, EmailApprovalGate.contextValue("everyTurn", List.of(), true, null, "A mail waits."));
         conversation().say("please refund order 7", context);
         assertNotNull(memory.getCurrentStep().getData(EmailApprovalGate.PRE_RUN_MARKER));
-        assertNull(EmailReplyReview.draftOf(memory), "nothing ran yet");
+        assertNull(EmailReplyReview.draftOfMemory(memory), "nothing ran yet");
 
         conversation().resume(decision(HitlVerdict.APPROVED, null));
 
         assertEquals(ConversationState.AWAITING_HUMAN, memory.getConversationState(), "the reply now waits for its own review");
-        assertEquals("Your refund is on its way.", EmailReplyReview.draftOf(memory));
+        assertEquals("Your refund is on its way.", EmailReplyReview.draftOfMemory(memory));
         verify(lastManager).executeLifecycle(any(), any());
         verify(firstManager).executeLifecycleFromIndex(any(), eq(0));
 

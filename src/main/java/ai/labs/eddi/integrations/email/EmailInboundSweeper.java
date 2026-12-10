@@ -560,14 +560,14 @@ public class EmailInboundSweeper {
         try {
             conversationMode = replies != null && directory.find(row.integrationId()).map(i -> i.settings().replies()).orElse(false);
         } catch (RuntimeException e) {
-            conversationMode = replies != null;
+            conversationMode = true;
         }
         if (!conversationMode) {
             return "recovered:" + outcome;
         }
         boolean answered;
         try {
-            answered = snapshot != null && replies.answered(row, row.conversationId(), snapshot);
+            answered = snapshot != null && replies != null && replies.answered(row, row.conversationId(), snapshot);
         } catch (RuntimeException e) {
             answered = false;
         }

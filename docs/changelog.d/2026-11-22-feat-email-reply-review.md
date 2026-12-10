@@ -157,3 +157,6 @@ output, not the approved text, so upgrade every node before setting `emailContro
   independent pauses that read alike are two notices; one decision delivered twice is one), the stranded sweep clears the
   `awaiting_human` note of a mail whose approval landed while the sweep closed it, and a review row that fails on every
   attempt is postponed so it cannot fill the sweep batch. The operator prompt keeps a four-line pointer (revision 104).
+- Review round: the operator prompt pointer is now one line (revision 107, after `main`'s 106), the reply-review hint
+  names the product through `{{productName}}`, `EmailReplyReview.draftOf(IConversationMemory)` is `draftOfMemory`, and the
+  stranded sweep's note no longer null-checks a field it has just dereferenced.
