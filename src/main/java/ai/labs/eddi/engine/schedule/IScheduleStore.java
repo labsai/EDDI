@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.schedule;
 
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.datastore.IResourceStore;
 
 import java.time.Duration;
@@ -47,6 +49,12 @@ public interface IScheduleStore {
      */
     boolean createScheduleIfAbsent(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * Reads a schedule as it is stored now — from the primary where the backend has
+     * replicas. A fire resolves its run from this row, and {@code /enable} and
+     * {@code /dismiss} re-arm from it, so a read that lags a claim or an edit must
+     * not answer.
+     */
     ScheduleConfiguration readSchedule(String scheduleId) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
@@ -71,6 +79,17 @@ public interface IScheduleStore {
      * {@link #setScheduleEnabled} (and {@code markCompleted} for a finished
      * one-shot), so a caller holding a copy read before a concurrent disable cannot
      * re-enable the schedule by writing that copy back.
+     * <p>
+     * {@code nextFire} is written only while the row is not on an unresolved run
+     * ({@link ScheduleConfiguration.FireStatus#holdsUnresolvedRun}), judged on the
+     * row's status when it is written: a {@code CLAIMED}, {@code FAILED} or
+     * {@code DEAD_LETTERED} row keeps the due time that names its run, so the run's
+     * retries, a takeover of its claim and a reset's check keep its idempotency
+     * key. The rest of the update, the edited timing included, is written in the
+     * same atomic operation, so the configuration and the due time can never be
+     * split across two writes. The resolution of the run computes the next due time
+     * from the timing stored by then, not from the configuration it fired with (see
+     * {@link #completeIfTimingUnchanged}).
      */
     void updateSchedule(String scheduleId, ScheduleConfiguration schedule)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
@@ -628,6 +647,11 @@ public interface IScheduleStore {
      *            next poll fires a third copy into the same conversation. Fencing
      *            makes the stale write land nowhere, which is the correct outcome —
      *            B owns the row and will report its own result.
+     *            <p>
+     *            "Still holds" means the row is {@code CLAIMED} as well as carrying
+     *            that {@code fireId}: {@code /enable} and {@code /retry} release a
+     *            claim without clearing its {@code fireId}, and the late outcome of
+     *            a fire still running then must not undo that release.
      */
     default void markCompleted(String scheduleId, String expectedFireId, Instant nextFire) throws IResourceStore.ResourceStoreException {
         markCompleted(scheduleId, expectedFireId, nextFire, null);
@@ -755,6 +779,89 @@ public interface IScheduleStore {
      */
     void dismissDeadLetter(String scheduleId, Instant nextFire)
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
+
+    // --- Resolutions that re-arm from the stored timing ---
+    //
+    // A run's resolution computes the next due time from the schedule's timing. A
+    // PUT
+    // that lands on an unresolved run stores the new timing but keeps the run's due
+    // time (see updateSchedule), so the timing that counts is the one stored when
+    // the
+    // resolution writes - not the one the fire was dispatched with, nor the one the
+    // resolver read a moment earlier. Each method below is its unconditional
+    // counterpart plus one more condition: the timing fields must still equal
+    // expectedTiming, the values the deadline was computed from. On false the
+    // caller
+    // reads the row again and decides: the claim gone (or the row no longer
+    // dead-lettered) means there is nothing left to resolve; otherwise it
+    // recomputes
+    // from the timing it now reads and tries again.
+
+    /**
+     * {@link #markCompleted(String, String, Instant, String)}, applied only while
+     * the row's timing equals {@code expectedTiming}.
+     *
+     * @return whether the row was written; {@code false} when the claim is gone or
+     *         the timing changed since it was read
+     */
+    boolean completeIfTimingUnchanged(String scheduleId, String expectedFireId, Instant nextFire, String disabledReason,
+                                      ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #markSkipped(String, String, Instant)}, applied only while the row's
+     * timing equals {@code expectedTiming}.
+     *
+     * @return whether the row was written
+     */
+    boolean skipIfTimingUnchanged(String scheduleId, String expectedFireId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #dismissDeadLetter(String, Instant)}, applied only while the row's
+     * timing equals {@code expectedTiming}.
+     *
+     * @param turnOrigin
+     *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
+     *            {@code null}; merged into the row's metadata in the SAME write, so
+     *            a dismissal that is written is tainted and one that is not written
+     *            leaves the stored origin as it was. Never clears a taint.
+     * @return whether the row was written; {@code false} when it is missing, no
+     *         longer dead-lettered, or its timing changed since it was read
+     */
+    boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * {@link #dismissDeadLetterIfTimingUnchanged} for a request with no origin
+     * taint.
+     */
+    default boolean dismissDeadLetterIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return dismissDeadLetterIfTimingUnchanged(scheduleId, nextFire, expectedTiming, null);
+    }
+
+    /**
+     * {@link #setScheduleEnabled(String, boolean, Instant)} with
+     * {@code enabled=true}, applied only while the row's timing equals
+     * {@code expectedTiming}.
+     *
+     * @param turnOrigin
+     *            the origin taint of the request ({@link TurnOrigin#EMAIL}) or
+     *            {@code null}; merged into the row's metadata in the SAME write, so
+     *            an enable that is written is tainted and one that is not written
+     *            leaves the stored origin as it was. Never clears a taint.
+     * @return whether the row was written; {@code false} when it is missing or its
+     *         timing changed since it was read
+     */
+    boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming, String turnOrigin)
+            throws IResourceStore.ResourceStoreException;
+
+    /** {@link #enableIfTimingUnchanged} for a request with no origin taint. */
+    default boolean enableIfTimingUnchanged(String scheduleId, Instant nextFire, ScheduleTiming expectedTiming)
+            throws IResourceStore.ResourceStoreException {
+        return enableIfTimingUnchanged(scheduleId, nextFire, expectedTiming, null);
+    }
 
     // --- Fire Log ---
 

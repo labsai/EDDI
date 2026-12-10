@@ -195,6 +195,27 @@ public interface HealthRollupStoresContract {
     }
 
     @Test
+    @DisplayName("earliestPendingFrom: bounded below, so an older pending day does not hide a newer one; a failed (deferred) day still counts")
+    default void dirtyEarliestPendingFrom() {
+        dirty().mark("agent", List.of(DAY.minusDays(20), DAY.minusDays(2), DAY));
+        Instant later = Instant.now().plusSeconds(60);
+        assertEquals(DAY.minusDays(20), dirty().earliestPending("agent", later).orElseThrow(), "unbounded: the oldest");
+        assertEquals(DAY.minusDays(2), dirty().earliestPendingFrom("agent", DAY.minusDays(13), later).orElseThrow(),
+                "bounded: the oldest inside the window");
+        assertEquals(DAY.minusDays(2), dirty().earliestPendingFrom("agent", DAY.minusDays(2), later).orElseThrow(), "from is inclusive");
+        assertEquals(DAY, dirty().earliestPendingFrom("agent", DAY.minusDays(1), later).orElseThrow());
+        assertTrue(dirty().earliestPendingFrom("agent", DAY.plusDays(1), later).isEmpty());
+        assertTrue(dirty().earliestPendingFrom("nobody", DAY.minusDays(30), later).isEmpty());
+
+        Instant passStarted = Instant.now().minusSeconds(3600);
+        assertTrue(dirty().earliestPendingFrom("agent", DAY.minusDays(13), passStarted).isEmpty(), "marked after the pass started");
+        HealthDirtyDay failed = dirty().oldest(10).stream().filter(d -> d.day().equals(DAY.minusDays(2))).findFirst().orElseThrow();
+        assertEquals(1, dirty().defer(failed, Instant.now().plusSeconds(120)));
+        assertEquals(DAY.minusDays(2), dirty().earliestPendingFrom("agent", DAY.minusDays(13), passStarted).orElseThrow(),
+                "a deferred day is marked later, but its rows are still stale");
+    }
+
+    @Test
     @DisplayName("defer moves an entry to the back and counts the attempt; a re-mark resets it; a stale token defers nothing")
     default void dirtyDefer() {
         dirty().mark("agent", List.of(DAY));
@@ -342,6 +363,33 @@ public interface HealthRollupStoresContract {
         assertTrue(later.isEmpty(), later.toString());
         // The row's write-ordering time is untouched.
         assertEquals(old.atStartOfDay(ZoneOffset.UTC).toInstant(), turns().findByConversation("c9", 10).get(0).updatedAt());
+    }
+
+    @Test
+    @DisplayName("the candidate read's limit counts conversations: a conversation of two agents comes whole and takes one place")
+    default void candidateLimitCountsConversations() {
+        HealthTurn first = turn("c1", 0, "e0", "alice", DAY, 1, "api", true, true, false);
+        HealthTurn second = turn("c1", 1, "e1", "alice", DAY, 1, "api", true, true, false);
+        turns().upsert(first);
+        turns().upsert(new HealthTurn(second.conversationId(), second.stepIndex(), second.executionId(), "other", second.agentVersion(),
+                second.previousAgentVersion(), second.userId(), second.origin(), second.day(), second.timestamp(), second.updatedAt(),
+                second.costUsd(), second.discardedCostUsd(), second.inputTokens(), second.outputTokens(), second.totalTokens(),
+                second.durationMs(), second.errorKind(), second.paused(), second.failures(), second.fallbackServed(), second.toolCalls(),
+                second.toolFailures(), second.toolRefusals(), second.guardrailTrips(), second.userInput(), second.agentOutput(),
+                second.lastOutputWasQuestion(), second.actions(), second.discarded(), second.selfReportedOutcome()));
+        turns().upsert(turn("c2", 0, "e0", "bob", DAY, 1, "api", true, true, false));
+        Instant since = DAY.minusDays(3).atStartOfDay(ZoneOffset.UTC).toInstant();
+
+        Map<String, Set<String>> both = new HashMap<>();
+        turns().forEachConversationAgentUpdatedSince(since, 2,
+                (conversation, agent) -> both.computeIfAbsent(conversation, k -> new TreeSet<>()).add(agent));
+        assertEquals(Map.of("c1", Set.of("agent", "other"), "c2", Set.of("agent")), both);
+
+        Map<String, Set<String>> one = new HashMap<>();
+        turns().forEachConversationAgentUpdatedSince(since, 1,
+                (conversation, agent) -> one.computeIfAbsent(conversation, k -> new TreeSet<>()).add(agent));
+        assertEquals(1, one.size(), one.toString());
+        assertEquals(one.containsKey("c1") ? Set.of("agent", "other") : Set.of("agent"), one.values().iterator().next());
     }
 
     @Test

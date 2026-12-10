@@ -377,6 +377,22 @@ each of their conversations, and every node drains its asynchronous writers — 
     10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
     previous release has no `configChanges` participant: re-run such an erasure once every node is
     upgraded. See [Configuration change history](config-change-history.md)
+20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
+    `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
+    the conversation id, session number, agent and version, origin, times, counts, the session's
+    outcome and its evidence, and the action names of its last turn — no text. Rows also go when
+    their conversation is deleted, together with the conversation's pending rating mark (a
+    conversation id and a time a graceful shutdown kept for the next outcome pass), which the
+    delete's verification counts too; a shutdown never keeps a mark of a tombstoned conversation,
+    and its write is drained like an evaluation. Rows expire with the turn rows
+    (`eddi.health.facts-retention`).
+    They are derived from turn rows, which the erasure deletes too, and are guarded by
+    [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data) as rows of
+    the same async writer (`agentHealthTurns`): the outcome evaluations in flight are drained,
+    every write is guarded, and the participant verifies that no session or pending removal of the
+    user is left; otherwise the step `agentHealthOutcomes` fails and a re-run finishes it. The export carries
+    them under `sessions` in the `agentHealthOutcomes` section of `additionalData`, newest first, at
+    most 10,000; past that the section says `"truncated": true`
 
 #### The erasure guarantee for asynchronously written data
 
@@ -449,7 +465,8 @@ How it holds:
 4. **Delete, then verify.** The writer's participant deletes the user's rows and then
    checks — on MongoDB again from the primary — that none is left and no pending
    removal of the user remains; otherwise its step fails (`alerts` for alert events,
-   `agentHealthTurns` for Agent Health turn rows).
+   `agentHealthTurns` for Agent Health turn rows, `agentHealthOutcomes` for their session
+   outcomes).
    Two checks do not depend on a participant at all. Before the conversations are
    deleted, every writer's rows *of the user's conversations* are deleted and counted
    (`asyncWriteConversations`), which reaches a row that names a conversation but not
@@ -612,11 +629,41 @@ consequence of a deployment condition the guarantee states it relies on:
    lists the erasing node's own steps, and a node that runs one the list lacks answers
    with an error, because the erasing node's own copy (its log buffer) is not rewritten.
    What stays unguarded is the window between such an erasure and its re-run.
-   **Upgrade every node before relying on the guarantee**, and re-run erasures made
-   during the rollout.
+   A store the older release does not know is a gap of its own: an erasure or
+   permanent delete coordinated by a release without Agent Health session outcomes
+   (`agentHealthOutcomes`) does not run their participant, so the outcome rows the
+   new nodes wrote are not deleted or counted by it — and that erasure can still
+   report complete. The same holds after a rollback to such a release with the new
+   data left in place. **Upgraded nodes complete it on their own:** the erasure
+   and the permanent delete both delete the conversations, and the daily Agent
+   Health orphan sweep's full scan walks every conversation that has session
+   outcomes, from a position kept in the database and shared by the cluster, and
+   removes the rows (sessions, turn rows, pending rating marks) of every
+   conversation that no longer exists — idempotently, at most
+   `eddi.health.orphan-sweep-max` per run, and never on an unanswered existence
+   check (see [Agent Health → Retention](agent-health.md#retention)). It needs no
+   record from the older node: the erased-subject record keeps one-way tokens and
+   cannot be listed, and a returning user's newer conversations still exist, so
+   they are never touched. What remains is the delay: the rows stay until the scan
+   reaches them — about (conversations with sessions ÷
+   `eddi.health.orphan-sweep-max`) days. That is an estimate, not a deadline: the
+   scan runs once a day, a failed run or an unanswered existence check delays it
+   further, and the retention, which is the outer bound, deletes only rows whose
+   UTC day is *before* its cutoff, so a row can outlive
+   `eddi.health.facts-retention` by a day or two even when every run succeeds,
+   and longer when the retention run fails. The older node's "complete" was premature
+   for that long. Re-running such an erasure on an upgraded node removes the
+   user's sessions and turn rows at once. A pending rating mark is the exception:
+   it carries no user id, so the re-run cannot find it, and once the
+   conversation's last session is gone the scan cannot either. It is removed when
+   a later outcome pass replays it — which marks no session, since the
+   conversation is gone — and it holds only the conversation id and a time.
+   **Upgrade every node before relying on the guarantee**, and re-run erasures
+   made during the rollout (or after such a rollback) on an upgraded node where
+   they must complete immediately.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
-turn rows are the two so far), the contract is:
+are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every
@@ -706,6 +753,9 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
 - Agent Health turn rows of the user's conversations (`agentHealthTurns`: conversation, step,
   agent and version, origin, time, cost, tokens, duration, outcome, LLM failure classes, tool and
   guardrail counts, actions; capped at 10,000)
+- Agent Health session outcomes of the user's conversations (`agentHealthOutcomes`: conversation,
+  session number, agent and version, origin, start and end, turns, cost, failed turns, outcome,
+  evidence, the last turn's actions; capped at 10,000)
 - Conversation ratings the user gave (`conversationRatings`: conversation and step,
   agent and version, score, tags, comment, triage status and note — without the
   reviewing maintainer's identity; capped at 10,000). Processing restriction (Art. 18)
