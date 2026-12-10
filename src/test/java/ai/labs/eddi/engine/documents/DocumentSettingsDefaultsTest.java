@@ -132,6 +132,25 @@ class DocumentSettingsDefaultsTest {
     }
 
     @Test
+    @DisplayName("daily document spend: explicit settings with null bounds ignore the deployment's properties")
+    void explicitSettingsWithNullBoundsReturnBuiltInSpendLimits() {
+        String property = DocumentSpendLimits.RETENTION_DAYS;
+        String before = System.getProperty(property);
+        System.setProperty(property, "7");
+        try {
+            var expected = new DocumentSpendLimits(OptionalDouble.empty(), OptionalDouble.empty(), 35);
+            assertEquals(expected, DocumentSettings.of(Map.of(), null).spendLimits());
+            assertEquals(7, new DocumentSettings().spendLimits().retentionDays(), "the CDI instance reads the deployment");
+        } finally {
+            if (before == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, before);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("daily document spend: a negative ceiling means none, 0 is a ceiling, retention is at least one day")
     void spendLimitsNormalised() {
         var limits = new DocumentSpendLimits(OptionalDouble.of(-1.0), OptionalDouble.of(0.0), 0);

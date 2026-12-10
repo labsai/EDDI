@@ -46,3 +46,9 @@ Model calls that document work makes **outside a conversation turn** (the large-
 ### What's next
 
 WP-4b.2 (`SUMMARY` stage and `summarizeDocument`) admits through `DocumentSpendGate.admit` and charges through `SystemSpendMeter.charge(SpendOwner, …)`.
+
+### Review fixes (2026-12-10, retargeted to `main`)
+
+- **`DocumentSettings.spendLimits()` follows `explicit`, not `bounds`.** `DocumentSettings.of(defaults, null)` (null bounds, meaning "read the deployment's bounds") used to read the deployment's `eddi.documents.spend.*` properties, so its documented built-in limits (no ceiling, 35 days) were replaced by deployment values, and a malformed deployment value could throw. Explicit settings now always return the built-in limits, as `derivedCaps()` does. Test: `explicitSettingsWithNullBoundsReturnBuiltInSpendLimits`.
+- **`gdpr-compliance.md` says when spend buckets go.** On PostgreSQL old buckets are removed when the next charge is written (no TTL index), so with no new charge an old bucket stays and is still exported; MongoDB also has a TTL index.
+- The PR now targets `main`: `origin/main` was merged in over the squash-merged #1509 and #1511, which left only this PR's own package (29 files).

@@ -143,7 +143,7 @@ public class DocumentSettings {
      * return the built-in defaults (no ceiling, 35 days).
      */
     public DocumentSpendLimits spendLimits() {
-        if (bounds != null) {
+        if (explicit) {
             return DocumentSpendLimits.defaults();
         }
         Config config = ConfigProvider.getConfig();
