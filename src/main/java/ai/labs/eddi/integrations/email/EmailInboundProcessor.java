@@ -552,6 +552,9 @@ public class EmailInboundProcessor {
         addressed.put(ROUTE_KEY, routeData);
         if (!consults.isEmpty()) {
             addressed.put(EmailConsults.CONSULT_REQUESTED_KEY, EmailConsults.toMaps(consults));
+            // Authenticated by construction (consults is empty otherwise): lets an
+            // integration-identity consultation be keyed to this address too.
+            addressed.put(EmailConsults.CONSULT_SENDER_KEY, sender);
             LOGGER.infof("Email integration %s: mail %s may consult target(s) %s", sanitize(id), row.id(),
                     sanitize(String.join(", ", consults.stream().map(ChannelTarget::getName).toList())));
         }

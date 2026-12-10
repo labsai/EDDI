@@ -433,7 +433,7 @@ agent that answers mail.
 | Group members | A group member's turn in a discussion a mail started keeps its group's `allowedDelegationTargets`, but is checked as the email identity, which holds no workspace right: under workspace enforcement it reaches only published agents |
 | No memory | The consulted agent runs as `email-consult:<integrationId>:<hash of the sender's address>`, never as the sender: it neither reads the sender's long-term memory (`global` entries are visible to every agent, so scoping by agent would not do) nor writes anything about them, and has no memory tool. The hash names nobody to it |
 | Only what it is told | It gets the message the consulting agent writes, nothing of the mail: no `mail` context, no attachments, no integration |
-| Never mails | Its conversation has no mail of its own, so nothing is ever sent from it — not a reply, not a pause notice |
+| No channel mail | Its conversation has no mail of its own, so the email channel sends nothing from it — not a reply, not a pause notice. Tools the consulted agent is configured with (an HTTP call to a mail service, say) can still send mail |
 | Depth 1 | It cannot consult anyone in turn, the agent that asked included |
 | One question | A consultation always starts a new conversation, which is ended as soon as the answer is back; continuing one by `conversationId` is refused |
 | No approvals inside | A consulted agent whose turn pauses for an approval cannot answer: its conversation is ended undecided and the consulting agent is told to answer without it. Put the approval on the consulting agent instead (below) |

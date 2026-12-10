@@ -703,7 +703,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         // Keyed to the sender's address, so an erasure request for the address reaches
         // the consulted conversations (EmailIdentityGdprParticipant); the id carries a
         // hash, never the address.
-        String delegate = EmailUserIdentity.addressOf(userId)
+        String delegate = EmailUserIdentity.addressOf(userId).or(() -> EmailConsults.consultSender(memory))
                 .map(address -> EmailUserIdentity.consult(integrationId, address))
                 .orElseGet(() -> EmailUserIdentity.consult(integrationId));
         return new ConverseWithAgentTool.CallerScope(delegate, accessPrincipal, only, true);

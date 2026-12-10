@@ -27,3 +27,5 @@
 ```decision-log
 | 2026-11-23 | A turn a mail started delegates only to the agents its `mail.consultRequested` names, as a memory-less `email-consult:` identity checked against the integration owner's USE right, at depth 1 | Email v2 plan §10.3; a standalone agent's delegation guardrails have no admin surface | Relying on `allowedDelegationTargets` (not configurable outside a group); running the delegate as the sender (exposes `global` memory) |
 ```
+
+**Review fixes (CodeRabbit):** an `identityMode: integration` mail's consultation is now keyed to the authenticated sender's address as well (the processor records it next to `consultRequested` as `mail.consultSender`), so an erasure or export of the address reaches it; a consultation that pauses while it starts is ended and refused like one that pauses on its message, and the allowance it held is released once the end is confirmed; the operator prompt and the docs no longer claim a consulted agent "mails nobody" (the channel sends nothing from it, its own tools still can).

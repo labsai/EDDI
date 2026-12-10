@@ -302,6 +302,34 @@ class DynamicAgentToolsProviderEmailConsultTest {
     }
 
     @Test
+    @DisplayName("a consultation that pauses while it starts is refused and ended, never left pending")
+    void consultPausedAtStartIsRefusedAndEnded() throws Exception {
+        doAnswer(invocation -> {
+            throw new IConversationService.ConversationAwaitingApprovalException("paused at start");
+        }).when(conversations).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String result = tool(turn(SENDER, LEGAL)).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
+
+        assertTrue(result.contains("needs a human approval"), result);
+        assertFalse(result.contains("PAUSED_FOR_APPROVAL"), result);
+        verify(conversations).endConversation("conv-legal", "system:consult", "consult_needs_approval");
+    }
+
+    @Test
+    @DisplayName("an integration-identity mail's consultation is keyed to the sender's address too, so an erasure finds it")
+    void integrationIdentityConsultIsKeyedToTheSender() throws Exception {
+        // identityMode integration: the user id carries the integration only.
+        var memory = turn("email:int1", LEGAL);
+        @SuppressWarnings("unchecked")
+        var mail = (Map<String, Object>) ((Context) memory.getCurrentStep().getData("context:mail").getResult()).getValue();
+        mail.put("consultSender", "alice@supplier.com");
+
+        tool(memory).converseWithAgent(LEGAL, "Is clause 4 fine?", null);
+
+        verify(conversations).startConversation(any(), eq(LEGAL), eq(EmailUserIdentity.consult("int1", "alice@supplier.com")), any());
+    }
+
+    @Test
     @DisplayName("an ordinary caller's delegate conversation is left open")
     void ordinaryDelegationNotEnded() throws Exception {
         tool(turn("user-1")).converseWithAgent(HR, "hi", null);

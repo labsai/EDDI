@@ -6,8 +6,10 @@ package ai.labs.eddi.engine.gdpr.erasure;
 
 import java.time.Instant;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The durable side of the erasure guarantee — MongoDB
@@ -70,6 +72,28 @@ public interface IErasureTombstoneStore {
      * with a slow clock cannot move the cut-off back.
      */
     Optional<Instant> erasedAt(Kind kind, String key, Instant now);
+
+    /**
+     * Which of {@code keys} have a tombstone of {@code kind} that has not expired
+     * at {@code now} — {@link #erasedAt} for many keys at once, for a writer that
+     * checks a batch (thousands of conversations) within a short bound. The default
+     * asks {@link #erasedAt} once per key; the stores answer with one query per
+     * bounded chunk of keys.
+     *
+     * @return the tombstoned keys among {@code keys}; empty for none or no keys
+     */
+    default Set<String> erasedKeys(Kind kind, Collection<String> keys, Instant now) {
+        Set<String> erased = new LinkedHashSet<>();
+        if (keys == null) {
+            return erased;
+        }
+        for (String key : keys) {
+            if (key != null && erasedAt(kind, key, now).isPresent()) {
+                erased.add(key);
+            }
+        }
+        return erased;
+    }
 
     /** Deletes the tombstones expired at {@code now}; returns how many. */
     long deleteExpiredTombstones(Instant now);

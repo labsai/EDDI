@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.security;
 
 import jakarta.annotation.Priority;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
@@ -42,6 +43,7 @@ import java.util.Optional;
  */
 @Provider
 @Priority(Priorities.AUTHENTICATION - 100)
+@OrgNeutral("refuses tainted requests by path and header; reads no stored data")
 public class TaintedRequestFilter implements ContainerRequestFilter {
 
     @Override

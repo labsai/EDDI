@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -45,6 +46,9 @@ public final class EmailConsults {
 
     /** Key of the consultations in the turn's {@code mail} context. */
     public static final String CONSULT_REQUESTED_KEY = "consultRequested";
+
+    /** Key of the authenticated sender's normalized address, written with them. */
+    public static final String CONSULT_SENDER_KEY = "consultSender";
 
     /** Step-data key of the {@code mail} context. */
     static final String MAIL_CONTEXT_DATA_KEY = "context:" + EmailInboundProcessor.MAIL_CONTEXT_KEY;
@@ -156,19 +160,8 @@ public final class EmailConsults {
      */
     public static Set<String> requestedAgentIds(IConversationMemory memory) {
         Set<String> ids = new LinkedHashSet<>();
-        var step = memory == null ? null : memory.getCurrentStep();
-        if (step == null) {
-            return ids;
-        }
-        IData<Object> data = step.getData(MAIL_CONTEXT_DATA_KEY);
-        Object value = data == null
-                ? null
-                : data.getResult() instanceof Context context
-                        ? context.getValue()
-                        // The stored form: a context read back from the conversation store as
-                        // its JSON shape, {type, value}.
-                        : data.getResult() instanceof Map<?, ?> stored ? stored.get("value") : null;
-        if (!(value instanceof Map<?, ?> mail)) {
+        Map<?, ?> mail = currentMail(memory);
+        if (mail == null) {
             return ids;
         }
         if (!(mail.get(CONSULT_REQUESTED_KEY) instanceof Collection<?> requested)) {
@@ -180,5 +173,35 @@ public final class EmailConsults {
             }
         }
         return ids;
+    }
+
+    /**
+     * The authenticated sender's normalized address the processor recorded next to
+     * {@code consultRequested}, or empty. It lets a consultation of an
+     * {@code integration}-identity mail (whose user id carries no address) still be
+     * keyed to the sender, so an address-based erasure or export reaches it.
+     */
+    public static Optional<String> consultSender(IConversationMemory memory) {
+        Map<?, ?> mail = currentMail(memory);
+        if (mail != null && mail.get(CONSULT_SENDER_KEY) instanceof String sender && !sender.isBlank()) {
+            return Optional.of(sender);
+        }
+        return Optional.empty();
+    }
+
+    private static Map<?, ?> currentMail(IConversationMemory memory) {
+        var step = memory == null ? null : memory.getCurrentStep();
+        if (step == null) {
+            return null;
+        }
+        IData<Object> data = step.getData(MAIL_CONTEXT_DATA_KEY);
+        Object value = data == null
+                ? null
+                : data.getResult() instanceof Context context
+                        ? context.getValue()
+                        // The stored form: a context read back from the conversation store as
+                        // its JSON shape, {type, value}.
+                        : data.getResult() instanceof Map<?, ?> stored ? stored.get("value") : null;
+        return value instanceof Map<?, ?> mail ? mail : null;
     }
 }

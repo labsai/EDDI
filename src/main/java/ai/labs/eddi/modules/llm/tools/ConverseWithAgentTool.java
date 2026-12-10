@@ -525,6 +525,9 @@ public class ConverseWithAgentTool {
                         // be resumed, so the rest of its allowance stays held.
                         DelegationBudget.settlePaused(budget, hold, startCost, remaining);
                         settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            return refuseScopedPause(agentId, conversationId, hold);
+                        }
                         return pausedForApprovalMessage(conversationId, null);
                     }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
@@ -628,12 +631,10 @@ public class ConverseWithAgentTool {
                 // time anyone decides), so it is ended undecided and refused — approval of
                 // a consultation belongs on the caller's converseWithAgent.
                 boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
-                endQuietly(convId, paused ? "consult_needs_approval" : "consult_answered");
                 if (paused) {
-                    LOGGER.warnf("[CONVERSE] Consultation of agent '%s' paused for approval; ended without an answer", sanitize(agentId));
-                    return ("⚠️ Agent '%s' needs a human approval to answer, which a consultation from this conversation cannot "
-                            + "wait for; its conversation was ended. Answer without it.").formatted(agentId);
+                    return refuseScopedPause(agentId, convId, hold);
                 }
+                endQuietly(convId, "consult_answered");
             }
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
@@ -679,6 +680,11 @@ public class ConverseWithAgentTool {
             // delegation watchdog or surfacing a generic error.
             LOGGER.debugf("[CONVERSE] Conversation '%s' with agent '%s' is awaiting approval",
                     conversationId, agentId);
+            if (scope != null && scope.newConversationsOnly() && conversationId != null) {
+                // A consultation paused while it started: nobody can continue it by id, so it
+                // is ended and refused like one that paused on its message turn.
+                return refuseScopedPause(agentId, conversationId, hold);
+            }
             // Already-paused at submit — no snapshot available here, so we cannot
             // determine the pause type; report the base (RULE-shaped) message.
             return pausedForApprovalMessage(conversationId, null);
@@ -879,12 +885,32 @@ public class ConverseWithAgentTool {
     /**
      * Ends a scoped consultation's conversation; a failure only costs retention.
      */
-    private void endQuietly(String conversationId, String reason) {
+    private boolean endQuietly(String conversationId, String reason) {
         try {
             conversationService.endConversation(conversationId, "system:consult", reason);
+            return true;
         } catch (Exception e) {
             LOGGER.debugf("[CONVERSE] Consultation conversation '%s' could not be ended: %s", sanitize(conversationId), e.getMessage());
+            return false;
         }
+    }
+
+    /**
+     * A scoped consultation that paused for an approval — on its start turn or on
+     * its message turn — can never deliver its answer to this caller (the delegate
+     * conversation is another identity's, and the asking turn is over by the time
+     * anyone decides): it is ended undecided and refused. Once the end is confirmed
+     * nothing can resume it, so the allowance a pause would have kept held (its
+     * spend is already charged) is released; an end that failed keeps it held.
+     */
+    private String refuseScopedPause(String agentId, String conversationId, DelegationBudget.Hold hold) {
+        boolean ended = endQuietly(conversationId, "consult_needs_approval");
+        if (ended && hold != null) {
+            hold.release();
+        }
+        LOGGER.warnf("[CONVERSE] Consultation of agent '%s' paused for approval; ended without an answer", sanitize(agentId));
+        return ("⚠️ Agent '%s' needs a human approval to answer, which a consultation from this conversation cannot "
+                + "wait for; its conversation was ended. Answer without it.").formatted(agentId);
     }
 
     private record OwnershipCheck(String refusal, double costBefore) {

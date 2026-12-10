@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import io.quarkus.micrometer.runtime.export.handlers.PrometheusHandler;
+import ai.labs.eddi.engine.org.PlatformPlane;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ManagedContext;
 import io.vertx.core.Vertx;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit;
  * to Quarkus.
  */
 @ApplicationScoped
+@PlatformPlane("the metrics scrape endpoint is platform plane (plan §9.3, §11.5)")
 public class MetricsScrapeRoute {
     private static final Logger LOGGER = Logger.getLogger(MetricsScrapeRoute.class);
 
