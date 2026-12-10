@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -202,6 +204,24 @@ class MaintenanceClaimLeaseTest {
 
         // Without it the heartbeat would keep renewing a claim nobody holds any more.
         verify(future).cancel(false);
+    }
+
+    @Test
+    @DisplayName("a scheduled tick runs under the org that was bound when it was scheduled")
+    void theScheduledTickCarriesTheOrg() throws Exception {
+        var executor = mock(ScheduledExecutorService.class);
+        ScheduledFuture<?> future = mock(ScheduledFuture.class);
+        var captured = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        doReturn(future).when(executor).scheduleWithFixedDelay(captured.capture(), anyLong(), anyLong(), any(TimeUnit.class));
+        var seen = new java.util.concurrent.atomic.AtomicReference<Optional<OrgId>>();
+
+        OrgContext.runAs(OrgId.of("acme"),
+                () -> MaintenanceClaimLease.scheduleOn(executor, Duration.ofMinutes(1), () -> seen.set(OrgContext.current())));
+        Thread heartbeatThread = new Thread(captured.getValue());
+        heartbeatThread.start();
+        heartbeatThread.join();
+
+        assertEquals(Optional.of(OrgId.of("acme")), seen.get());
     }
 
     @Test

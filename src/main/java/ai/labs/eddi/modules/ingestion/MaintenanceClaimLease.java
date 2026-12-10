@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
 
@@ -109,7 +110,9 @@ final class MaintenanceClaimLease implements AutoCloseable {
      * executor and observe the cancellation without waiting for a tick.
      */
     static AutoCloseable scheduleOn(ScheduledExecutorService executor, Duration interval, Runnable tick) {
-        ScheduledFuture<?> future = executor.scheduleWithFixedDelay(tick, interval.toMillis(), interval.toMillis(), TimeUnit.MILLISECONDS);
+        // the tick runs on the heartbeat thread: carry the org of the claim's holder
+        ScheduledFuture<?> future = executor.scheduleWithFixedDelay(OrgPropagation.wrap(tick), interval.toMillis(), interval.toMillis(),
+                TimeUnit.MILLISECONDS);
         return () -> future.cancel(false);
     }
 
