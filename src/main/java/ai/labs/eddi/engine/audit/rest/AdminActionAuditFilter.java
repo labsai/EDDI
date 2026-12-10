@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.changes.ChangeOrigin;
 import jakarta.ws.rs.core.HttpHeaders;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeContext;
+import ai.labs.eddi.engine.org.OrgRequest;
 import io.quarkus.security.Authenticated;
 import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
@@ -111,6 +112,7 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
     private static final Map<Method, Boolean> ADMIN_ONLY = new ConcurrentHashMap<>();
 
     private final AdminActionRecorder recorder;
+    private final OrgRequest orgRequest;
 
     @Context
     ResourceInfo resourceInfo;
@@ -123,8 +125,9 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
     ConfigChangeContext changeContext;
 
     @Inject
-    public AdminActionAuditFilter(AdminActionRecorder recorder) {
+    public AdminActionAuditFilter(AdminActionRecorder recorder, OrgRequest orgRequest) {
         this.recorder = recorder;
+        this.orgRequest = orgRequest;
     }
 
     @Override
@@ -154,9 +157,13 @@ public class AdminActionAuditFilter implements ContainerResponseFilter {
             boolean configurationChange = change != null
                     && (ConfigChangeRequestFilter.recordsChange(request.getMethod(), ConfigChangeRequestFilter.pathOf(request))
                             || change.origin() == ChangeOrigin.IMPORT || change.origin() == ChangeOrigin.SYNC);
-            recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), resource, response.getStatus(),
-                    response.getHeaderString(HttpHeaders.LOCATION), configurationChange ? change.changesetId() : null,
-                    configurationChange ? change.note() : null);
+            String recorded = resource;
+            String changesetId = configurationChange ? change.changesetId() : null;
+            String changeNote = configurationChange ? change.note() : null;
+            // a response filter runs after the resource method, outside its org binding
+            // (plan §6.2)
+            orgRequest.runBound(() -> recorder.record(request.getMethod(), path, request.getUriInfo().getPathParameters(), recorded,
+                    response.getStatus(), response.getHeaderString(HttpHeaders.LOCATION), changesetId, changeNote));
         } catch (Exception e) {
             // Recording an action must never change its outcome. The recorder never
             // throws; this guards the request-side lookups above.

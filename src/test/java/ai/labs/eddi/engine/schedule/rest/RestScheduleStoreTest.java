@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.schedule.model.ScheduleTiming;
 import ai.labs.eddi.engine.runtime.internal.LessonConsolidationService;
 import ai.labs.eddi.engine.runtime.internal.ScheduleFireExecutor;
 import ai.labs.eddi.engine.runtime.internal.SchedulePollerService;
@@ -25,6 +26,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.ForbiddenException;
@@ -37,6 +39,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -405,10 +408,11 @@ class RestScheduleStoreTest {
     void enable_callsAtomicSetEnabled() throws Exception {
         var schedule = makeCronSchedule("sched-1");
         when(scheduleStore.readSchedule("sched-1")).thenReturn(schedule);
+        when(scheduleStore.enableIfTimingUnchanged(eq("sched-1"), any(), any(), any())).thenReturn(true);
 
-        rest.enableSchedule("sched-1");
+        assertEquals(200, rest.enableSchedule("sched-1").getStatus());
 
-        verify(scheduleStore).setScheduleEnabled(eq("sched-1"), eq(true), any(Instant.class));
+        verify(scheduleStore).enableIfTimingUnchanged(eq("sched-1"), any(Instant.class), eq(ScheduleTiming.of(schedule)), any());
     }
 
     @Test
@@ -1619,6 +1623,194 @@ class RestScheduleStoreTest {
         assertEquals(0, written.getValue().getFailCount(), "failCount must not be carried over either");
     }
 
+    /**
+     * The due time of a run in flight, retrying or dead-lettered names that run
+     * ({@code ScheduleFireExecutor.runIdOf}), and the STORE keeps it, in the same
+     * write, judged on the row's status when the write lands. The REST layer must
+     * not put the due time it read into the body: when the run completed between
+     * that read and the write, the row is PENDING by then, the store accepts the
+     * body's value, and the completed occurrence's due time - in the past - is
+     * armed again, so the next poll fires it a second time (with
+     * {@code conversationStrategy=new} into a fresh conversation, past the
+     * idempotency check). The body carries the newly computed time whatever status
+     * was read.
+     */
+    @ParameterizedTest
+    @EnumSource(value = FireStatus.class, names = {"CLAIMED", "FAILED", "DEAD_LETTERED"})
+    void update_ofAnUnresolvedRun_passesTheNewTimeAndLeavesTheKeepToTheStore(FireStatus status) throws Exception {
+        Instant due = Instant.parse("2026-01-01T09:00:00Z");
+        var stored = makeCronSchedule("u-run");
+        stored.setUserId("system:scheduler");
+        stored.setNextFire(due);
+        stored.setFireStatus(status);
+        when(scheduleStore.readSchedule("u-run")).thenReturn(stored);
+
+        var body = makeCronSchedule("u-run");
+        body.setUserId("system:scheduler");
+        body.setCronExpression("*/5 * * * *");
+        body.setMessage("edited");
+
+        Instant before = Instant.now();
+        assertEquals(200, rest.updateSchedule("u-run", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-run"), written.capture());
+        assertNotEquals(due, written.getValue().getNextFire(),
+                "the due time read before the write must not be written back: the run may complete in between");
+        assertTrue(written.getValue().getNextFire().isAfter(before), "the body carries the time computed from the edit");
+        assertEquals("edited", written.getValue().getMessage(), "the rest of the edit still applies");
+    }
+
+    /**
+     * The interleaving itself: the PUT reads the row CLAIMED, the fire completes
+     * and re-arms it at its next occurrence, and only then does the PUT write. What
+     * reaches the store is the edit's own time, never the completed run's due time.
+     */
+    @Test
+    void update_whenTheRunCompletesBetweenTheReadAndTheWrite_neverReArmsTheCompletedOccurrence() throws Exception {
+        Instant completedDue = Instant.now().minusSeconds(30);
+        var stored = makeCronSchedule("u-race");
+        stored.setUserId("system:scheduler");
+        stored.setNextFire(completedDue);
+        stored.setFireStatus(FireStatus.CLAIMED);
+        when(scheduleStore.readSchedule("u-race")).thenReturn(stored);
+
+        var body = makeCronSchedule("u-race");
+        body.setUserId("system:scheduler");
+
+        assertEquals(200, rest.updateSchedule("u-race", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-race"), written.capture());
+        assertTrue(written.getValue().getNextFire().isAfter(completedDue),
+                "a PENDING row accepts the body's nextFire, so it must never be the completed occurrence's: "
+                        + written.getValue().getNextFire());
+    }
+
+    /**
+     * {@code /dismiss} re-arms from the timing stored when it writes. An edit that
+     * lands between its read and its write makes the conditional write match
+     * nothing; the dismissal reads the row again and re-arms from the edit.
+     */
+    @Test
+    void dismiss_whenTheTimingIsEditedBetweenTheReadAndTheWrite_reArmsFromTheEdit() throws Exception {
+        var before = makeCronSchedule("dl-1");
+        before.setFireStatus(FireStatus.DEAD_LETTERED);
+        before.setCronExpression("0 9 * * *");
+        var edited = makeCronSchedule("dl-1");
+        edited.setFireStatus(FireStatus.DEAD_LETTERED);
+        edited.setCronExpression("*/5 * * * *");
+        // The ownership guard reads first, then the first attempt; the retry reads the
+        // edit.
+        when(scheduleStore.readSchedule("dl-1")).thenReturn(before, before, edited);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)), any())).thenReturn(false);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(edited)), any())).thenReturn(true);
+
+        assertEquals(200, rest.dismissDeadLetter("dl-1").getStatus());
+
+        ArgumentCaptor<Instant> rearmed = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), any(), eq(ScheduleTiming.of(before)), any());
+        verify(scheduleStore).dismissDeadLetterIfTimingUnchanged(eq("dl-1"), rearmed.capture(), eq(ScheduleTiming.of(edited)), any());
+        assertTrue(rearmed.getValue().isBefore(Instant.now().plusSeconds(301)),
+                "re-armed from the edited */5 cron, not the daily one it read first: " + rearmed.getValue());
+        verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+    }
+
+    /** A row requeued between the dismissal's reads is no longer dismissed: 409. */
+    @Test
+    void dismiss_whenTheRowLeavesDeadLetteredOnTheReRead_isAConflict() throws Exception {
+        var before = makeCronSchedule("dl-2");
+        before.setFireStatus(FireStatus.DEAD_LETTERED);
+        var requeued = makeCronSchedule("dl-2");
+        requeued.setFireStatus(FireStatus.PENDING);
+        when(scheduleStore.readSchedule("dl-2")).thenReturn(before, before, requeued);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), any(), any())).thenReturn(false);
+
+        assertEquals(409, rest.dismissDeadLetter("dl-2").getStatus());
+        verify(scheduleStore, times(1)).dismissDeadLetterIfTimingUnchanged(eq("dl-2"), any(), eq(ScheduleTiming.of(before)), any());
+        verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+    }
+
+    /**
+     * {@code /enable} re-arms from the timing stored when it writes, like /dismiss.
+     */
+    @Test
+    void enable_whenTheTimingIsEditedBetweenTheReadAndTheWrite_reArmsFromTheEdit() throws Exception {
+        var before = makeCronSchedule("en-1");
+        before.setFireStatus(FireStatus.FAILED);
+        before.setCronExpression(null);
+        before.setOneTimeAt("2099-01-01T00:00:00Z");
+        var edited = makeCronSchedule("en-1");
+        edited.setFireStatus(FireStatus.FAILED);
+        edited.setCronExpression(null);
+        edited.setOneTimeAt("2098-06-01T00:00:00Z");
+        when(scheduleStore.readSchedule("en-1")).thenReturn(before, before, edited);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(before)), any())).thenReturn(false);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-1"), any(), eq(ScheduleTiming.of(edited)), any())).thenReturn(true);
+
+        assertEquals(200, rest.enableSchedule("en-1").getStatus());
+
+        verify(scheduleStore).enableIfTimingUnchanged(eq("en-1"), eq(Instant.parse("2099-01-01T00:00:00Z")), eq(ScheduleTiming.of(before)), any());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("en-1"), eq(Instant.parse("2098-06-01T00:00:00Z")), eq(ScheduleTiming.of(edited)), any());
+        verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any());
+    }
+
+    /**
+     * An edit between every read and write: nothing computed from a timing that is
+     * no longer stored is written, and the caller gets a 409 it can repeat. (The
+     * last attempt used to write unconditionally - a nextFire from the timing it
+     * read, over whatever an edit had stored since - and answer 200.)
+     */
+    @Test
+    void enable_whenEveryConditionalWriteMisses_isAConflictAndWritesNothing() throws Exception {
+        var s = makeCronSchedule("en-2");
+        s.setFireStatus(FireStatus.DEAD_LETTERED);
+        when(scheduleStore.readSchedule("en-2")).thenReturn(s);
+        when(scheduleStore.enableIfTimingUnchanged(eq("en-2"), any(), any(), any())).thenReturn(false);
+
+        assertEquals(409, rest.enableSchedule("en-2").getStatus());
+
+        verify(scheduleStore, times(3)).enableIfTimingUnchanged(eq("en-2"), any(), any(), any());
+        verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any());
+    }
+
+    /**
+     * The same for /dismiss: a timing still changing after every attempt is a 409.
+     */
+    @Test
+    void dismiss_whenEveryConditionalWriteMisses_isAConflictAndWritesNothing() throws Exception {
+        var s = makeCronSchedule("dl-3");
+        s.setFireStatus(FireStatus.DEAD_LETTERED);
+        when(scheduleStore.readSchedule("dl-3")).thenReturn(s);
+        when(scheduleStore.dismissDeadLetterIfTimingUnchanged(eq("dl-3"), any(), any(), any())).thenReturn(false);
+
+        assertEquals(409, rest.dismissDeadLetter("dl-3").getStatus());
+
+        verify(scheduleStore, times(3)).dismissDeadLetterIfTimingUnchanged(eq("dl-3"), any(), any(), any());
+        verify(scheduleStore, never()).dismissDeadLetter(anyString(), any());
+    }
+
+    @Test
+    void update_ofAPendingSchedule_stillReArmsItFromTheEditedTiming() throws Exception {
+        Instant old = Instant.parse("2026-01-01T09:00:00Z");
+        var stored = makeCronSchedule("u-pend");
+        stored.setUserId("system:scheduler");
+        stored.setNextFire(old);
+        stored.setFireStatus(FireStatus.PENDING);
+        when(scheduleStore.readSchedule("u-pend")).thenReturn(stored);
+
+        var body = makeCronSchedule("u-pend");
+        body.setUserId("system:scheduler");
+        body.setCronExpression("*/5 * * * *");
+
+        rest.updateSchedule("u-pend", body);
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-pend"), written.capture());
+        assertNotNull(written.getValue().getNextFire());
+        assertTrue(written.getValue().getNextFire().isAfter(old), "a PENDING schedule is re-armed from its edited cron");
+    }
+
     // --- Validation: client mistakes are 400, not 500 ---
 
     /**
@@ -1738,13 +1930,14 @@ class RestScheduleStoreTest {
         oneShot.setCronExpression(null);
         oneShot.setOneTimeAt(Instant.now().minusSeconds(3600).toString()); // already fired
         oneShot.setEnabled(false);
+        when(scheduleStore.enableIfTimingUnchanged(eq("os1"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("os1")).thenReturn(oneShot);
 
         Response response = rest.enableSchedule("os1");
 
         assertEquals(200, response.getStatus());
         var nextFire = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).setScheduleEnabled(eq("os1"), eq(true), nextFire.capture());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("os1"), nextFire.capture(), any(), any());
         assertNotNull(nextFire.getValue(), "a re-enabled one-shot with a null nextFire can never be claimed again");
     }
 
@@ -1768,6 +1961,7 @@ class RestScheduleStoreTest {
         orphan.setCronExpression(null);
         orphan.setOneTimeAt(null);
         orphan.setHeartbeatIntervalSeconds(null);
+        when(scheduleStore.enableIfTimingUnchanged(eq("no-cadence"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("no-cadence")).thenReturn(orphan);
 
         Response response = assertDoesNotThrow(() -> rest.enableSchedule("no-cadence"),
@@ -1775,7 +1969,7 @@ class RestScheduleStoreTest {
 
         assertEquals(200, response.getStatus());
         var nextFire = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).setScheduleEnabled(eq("no-cadence"), eq(true), nextFire.capture());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("no-cadence"), nextFire.capture(), any(), any());
         assertNull(nextFire.getValue(),
                 "nothing to arm to means no nextFire — inventing one arms a schedule with no cadence to fire on");
     }
@@ -1799,22 +1993,24 @@ class RestScheduleStoreTest {
         var blanks = makeCronSchedule("blanks");
         blanks.setCronExpression("   ");
         blanks.setOneTimeAt("   ");
+        when(scheduleStore.enableIfTimingUnchanged(eq("blanks"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("blanks")).thenReturn(blanks);
 
         Response response = assertDoesNotThrow(() -> rest.enableSchedule("blanks"),
                 "a blank cadence field must be read as absent, not handed to the parsers");
 
         assertEquals(200, response.getStatus());
-        verify(scheduleStore).setScheduleEnabled("blanks", true, null);
+        verify(scheduleStore).enableIfTimingUnchanged(eq("blanks"), isNull(), any(), any());
 
         var real = makeCronSchedule("blanks-vs-real");
         real.setCronExpression("   ");
         real.setOneTimeAt(Instant.now().plusSeconds(3600).toString());
+        when(scheduleStore.enableIfTimingUnchanged(eq("blanks-vs-real"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("blanks-vs-real")).thenReturn(real);
 
         assertEquals(200, rest.enableSchedule("blanks-vs-real").getStatus());
         var armed = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).setScheduleEnabled(eq("blanks-vs-real"), eq(true), armed.capture());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("blanks-vs-real"), armed.capture(), any(), any());
         assertNotNull(armed.getValue(),
                 "a real oneTimeAt is not blank — answering null for it too leaves the row enabled but unclaimable");
     }
@@ -1832,13 +2028,14 @@ class RestScheduleStoreTest {
         mixed.setTriggerType(TriggerType.HEARTBEAT);
         mixed.setHeartbeatIntervalSeconds(null);
         mixed.setCronExpression("0 9 * * *");
+        when(scheduleStore.enableIfTimingUnchanged(eq("hb-no-interval"), any(), any(), any())).thenReturn(true);
         when(scheduleStore.readSchedule("hb-no-interval")).thenReturn(mixed);
 
         Response response = rest.enableSchedule("hb-no-interval");
 
         assertEquals(200, response.getStatus());
         var nextFire = ArgumentCaptor.forClass(Instant.class);
-        verify(scheduleStore).setScheduleEnabled(eq("hb-no-interval"), eq(true), nextFire.capture());
+        verify(scheduleStore).enableIfTimingUnchanged(eq("hb-no-interval"), nextFire.capture(), any(), any());
         assertNotNull(nextFire.getValue());
         assertTrue(nextFire.getValue().isAfter(Instant.now()),
                 "the cron fallback must arm a future instant: " + nextFire.getValue());
@@ -2248,6 +2445,7 @@ class RestScheduleStoreTest {
 
         assertEquals(429, rest.enableSchedule("off-1").getStatus());
         verify(scheduleStore, never()).setScheduleEnabled(anyString(), eq(true), any());
+        verify(scheduleStore, never()).enableIfTimingUnchanged(anyString(), any(), any(), any());
     }
 
     @Test
@@ -2348,6 +2546,366 @@ class RestScheduleStoreTest {
 
         assertEquals(409, rest.resetPersistentConversation("r-raced").getStatus());
         verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackBookedIntoTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cb");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cb")).thenReturn(stored);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cb").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackRelabelledAsAgentTarget_isStillRefused() throws Exception {
+        // A genuine agent-target booking records no booked conversation; one that
+        // does was relabelled by an old edit and still points at the user's chat.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbr");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbr")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbr").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackWhoseRunFailedWithoutReachingTheUsersConversation_detachesItAndLeavesTheChat() throws Exception {
+        // The booked chat outgrew the document limit: the failed run never reached it,
+        // so the reset may detach the check-back (its retry goes to a conversation of
+        // its own) — but the user's chat is not the schedule's to end.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbf");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.FAILED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbf")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(false);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cbf").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cbf", "user-chat", FireStatus.FAILED, null);
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACheckBackWhoseFailedRunMayStillLandInTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.FAILED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbl")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(true);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbl").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofAnAgentTargetCheckBackSwitchedToPersistent_resetsTheConversationItsFireCreated() throws Exception {
+        // Booked with target 'agent' (no booked conversation), then edited to
+        // persistent: the conversation it points at is one its own fire created.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cba");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("fire-created");
+        stored.setFireId("r-cba_last-claim");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent", "bookedByAgentId", "agent-1")));
+        when(scheduleStore.readSchedule("r-cba")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cba").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cba", "fire-created", stored.getFireStatus(), "r-cba_last-claim");
+        verify(fireExecutor).endPersistentConversation(stored);
+    }
+
+    @Test
+    void resetConversation_ofADeadLetteredCheckBackWhoseRunNeverReachedTheUsersConversation_detachesItAndLeavesTheChat()
+            throws Exception {
+        // Retries exhausted because the booked chat cannot take a turn: the same
+        // detach-only recovery as while the run was FAILED, so a requeue does not meet
+        // that chat again.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbd");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.DEAD_LETTERED);
+        stored.setFireId("r-cbd_claim");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbd")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(false);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cbd").getStatus());
+
+        verify(scheduleStore).clearPersistentConversation("r-cbd", "user-chat", FireStatus.DEAD_LETTERED, "r-cbd_claim");
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofADeadLetteredCheckBackWhoseRunMayStillLandInTheUsersConversation_isRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbdl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.DEAD_LETTERED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbdl")).thenReturn(stored);
+        when(fireExecutor.occurrenceMayStillLandIn(stored)).thenReturn(true);
+
+        Response response = rest.resetPersistentConversation("r-cbdl");
+
+        assertEquals(409, response.getStatus());
+        // Its own message: the run is already over, so "wait until it failed for good"
+        // would send the operator to wait for a state the row is in.
+        String message = String.valueOf(response.getEntity());
+        assertTrue(message.contains("dead-lettered") && message.contains("Delete the check-back"), message);
+        assertFalse(message.contains("failed for good"), message);
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+        verify(fireExecutor, never()).endPersistentConversation(any());
+    }
+
+    @Test
+    void resetConversation_ofACompletedCheckBackInTheUsersConversation_isStillRefused() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbc");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setFireStatus(FireStatus.COMPLETED);
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("r-cbc")).thenReturn(stored);
+
+        assertEquals(409, rest.resetPersistentConversation("r-cbc").getStatus());
+
+        verify(scheduleStore, never()).clearPersistentConversation(any(), any(), any(), any());
+    }
+
+    @Test
+    void resetConversation_ofARowWithACheckBackMarkerButNoBookedConversation_resetsAndEndsItsOwnConversation() throws Exception {
+        // The marker alone proves nothing: with no booked conversation recorded, the
+        // conversation it points at is the one the schedule's own fire created.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("r-cbm");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("sched-own");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation")));
+        when(scheduleStore.readSchedule("r-cbm")).thenReturn(stored);
+        when(scheduleStore.clearPersistentConversation(any(), any(), any(), any())).thenReturn(true);
+
+        assertEquals(200, rest.resetPersistentConversation("r-cbm").getStatus());
+
+        verify(fireExecutor).endPersistentConversation(stored);
+    }
+
+    @Test
+    void create_dropsCheckBackMarkersFromTheBody_soNoWriterCanDeclareAConversationBorrowed() throws Exception {
+        when(scheduleStore.createSchedule(any())).thenReturn("new-id");
+        var schedule = new ScheduleConfiguration();
+        schedule.setAgentId("agent-1");
+        schedule.setCronExpression("0 9 * * *");
+        schedule.setMessage("Good morning");
+        schedule.setName("Forged check-back");
+        schedule.setConversationStrategy("persistent");
+        schedule.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "bookedByAgentId",
+                "agent-1", "note", "kept")));
+
+        assertEquals(201, rest.createSchedule(schedule).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).createSchedule(written.capture());
+        Map<String, Object> metadata = written.getValue().getMetadata();
+        assertFalse(metadata.containsKey("followupType"));
+        assertFalse(metadata.containsKey("followupTarget"));
+        assertFalse(metadata.containsKey("bookedByAgentId"));
+        assertEquals("kept", metadata.get("note"));
+        assertNull(written.getValue().getPersistentConversationId());
+    }
+
+    @Test
+    void update_ofAScheduleThatIsNoCheckBack_cannotTurnItIntoOne() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-plain");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("sched-own");
+        stored.setMetadata(new HashMap<>(Map.of("note", "stored")));
+        when(scheduleStore.readSchedule("u-plain")).thenReturn(stored);
+        var body = makeCronSchedule("u-plain");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "bookedByAgentId",
+                "agent-1", "conversationId", "sched-own")));
+
+        assertEquals(200, rest.updateSchedule("u-plain", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-plain"), written.capture());
+        assertFalse(written.getValue().getMetadata().containsKey("followupType"));
+        assertFalse(written.getValue().getMetadata().containsKey("followupTarget"));
+        assertFalse(written.getValue().getMetadata().containsKey("bookedByAgentId"));
+    }
+
+    @Test
+    void update_ofAConversationTargetCheckBack_cannotRelabelItAsAgentTarget() throws Exception {
+        // The marker that lets a reset through must not be forgeable by an edit:
+        // relabelled, the user's chat would be reset and ended.
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbt");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "conversation", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cbt")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbt");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "followupTarget", "agent")));
+
+        assertEquals(200, rest.updateSchedule("u-cbt", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbt"), written.capture());
+        assertEquals("conversation", written.getValue().getMetadata().get("followupTarget"));
+        assertEquals("user-chat", written.getValue().getMetadata().get("conversationId"));
+    }
+
+    @Test
+    void update_ofALegacyCheckBackWithoutATarget_cannotAddOne() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbl");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cbl")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbl");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("followupTarget", "agent")));
+
+        assertEquals(200, rest.updateSchedule("u-cbl", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbl"), written.capture());
+        assertFalse(written.getValue().getMetadata().containsKey("followupTarget"));
+    }
+
+    @Test
+    void update_ofACheckBack_keepsItsMarkers_soALaterDeleteStillSparesTheUsersConversation() throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cb");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        stored.setMetadata(new HashMap<>(Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId", "user-chat")));
+        when(scheduleStore.readSchedule("u-cb")).thenReturn(stored);
+        var body = makeCronSchedule("u-cb");
+        body.setUserId("editor-1");
+        body.setMetadata(new HashMap<>(Map.of("note", "edited")));
+
+        assertEquals(200, rest.updateSchedule("u-cb", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cb"), written.capture());
+        assertEquals("agent_followup", written.getValue().getMetadata().get("followupType"));
+        assertEquals("user-chat", written.getValue().getMetadata().get("conversationId"));
+        assertEquals("edited", written.getValue().getMetadata().get("note"), "the edit itself still applies");
+    }
+
+    /**
+     * PUTs a check-back whose stored metadata carries {@code storedOrigin} (none
+     * when null) with {@code bodyMetadata} as the body's metadata, and returns the
+     * metadata that reached the store.
+     */
+    private Map<String, Object> updateCheckBack(String storedOrigin, Map<String, Object> bodyMetadata) throws Exception {
+        asEditor("editor-1");
+        var stored = makeCronSchedule("u-cbo");
+        stored.setUserId("editor-1");
+        stored.setConversationStrategy("persistent");
+        stored.setPersistentConversationId("user-chat");
+        Map<String, Object> storedMetadata = new HashMap<>(
+                Map.of("followupType", "agent_followup", "bookedByAgentId", "agent-1", "conversationId", "user-chat"));
+        if (storedOrigin != null) {
+            storedMetadata.put(TurnOrigin.CONTEXT_KEY, storedOrigin);
+        }
+        stored.setMetadata(storedMetadata);
+        when(scheduleStore.readSchedule("u-cbo")).thenReturn(stored);
+        var body = makeCronSchedule("u-cbo");
+        body.setUserId("editor-1");
+        body.setMetadata(bodyMetadata);
+
+        assertEquals(200, rest.updateSchedule("u-cbo", body).getStatus());
+
+        ArgumentCaptor<ScheduleConfiguration> written = ArgumentCaptor.forClass(ScheduleConfiguration.class);
+        verify(scheduleStore).updateSchedule(eq("u-cbo"), written.capture());
+        return written.getValue().getMetadata();
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_replacingItsMetadata_keepsTheEmailOrigin() throws Exception {
+        Map<String, Object> written = updateCheckBack(TurnOrigin.EMAIL, new HashMap<>(Map.of("note", "edited")));
+
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(written), "an edit must not launder the fire past the escalation guard");
+        assertEquals("edited", written.get("note"), "the edit itself still applies");
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_withEmptyMetadata_keepsTheEmailOrigin() throws Exception {
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(updateCheckBack(TurnOrigin.EMAIL, new HashMap<>())));
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_withNullMetadata_keepsTheEmailOrigin() throws Exception {
+        assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(updateCheckBack(TurnOrigin.EMAIL, null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"web", "", "none"})
+    void update_ofAMailBookedCheckBack_cannotOverwriteTheEmailOrigin(String origin) throws Exception {
+        Map<String, Object> written = updateCheckBack(TurnOrigin.EMAIL, new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, origin)));
+
+        assertEquals(TurnOrigin.EMAIL, written.get(TurnOrigin.CONTEXT_KEY));
+    }
+
+    @Test
+    void update_ofAMailBookedCheckBack_cannotNullTheEmailOrigin() throws Exception {
+        Map<String, Object> body = new HashMap<>();
+        body.put(TurnOrigin.CONTEXT_KEY, null);
+
+        assertEquals(TurnOrigin.EMAIL, updateCheckBack(TurnOrigin.EMAIL, body).get(TurnOrigin.CONTEXT_KEY));
+    }
+
+    @Test
+    void update_ofAnUntaintedCheckBack_cannotForgeAnOrigin() throws Exception {
+        Map<String, Object> written = updateCheckBack(null, new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, "note", "edited")));
+
+        assertFalse(written.containsKey(TurnOrigin.CONTEXT_KEY), "only the booking turn decides the origin");
+        assertEquals("edited", written.get("note"));
     }
 
     @Test

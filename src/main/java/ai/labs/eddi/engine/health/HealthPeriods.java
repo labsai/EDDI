@@ -25,6 +25,12 @@ public final class HealthPeriods {
 
     /** The longest period: the turn-row retention default. */
     public static final int MAX_DAYS = 90;
+    /**
+     * The earliest day a {@code from}/{@code to} range may start on. Agent Health
+     * has no data before it, and a day near {@link LocalDate#MIN} would make the
+     * baseline ({@link Window#baseline()}) leave the representable range.
+     */
+    public static final LocalDate EARLIEST_DAY = LocalDate.of(2000, 1, 1);
     /** Period values accepted by {@code period=}. */
     public static final List<String> PERIODS = List.of("7d", "30d", "90d");
 
@@ -32,8 +38,13 @@ public final class HealthPeriods {
      * A resolved period and its baseline — the previous period of equal length.
      */
     public record Window(LocalDate from, LocalDate to) {
+        /**
+         * The days of the window, inclusive. Throws rather than wraps for a window too
+         * long for an {@code int}: {@link HealthPeriods#window} never builds one, and a
+         * wrapped length would pass a length check.
+         */
         public int days() {
-            return (int) ChronoUnit.DAYS.between(from, to) + 1;
+            return Math.toIntExact(ChronoUnit.DAYS.between(from, to) + 1);
         }
 
         public Window baseline() {
@@ -74,11 +85,15 @@ public final class HealthPeriods {
             if (end.isAfter(today)) {
                 throw badRequest("to must not be after today (" + today + ")");
             }
-            Window window = new Window(start, end);
-            if (window.days() > MAX_DAYS) {
+            if (start.isBefore(EARLIEST_DAY)) {
+                throw badRequest("from must not be before " + EARLIEST_DAY);
+            }
+            // Measured as a long before any window exists: narrowed to an int first, a
+            // range of 2^32 + 1 days would read as one day and pass.
+            if (ChronoUnit.DAYS.between(start, end) + 1 > MAX_DAYS) {
                 throw badRequest("from/to may span at most " + MAX_DAYS + " days");
             }
-            return window;
+            return new Window(start, end);
         }
         String p = notBlank(period) ? period.trim() : defaultPeriod;
         if (!PERIODS.contains(p)) {

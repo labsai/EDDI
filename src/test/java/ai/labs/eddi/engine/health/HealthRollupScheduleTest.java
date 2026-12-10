@@ -21,12 +21,15 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,6 +58,27 @@ class HealthRollupScheduleTest {
         verify(schedules).createSchedule(created.capture());
         assertEquals(300L, created.getValue().getHeartbeatIntervalSeconds());
         assertEquals(HealthSchedules.rollupMetadata(), created.getValue().getMetadata());
+    }
+
+    @Test
+    @DisplayName("a failed startup attempt is retried by the reconcile tick until one succeeds; after that the tick does nothing")
+    void retriesAfterAFailedStart() throws Exception {
+        when(schedules.readScheduleByName(HealthSchedules.SCHEDULE_NAME)).thenThrow(new IllegalStateException("store down"))
+                .thenReturn(Optional.empty());
+        when(schedules.readAllSchedules(anyInt(), anyInt(), anyBoolean())).thenReturn(List.of());
+        HealthRollupSchedule schedule = new HealthRollupSchedule(schedules, every(Duration.ofMinutes(5)));
+
+        schedule.ensure();
+        assertFalse(schedule.ensured());
+        verify(schedules, never()).createSchedule(any());
+
+        schedule.reconcile();
+        assertTrue(schedule.ensured());
+        verify(schedules).createSchedule(any());
+
+        schedule.reconcile();
+        verify(schedules, times(2)).readScheduleByName(HealthSchedules.SCHEDULE_NAME);
+        verify(schedules, times(1)).createSchedule(any());
     }
 
     @Test

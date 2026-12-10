@@ -3688,7 +3688,8 @@
       "newer": "Newer",
       "same": "Pick two different versions.",
       "olderWindow": "Older version's last",
-      "needTwo": "This agent has only one version, so there is nothing to compare yet."
+      "needTwo": "This agent has only one version, so there is nothing to compare yet.",
+      "noTurns": "v{{version}} has no turns in its window, so it has no values."
     },
     "profile": {
       "open": "Profile",
@@ -3715,6 +3716,7 @@
       "overrideReason": "Reason",
       "overrideReasonPlaceholder": "Why is this measure ignored?",
       "removeOverride": "Remove override",
+      "removeThreshold": "Remove the {{measure}} threshold",
       "addOverride": "Add override",
       "green": "{{measure}}: green threshold",
       "red": "{{measure}}: red threshold",
@@ -3776,7 +3778,8 @@
       "worse": "worse",
       "vsBaseline": "vs previous period",
       "significant": "significant",
-      "notSignificant": "within normal variation"
+      "notSignificant": "not significant, or too little data",
+      "untested": "not tested for significance"
     },
     "critical": "Critical measure: drives the agent's status",
     "informational": "For information",
@@ -3807,7 +3810,8 @@
       "selfReported": "Self-reported",
       "selfReportedHint": "The agent's own model reported the problem as solved. Weak evidence.",
       "shareNote": "Where the resolved sessions come from",
-      "whatMeans": "What do these mean?"
+      "whatMeans": "What do these mean?",
+      "withheld": "The split is withheld while too few sessions have a known outcome. Sessions per source:"
     },
     "restricted": "You don't have access to this section.",
     "noMeasures": "No measures in this section yet.",
@@ -3816,9 +3820,9 @@
     "coverage": "Outcome coverage {{value}}",
     "sessions": {
       "reviewDisabledTitle": "Conversation review is switched off for this version",
-      "reviewDisabledBody": "Health numbers do not need it, but listing the sessions behind them does. Enable conversation review in the agent's configuration and deploy a new version.",
-      "forbiddenTitle": "You may not read this agent's conversations",
-      "forbiddenBody": "Listing sessions needs permission to read the agent's conversations. Ask the agent's owner for access.",
+      "reviewDisabledBody": "Health numbers do not need it, but listing the sessions behind them does. Enable conversation review in the agent's configuration and deploy a new version, or pick a version that has it on.",
+      "forbiddenTitle": "Only people who maintain this agent can list its sessions",
+      "forbiddenBody": "Listing sessions needs edit permission on the agent, the same as reviewing its conversations. The health numbers themselves are open to anyone who can view it. Ask the agent's owner for access.",
       "title": "Sessions",
       "empty": "No sessions match.",
       "started": "Started",
@@ -3831,11 +3835,14 @@
       "open": "Open",
       "more": "Next page",
       "evidence": "Evidence: {{list}}",
-      "previous": "Previous page"
+      "previous": "Previous page",
+      "notJudged": "This origin is not judged for outcomes",
+      "provisionalHint": "Still inside its inactivity window: a later turn can change this outcome.",
+      "reviewScope": "Only sessions of versions with conversation review enabled are listed."
     },
     "noTrend": "Not enough days with data for a trend.",
     "seriesError": "Some trends could not be loaded.",
-    "sparklineLabel": "{{label}} over the period, from {{min}} to {{max}}",
+    "sparklineLabel": "{{label}} over the period, between {{min}} and {{max}}",
     "noReasons": "No measure needs attention.",
     "overview": {
       "noStatus": "Status not available yet",
@@ -3851,7 +3858,8 @@
       "sortTraffic": "Traffic",
       "incident_one": "{{failureClass}}: {{count}} agent, {{from}} to {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agents, {{from}} to {{to}}",
-      "loadMore": "Load more"
+      "loadMore": "Load more",
+      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent."
     },
     "measures": {
       "agentFailureRate": "Agent-caused failures",
@@ -3875,7 +3883,8 @@
       "engagedSessions": "Engaged sessions",
       "distinctUsers": "Distinct users",
       "returningUserShare": "Returning users",
-      "turnsPerSession": "Turns per session"
+      "turnsPerSession": "Turns per session",
+      "apdexWithT": "Response time (Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "Reliability",
@@ -4941,7 +4950,8 @@
       "thumbprintFormat": "Not a thumbprint of the right length: x5t#S256 needs the SHA-256 thumbprint, x5t the SHA-1 one — as hex or base64url.",
       "thumbprintRequiredEntra": "Microsoft Entra identifies the key only by its certificate thumbprint. Paste the thumbprint of the certificate you uploaded to the app registration.",
       "accountCheckRequired": "A dedicated-mailbox connection must say how the linked account is verified to be the mailbox.",
-      "accountCheckOriginRequired": "Add https://gmail.googleapis.com to the allowed origins: the mailbox's account is read from the Gmail API."
+      "accountCheckOriginRequired": "Add https://gmail.googleapis.com to the allowed origins: the mailbox's account is read from the Gmail API.",
+      "originNotSmtp": "A signing certificate lists the SMTP relays whose mail it signs: smtps://host or smtp://host:587."
     },
     "backToList": "Back to Connections",
     "headerSecret": "Stored secret",
@@ -5014,7 +5024,11 @@
       "unlinkTitle": "Unlink this mailbox?",
       "unlinkBody": "{{address}} will no longer be readable through this connection, and its email integration fails as not connected until the mailbox is linked again.",
       "linked": "Mailbox linked to \"{{name}}\". Its email integration reads mail from the next poll on."
-    }
+    },
+    "smimeHint": "Store the certificate in the vault first: a base64 PKCS#12 (.p12/.pfx) keystore, or PEM text with the private key followed by the certificate chain. The certificate must be issued to the mailbox address that signs with it.",
+    "smimeCertificate": "Certificate and private key",
+    "smimePassword": "Keystore or key password (optional)",
+    "smimeOriginsHint": "List the SMTP relays whose mail this certificate may sign, e.g. smtp://smtp.office365.com:587 or smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "All workspaces",
@@ -6028,7 +6042,9 @@
       "targetAddressInvalid": "Each target address must be a valid email address.",
       "targetAddressNotReceived": "A target address must be one of the aliases or a plus-address of the mailbox address, so the mailbox receives it.",
       "targetAddressDuplicate": "Each target address can address one target only.",
-      "targetAllowedSendersInvalid": "Each allowed sender of a target must be user@domain, *@domain or *@*.domain."
+      "targetAllowedSendersInvalid": "Each allowed sender of a target must be user@domain, *@domain or *@*.domain.",
+      "smimeConnectionRequired": "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
+      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
@@ -6037,7 +6053,11 @@
       "honorReplyTo": "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
       "allowlistEmptied": "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
       "allowlistBroad": "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
-      "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants."
+      "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      "smimeNoCertificate": "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
+      "smimeCertificateUnusable": "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
+      "smimeCertificateExpiring": "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
+      "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
     "triggerLabel": "Plus-tags or subject words",
@@ -6089,7 +6109,52 @@
     "targetAllowedSenders": "Allowed senders for this target",
     "targetAllowedSendersHint": "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
     "mailboxLinked": "This mailbox is linked to the connection.",
-    "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants."
+    "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM signs for your domain",
+        "dkimUnaligned": "DKIM signs for another domain",
+        "dkimMissing": "No DKIM signature",
+        "dkimInconclusive": "DKIM: inconclusive inside Microsoft 365",
+        "dkimFailed": "DKIM signature does not verify",
+        "dkimDnsTemporary": "DNS lookup failed",
+        "smimeVerified": "S/MIME signature verified",
+        "smimeMissing": "Expected an S/MIME signature, none arrived",
+        "smimeOff": "Not S/MIME-signed",
+        "smimeInvalid": "S/MIME signature does not verify",
+        "smimeWrongSigner": "S/MIME certificate is for another address",
+        "smimeUntrustedRoot": "S/MIME signature verified; the root is not publicly trusted",
+        "smimeChainBroken": "S/MIME signature verified, but the certificate chain is broken",
+        "dmarcPresent": "DMARC record published",
+        "dmarcAbsent": "No DMARC record",
+        "dmarcUnknown": "DMARC could not be checked",
+        "sendFailed": "The test mail could not be sent",
+        "testExpired": "The test mail did not come back"
+      },
+      "rateLimited": "At most 5 self-tests per hour. Try again later.",
+      "hint": "Sends one short mail from the mailbox to itself through its SMTP relay, reads it back on the next poll and says how your provider signs it (DKIM, DMARC) and whether the S/MIME signature verifies. It never starts an agent conversation.",
+      "noSmtp": "Set an SMTP host and save first: the test is sent through it.",
+      "unsaved": "The test uses the saved settings; save your changes first to test them.",
+      "run": "Run self-test",
+      "waiting": "Test mail sent. Waiting for the next mailbox poll to read it back…",
+      "done": "The test mail came back.",
+      "expired": "The test mail did not come back within 15 minutes.",
+      "sendFailed": "The test mail could not be sent.",
+      "sentSigned": "(sent S/MIME-signed)",
+      "sentUnsigned": "(sent unsigned)",
+      "title": "Sending-health self-test"
+    },
+    "sendingSection": "Sending (SMTP)",
+    "smtpTriggerHint": "Optional in trigger mode, which never replies: the relay is used only for the sending-health self-test.",
+    "smimeSection": "S/MIME signing",
+    "smimeSign": "Sign outgoing mail",
+    "smimeSignOn": "On — sign when a certificate is configured (default)",
+    "smimeSignRequired": "Required — never send unsigned mail",
+    "smimeSignOff": "Off",
+    "smimeSignRequiredHint": "A missing, expired or mismatched certificate holds outgoing mail and tells the owners; nothing goes out unsigned.",
+    "smimeSignHint": "Recipients' mail clients show signed mail as coming from this mailbox. Mail the system mailer sends (owner notices) is not signed.",
+    "smimeConnection": "Signing certificate connection",
+    "smimeConnectionHint": "The name of an SMIME_SIGNING connection holding a certificate issued to the mailbox address; its allowlist must contain the SMTP origin."
   },
   "emailSenders": {
     "loading": "Loading the sender lists…",

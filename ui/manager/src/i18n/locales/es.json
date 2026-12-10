@@ -3680,7 +3680,8 @@
       "newer": "Más reciente",
       "same": "Elige dos versiones distintas.",
       "olderWindow": "Últimos días de la versión anterior",
-      "needTwo": "Este agente solo tiene una versión, así que aún no hay nada que comparar."
+      "needTwo": "Este agente solo tiene una versión, así que aún no hay nada que comparar.",
+      "noTurns": "v{{version}} no tiene turnos en su ventana, así que no tiene valores."
     },
     "profile": {
       "open": "Perfil",
@@ -3707,6 +3708,7 @@
       "overrideReason": "Motivo",
       "overrideReasonPlaceholder": "¿Por qué se ignora esta medida?",
       "removeOverride": "Quitar excepción",
+      "removeThreshold": "Quitar el umbral de {{measure}}",
       "addOverride": "Añadir excepción",
       "green": "{{measure}}: umbral verde",
       "red": "{{measure}}: umbral rojo",
@@ -3769,7 +3771,8 @@
       "worse": "peor",
       "vsBaseline": "frente al periodo anterior",
       "significant": "significativo",
-      "notSignificant": "dentro de la variación normal"
+      "notSignificant": "no significativo, o pocos datos",
+      "untested": "sin prueba de significancia"
     },
     "critical": "Medida crítica: determina el estado del agente",
     "informational": "Solo informativa",
@@ -3800,7 +3803,8 @@
       "selfReported": "Autoinformado",
       "selfReportedHint": "El propio modelo del agente informó de que el problema estaba resuelto. Evidencia débil.",
       "shareNote": "De dónde proceden las sesiones resueltas",
-      "whatMeans": "¿Qué significan?"
+      "whatMeans": "¿Qué significan?",
+      "withheld": "El desglose se retiene mientras muy pocas sesiones tengan un resultado conocido. Sesiones por fuente:"
     },
     "restricted": "No tienes acceso a esta sección.",
     "noMeasures": "Esta sección aún no tiene medidas.",
@@ -3809,9 +3813,9 @@
     "coverage": "Cobertura de resultados {{value}}",
     "sessions": {
       "reviewDisabledTitle": "La revisión de conversaciones está desactivada en esta versión",
-      "reviewDisabledBody": "Las cifras de salud no la necesitan, pero listar las sesiones que hay detrás sí. Activa la revisión de conversaciones en la configuración del agente y despliega una nueva versión.",
-      "forbiddenTitle": "No puedes leer las conversaciones de este agente",
-      "forbiddenBody": "Listar sesiones requiere permiso para leer las conversaciones del agente. Pide acceso al propietario del agente.",
+      "reviewDisabledBody": "Las cifras de salud no lo necesitan, pero listar las sesiones que las respaldan sí. Activa la revisión de conversaciones en la configuración del agente y despliega una nueva versión, o elige una versión que la tenga activada.",
+      "forbiddenTitle": "Solo quienes mantienen este agente pueden listar sus sesiones",
+      "forbiddenBody": "Listar sesiones requiere permiso de edición sobre el agente, igual que revisar sus conversaciones. Las cifras de salud están abiertas a quien pueda ver el agente. Pide acceso al propietario del agente.",
       "title": "Sesiones",
       "empty": "Ninguna sesión coincide.",
       "started": "Inicio",
@@ -3824,11 +3828,14 @@
       "open": "Abrir",
       "more": "Página siguiente",
       "evidence": "Evidencia: {{list}}",
-      "previous": "Página anterior"
+      "previous": "Página anterior",
+      "notJudged": "Los resultados no se evalúan para este origen",
+      "provisionalHint": "Aún dentro de su ventana de inactividad: un turno posterior puede cambiar este resultado.",
+      "reviewScope": "Solo se listan las sesiones de versiones con la revisión de conversaciones activada."
     },
     "noTrend": "No hay suficientes días con datos para una tendencia.",
     "seriesError": "No se pudieron cargar algunas tendencias.",
-    "sparklineLabel": "{{label}} durante el periodo, de {{min}} a {{max}}",
+    "sparklineLabel": "{{label}} durante el periodo, entre {{min}} y {{max}}",
     "noReasons": "Ninguna medida requiere atención.",
     "overview": {
       "noStatus": "Estado aún no disponible",
@@ -3845,7 +3852,8 @@
       "incident_one": "{{failureClass}}: {{count}} agente, de {{from}} a {{to}}",
       "incident_many": "{{failureClass}}: {{count}} de agentes, de {{from}} a {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agentes, de {{from}} a {{to}}",
-      "loadMore": "Cargar más"
+      "loadMore": "Cargar más",
+      "emptyStatus": "Los estados de los agentes aún no se calculan en este despliegue, por lo que ningún agente coincide con un filtro de estado."
     },
     "measures": {
       "agentFailureRate": "Fallos causados por el agente",
@@ -3869,7 +3877,8 @@
       "engagedSessions": "Sesiones con interacción",
       "distinctUsers": "Usuarios distintos",
       "returningUserShare": "Usuarios recurrentes",
-      "turnsPerSession": "Turnos por sesión"
+      "turnsPerSession": "Turnos por sesión",
+      "apdexWithT": "Tiempo de respuesta (Apdex, T = {{t}})"
     },
     "sections": {
       "reliability": "Fiabilidad",
@@ -4986,7 +4995,8 @@
       "thumbprintFormat": "No es una huella de la longitud correcta: x5t#S256 necesita la huella SHA-256 y x5t la SHA-1 — en hexadecimal o base64url.",
       "thumbprintRequiredEntra": "Microsoft Entra solo identifica la clave por la huella de su certificado. Pegue la huella del certificado que subió al registro de la aplicación.",
       "accountCheckRequired": "Una conexión de buzón dedicado debe indicar cómo se verifica que la cuenta vinculada es el buzón.",
-      "accountCheckOriginRequired": "Añada https://gmail.googleapis.com a los orígenes permitidos: la cuenta del buzón se lee desde la API de Gmail."
+      "accountCheckOriginRequired": "Añada https://gmail.googleapis.com a los orígenes permitidos: la cuenta del buzón se lee desde la API de Gmail.",
+      "originNotSmtp": "Un certificado de firma enumera los relés SMTP cuyo correo firma: smtps://host o smtp://host:587."
     },
     "backToList": "Volver a Conexiones",
     "headerSecret": "Secreto guardado",
@@ -5059,7 +5069,11 @@
       "unlinkTitle": "¿Desvincular este buzón?",
       "unlinkBody": "{{address}} dejará de poder leerse mediante esta conexión, y su integración de correo fallará como no conectada hasta que se vuelva a vincular.",
       "linked": "Buzón vinculado a «{{name}}». Su integración de correo lee el correo desde el próximo sondeo."
-    }
+    },
+    "smimeHint": "Guarde primero el certificado en la bóveda: un almacén de claves PKCS#12 (.p12/.pfx) en base64, o texto PEM con la clave privada seguida de la cadena de certificados. El certificado debe estar emitido para la dirección del buzón que firma con él.",
+    "smimeCertificate": "Certificado y clave privada",
+    "smimePassword": "Contraseña del almacén de claves o de la clave (opcional)",
+    "smimeOriginsHint": "Indique los relés SMTP cuyo correo puede firmar este certificado, p. ej. smtp://smtp.office365.com:587 o smtps://smtp.gmail.com."
   },
   "workspaces": {
     "allSpaces": "Todos los espacios",
@@ -6083,7 +6097,9 @@
       "targetAddressInvalid": "Cada dirección de destino debe ser una dirección de correo válida.",
       "targetAddressNotReceived": "Una dirección de destino debe ser uno de los alias o una dirección con + del buzón, para que el buzón la reciba.",
       "targetAddressDuplicate": "Cada dirección de destino solo puede dirigirse a un destino.",
-      "targetAllowedSendersInvalid": "Cada remitente permitido de un destino debe ser user@domain, *@domain o *@*.domain."
+      "targetAllowedSendersInvalid": "Cada remitente permitido de un destino debe ser user@domain, *@domain o *@*.domain.",
+      "smimeConnectionRequired": "La firma 'required' necesita una conexión de firma: sin ella se retendría todo el correo saliente.",
+      "smimeConnectionInvalid": "Un nombre de conexión solo tiene letras, dígitos, '.', '_' y '-'."
     },
     "warning": {
       "openTrigger": "Guardado, pero cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo no autenticado.",
@@ -6092,7 +6108,11 @@
       "honorReplyTo": "Guardado, pero las respuestas van a la dirección Reply-To, que DMARC no autentica: quien pueda enviar correo autenticado desde un dominio permitido decide adónde va la respuesta.",
       "allowlistEmptied": "Guardado, pero la lista de permitidos está vacía: cualquier remitente puede hacer que el agente actúe, limitado solo por la autenticación del remitente, y solo si está activada.",
       "allowlistBroad": "Guardado, pero una entrada de la lista de permitidos admite todo un sufijo público (como *@*.co.uk) o el propio dominio de esta integración. Prefiera direcciones exactas.",
-      "mailboxNotLinked": "Guardado, pero el buzón aún no está vinculado a su conexión de buzón dedicado, así que no se puede leer. Un administrador lo vincula en Conexiones → Concesiones de buzón."
+      "mailboxNotLinked": "Guardado, pero el buzón aún no está vinculado a su conexión de buzón dedicado, así que no se puede leer. Un administrador lo vincula en Conexiones → Concesiones de buzón.",
+      "smimeNoCertificate": "Guardado, pero el correo sale sin firmar: la firma S/MIME está activada y no se indica ninguna conexión SMIME_SIGNING. Añada una en Firma S/MIME o desactive la firma.",
+      "smimeCertificateUnusable": "Guardado, pero el certificado S/MIME no puede firmar el correo de este buzón (dirección incorrecta, falta el uso de clave, caducado o cadena incompleta), así que el correo sale sin firmar.",
+      "smimeCertificateExpiring": "Guardado. El certificado S/MIME caduca en menos de 30 días: renuévelo y actualice la conexión SMIME_SIGNING.",
+      "smimeUntrustedChain": "Guardado, pero el certificado S/MIME no conduce a una raíz de confianza pública, así que los clientes de correo de los destinatarios mostrarán la firma como no fiable."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -6144,7 +6164,52 @@
     "targetAllowedSenders": "Remitentes permitidos para este destino",
     "targetAllowedSendersHint": "Si se define, solo los remitentes autenticados que coincidan con alguno llegan a este destino, sin importar cómo se enrutó el correo. Los demás se rechazan; nunca se envían al destino predeterminado en su lugar.",
     "mailboxLinked": "Este buzón está vinculado a la conexión.",
-    "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón."
+    "mailboxNotLinked": "Este buzón aún no está vinculado a la conexión, así que no se puede leer. Vincúlelo en Conexiones → Concesiones de buzón.",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM firma para su dominio",
+        "dkimUnaligned": "DKIM firma para otro dominio",
+        "dkimMissing": "Sin firma DKIM",
+        "dkimInconclusive": "DKIM: no concluyente dentro de Microsoft 365",
+        "dkimFailed": "La firma DKIM no se verifica",
+        "dkimDnsTemporary": "Falló una consulta DNS",
+        "smimeVerified": "Firma S/MIME verificada",
+        "smimeMissing": "Se esperaba una firma S/MIME y no llegó ninguna",
+        "smimeOff": "Sin firma S/MIME",
+        "smimeInvalid": "La firma S/MIME no se verifica",
+        "smimeWrongSigner": "El certificado S/MIME es de otra dirección",
+        "smimeUntrustedRoot": "Firma S/MIME verificada; la raíz no es de confianza pública",
+        "smimeChainBroken": "Firma S/MIME verificada, pero la cadena de certificados está rota",
+        "dmarcPresent": "Registro DMARC publicado",
+        "dmarcAbsent": "Sin registro DMARC",
+        "dmarcUnknown": "No se pudo comprobar DMARC",
+        "sendFailed": "No se pudo enviar el correo de prueba",
+        "testExpired": "El correo de prueba no volvió"
+      },
+      "rateLimited": "Como máximo 5 autopruebas por hora. Inténtelo más tarde.",
+      "hint": "Envía un correo breve del buzón a sí mismo a través de su relé SMTP, lo lee en el siguiente sondeo e indica cómo lo firma su proveedor (DKIM, DMARC) y si la firma S/MIME se verifica. Nunca inicia una conversación con un agente.",
+      "noSmtp": "Configure primero un host SMTP y guarde: la prueba se envía a través de él.",
+      "unsaved": "La prueba usa la configuración guardada; guarde primero sus cambios para probarlos.",
+      "run": "Ejecutar autoprueba",
+      "waiting": "Correo de prueba enviado. Esperando al siguiente sondeo del buzón para leerlo…",
+      "done": "El correo de prueba ha vuelto.",
+      "expired": "El correo de prueba no volvió en 15 minutos.",
+      "sendFailed": "No se pudo enviar el correo de prueba.",
+      "sentSigned": "(enviado con firma S/MIME)",
+      "sentUnsigned": "(enviado sin firmar)",
+      "title": "Autoprueba del estado de envío"
+    },
+    "sendingSection": "Envío (SMTP)",
+    "smtpTriggerHint": "Opcional en el modo disparador, que nunca responde: el relé solo se usa para la autoprueba del estado de envío.",
+    "smimeSection": "Firma S/MIME",
+    "smimeSign": "Firmar el correo saliente",
+    "smimeSignOn": "Activada — firmar cuando haya un certificado configurado (predeterminado)",
+    "smimeSignRequired": "Obligatoria — nunca enviar correo sin firmar",
+    "smimeSignOff": "Desactivada",
+    "smimeSignRequiredHint": "Un certificado ausente, caducado o que no coincide retiene el correo saliente y avisa a los responsables; nada sale sin firmar.",
+    "smimeSignHint": "Los clientes de correo de los destinatarios muestran el correo firmado como procedente de este buzón. El correo del remitente del sistema (avisos a responsables) no se firma.",
+    "smimeConnection": "Conexión del certificado de firma",
+    "smimeConnectionHint": "El nombre de una conexión SMIME_SIGNING con un certificado emitido para la dirección del buzón; su lista de permitidos debe contener el origen SMTP."
   },
   "emailSenders": {
     "loading": "Cargando las listas de remitentes…",

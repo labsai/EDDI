@@ -3647,7 +3647,8 @@
       "newer": "较新",
       "same": "请选择两个不同的版本。",
       "olderWindow": "较旧版本的最后",
-      "needTwo": "此智能体只有一个版本，暂时没有可比较的内容。"
+      "needTwo": "此智能体只有一个版本，暂时没有可比较的内容。",
+      "noTurns": "v{{version}} 在其时间窗口内没有轮次，因此没有数值。"
     },
     "profile": {
       "open": "配置文件",
@@ -3674,6 +3675,7 @@
       "overrideReason": "原因",
       "overrideReasonPlaceholder": "为什么忽略此指标？",
       "removeOverride": "移除例外",
+      "removeThreshold": "移除 {{measure}} 的阈值",
       "addOverride": "添加例外",
       "green": "{{measure}}：绿色阈值",
       "red": "{{measure}}：红色阈值",
@@ -3735,7 +3737,8 @@
       "worse": "更差",
       "vsBaseline": "与上一时间段相比",
       "significant": "显著",
-      "notSignificant": "在正常波动范围内"
+      "notSignificant": "不显著，或数据不足",
+      "untested": "未做显著性检验"
     },
     "critical": "关键指标：决定智能体的状态",
     "informational": "仅供参考",
@@ -3766,7 +3769,8 @@
       "selfReported": "自行报告",
       "selfReportedHint": "智能体自己的模型报告问题已解决。证据较弱。",
       "shareNote": "已解决会话的来源",
-      "whatMeans": "这些分类是什么意思？"
+      "whatMeans": "这些分类是什么意思？",
+      "withheld": "已知结果的会话过少，因此暂不显示构成比例。各来源的会话数："
     },
     "restricted": "您无权访问此部分。",
     "noMeasures": "此部分暂无指标。",
@@ -3775,9 +3779,9 @@
     "coverage": "结果覆盖率 {{value}}",
     "sessions": {
       "reviewDisabledTitle": "此版本已关闭对话审阅",
-      "reviewDisabledBody": "健康度数字不需要它，但列出背后的会话需要。请在智能体配置中启用对话审阅，并部署新版本。",
-      "forbiddenTitle": "您无权读取此智能体的对话",
-      "forbiddenBody": "列出会话需要读取该智能体对话的权限。请向智能体所有者申请访问权限。",
+      "reviewDisabledBody": "健康指标不需要它，但列出其背后的会话需要。请在智能体配置中启用对话审阅并部署新版本，或选择已启用的版本。",
+      "forbiddenTitle": "只有维护此智能体的人才能列出其会话",
+      "forbiddenBody": "列出会话需要对该智能体的编辑权限，与审阅其对话相同。健康指标本身对任何可查看该智能体的人开放。请向智能体所有者申请权限。",
       "title": "会话",
       "empty": "没有匹配的会话。",
       "started": "开始时间",
@@ -3790,11 +3794,14 @@
       "open": "打开",
       "more": "下一页",
       "evidence": "依据：{{list}}",
-      "previous": "上一页"
+      "previous": "上一页",
+      "notJudged": "不会为该来源评估结果",
+      "provisionalHint": "仍处于不活跃窗口内：之后的轮次可能改变该结果。",
+      "reviewScope": "仅列出已启用对话审阅的版本的会话。"
     },
     "noTrend": "有数据的天数不足，无法显示趋势。",
     "seriesError": "部分趋势无法加载。",
-    "sparklineLabel": "{{label}}在该时间段内，从 {{min}} 到 {{max}}",
+    "sparklineLabel": "{{label}} 在此期间介于 {{min}} 和 {{max}} 之间",
     "noReasons": "没有需要关注的指标。",
     "overview": {
       "noStatus": "状态暂不可用",
@@ -3810,7 +3817,8 @@
       "sortTraffic": "流量",
       "incident_other": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
       "loadMore": "加载更多",
-      "incident_one": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}"
+      "incident_one": "{{failureClass}}：{{count}} 个智能体，{{from}} 至 {{to}}",
+      "emptyStatus": "此部署尚未计算智能体状态，因此状态筛选不会匹配任何智能体。"
     },
     "measures": {
       "agentFailureRate": "智能体导致的故障",
@@ -3834,7 +3842,8 @@
       "engagedSessions": "有互动的会话",
       "distinctUsers": "独立用户",
       "returningUserShare": "回访用户",
-      "turnsPerSession": "每会话回合数"
+      "turnsPerSession": "每会话回合数",
+      "apdexWithT": "响应时间（Apdex，T = {{t}}）"
     },
     "sections": {
       "reliability": "可靠性",
@@ -4941,7 +4950,8 @@
       "thumbprintFormat": "指纹长度不正确：x5t#S256 需要 SHA-256 指纹，x5t 需要 SHA-1 指纹——以十六进制或 base64url 表示。",
       "thumbprintRequiredEntra": "Microsoft Entra 仅通过证书指纹识别密钥。请粘贴您上传到应用注册中的证书的指纹。",
       "accountCheckRequired": "专用邮箱连接必须说明如何验证关联的账户就是该邮箱。",
-      "accountCheckOriginRequired": "请将 https://gmail.googleapis.com 添加到允许的来源：邮箱的账户通过 Gmail API 读取。"
+      "accountCheckOriginRequired": "请将 https://gmail.googleapis.com 添加到允许的来源：邮箱的账户通过 Gmail API 读取。",
+      "originNotSmtp": "签名证书列出它为其邮件签名的 SMTP 中继：smtps://host 或 smtp://host:587。"
     },
     "backToList": "返回连接列表",
     "headerSecret": "已存密钥",
@@ -5014,7 +5024,11 @@
       "unlinkTitle": "取消关联此邮箱？",
       "unlinkBody": "将无法再通过此连接读取 {{address}}，在重新关联该邮箱之前，其邮件集成会以未连接状态失败。",
       "linked": "邮箱已关联到\"{{name}}\"。其邮件集成将从下一次轮询起读取邮件。"
-    }
+    },
+    "smimeHint": "请先将证书存入保管库：base64 编码的 PKCS#12（.p12/.pfx）密钥库，或包含私钥及其后证书链的 PEM 文本。证书必须颁发给使用它签名的邮箱地址。",
+    "smimeCertificate": "证书和私钥",
+    "smimePassword": "密钥库或私钥密码（可选）",
+    "smimeOriginsHint": "列出此证书可为其邮件签名的 SMTP 中继，例如 smtp://smtp.office365.com:587 或 smtps://smtp.gmail.com。"
   },
   "workspaces": {
     "allSpaces": "所有工作区",
@@ -6028,7 +6042,9 @@
       "targetAddressInvalid": "每个目标地址都必须是有效的电子邮件地址。",
       "targetAddressNotReceived": "目标地址必须是某个别名或邮箱地址的加号地址，这样邮箱才能收到。",
       "targetAddressDuplicate": "每个目标地址只能对应一个目标。",
-      "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。"
+      "targetAllowedSendersInvalid": "目标的每个允许发件人必须是 user@domain、*@domain 或 *@*.domain。",
+      "smimeConnectionRequired": "签名设为 'required' 时需要一个签名连接：否则所有外发邮件都会被暂扣。",
+      "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
@@ -6037,7 +6053,11 @@
       "honorReplyTo": "已保存，但回复会发往 Reply-To 地址，而 DMARC 不验证该地址：任何能从允许的域发送已验证邮件的人，都能决定回复发往何处。",
       "allowlistEmptied": "已保存，但允许列表现在为空：任何发件人都能让该代理运行，仅受发件人认证的限制，且仅在启用认证时如此。",
       "allowlistBroad": "已保存，但某个允许列表条目接纳了整个公共后缀（如 *@*.co.uk）或此集成自己的域名。请优先使用精确地址。",
-      "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。"
+      "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。",
+      "smimeNoCertificate": "已保存，但邮件将不签名发出：S/MIME 签名已开启，但未指定 SMIME_SIGNING 连接。请在 S/MIME 签名中添加一个，或关闭签名。",
+      "smimeCertificateUnusable": "已保存，但 S/MIME 证书无法为此邮箱的邮件签名（地址错误、缺少密钥用途、已过期或证书链不完整），因此邮件将不签名发出。",
+      "smimeCertificateExpiring": "已保存。S/MIME 证书将在 30 天内过期：请续期并更新 SMIME_SIGNING 连接。",
+      "smimeUntrustedChain": "已保存，但 S/MIME 证书无法追溯到公开受信任的根证书，因此收件人的邮件客户端会将签名显示为不受信任。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
     "triggerLabel": "加号标签或主题词",
@@ -6089,7 +6109,52 @@
     "targetAllowedSenders": "此目标允许的发件人",
     "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。",
     "mailboxLinked": "此邮箱已关联到该连接。",
-    "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。"
+    "mailboxNotLinked": "此邮箱尚未关联到该连接，因此无法读取。请在\"连接 → 邮箱授权\"中关联。",
+    "selfTest": {
+      "finding": {
+        "dkimAligned": "DKIM 以您的域名签名",
+        "dkimUnaligned": "DKIM 以另一个域名签名",
+        "dkimMissing": "没有 DKIM 签名",
+        "dkimInconclusive": "DKIM：在 Microsoft 365 内部无法判断",
+        "dkimFailed": "DKIM 签名无法验证",
+        "dkimDnsTemporary": "DNS 查询失败",
+        "smimeVerified": "S/MIME 签名已验证",
+        "smimeMissing": "预期有 S/MIME 签名，但未收到",
+        "smimeOff": "未进行 S/MIME 签名",
+        "smimeInvalid": "S/MIME 签名无法验证",
+        "smimeWrongSigner": "S/MIME 证书属于另一个地址",
+        "smimeUntrustedRoot": "S/MIME 签名已验证，但根证书未被公开信任",
+        "smimeChainBroken": "S/MIME 签名已验证，但证书链已断开",
+        "dmarcPresent": "已发布 DMARC 记录",
+        "dmarcAbsent": "没有 DMARC 记录",
+        "dmarcUnknown": "无法检查 DMARC",
+        "sendFailed": "无法发送测试邮件",
+        "testExpired": "测试邮件未返回"
+      },
+      "rateLimited": "每小时最多 5 次自检。请稍后再试。",
+      "hint": "通过邮箱的 SMTP 中继从邮箱向自身发送一封简短邮件，在下次轮询时读回，并说明您的服务商如何为其签名（DKIM、DMARC）以及 S/MIME 签名是否有效。它从不启动智能体对话。",
+      "noSmtp": "请先设置 SMTP 主机并保存：测试通过它发送。",
+      "unsaved": "测试使用已保存的设置；请先保存更改再进行测试。",
+      "run": "运行自检",
+      "waiting": "测试邮件已发送。正在等待下一次邮箱轮询将其读回…",
+      "done": "测试邮件已返回。",
+      "expired": "测试邮件未在 15 分钟内返回。",
+      "sendFailed": "无法发送测试邮件。",
+      "sentSigned": "（已带 S/MIME 签名发送）",
+      "sentUnsigned": "（未签名发送）",
+      "title": "发送健康自检"
+    },
+    "sendingSection": "发送（SMTP）",
+    "smtpTriggerHint": "在从不回复的触发模式下为可选项：中继仅用于发送健康自检。",
+    "smimeSection": "S/MIME 签名",
+    "smimeSign": "为外发邮件签名",
+    "smimeSignOn": "开启 — 配置了证书时签名（默认）",
+    "smimeSignRequired": "必需 — 从不发送未签名的邮件",
+    "smimeSignOff": "关闭",
+    "smimeSignRequiredHint": "证书缺失、过期或不匹配时，外发邮件会被暂扣并通知负责人；不会有任何邮件未签名发出。",
+    "smimeSignHint": "收件人的邮件客户端会将已签名邮件显示为来自此邮箱。系统邮件发送器发送的邮件（负责人通知）不签名。",
+    "smimeConnection": "签名证书连接",
+    "smimeConnectionHint": "一个 SMIME_SIGNING 连接的名称，其中的证书颁发给该邮箱地址；其允许列表必须包含 SMTP 来源。"
   },
   "emailSenders": {
     "loading": "正在加载发件人列表…",
