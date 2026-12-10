@@ -255,6 +255,24 @@ public final class MemoryKeys {
     public static final String AUDIT_DISCARDED_COST = "audit:discarded_cost";
 
     /**
+     * Priced spend ({@code Double}) of the conversations this step delegated to —
+     * {@code converse_with_agent} and a {@code create_sub_agent} initial message —
+     * charged back onto the delegating step once the callee's turn is over. The
+     * callee's own turn already charged the tenant's monthly counter, so this is
+     * never metered again ({@code TurnCostMeter} reads {@link #AUDIT_COST} only);
+     * it counts towards the delegating conversation's
+     * {@code maxCostPerConversationUsd} and a schedule's {@code maxCostPerFire},
+     * like {@link #AUDIT_DISCARDED_COST}. Without it a delegation's spend escaped
+     * every ceiling of the caller.
+     * <p>
+     * Deliberately NOT {@code "audit:cost:..."}: step lookups by key are prefix
+     * matches (see {@link #AUDIT_METERED_COST}).
+     *
+     * @since 6.7.0
+     */
+    public static final String AUDIT_DELEGATED_COST = "audit:delegated_cost";
+
+    /**
      * The {@code Idempotency-Key} a settled turn recorded on its step
      * ({@code TurnIdempotencyService.STEP_KEY}).
      */
@@ -592,4 +610,16 @@ public final class MemoryKeys {
      * @since 6.7.0
      */
     public static final String HEALTH_LLM_FAILURES = "health:llm_failures";
+
+    /**
+     * The outcome the agent's model claimed for its session on this step
+     * ({@code String}: {@code RESOLVED}, {@code ESCALATED}, {@code DEFLECTED} or
+     * {@code FAILED}) — written by the {@code report_conversation_outcome} tool,
+     * the last call of the turn winning; read by Agent Health into the turn row,
+     * where the session's last claim counts as weak, {@code self_reported}
+     * evidence. Holds no text. Internal: not in the simple conversation snapshot.
+     *
+     * @since 6.7.0
+     */
+    public static final String HEALTH_SELF_REPORTED_OUTCOME = "health:self_reported_outcome";
 }

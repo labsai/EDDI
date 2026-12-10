@@ -226,23 +226,45 @@ public class VaultHostAllowlist {
                 throw new HostNotAllowedException("The allowed hosts of " + reference + " could not be read, so " + usedFor
                         + " is refused rather than sent with a secret whose destination list is unknown.");
             }
-            if (!SecretMetadata.restrictsHosts(allowedHosts)) {
-                continue;
-            }
-            HostPort target = HostPort.of(destination);
-            if (target == null || !isAllowed(target, allowedHosts)) {
-                throw new HostRefusedException(usedFor + " sends " + reference + " to " + (target == null ? "an unparseable destination" : target)
-                        + ", which is not on that secret's allowedHosts " + allowedHosts
-                        + ". Add the host with PUT /secretstore/secrets/" + ref.tenantId() + "/" + ref.keyName()
-                        + "/grant {\"allowedHosts\": [...]} (an eddi-admin call that needs no secret value), or point the configuration at an "
-                        + "allowed host.");
-            }
-            if (target.plaintext() && !allowPlaintextRemoteHosts && !isLoopback(target.host())) {
-                throw new HostRefusedException(usedFor + " sends " + reference + " to " + target + " over unencrypted "
-                        + target.scheme() + ". The host is on that secret's allowedHosts, but allowedHosts names a host, not a "
-                        + "transport, and the secret would cross the network in the clear. Use https (or wss), or set "
-                        + ALLOW_PLAINTEXT_PROPERTY + "=true to accept an unencrypted secret to a remote host deliberately.");
-            }
+            requireAllowed(reference, ref, allowedHosts, destination, usedFor);
+        }
+    }
+
+    /**
+     * {@link #requireAllowed(Iterable, String, String)} for one secret whose
+     * metadata the caller has already read: for a caller that must check the
+     * {@code allowedHosts} of the revision it resolved, not of whatever the row
+     * holds by the time this would read it again.
+     *
+     * @param reference
+     *            the {@code ${vault:…}} reference, for the message
+     * @param metadata
+     *            the secret's metadata, as read by the caller
+     * @throws HostRefusedException
+     *             when the secret may not be sent to {@code destination}
+     */
+    public void requireAllowed(String reference, SecretMetadata metadata, String destination, String usedFor) {
+        SecretReference ref = SecretReference.parse(reference.strip());
+        requireAllowed(reference, ref, metadata == null ? null : metadata.allowedHosts(), destination, usedFor);
+    }
+
+    private void requireAllowed(String reference, SecretReference ref, List<String> allowedHosts, String destination, String usedFor) {
+        if (!SecretMetadata.restrictsHosts(allowedHosts)) {
+            return;
+        }
+        HostPort target = HostPort.of(destination);
+        if (target == null || !isAllowed(target, allowedHosts)) {
+            throw new HostRefusedException(usedFor + " sends " + reference + " to " + (target == null ? "an unparseable destination" : target)
+                    + ", which is not on that secret's allowedHosts " + allowedHosts
+                    + ". Add the host with PUT /secretstore/secrets/" + ref.tenantId() + "/" + ref.keyName()
+                    + "/grant {\"allowedHosts\": [...]} (an eddi-admin call that needs no secret value), or point the configuration at an "
+                    + "allowed host.");
+        }
+        if (target.plaintext() && !allowPlaintextRemoteHosts && !isLoopback(target.host())) {
+            throw new HostRefusedException(usedFor + " sends " + reference + " to " + target + " over unencrypted "
+                    + target.scheme() + ". The host is on that secret's allowedHosts, but allowedHosts names a host, not a "
+                    + "transport, and the secret would cross the network in the clear. Use https (or wss), or set "
+                    + ALLOW_PLAINTEXT_PROPERTY + "=true to accept an unencrypted secret to a remote host deliberately.");
         }
     }
 

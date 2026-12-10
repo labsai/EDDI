@@ -236,4 +236,301 @@ describe("GroupDiscussion", () => {
     discussion.reset();
     expect(store.remove).toHaveBeenCalled();
   });
+  describe("outcomes", () => {
+    it("records each turn's outcome from speaker_complete, and the round's from group_complete", async () => {
+      const stream = feed();
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      stream.send("phase_start", { phaseIndex: 0, phaseName: "Opinions", phaseType: "OPINION" });
+      for (const id of ["a1", "a2", "a3", "a4"]) {
+        stream.send("speaker_start", { agentId: id, displayName: id, phaseIndex: 0 });
+      }
+      stream.send("speaker_complete", { agentId: "a1", displayName: "a1", response: "Yes.", phaseIndex: 0, outcome: null });
+      stream.send("speaker_complete", { agentId: "a2", displayName: "a2", response: null, phaseIndex: 0, outcome: "TIMEOUT" });
+      stream.send("speaker_complete", { agentId: "a3", displayName: "a3", response: null, phaseIndex: 0, outcome: "ERROR" });
+      stream.send("speaker_complete", { agentId: "a4", displayName: "a4", response: null, phaseIndex: 0, outcome: "SKIPPED" });
+      stream.send("group_complete", {
+        state: "COMPLETED",
+        synthesizedAnswer: null,
+        outcome: "NO_ANSWER",
+        outcomeReason: "SYNTHESIS_FAILED",
+      });
+      await run;
+
+      const state = discussion.getSnapshot();
+      expect(state.transcript.slice(1).map((e) => [e.speakerAgentId, e.outcome, e.content])).toEqual([
+        ["a1", "ANSWERED", "Yes."],
+        ["a2", "TIMED_OUT", null],
+        ["a3", "FAILED", null],
+        ["a4", "SKIPPED", null],
+      ]);
+      // Every started turn closed: nobody is left "speaking".
+      expect(state.activeSpeakers.size).toBe(0);
+      expect(state).toMatchObject({ state: "COMPLETED", outcome: "NO_ANSWER", outcomeReason: "SYNTHESIS_FAILED" });
+    });
+
+    it("reads a turn with no content and no outcome as an abstention, not a skip", async () => {
+      const stream = feed();
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      stream.send("phase_start", { phaseIndex: 0, phaseName: "Opinions", phaseType: "OPINION" });
+      stream.send("speaker_start", { agentId: "a1", displayName: "a1", phaseIndex: 0 });
+      stream.send("speaker_complete", { agentId: "a1", displayName: "a1", response: null, phaseIndex: 0, outcome: null });
+      stream.end();
+      await run;
+
+      const a1 = discussion.getSnapshot().transcript.find((e) => e.speakerAgentId === "a1")!;
+      expect(a1).toMatchObject({ type: "ABSTAINED", outcome: "ANSWERED", content: null });
+      expect(discussion.getSnapshot().activeSpeakers.size).toBe(0);
+    });
+
+    it("reads an older backend's group_complete without an outcome as none", async () => {
+      const stream = feed();
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      stream.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "A." });
+      await run;
+      expect(discussion.getSnapshot()).toMatchObject({ outcome: null, outcomeReason: null });
+    });
+
+    it("clears the previous round's outcome when a new round starts", async () => {
+      const first = feed();
+      const second = feed();
+      const discussion = new GroupDiscussion({
+        groupId: "g1",
+        transport: transport({ discuss: () => first.events, continueRound: () => second.events }),
+      });
+      const run = discussion.start("q");
+      first.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      first.send("group_complete", { state: "COMPLETED", synthesizedAnswer: null, outcome: "FAILED", outcomeReason: "NO_MEMBER_ANSWERED" });
+      await run;
+
+      const next = discussion.continueRound("gc-1", "again");
+      expect(discussion.getSnapshot()).toMatchObject({ outcome: null, outcomeReason: null, state: "IN_PROGRESS" });
+      second.end();
+      await next;
+    });
+  });
+
+  describe("closed turns stay closed", () => {
+    it("does not reopen a stored timed-out turn when the next round's same member and phase complete", async () => {
+      const stream = feed();
+      const discussion = new GroupDiscussion({
+        groupId: "g1",
+        transport: transport({ continueRound: () => stream.events }),
+      });
+      const timedOut = {
+        speakerAgentId: "a1",
+        speakerDisplayName: "a1",
+        content: null,
+        phaseIndex: 0,
+        phaseName: "Opinions",
+        type: "OPINION" as const,
+        timestamp: "2026-11-20T10:00:00Z",
+        errorReason: "Timeout after 60s",
+        targetAgentId: null,
+        outcome: "TIMED_OUT" as const,
+      };
+      const seed = {
+        id: "gc-1",
+        transcript: [timedOut],
+        roundStartTranscriptIndex: 0,
+      } as unknown as Parameters<typeof discussion.continueRound>[2];
+      const run = discussion.continueRound("gc-1", "again", seed);
+      stream.send("round_start", { groupConversationId: "gc-1", round: 2, question: "again", phaseCount: 1 });
+      stream.send("phase_start", { phaseIndex: 0, phaseName: "Opinions", phaseType: "OPINION" });
+      stream.send("speaker_start", { agentId: "a1", displayName: "a1", phaseIndex: 0 });
+      stream.send("speaker_complete", { agentId: "a1", displayName: "a1", response: "Now yes.", phaseIndex: 0 });
+      stream.send("group_complete", { state: "COMPLETED", synthesizedAnswer: null, outcome: "ANSWERED" });
+      await run;
+
+      const a1 = discussion.getSnapshot().transcript.filter((e) => e.speakerAgentId === "a1");
+      expect(a1.map((e) => [e.outcome, e.content, e.errorReason])).toEqual([
+        ["TIMED_OUT", null, "Timeout after 60s"],
+        ["ANSWERED", "Now yes.", null],
+      ]);
+    });
+  });
+
+  it("a 202 for a discussion followed without a stream creates no stream state", async () => {
+    const cancel = vi.fn().mockResolvedValue({ status: 202, data: { state: "IN_PROGRESS" } });
+    const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ cancel }) });
+    await expect(discussion.cancel("gc-other")).resolves.toBe("stopping");
+    expect(discussion.hasStream()).toBe(false);
+  });
+
+  describe("cancel answers", () => {
+    it("on 202 keeps the stream open as stopping, until the stream says how it ended", async () => {
+      const stream = feed();
+      const cancel = vi.fn().mockResolvedValue({ status: 202, data: { state: "IN_PROGRESS" } });
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      stream.send("phase_start", { phaseIndex: 0, phaseName: "Opinions", phaseType: "OPINION" });
+      stream.send("speaker_start", { agentId: "a1", displayName: "a1", phaseIndex: 0 });
+      await tick();
+
+      await expect(discussion.cancel()).resolves.toBe("stopping");
+      // Not claimed as CANCELLED, and still following the run.
+      expect(discussion.getSnapshot()).toMatchObject({ state: "IN_PROGRESS", isStreaming: true, stopping: true });
+
+      // The released turn is closed, then the run reports its end.
+      stream.send("speaker_complete", { agentId: "a1", displayName: "a1", response: null, phaseIndex: 0, outcome: "SKIPPED" });
+      stream.send("cancelled", { reason: "user", cancelledBy: "me" });
+      await run;
+      const state = discussion.getSnapshot();
+      expect(state).toMatchObject({ state: "CANCELLED", isStreaming: false, stopping: false });
+      expect(state.transcript.find((e) => e.speakerAgentId === "a1")?.outcome).toBe("SKIPPED");
+    });
+
+    it("on 202 for a Stop pressed before group_start, keeps reading the stream", async () => {
+      const stream = feed();
+      const cancel = vi.fn().mockResolvedValue({ status: 202, data: { state: "IN_PROGRESS" } });
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      await expect(discussion.cancel()).resolves.toBe("pending");
+
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+      expect(cancel).toHaveBeenCalledWith("g1", "gc-1");
+      expect(discussion.getSnapshot()).toMatchObject({ isStreaming: true, stopping: true, cancelRequested: false });
+
+      stream.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "Done first.", outcome: "ANSWERED" });
+      await run;
+      // It finished before the Stop took effect: that is what the stream says.
+      expect(discussion.getSnapshot()).toMatchObject({ state: "COMPLETED", stopping: false, outcome: "ANSWERED" });
+    });
+
+    it("on 200 with a paused (non-terminal) state reads it as stopping, and never writes that state", async () => {
+      const stream = feed();
+      const cancel = vi.fn().mockResolvedValue({ status: 200, data: { state: "AWAITING_HUMAN_INPUT" } });
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      await expect(discussion.cancel()).resolves.toBe("stopping");
+      expect(discussion.getSnapshot()).toMatchObject({ state: "IN_PROGRESS", isStreaming: true, stopping: true });
+
+      stream.send("cancelled", { reason: "user" });
+      await run;
+      expect(discussion.getSnapshot()).toMatchObject({ state: "CANCELLED", stopping: false });
+    });
+
+    it("on 200 with CANCELLED closes the stream as cancelled", async () => {
+      const stream = feed();
+      const cancel = vi.fn().mockResolvedValue({ status: 200, data: { state: "CANCELLED" } });
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      await expect(discussion.cancel()).resolves.toBe("cancelled");
+      expect(discussion.getSnapshot()).toMatchObject({ state: "CANCELLED", isStreaming: false });
+      stream.end();
+      await run;
+    });
+
+    it("a 202 that lands after a continuation of the same discussion leaves the new round alone", async () => {
+      const first = feed();
+      const second = feed();
+      let answer: (value: unknown) => void = () => {};
+      const cancel = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const discussion = new GroupDiscussion({
+        groupId: "g1",
+        transport: transport({ discuss: () => first.events, continueRound: () => second.events, cancel }),
+      });
+      const run = discussion.start("q");
+      first.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      // Stop is sent, the round finishes before its answer arrives, and the
+      // discussion is continued — same conversation id, a new stream.
+      const stopping = discussion.cancel();
+      first.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "Done.", outcome: "ANSWERED" });
+      await run;
+      const next = discussion.continueRound("gc-1", "more");
+      second.send("round_start", { groupConversationId: "gc-1", question: "more" });
+      await tick();
+
+      answer({ status: 202, data: { state: "IN_PROGRESS" } });
+      await expect(stopping).resolves.toBe("stopping");
+      // That round's server leg never received the Stop: it is not "stopping".
+      expect(discussion.getSnapshot()).toMatchObject({ conversationId: "gc-1", isStreaming: true, stopping: false });
+
+      second.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "More.", outcome: "ANSWERED" });
+      await next;
+    });
+
+    it("an answer that lands after a continuation has itself ended does not overwrite how it ended", async () => {
+      const first = feed();
+      const second = feed();
+      let answer: (value: unknown) => void = () => {};
+      const cancel = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const discussion = new GroupDiscussion({
+        groupId: "g1",
+        transport: transport({ discuss: () => first.events, continueRound: () => second.events, cancel }),
+      });
+      const run = discussion.start("q");
+      first.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      // Stop is sent under round 1, which then finishes; round 2 runs and
+      // finishes too — all before the answer to round 1's Stop arrives.
+      const stopping = discussion.cancel();
+      first.send("group_complete", { state: "COMPLETED", synthesizedAnswer: "Done.", outcome: "ANSWERED" });
+      await run;
+      const next = discussion.continueRound("gc-1", "more");
+      second.send("round_start", { groupConversationId: "gc-1", question: "more" });
+      second.send("group_complete", { state: "COMPLETED", synthesizedAnswer: null, outcome: "NO_ANSWER" });
+      await next;
+
+      answer({ status: 200, data: { state: "COMPLETED", outcome: "ANSWERED" } });
+      await expect(stopping).resolves.toBe("alreadyEnded");
+      expect(discussion.getSnapshot()).toMatchObject({ conversationId: "gc-1", state: "COMPLETED", outcome: "NO_ANSWER" });
+    });
+
+    it("an answer that lands after its own stream ended, with no newer round, is still applied", async () => {
+      const stream = feed();
+      let answer: (value: unknown) => void = () => {};
+      const cancel = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      const stopping = discussion.cancel();
+      stream.end();
+      await run;
+
+      answer({ status: 200, data: { state: "CANCELLED" } });
+      await expect(stopping).resolves.toBe("cancelled");
+      expect(discussion.getSnapshot()).toMatchObject({ state: "CANCELLED", isStreaming: false });
+    });
+
+    it("on 200 with a finished state reads how it ended instead of claiming CANCELLED", async () => {
+      const stream = feed();
+      const cancel = vi.fn().mockResolvedValue({
+        status: 200,
+        data: { state: "COMPLETED", outcome: "NO_ANSWER", outcomeReason: "SYNTHESIS_NOT_RUN" },
+      });
+      const discussion = new GroupDiscussion({ groupId: "g1", transport: transport({ discuss: () => stream.events, cancel }) });
+      const run = discussion.start("q");
+      stream.send("group_start", { groupConversationId: "gc-1", question: "q" });
+      await tick();
+
+      await expect(discussion.cancel()).resolves.toBe("alreadyEnded");
+      expect(discussion.getSnapshot()).toMatchObject({
+        state: "COMPLETED",
+        isStreaming: false,
+        outcome: "NO_ANSWER",
+        outcomeReason: "SYNTHESIS_NOT_RUN",
+      });
+      stream.end();
+      await run;
+    });
+  });
 });

@@ -780,7 +780,20 @@
     "finishEditingFirst": "Save or cancel the section you are editing first",
     "editBasics": "Edit name, members and settings",
     "hitlApprovalCompletesBacklogTask": "Approval counts as done for the backlog",
-    "hitlApprovalCompletesBacklogTaskHelp": "Standing teams: a task a person approves stays done when the cadence run is written back, instead of returning to the backlog and running again. Timeout auto-approvals do not count."
+    "hitlApprovalCompletesBacklogTaskHelp": "Standing teams: a task a person approves stays done when the cadence run is written back, instead of returning to the backlog and running again. Timeout auto-approvals do not count.",
+    "endConversationsTitle": "End active conversations?",
+    "endConversationsDesc": "These member agents are deployed and have active conversations, so they were not deleted. Deleting them ends those conversations; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "activeConversationsN": "active conversations: {{n}}",
+    "endConversationsConfirm": "End conversations and delete",
+    "keepTheseAgents": "Keep these agents",
+    "endConversationsUnavailable": "The question about members with active conversations could not be loaded, probably because EDDI was updated. Those members were not deleted. Reload the page and delete them again.",
+    "reloadPage": "Reload page",
+    "deleteMembersKeptOpenConversations": "These member agents were kept because they have active conversations: {{names}}.",
+    "deleteGroupDeletedState": "The group was deleted.",
+    "deleteGroupKeptState": "The group was kept.",
+    "inputDisabledNoAnswer": "Discussion ended without an answer",
+    "stateNoAnswer": "No answer",
+    "stateRoundFailed": "Round failed"
   },
   "taskBoard": {
     "failed": "Failed",
@@ -874,7 +887,18 @@
     "confirmCancelGroupButton": "Cancel discussion",
     "noticeAutoApprove": "Approved automatically at {{time}} unless someone decides first",
     "noticeAutoReject": "Rejected automatically at {{time}} unless someone decides first",
-    "noticeAutoAbort": "Stopped automatically at {{time}} unless someone decides first"
+    "noticeAutoAbort": "Stopped automatically at {{time}} unless someone decides first",
+    "slackNotifyEmpty": "Name a Slack integration, or switch this off to use the deployment default (if one is set).",
+    "slackNotifyPipe": "The name contains '|', which approval buttons cannot carry — rename the integration.",
+    "slackNotifyTooLong": "At most {{max}} characters.",
+    "slackNotifyEnableGroup": "Use a specific Slack integration for this group's approval cards",
+    "slackNotifyEnableAgent": "Use a specific Slack integration for this agent's approval cards",
+    "slackNotifyIntegration": "Slack integration name",
+    "slackNotifyPlaceholder": "ops-slack",
+    "slackNotifyOffHint": "With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, only a pause that a Slack message started gets a card, from the integration it came through.",
+    "slackNotifyHint": "The named Slack channel integration posts the same approval card a Slack-started pause gets — also for scheduled runs, team cadences, webhooks, REST and MCP. Its own settings decide the channel (hitlApprovalChannel), who may press the buttons (hitlApproverUserIds) and whether the approval context is shown. The card is updated when the request is decided anywhere else. With this off, the deployment default integration (eddi.slack.hitl.notify.default-integration) applies; without one, only a pause that a Slack message started gets a card, from the integration it came through.",
+    "discussionStopping": "Stopping the discussion — it ends once the current turn is done",
+    "discussionAlreadyEnded": "The discussion had already finished"
   },
   "chatDrawer": {
     "timeout": "Deploy timed out"
@@ -971,14 +995,16 @@
       "basic": "Username & password",
       "clientCredentials": "OAuth service account",
       "authorizationCode": "OAuth user login",
-      "jwtBearer": "Signed-key service account"
+      "jwtBearer": "Signed-key service account",
+      "smimeSigning": "Email signing certificate"
     },
     "choice": {
       "staticBody": "One fixed header, the same for everyone — X-Api-Key, or Authorization: Bearer …",
       "basicBody": "HTTP Basic. {{productName}} does the encoding, so the password stays a separate vault entry you can rotate on its own.",
       "clientCredentialsBody": "The agent signs in as itself. One access token shared by everyone, refreshed automatically.",
       "authorizationCodeBody": "Each person connects their own account and the agent acts as them. Needs sign-in to be switched on, and a vault.",
-      "jwtBearerBody": "The agent signs in as itself with a private key instead of a secret — a Google service account, for example. One access token shared by everyone."
+      "jwtBearerBody": "The agent signs in as itself with a private key instead of a secret — a Google service account, for example. One access token shared by everyone.",
+      "smimeSigningBody": "An S/MIME certificate an email integration signs its outgoing mail with. Never sent anywhere: only the public certificate travels in the signature."
     },
     "binding": {
       "perUser": "Per user",

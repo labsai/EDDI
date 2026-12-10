@@ -39,6 +39,16 @@ public interface IRestImportService {
             + "chain either way, so its running conversations stay. Has no effect when a new agent is created, or when "
             + "nothing is written.";
 
+    /**
+     * Text of the {@code allowIncomplete} parameter of the endpoints that create an
+     * agent from an archive.
+     */
+    String ALLOW_INCOMPLETE_DESCRIPTION = "Create only. By default an archive whose workflow names a configuration the "
+            + "archive does not contain (a missing LLM, behavior, output ... file) is refused with 422 and nothing is "
+            + "written, because dropping the step would create an agent that deploys and then cannot answer. Set true "
+            + "to import it anyway: the steps that cannot be resolved are dropped and listed in the 201 body, and the "
+            + "result is an incomplete agent that must be completed before it is deployed. Has no effect on merge or upgrade.";
+
     @POST
     @Consumes("application/zip")
     @Operation(description = "Import an agent from a zip file. "
@@ -74,8 +84,32 @@ public interface IRestImportService {
             + "identical, and 207 Multi-Status when some resources failed — the body is an UpgradeResult "
             + "listing per-resource outcomes. All three are 2xx, so a client must branch on the status "
             + "code rather than on response.ok. "
+            + "An upgrade answers 409 when the target agent changed after the check made before the archive's "
+            + "connections are imported, and the upgrade sees it before its first write (its own preview, then a "
+            + "re-read of the target's version right before that write); no agent, workflow or extension is written, and "
+            + "those connections are removed again as far as the rollback can: one another import has meanwhile marked "
+            + "as relied on stays. A change landing after that re-read and seen by the agent write's own final read "
+            + "of the target version is caught there, and only when the upgrade adopts the source agent's settings: "
+            + "the answer is 207 with an agent failure, the connections created stay, snippets created stay, and the "
+            + "workflow and extension versions written stay in their stores without the agent referencing them, so a "
+            + "retry starts from that partly changed target. When the agent row is SKIP and that final read sees the "
+            + "newer version, no settings are written: the newer agent version keeps its own settings and references the "
+            + "workflows that are still attached after that check, and no agent failure is recorded (201 unless another resource failed). "
+            + "A save landing between that final read and the agent's versioned write — with the agent row SKIP too, "
+            + "when attaching the workflows writes a new agent version — makes the write fail instead: the answer is "
+            + "an error, not 207, and the connections this import created are rolled back as far as the rollback can: "
+            + "workflows the upgrade had already written may reference them, so they and the reliances it recorded stay. "
+            + "Any ZIP import answers 409 when a connection the archive carries exists but is being removed again by "
+            + "the rollback of another import; a connection an import skipped is marked as relied on, and a rollback "
+            + "keeps such a connection instead of removing it. "
             + "compatible (strategy=merge and strategy=upgrade; default false) declares the agent version written "
-            + "compatible with the one it replaces, so running conversations follow it.")
+            + "compatible with the one it replaces, so running conversations follow it. "
+            + "A create whose workflow names a configuration the archive does not carry is refused with 422 "
+            + "listing every missing reference, and nothing is written; allowIncomplete=true imports it anyway, "
+            + "dropping those steps, and the 201 body lists what was dropped. When the import succeeds with "
+            + "findings (a dropped step, an LLM config naming an unknown provider or a vault secret this instance "
+            + "does not have), the 201 carries X-Import-Warnings with their count and a JSON body with the "
+            + "agent's resourceUri, the warnings and the dropped references.")
     Response importAgent(InputStream zippedAgentConfigFiles,
                          @QueryParam("strategy")
                          @DefaultValue("create") String strategy,
@@ -84,14 +118,26 @@ public interface IRestImportService {
                          @QueryParam("workflowOrder") String workflowOrder,
                          @Parameter(name = "compatible", description = COMPATIBLE_DESCRIPTION)
                          @QueryParam("compatible")
-                         @DefaultValue("false") Boolean compatible);
+                         @DefaultValue("false") Boolean compatible,
+                         @Parameter(name = "allowIncomplete", description = ALLOW_INCOMPLETE_DESCRIPTION)
+                         @QueryParam("allowIncomplete")
+                         @DefaultValue("false") Boolean allowIncomplete);
+
+    /**
+     * An import that refuses an incomplete archive: the form callers had before
+     * {@code allowIncomplete}.
+     */
+    default Response importAgent(InputStream zippedAgentConfigFiles, String strategy, String selectedOriginIds, String targetAgentId,
+                                 String workflowOrder, Boolean compatible) {
+        return importAgent(zippedAgentConfigFiles, strategy, selectedOriginIds, targetAgentId, workflowOrder, compatible, false);
+    }
 
     /**
      * A breaking import: the form callers had before {@code compatible} existed.
      */
     default Response importAgent(InputStream zippedAgentConfigFiles, String strategy, String selectedOriginIds, String targetAgentId,
                                  String workflowOrder) {
-        return importAgent(zippedAgentConfigFiles, strategy, selectedOriginIds, targetAgentId, workflowOrder, false);
+        return importAgent(zippedAgentConfigFiles, strategy, selectedOriginIds, targetAgentId, workflowOrder, false, false);
     }
 
     @POST
@@ -152,7 +198,8 @@ public interface IRestImportService {
             + "the preview. selectedResources, when present, must name at least one resource (400 otherwise); "
             + "leave it out to sync everything. A CONFLICT row is written only when named in selectedResources. "
             + "compatible (default false) declares the agent version written compatible with the one it replaces, "
-            + "so running conversations follow it.")
+            + "so running conversations follow it. A first promotion (no target on this instance) is a create: "
+            + "an archive naming a configuration it does not contain is refused with 422 unless allowIncomplete=true.")
     Response executeSync(@QueryParam("sourceUrl") String sourceUrl,
                          @QueryParam("sourceAgentId") String sourceAgentId,
                          @QueryParam("sourceAgentVersion") Integer sourceVersion,
@@ -163,7 +210,17 @@ public interface IRestImportService {
                          @QueryParam("createNew") Boolean createNew,
                          @Parameter(name = "compatible", description = COMPATIBLE_DESCRIPTION)
                          @QueryParam("compatible")
-                         @DefaultValue("false") Boolean compatible);
+                         @DefaultValue("false") Boolean compatible,
+                         @Parameter(name = "allowIncomplete", description = ALLOW_INCOMPLETE_DESCRIPTION)
+                         @QueryParam("allowIncomplete")
+                         @DefaultValue("false") Boolean allowIncomplete);
+
+    /** A sync that refuses an incomplete first promotion. */
+    default Response executeSync(String sourceUrl, String sourceAgentId, Integer sourceVersion, String targetAgentId,
+                                 String selectedResources, String workflowOrder, String sourceAuth, Boolean createNew, Boolean compatible) {
+        return executeSync(sourceUrl, sourceAgentId, sourceVersion, targetAgentId, selectedResources, workflowOrder, sourceAuth,
+                createNew, compatible, false);
+    }
 
     /** A breaking sync. */
     default Response executeSync(String sourceUrl, String sourceAgentId, Integer sourceVersion, String targetAgentId,

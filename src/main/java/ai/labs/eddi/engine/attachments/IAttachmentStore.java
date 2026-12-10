@@ -162,6 +162,15 @@ public interface IAttachmentStore {
      * it was only granted belong to that root's owner and stay. The
      * {@linkplain #reserve quota reservations} held for the conversation go too, so
      * an erasure during an upload leaves no quota held.
+     * <p>
+     * The reservation delete and the scan for the conversation's files run as one
+     * step relative to {@link #reserve} and {@link #convert}: all three take the
+     * conversation's bucket lock (even with the quotas off). A reservation taken
+     * before the erasure is therefore deleted by it, and its write can no longer be
+     * converted (the writer deletes its blob); one taken after it belongs to a
+     * write that began after the erasure, like any upload after it. A blob a
+     * convert already accepted was stored before that convert, and so is found by
+     * the scan.
      *
      * @param conversationId
      *            the conversation ID
@@ -332,7 +341,9 @@ public interface IAttachmentStore {
      * @param bytes
      *            the bytes to hold (may be zero when {@code count} is not)
      * @param count
-     *            the files to hold (zero for bytes only, e.g. a job's output)
+     *            the files to hold (zero for bytes only, e.g. a job's output; a
+     *            hold of no file cannot be {@linkplain #convert converted} into a
+     *            root)
      * @param ttl
      *            how long it counts at most; at most
      *            {@link QuotaReservation#MAX_TTL}
@@ -366,6 +377,10 @@ public interface IAttachmentStore {
      * usage from ever reading "neither": in between it reads "both", which can
      * refuse a concurrent upload but never admits one over the quota. No write
      * stores against a reservation yet; the streaming store will.
+     * <p>
+     * One reservation converts into one root, and the whole hold is given back by
+     * it. The reservation must therefore hold at least one file: a bytes-only hold
+     * never had a file admitted against the file limit, so it cannot become a root.
      *
      * @param reservationId
      *            the reservation
@@ -377,8 +392,8 @@ public interface IAttachmentStore {
      * @throws AttachmentQuotaExceededException
      *             if the reservation expired or was released before the write
      *             completed (the blob was then never covered by quota, and the
-     *             writer must delete it), or the blob is larger than the bytes
-     *             reserved
+     *             writer must delete it), holds no file, or the blob is larger than
+     *             the bytes reserved
      */
     void convert(String reservationId, String storageRef) throws AttachmentStoreException;
 

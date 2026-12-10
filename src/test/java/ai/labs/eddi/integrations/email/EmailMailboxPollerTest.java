@@ -13,10 +13,13 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
+import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.transport.UidFolderSession;
+import ai.labs.eddi.utils.LogCaptureSupport;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.mail.AuthenticationFailedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -199,6 +202,23 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("a refused IMAP login whose server reply echoes the password reaches neither the mailbox state nor the log")
+    void refusedLoginDoesNotLeakServerText() {
+        String password = "Hunter2-fake-imap-pw";
+        transport.failure = ImapMailTransport.loginRefused("imap.example.com", "support-mailbox", "PLAIN LOGIN",
+                new AuthenticationFailedException("[AUTHENTICATIONFAILED] LOGIN support@company.example " + password + " rejected"));
+
+        List<String> logged = LogCaptureSupport.captureLogsOf(EmailMailboxPoller.class, () -> poller.poll(ID));
+
+        String lastError = state.read(ID).orElseThrow().lastError();
+        assertTrue(lastError.startsWith("AUTHENTICATION"), lastError);
+        assertTrue(lastError.contains("[AUTHENTICATIONFAILED]"), "the response code survives for diagnosis: " + lastError);
+        assertFalse(lastError.contains(password), "mailbox state: " + lastError);
+        assertTrue(logged.stream().anyMatch(line -> line.contains("refused the login")), "the failure is logged: " + logged);
+        assertTrue(logged.stream().noneMatch(line -> line.contains(password)), "log: " + logged);
+    }
+
+    @Test
     @DisplayName("a deleted integration removes its own schedule and touches no mailbox")
     void deletedIntegration() {
         when(directory.find(ID)).thenReturn(Optional.empty());
@@ -276,6 +296,14 @@ class EmailMailboxPollerTest {
                 }
 
                 @Override
+                public Optional<FoundMessage> findByMessageId(String messageId, EmailChannelSettings s, long maxBytes, String preferredSourceRef,
+                                                              String expectedSha256)
+                        throws MailboxException {
+                    events.add("find:" + messageId + ":" + preferredSourceRef + ":" + expectedSha256);
+                    return findByMessageId(messageId, s, maxBytes);
+                }
+
+                @Override
                 public MarkResult markProcessed(MailboxMessage message, EmailChannelSettings s) {
                     events.add("mark:" + message.uid());
                     return MarkResult.FLAGGED;
@@ -309,6 +337,23 @@ class EmailMailboxPollerTest {
         verify(processor).resubmissionTooLarge(any(), eq(big), any());
         verify(processor, never()).resubmissionLost(any(), eq(big), any());
         verify(processor).process(any(), argThat(m -> m != null && "<ok@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
+    @DisplayName("an approved held mail is fetched again by what was approved: its hash, then where it was first seen")
+    void resubmissionAsksForTheApprovedMail() {
+        initialise(0);
+        Instant now = Instant.now();
+        String hash = "ab".repeat(32);
+        var held = new LedgerEntry("row-held", ID, Kind.TRIGGER, Direction.IN, "<held@x.com>", "conv-1", "imap:INBOX:1:7", "in:held", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "email_gate:start_approved", now, now, now.plus(Duration.ofDays(30)),
+                "email_gate:start_approved", hash);
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(held));
+        transport.byMessageId.put("<held@x.com>", new MailTransport.FoundMessage(EmailTestMail.mail().bytes(), now, "imap:INBOX:1:7"));
+
+        poller.poll(ID);
+
+        assertTrue(events.contains("find:<held@x.com>:imap:INBOX:1:7:" + hash), events.toString());
     }
 
     @Test

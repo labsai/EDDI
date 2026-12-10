@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.output.model.OutputConfigurationSet;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.propertysetter.model.PropertySetterConfiguration;
 import ai.labs.eddi.configs.dictionary.model.DictionaryConfiguration;
+import ai.labs.eddi.datastore.serialization.JsonMapperParityTest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,7 +36,7 @@ public class JsonSchemaCreatorTest {
     @BeforeEach
     void setUp() {
         objectMapper = new ObjectMapper();
-        schemaCreator = new JsonSchemaCreator(objectMapper);
+        schemaCreator = new JsonSchemaCreator(JsonMapperParityTest.restMapper());
     }
 
     static Stream<Class<?>> configurationClasses() {

@@ -94,9 +94,9 @@ public class HttpClientWrapper implements IHttpClient {
                           Handler<AsyncResult<HttpResponse<Void>>> responseHandler) {
         HttpRequest<Void> piped = vertxRequest.as(BodyCodec.pipe(sink, false));
         if (body != null) {
-            piped.sendBuffer(body, responseHandler);
+            piped.sendBuffer(body).onComplete(responseHandler);
         } else {
-            piped.send(responseHandler);
+            piped.send().onComplete(responseHandler);
         }
     }
 
@@ -497,13 +497,8 @@ public class HttpClientWrapper implements IHttpClient {
         }
 
         @Override
-        public void write(Buffer data, Handler<AsyncResult<Void>> handler) {
-            handler.handle(write(data));
-        }
-
-        @Override
-        public void end(Handler<AsyncResult<Void>> handler) {
-            handler.handle(Future.succeededFuture());
+        public Future<Void> end() {
+            return Future.succeededFuture();
         }
 
         @Override

@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.ExtensionDescriptor;
 import ai.labs.eddi.engine.health.model.HealthFailure;
@@ -39,6 +40,7 @@ import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
 import ai.labs.eddi.modules.llm.governance.ToolResultProvenance;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailContext;
+import ai.labs.eddi.modules.llm.guardrails.GuardrailAction;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailOutcome;
 import ai.labs.eddi.modules.llm.guardrails.GuardrailService;
 import ai.labs.eddi.modules.llm.guardrails.impl.JudgeGuardrail;
@@ -72,6 +74,7 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -82,6 +85,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -471,8 +475,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * {@code /v1} adapter reports, {@code TurnCostMeter} charges to the tenant and
      * every later spend check counts. Every exit of a model phase passes through
      * here: a returned phase ({@link #accumulateUsageAndCost}), a pause
-     * ({@link #recordPrePauseSpend}) and a failure
-     * ({@link #recordFailedPhaseSpend}).
+     * ({@link #recordPrePauseSpend}) and a failure ({@link #recordFailedPhase}).
      */
     private void recordSpend(IWritableConversationStep currentStep, Map<?, ?> tokenUsage, double costUsd) {
         recordSpend(currentStep, tokenUsage, costUsd, null);
@@ -494,12 +497,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
-     * Records what a failed model phase spent before it failed — the tool rounds,
-     * tool calls and cascade steps it completed, carried on the failure
-     * ({@link UnrecordedSpend}). A pause is not a failure: it carries its own spend
-     * and is recorded once, by {@link #execute}.
+     * Records what a failed model phase did before it failed, carried on the
+     * failure: what it spent — the tool rounds, tool calls and cascade steps it
+     * completed ({@link UnrecordedSpend}) — and the tool calls it made
+     * ({@link UnrecordedToolTrace}), stored uncommitted (see
+     * {@link #recordUncommittedTrace}). A pause is not a failure: it carries its
+     * own spend and trace and is recorded once, by {@link #execute}.
      */
-    private void recordFailedPhaseSpend(IWritableConversationStep currentStep, Throwable failure) {
+    private void recordFailedPhase(IWritableConversationStep currentStep, Task task, Throwable failure) {
         if (failure instanceof ToolApprovalRequiredException) {
             return;
         }
@@ -507,6 +512,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (!spend.isEmpty()) {
             recordSpend(currentStep, spend.tokenUsage(), spend.totalUsd());
         }
+        recordUncommittedTrace(currentStep, task, UnrecordedToolTrace.drain(failure));
+    }
+
+    /**
+     * Stores the tool trace of a model phase that failed, marked uncommitted —
+     * whether the failure is rethrown or answered with the fallback. The calls
+     * really ran, so the step keeps them; uncommitted, a later turn's
+     * {@code toolContext} shows the model only a pinned call that succeeded (a
+     * write it must not make again), never the failed turn's reads.
+     */
+    private void recordUncommittedTrace(IWritableConversationStep currentStep, Task task, List<Map<String, Object>> trace) {
+        if (trace == null || trace.isEmpty()) {
+            return;
+        }
+        var traceData = dataFactory.createData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId(), trace);
+        traceData.setCommitted(false);
+        currentStep.storeData(traceData);
     }
 
     /**
@@ -556,6 +578,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     /** Whether text of this task's model phase reached the client. */
     private static boolean textReachedClient(TextObservingEventSink observer) {
         return observer != null && observer.forwardedText();
+    }
+
+    /**
+     * Whether text of this task's model phase is on the client and cannot be taken
+     * back, for a complete answer that validation rejected afterwards. A live
+     * answer ({@link LiveAnswerStream#live()}) streams only to a client that can
+     * retract it, so the fallback retracts it ({@code stream_retracted}, reason
+     * {@code fallback}) instead of failing the turn — for a rejected answer and for
+     * a model call that failed after its preview streamed alike.
+     */
+    private static boolean textStuckOnClient(TextObservingEventSink observer, LiveAnswerStream liveAnswer) {
+        return !(liveAnswer != null && liveAnswer.live()) && textReachedClient(observer);
     }
 
     /**
@@ -745,9 +779,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // maxContextTokens covers. Opt-in (-1 by default).
         systemMessage = capSystemPrompt(systemMessage, task.getMaxSystemPromptChars(), taskId);
 
+        // Cross-turn tool context (planning D6): what this task's tools did in earlier
+        // turns, built from the stored traces. Off (Block.NONE, nothing changes) unless
+        // the task configures toolContext; its tokens come out of the history budget.
+        ToolContextBuilder.Block toolContext = ToolContextBuilder.build(memory, task, () -> {
+            String type = globalVariableResolver.resolveValue(task.getType());
+            return tokenCounterFactory.getEstimator(type, resolveModelNameOf(processedParams, type));
+        });
+        ToolContextBuilder.record(toolContext, currentStep, task);
+
         // Build conversation messages — token-aware or step-count
         // If rolling summary is active, inject summary prefix and skip summarized steps
-        Integer maxContextTokens = task.getMaxContextTokens();
+        Integer maxContextTokens = toolContext.historyBudget(task.getMaxContextTokens());
         int anchorFirstSteps = task.getAnchorFirstSteps() != null ? task.getAnchorFirstSteps() : 2;
 
         String summaryPrefix = null;
@@ -760,18 +803,31 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // Marked like retrieved context: the summary is derived from user and tool
                 // text (a model's condensation of it), not the designer's instructions, and
                 // it sits in the system role on every later turn.
+                // The recall tool is named only to a task that is offered it: built-in
+                // tools off (or a whitelist without conversationRecall) never attach it.
                 summaryPrefix = "## CONVERSATION SUMMARY (turns 1-" + throughStep + " condensed)\n"
-                        + markRetrievedContext(task, "conversation-summary", existingSummary) + "\n\n"
-                        + "[You can use the recallConversationDetail tool to access full details from these summarized turns.]";
+                        + markRetrievedContext(task, "conversation-summary", existingSummary)
+                        + (ContextualToolsProvider.offersRecallTool(task)
+                                ? "\n\n[You can use the recallConversationDetail tool to access full details from these summarized turns.]"
+                                : "");
                 skipSteps = throughStep;
                 LOGGER.debugf("[SUMMARY] Using rolling summary for task '%s': covers turns 1-%d, recent window from step %d", taskId, throughStep,
                         throughStep + 1);
             }
         }
 
+        // The tool context follows the summary in the system message. Folded into the
+        // summary prefix so the three consumers (the history builders, the agent
+        // path's system message and the context shrinker) all carry the same text;
+        // without a block this is the same reference.
+        // The context shrinker (onContextTooLong) rebuilds without the block: a retry
+        // after the provider refused the prompt has to be smaller to help.
+        final String shrinkSummaryPrefix = summaryPrefix;
+        summaryPrefix = toolContext.appendTo(summaryPrefix);
+
         // Resolve global variable references in task type BEFORE any model
         // lookups — used by token estimator, sync model, and streaming model.
-        var resolvedType = globalVariableResolver.resolveValue(task.getType());
+        var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
 
         List<ChatMessage> messages;
         if (maxContextTokens != null && maxContextTokens > 0) {
@@ -843,12 +899,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // gets the input guardrails' rewrites again — it is built from memory, which
         // holds the messages as the user sent them.
         final String shrinkSystemMessage = systemMessage;
-        final String shrinkSummaryPrefix = summaryPrefix;
         final int shrinkSkipSteps = skipSteps;
         final int shrinkLogSizeLimit = logSizeLimit;
+        final boolean shrinkDropsToolBlock = !toolContext.isEmpty();
         FormatRetryRunner.ContextShrinker contextShrinker = () -> reapplyInputScreening(memory, task, screenedInput,
                 rebuildWithHalvedWindow(memory, task, shrinkSystemMessage, processedParams.get(KEY_PROMPT), shrinkLogSizeLimit, maxContextTokens,
-                        anchorFirstSteps, includeFirstAgentMessage, resolvedType, processedParams, shrinkSummaryPrefix, shrinkSkipSteps));
+                        anchorFirstSteps, includeFirstAgentMessage, resolvedType, processedParams, shrinkSummaryPrefix, shrinkSkipSteps,
+                        shrinkDropsToolBlock));
         // A re-ask is checked against the conversation's ceiling and the tenant budget
         // before it starts, like the first call (reaskSpend).
         final FormatRetryRunner.ReaskSpend reaskSpend = FormatRetryRunner.ReaskSpend.of(spendGate, memory);
@@ -856,23 +913,35 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT)),
                 FormatRetryRunner.resolveBaseMaxOutputTokens(processedParams, resolvedType), task.getInputPricePer1M(), task.getOutputPricePer1M(),
                 processedParams.get(KEY_RESPONSE_SCHEMA), task.getNonBlankFields(), task.getId(), RescueOptions.of(task)), reaskSpend);
-        FormatRetryRunner.ReaskListener retryListener = LlmRecoveryLog.reaskListener(memory.getConversationId(), memory.getAgentId(),
-                (trigger, attempt) -> {
-                    if (memory.getEventSink() != null) {
-                        memory.getEventSink().onLlmRetry(trigger.label(), attempt);
-                    }
-                });
-
         // WS4: an output guardrail that can change the answer (block, redact,
         // reprompt) buffers it exactly like a task that may re-ask (R5) — tokens
-        // already streamed cannot be taken back. A warn-only guardrail streams.
+        // already streamed cannot be taken back. A warn-only guardrail streams, and
+        // so does one set to streaming "retract": its change takes the text back.
         boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
         boolean guardrailBuffering = outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails());
+        boolean guardrailRetracts = outputGuarded && GuardrailService.retractsStreamedText(task.getOutputGuardrails());
+        // When addToOutput is explicitly "false" (structured JSON with postResponse),
+        // do NOT stream or add the raw response — the postResponse will generate proper
+        // output. A streamTextField streams anyway: only that field, never raw JSON.
+        boolean addToOutputExplicitlyFalse = "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT));
         // A responseValidation policy that can replace a complete answer with the
         // fallback buffers it too: a streamed answer stays on the client's screen while
-        // the fallback would be stored in its place.
+        // the fallback would be stored in its place. A live answer (below) streams only
+        // to a client that can take it back, and retracts it for the fallback.
         boolean validationBuffering = validationMayReplaceAnswer(task, Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT)));
-        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply() || guardrailBuffering || validationBuffering;
+        // streamTextField / a retracting output guardrail: what this answer streams,
+        // and whether it may stream at all (null: neither is configured, or no
+        // streaming client — the paths below run exactly as before).
+        final LiveAnswerStream liveAnswer = openLiveAnswer(task, memory.getEventSink(),
+                Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT)), retryPolicy != null, validationBuffering, guardrailBuffering,
+                guardrailRetracts, addToOutputExplicitlyFalse);
+        FormatRetryRunner.ReaskListener retryListener = retryListener(memory, liveAnswer);
+        boolean bufferOutput = liveAnswer != null
+                ? !liveAnswer.live()
+                : retryPolicy != null || RescueOptions.of(task).rewritesReply() || guardrailBuffering || validationBuffering;
+        // Whether model text may reach the stream at all: a streamTextField streams
+        // whatever addToOutput says.
+        boolean textMayStream = (liveAnswer != null && liveAnswer.fieldMode()) || !addToOutputExplicitlyFalse;
         // How an output guardrail's reprompt asks the model again — set by the branch
         // that produced the answer, so the reprompt runs on the same model and never
         // re-runs a tool. Null leaves a reprompt nothing to do but block.
@@ -905,11 +974,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Detect streaming mode — event sink is set when SSE endpoint is used
         ConversationEventSink eventSink = textObserver != null ? textObserver : memory.getEventSink();
 
-        // When addToOutput is explicitly "false" (structured JSON with postResponse),
-        // do NOT stream or add the raw response — the postResponse will generate proper
-        // output.
-        boolean addToOutputExplicitlyFalse = "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT));
-
         // When convertToObject is true, request a native JSON response format at the
         // API level. The format is set per REQUEST (never baked into the cached model)
         // and only for providers whose binding accepts it — including the tools-aware
@@ -925,6 +989,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         String responseContent;
         Map<String, Object> responseMetadata = new HashMap<>();
         List<Map<String, Object>> toolTrace = new ArrayList<>();
+        // False once onError has absorbed a rejected answer: the trace is the failed
+        // attempt's.
+        boolean traceCommitted = true;
         boolean usedToolMode = false;
         // Real model name of the cascade-selected step, for the audit ledger (#5).
         String cascadeAuditModel = null;
@@ -1003,14 +1070,16 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // === Multi-Model Cascade Branch ===
             if (cascadeActive) {
                 boolean convertToObject = Boolean.parseBoolean(processedParams.get(KEY_CONVERT_TO_OBJECT));
-                boolean allowLiveStreaming = eventSink != null && !addToOutputExplicitlyFalse && !guardrailBuffering && !validationBuffering;
+                boolean allowLiveStreaming = eventSink != null
+                        && (liveAnswer != null ? liveAnswer.live() : !addToOutputExplicitlyFalse && !guardrailBuffering && !validationBuffering);
                 var cascadeResult = cascadingModelExecutor.execute(cascadeConfig, messages, agentSystemMessage, processedParams, task, memory,
                         agentOrchestrator, templateDataObjects, jsonMode, convertToObject, allowLiveStreaming,
                         effectiveToolApprovals, llmTaskIndex, toolTranscriptMaxBytes, contextShrinker,
                         turnBudget(memory.getTurnDeadline()), reaskSpend, taskHasTools,
                         (stepType, stepParams) -> promptForCascadeStep(promptWithoutAttachments, promptBeforeScreening, memory, task, resolvedType,
                                 processedParams,
-                                stepType, stepParams, screenedInput, currentStep, stepTextVerdicts));
+                                stepType, stepParams, screenedInput, currentStep, stepTextVerdicts),
+                        liveAnswer);
 
                 responseContent = cascadeResult.response();
                 cascadeAuditModel = cascadeResult.modelType() + "/" + cascadeResult.modelName();
@@ -1064,8 +1133,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // model construction, timeouts and escalation, so the streaming bridge the
                 // two non-cascade branches hand to the loop stops at this boundary rather
                 // than threading a second transport through the cascade's own machinery.
-                if (eventSink != null && !bufferOutput && responseContent != null && !addToOutputExplicitlyFalse
-                        && !cascadeResult.streamedLive()) {
+                if (eventSink != null && !bufferOutput && responseContent != null && textMayStream && !cascadeResult.streamedLive()) {
                     // F10: this is the same single-chunk downgrade the two non-cascade agent
                     // paths record. Agent mode is the DEFAULT here (enableInAgentMode defaults
                     // to true), so leaving it uninstrumented meant the most common streaming
@@ -1073,7 +1141,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     if (cascadeResult.agentResult() != null) {
                         recordStreamingDowngrade(responseMetadata, task, responseContent);
                     }
-                    eventSink.onToken(responseContent);
+                    emitAnswerChunk(eventSink, liveAnswer, responseContent);
                 }
 
                 // Store cascade trace for audit
@@ -1110,7 +1178,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // bridge is handed ONLY to the tool loop — see runToolLoopIfEnabled.
                 var outcome = runToolLoopIfEnabled(chatModel, agentSystemMessage, chatMessagesWithoutSystem, task, memory,
                         effectiveToolApprovals, llmTaskIndex, jsonPolicy, bufferOutput ? null : eventSink, addToOutputExplicitlyFalse,
-                        resolvedType, processedParams, retryPolicy, retryListener, currentStep, circuitGate);
+                        resolvedType, processedParams, retryPolicy, retryListener, currentStep, circuitGate, liveAnswer);
                 if (outcome != null) {
                     responseContent = outcome.response();
                     toolTrace = outcome.trace();
@@ -1130,8 +1198,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     responseMetadata = chatResult.responseMetadata();
                     // Forward the buffered response to the stream so an SSE client is not left
                     // empty.
-                    if (eventSink != null && !bufferOutput && responseContent != null && !addToOutputExplicitlyFalse) {
-                        eventSink.onToken(responseContent);
+                    if (eventSink != null && !bufferOutput && responseContent != null && textMayStream) {
+                        emitAnswerChunk(eventSink, liveAnswer, responseContent);
                     }
                     if (outputGuarded) {
                         outputReprompter = plainReprompter(chatModel, requestMessages, task, memory, jsonPolicy, repromptCircuit);
@@ -1143,7 +1211,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // === Standard (non-cascade) execution path ===
                 var outcome = runToolLoopIfEnabled(chatModel, agentSystemMessage, chatMessagesWithoutSystem, task, memory,
                         effectiveToolApprovals, llmTaskIndex, jsonPolicy, bufferOutput ? null : eventSink, addToOutputExplicitlyFalse,
-                        resolvedType, processedParams, retryPolicy, retryListener, currentStep, circuitGate);
+                        resolvedType, processedParams, retryPolicy, retryListener, currentStep, circuitGate, liveAnswer);
 
                 if (outputGuarded) {
                     outputReprompter = outcome != null
@@ -1161,7 +1229,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     toolTrace = outcome.trace();
                     responseMetadata = outcome.responseMetadata();
                     usedToolMode = true;
-                } else if (eventSink != null && !addToOutputExplicitlyFalse) {
+                } else if (eventSink != null && textMayStream) {
                     // Legacy mode with streaming — try to get a streaming model.
                     // Not with addToOutput=false: the postResponse decides what the
                     // caller sees, and a streamed token of the raw answer cannot be
@@ -1169,13 +1237,24 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // R5: a task that may re-ask its model is buffered, never streamed — the
                     // tokens of an attempt that is then retried cannot be taken back. The same
                     // holds for an output guardrail that can change the answer (WS4).
+                    // A streamTextField answer that may be re-asked streams anyway, to a client
+                    // that can take text back: each attempt streams its field, and a re-ask
+                    // retracts what the previous one showed (liveAnswer.live()).
                     var streamingModel = bufferOutput ? null : chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams);
-                    if (streamingModel != null) {
+                    if (streamingModel != null && retryPolicy != null) {
+                        var chatResult = executeStreamingWithRecovery(retryPolicy, streamingModel, messages, task, jsonPolicy, contextShrinker,
+                                retryListener, currentStep, circuitGate, memory, resolvedType, processedParams, liveAnswer);
+                        responseContent = chatResult.response();
+                        responseMetadata = chatResult.responseMetadata();
+                    } else if (streamingModel != null) {
+                        if (liveAnswer != null) {
+                            liveAnswer.startRound(false);
+                        }
                         // The resolved type and templated params the stream was built with
                         // decide its finish-reason default, not the raw task (a ${vars.}
                         // type, a templated baseUrl).
-                        var streamingResult = streamingLegacyChatExecutor.execute(streamingModel, messages, eventSink, task, jsonPolicy, memory,
-                                resolvedType, processedParams);
+                        var streamingResult = streamingLegacyChatExecutor.execute(streamingModel, messages,
+                                liveAnswer != null ? liveAnswer.liveSink() : eventSink, task, jsonPolicy, memory, resolvedType, processedParams);
                         responseContent = streamingResult.response();
                         responseMetadata.putAll(streamingResult.metadata());
                     } else {
@@ -1186,7 +1265,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         responseContent = chatResult.response();
                         responseMetadata = chatResult.responseMetadata();
                         if (!bufferOutput) {
-                            eventSink.onToken(responseContent);
+                            emitAnswerChunk(eventSink, liveAnswer, responseContent);
                         }
                     }
                 } else {
@@ -1204,7 +1283,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // nor the circuit is involved: the fallback answer is served unconditionally,
             // where the model's answer would have gone. A cascade refused before a later
             // step still paid for its earlier ones.
-            recordFailedPhaseSpend(currentStep, refused);
+            recordFailedPhase(currentStep, task, refused);
             // A cascade refused after escalating: its failed steps end in this fallback.
             LlmFailureRecords.settle(currentStep, null, null, HealthFailure.FALLBACK, failureMark);
             fallbackServed = serveSpendRefusal(task, templateDataObjects, currentStep, refused.refusal(), convertObject, memory);
@@ -1224,18 +1303,20 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             }
             // Text of this phase already reached the client: SSE cannot take it back, so
             // the failure fails the turn (the streaming contract) rather than a fallback
-            // being appended to it.
-            boolean afterStreamedText = textReachedClient(textObserver);
+            // being appended to it — unless it is a live answer, which the fallback
+            // retracts first (emitFinalAnswer).
+            boolean afterStreamedText = textStuckOnClient(textObserver, liveAnswer);
             LlmFailureRecords.settle(currentStep, e, cascadeActive ? null : resolveModelNameOf(processedParams, resolvedType),
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE, failureMark);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(e)) {
-                recordFailedPhaseSpend(currentStep, e);
+                recordFailedPhase(currentStep, task, e);
+                withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
                 throw e;
             }
             markUncommitted(currentStep, dataBefore);
             // After markUncommitted: the spend is not part of the failed attempt's data,
             // it is what the attempt cost.
-            recordFailedPhaseSpend(currentStep, e);
+            recordFailedPhase(currentStep, task, e);
             fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", e, convertObject, memory.getConversationId(),
                     memory.getAgentId(), null);
             responseContent = fallbackServed.content();
@@ -1273,12 +1354,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     // the phase's spend checks start from it.
                     TaskSpend outputSpend = TaskSpend.of(spendGate, memory);
                     outputSpend.add(pricedCost(responseMetadata, task));
+                    String unscreened = responseContent;
+                    var changedBy = new AtomicReference<String>();
                     var screened = guardrailService.runOutput(task.getOutputGuardrails(), responseContent, outputReprompter,
                             guardrailContext(memory, task, requestMessages, retrievedContextText).withSpend(outputSpend),
-                            outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
+                            outcome -> recordGuardrailOutcome(memory, currentStep, task, noteTextChange(outcome, changedBy)));
                     responseMetadata = foldRepromptUsage(responseMetadata, screened.reprompts());
                     accumulateCost(currentStep, screened.costUsd());
                     responseContent = screened.text();
+                    retractIfScreenedOut(liveAnswer, unscreened, screened.text(), screened.isBlocked(), changedBy.get());
                     if (screened.isBlocked()) {
                         fallbackServed = guardrailBlock(task, currentStep, screened.text(), convertObject);
                         // Stored like every other fallback: the fallbackField-wrapped content.
@@ -1290,17 +1374,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 // deliberate failure of the model phase: with onError=fallback it is
                 // absorbed like any other — unless the answer's text already reached the
                 // client, which fails the turn as a failure after streamed text does.
-                if (!fallbackOnError || memory.isCancelled() || textReachedClient(textObserver)
+                if (!fallbackOnError || memory.isCancelled() || textStuckOnClient(textObserver, liveAnswer)
                         || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     if (streamTimedOutEmpty) {
                         recordStreamingTimeout(currentStep, timedOutModel, HealthFailure.NONE, failureMark);
                     }
                     // The model answered (and was paid) before its answer was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
-                    recordFailedPhaseSpend(currentStep, validationFailure);
+                    recordFailedPhase(currentStep, task, validationFailure);
+                    // The tool loop returned before the answer was rejected: its trace is in
+                    // hand, not on the failure.
+                    recordUncommittedTrace(currentStep, task, toolTrace);
+                    withdrawPreviewOfFailedTurn(liveAnswer, memory, validationFailure, LiveAnswerStream.CAUSE_REJECTED);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
+                // Stored below with the rest of the turn, but as part of the failed attempt.
+                traceCommitted = false;
                 fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", validationFailure,
                         convertObject, memory.getConversationId(), memory.getAgentId(), null);
                 responseContent = fallbackServed.content();
@@ -1321,7 +1411,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // /v1 adapter reports the tokens and TurnCostMeter charges the cost.
         accumulateUsageAndCost(currentStep, responseMetadata, task);
 
-        if (fallbackServed != null && eventSink != null && !addToOutputExplicitlyFalse && !modelTextStreamed && !textReachedClient(textObserver)) {
+        if (liveAnswer != null) {
+            emitFinalAnswer(liveAnswer, fallbackServed, responseContent, addToOutputExplicitlyFalse);
+        } else if (fallbackServed != null && eventSink != null && !addToOutputExplicitlyFalse && !modelTextStreamed
+                && !textReachedClient(textObserver)) {
             eventSink.onToken(fallbackServed.text());
         } else if (bufferOutput && fallbackServed == null && eventSink != null && !addToOutputExplicitlyFalse && responseContent != null) {
             eventSink.onToken(responseContent);
@@ -1387,6 +1480,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Store tool trace if available
         if (!toolTrace.isEmpty()) {
             var traceData = dataFactory.createData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId(), toolTrace);
+            traceData.setCommitted(traceCommitted);
             currentStep.storeData(traceData);
         }
 
@@ -1429,7 +1523,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             }
         }
 
-        prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        try {
+            prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        } catch (IOException | ITemplatingEngine.TemplateEngineException | RuntimeException e) {
+            // The field preview was shown before postResponse decided the turn's
+            // output; a postResponse that aborts the turn leaves nothing to replace it.
+            withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
+            throw e;
+        }
+        // Only now, once postResponse accepted the turn: a client that cannot take
+        // text back gets the field here, as one chunk, and so never keeps a field
+        // whose turn postResponse then aborted.
+        finishFieldStream(liveAnswer, fallbackServed, templateDataObjects.get(responseObjectName));
 
         // A fallback is the author's text, not an answer the model could revise.
         // It is still the latest answer, so an earlier task's candidate must not
@@ -1684,17 +1789,23 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * {@code maxContextTokens}, otherwise half the step window
      * ({@code conversationHistoryLimit}, or half of what the conversation holds
      * when that is unlimited). The anchored opening steps stay, as always. Null
-     * when there is nothing left to halve.
+     * when there is nothing left to halve and no tool block to drop; when only the
+     * block can go, the prompt is rebuilt without it and without history.
      */
     private List<ChatMessage> rebuildWithHalvedWindow(IConversationMemory memory, Task task, String systemMessage, String prompt, int logSizeLimit,
                                                       Integer maxContextTokens, int anchorFirstSteps, boolean includeFirstAgentMessage,
                                                       String resolvedType, Map<String, String> processedParams, String summaryPrefix,
-                                                      int skipSteps) {
+                                                      int skipSteps, boolean dropToolBlock) {
         List<ChatMessage> smaller;
         if (maxContextTokens != null && maxContextTokens > 0) {
             int half = maxContextTokens / 2;
             if (half < 1) {
-                return null;
+                // A budget too small to halve: the history cannot shrink, the tool block
+                // still can — and a zero-token history budget would only drop it too.
+                return dropToolBlock
+                        ? rebuildWithoutHistory(memory, task, systemMessage, prompt, includeFirstAgentMessage, resolvedType, processedParams,
+                                summaryPrefix, skipSteps)
+                        : null;
             }
             var estimator = tokenCounterFactory.getEstimator(resolvedType, resolveModelNameOf(processedParams, resolvedType));
             smaller = conversationHistoryBuilder.buildTokenAwareMessages(memory, systemMessage, prompt, half, anchorFirstSteps,
@@ -1702,16 +1813,39 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         } else {
             if (logSizeLimit == 0) {
-                return null; // the prompt carried no history: nothing to halve
+                // No history to halve, but the tool block can go: rebuild without it.
+                // Otherwise the prompt carried no history and no tool block: nothing to shrink.
+                return dropToolBlock
+                        ? rebuildWithoutHistory(memory, task, systemMessage, prompt, includeFirstAgentMessage, resolvedType, processedParams,
+                                summaryPrefix, skipSteps)
+                        : null;
             }
             int window = logSizeLimit > 0 ? logSizeLimit : Math.max(0, memory.getConversationOutputs().size() - skipSteps);
             int half = window / 2;
             if (half < 1) {
-                return null;
+                // A window of one cannot be halved; the tool block can still go.
+                return dropToolBlock
+                        ? rebuildWithoutHistory(memory, task, systemMessage, prompt, includeFirstAgentMessage, resolvedType, processedParams,
+                                summaryPrefix, skipSteps)
+                        : null;
             }
             smaller = conversationHistoryBuilder.buildMessages(memory, systemMessage, prompt, half, includeFirstAgentMessage, summaryPrefix,
                     skipSteps, processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         }
+        forwardAttachments(smaller, memory, task, resolvedType, processedParams, true);
+        return smaller;
+    }
+
+    /**
+     * The prompt with no history and without the tool block ({@code summaryPrefix}
+     * is the block-free one): what {@link #rebuildWithHalvedWindow} returns when
+     * the history cannot shrink but the block can.
+     */
+    private List<ChatMessage> rebuildWithoutHistory(IConversationMemory memory, Task task, String systemMessage, String prompt,
+                                                    boolean includeFirstAgentMessage, String resolvedType, Map<String, String> processedParams,
+                                                    String summaryPrefix, int skipSteps) {
+        List<ChatMessage> smaller = conversationHistoryBuilder.buildMessages(memory, systemMessage, prompt, 0, includeFirstAgentMessage,
+                summaryPrefix, skipSteps, processedParams.get(KEY_EMPTY_INPUT_PROMPT));
         forwardAttachments(smaller, memory, task, resolvedType, processedParams, true);
         return smaller;
     }
@@ -2505,7 +2639,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // === Rebuild the chat model for THIS task only (normal-path parity) ===
         Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
-        var resolvedType = globalVariableResolver.resolveValue(task.getType());
+        var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // M-L1: a pause raised inside a cascade step resumes on THAT step's model.
         // Rebuilding the task's base model continued an escalated step's tool loop
         // on the cheaper model the cascade had already judged not good enough.
@@ -2516,8 +2650,6 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             resolvedType = stepModel.modelType();
             processedParams = stepModel.params();
         }
-        var chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams);
-
         // R12: the recovery policies a resumed turn shares with a live one. The model
         // phase below runs under the same onError guard, the final answer is re-asked
         // on the same model when responseValidation says "retry" (a single call over
@@ -2530,12 +2662,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 FormatRetryRunner.resolveBaseMaxOutputTokens(processedParams, resolvedType), task.getInputPricePer1M(), task.getOutputPricePer1M(),
                 processedParams.get(KEY_RESPONSE_SCHEMA), task.getNonBlankFields(), task.getId(), RescueOptions.of(task)),
                 FormatRetryRunner.ReaskSpend.of(spendGate, memory));
-        FormatRetryRunner.ReaskListener retryListener = LlmRecoveryLog.reaskListener(memory.getConversationId(), memory.getAgentId(),
-                (trigger, attempt) -> {
-                    if (memory.getEventSink() != null) {
-                        memory.getEventSink().onLlmRetry(trigger.label(), attempt);
-                    }
-                });
+        boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
+        boolean outputSuppressed = "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT));
+        // streamTextField / a retracting output guardrail, as on the live path.
+        final LiveAnswerStream liveAnswer = openLiveAnswer(task, memory.getEventSink(), convertObject, retryPolicy != null,
+                validationMayReplaceAnswer(task, convertObject), outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()),
+                outputGuarded && GuardrailService.retractsStreamedText(task.getOutputGuardrails()), outputSuppressed);
+        FormatRetryRunner.ReaskListener retryListener = retryListener(memory, liveAnswer);
         boolean fallbackOnError = task.getOnError() != null && task.getOnError().isFallback();
         Map<String, IData<?>> dataBefore = fallbackOnError ? snapshotStepData(currentStep) : Map.of();
         LlmFallbackHandler.Fallback fallbackServed = null;
@@ -2555,14 +2688,17 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // A task that may re-ask its final answer is buffered, never streamed (R5): the
         // tokens of an attempt that is then retried cannot be taken back.
         // WS4: an output guardrail that can change the answer buffers it the same way.
-        boolean outputGuarded = guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails());
-        boolean bufferOutput = retryPolicy != null || RescueOptions.of(task).rewritesReply()
-                || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()))
-                || validationMayReplaceAnswer(task, convertObject);
-        var resumeBridge = bufferOutput
-                ? null
-                : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(),
-                        "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT)), resolvedType, processedParams, task, memory);
+        boolean bufferOutput = liveAnswer != null
+                ? !liveAnswer.live()
+                : retryPolicy != null || RescueOptions.of(task).rewritesReply()
+                        || (outputGuarded && GuardrailService.requiresBuffering(task.getOutputGuardrails()))
+                        || validationMayReplaceAnswer(task, convertObject);
+        // The models are built inside the guarded phase below: a provider the registry
+        // refuses (a variable re-pointed to a restricted type while the call awaited
+        // approval) is a failure of the model phase, so onError and the pause cleanup
+        // apply to it like to any other.
+        ChatModel chatModel = null;
+        ToolLoopStreamingChatModel resumeBridge = null;
 
         // Spend gate: the same preflight as the live path, asked before the approved
         // tools run and before the first resumed model request. A conversation (or a
@@ -2581,13 +2717,21 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             if (spendRefusal != null) {
                 throw new LlmSpendGate.SpendRefusedException(spendRefusal);
             }
+            chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams);
+            resumeBridge = bufferOutput
+                    ? null
+                    : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed, resolvedType,
+                            processedParams, task, memory, liveAnswer);
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
                     toolHitlEnabled, jsonPolicy);
-            result = reaskResumedAnswer(result, retryPolicy, retryListener, chatModel, task, memory, jsonPolicy, currentStep);
+            // A live streamTextField answer re-asks through the bridge, so the re-ask
+            // streams its field too (the listener retracted the earlier one).
+            result = reaskResumedAnswer(result, retryPolicy, retryListener, resumeBridge != null ? resumeBridge : chatModel, task, memory,
+                    jsonPolicy, currentStep);
         } catch (LlmSpendGate.SpendRefusedException refused) {
             // Not a failure of the model phase — it never started — so onError is not
             // involved: the fallback answer is served unconditionally (live-path parity).
-            recordFailedPhaseSpend(currentStep, refused);
+            recordFailedPhase(currentStep, task, refused);
             fallbackServed = serveSpendRefusal(task, templateDataObjects, currentStep, refused.refusal(), convertObject, memory);
             result = null;
         } catch (ToolApprovalRequiredException rePause) {
@@ -2598,6 +2742,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             if (rePause.getBatch() != null && rePause.getBatch().getCascadeStepIndex() == null) {
                 rePause.getBatch().setCascadeStepIndex(batch.getCascadeStepIndex());
             }
+            withdrawPreviewOfFailedTurn(liveAnswer, memory, rePause, LiveAnswerStream.CAUSE_PAUSED);
             throw rePause;
         } catch (Exception failure) {
             // onError: fallback (R7) on the resumed model phase. The approved tools
@@ -2605,17 +2750,19 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // answer; a pause, a cancel or a refused approval is control flow and
             // propagates as before.
             countFailure(failure, resolveModelNameOf(processedParams, resolvedType));
-            // As on the live path: a failure after text reached the client fails the turn.
-            boolean afterStreamedText = textReachedClient(textObserver);
+            // As on the live path: a failure after text reached the client fails the turn,
+            // unless a live answer can be retracted for the fallback.
+            boolean afterStreamedText = textStuckOnClient(textObserver, liveAnswer);
             LlmFailureRecords.settle(currentStep, failure, resolveModelNameOf(processedParams, resolvedType),
                     fallbackOnError && !memory.isCancelled() && !afterStreamedText ? HealthFailure.FALLBACK : HealthFailure.NONE,
                     Integer.MAX_VALUE);
             if (!fallbackOnError || memory.isCancelled() || afterStreamedText || LlmFallbackHandler.isControlFlow(failure)) {
-                recordFailedPhaseSpend(currentStep, failure);
+                recordFailedPhase(currentStep, task, failure);
+                withdrawPreviewOfFailedTurn(liveAnswer, memory, failure, LiveAnswerStream.CAUSE_FAILED);
                 throw failure;
             }
             markUncommitted(currentStep, dataBefore);
-            recordFailedPhaseSpend(currentStep, failure);
+            recordFailedPhase(currentStep, task, failure);
             fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", failure, convertObject,
                     memory.getConversationId(), memory.getAgentId(), null);
             result = null;
@@ -2623,6 +2770,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         String responseContent = fallbackServed != null ? fallbackServed.content() : result != null ? result.response() : null;
         List<Map<String, Object>> toolTrace = result != null && result.trace() != null ? result.trace() : new ArrayList<>();
+        boolean traceCommitted = true;
         Map<String, Object> responseMetadata = result != null && result.responseMetadata() != null
                 ? new HashMap<>(result.responseMetadata())
                 : new HashMap<>();
@@ -2656,12 +2804,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                             : null;
                     TaskSpend outputSpend = TaskSpend.of(spendGate, memory);
                     outputSpend.add(pricedCost(responseMetadata, task));
+                    String unscreened = responseContent;
+                    var changedBy = new AtomicReference<String>();
                     var screened = guardrailService.runOutput(task.getOutputGuardrails(), responseContent, reprompter,
                             guardrailContext(memory, task, result != null ? result.resumeTranscript() : List.of()).withSpend(outputSpend),
-                            outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
+                            outcome -> recordGuardrailOutcome(memory, currentStep, task, noteTextChange(outcome, changedBy)));
                     responseMetadata = foldRepromptUsage(responseMetadata, screened.reprompts());
                     accumulateCost(currentStep, screened.costUsd());
                     responseContent = screened.text();
+                    retractIfScreenedOut(liveAnswer, unscreened, screened.text(), screened.isBlocked(), changedBy.get());
                     if (screened.isBlocked()) {
                         fallbackServed = guardrailBlock(task, currentStep, screened.text(), convertObject);
                         // Stored like every other fallback: the fallbackField-wrapped content.
@@ -2671,14 +2822,20 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             } catch (LifecycleException validationFailure) {
                 // As on the live path: text that already reached the client cannot be
                 // replaced by the onError fallback, so the turn fails.
-                if (!fallbackOnError || memory.isCancelled() || textReachedClient(textObserver)
+                if (!fallbackOnError || memory.isCancelled() || textStuckOnClient(textObserver, liveAnswer)
                         || LlmFallbackHandler.isControlFlow(validationFailure)) {
                     // The resumed answer was paid for before it was rejected.
                     accumulateUsageAndCost(currentStep, responseMetadata, task);
-                    recordFailedPhaseSpend(currentStep, validationFailure);
+                    recordFailedPhase(currentStep, task, validationFailure);
+                    // The tool loop returned before the answer was rejected: its trace is in
+                    // hand, not on the failure.
+                    recordUncommittedTrace(currentStep, task, toolTrace);
+                    withdrawPreviewOfFailedTurn(liveAnswer, memory, validationFailure, LiveAnswerStream.CAUSE_REJECTED);
                     throw validationFailure;
                 }
                 markUncommitted(currentStep, dataBefore);
+                // Stored below with the rest of the turn, but as part of the failed attempt.
+                traceCommitted = false;
                 fallbackServed = fallbackHandler.serve(task, templateDataObjects, currentStep, "onError", validationFailure, convertObject,
                         memory.getConversationId(), memory.getAgentId(), null);
                 responseContent = fallbackServed.content();
@@ -2689,9 +2846,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // (recordPrePauseSpend).
         accumulateUsageAndCost(currentStep, responseMetadata, task);
 
-        boolean outputSuppressed = "false".equalsIgnoreCase(processedParams.get(KEY_ADD_TO_OUTPUT));
         var resumeSink = textObserver != null ? textObserver : memory.getEventSink();
-        if (fallbackServed != null && resumeSink != null && !outputSuppressed && !modelTextStreamed && !textReachedClient(textObserver)) {
+        if (liveAnswer != null) {
+            emitFinalAnswer(liveAnswer, fallbackServed, responseContent, outputSuppressed);
+        } else if (fallbackServed != null && resumeSink != null && !outputSuppressed && !modelTextStreamed && !textReachedClient(textObserver)) {
             resumeSink.onToken(fallbackServed.text());
         } else if (bufferOutput && fallbackServed == null && resumeSink != null && !outputSuppressed && responseContent != null) {
             resumeSink.onToken(responseContent);
@@ -2753,6 +2911,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Tool trace (mirror executeTask)
         if (!toolTrace.isEmpty()) {
             var traceData = dataFactory.createData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId(), toolTrace);
+            traceData.setCommitted(traceCommitted);
             currentStep.storeData(traceData);
         }
 
@@ -2774,7 +2933,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
         // postResponse DOES run on resume — it reacts to the final response, which
         // only exists now that the tool loop completed.
-        prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        try {
+            prePostUtils.runPostResponse(memory, task.getPostResponse(), templateDataObjects, 200, false);
+        } catch (IOException | ITemplatingEngine.TemplateEngineException | RuntimeException e) {
+            // The field preview was shown before postResponse decided the turn's
+            // output; a postResponse that aborts the turn leaves nothing to replace it.
+            withdrawPreviewOfFailedTurn(liveAnswer, memory, e, LiveAnswerStream.CAUSE_FAILED);
+            throw e;
+        }
+        // Only now, once postResponse accepted the turn: a client that cannot take
+        // text back gets the field here, as one chunk, and so never keeps a field
+        // whose turn postResponse then aborted.
+        finishFieldStream(liveAnswer, fallbackServed, templateDataObjects.get(responseObjectName));
 
         // A rule pause later in this turn may have a human revise this answer too.
         if (fallbackServed == null && result != null) {
@@ -3042,7 +3212,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             return null;
         }
         Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
-        String resolvedType = globalVariableResolver.resolveValue(task.getType());
+        String resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // The answer came from a cascade step: the revision goes to that step's model.
         Integer stepIndex = candidate.getCascadeStepIndex();
         var cascade = task.getModelCascade();
@@ -3642,12 +3812,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                                   boolean addToOutputExplicitlyFalse, String resolvedType,
                                                   Map<String, String> processedParams, FormatRetryRunner.Policy retryPolicy,
                                                   FormatRetryRunner.ReaskListener retryListener, IWritableConversationStep currentStep,
-                                                  FormatRetryRunner.ReaskGate gate)
+                                                  FormatRetryRunner.ReaskGate gate, LiveAnswerStream liveAnswer)
             throws LifecycleException, ChatModelRegistry.UnsupportedLlmTaskException {
-        // R5: a task that may re-ask its final answer buffers it (no streaming bridge).
-        var toolLoopBridge = retryPolicy != null
+        // R5: a task that may re-ask its final answer buffers it (no streaming bridge)
+        // — except a live streamTextField answer, whose re-ask retracts what it showed.
+        boolean streamsReasks = liveAnswer != null && liveAnswer.fieldMode() && liveAnswer.live();
+        var toolLoopBridge = retryPolicy != null && !streamsReasks
                 ? null
-                : createToolLoopStreamingBridge(eventSink, addToOutputExplicitlyFalse, resolvedType, processedParams, task, memory);
+                : createToolLoopStreamingBridge(eventSink, addToOutputExplicitlyFalse, resolvedType, processedParams, task, memory,
+                        liveAnswer);
+        // A re-ask goes through the bridge too, so it streams its field like the first
+        // answer.
+        ChatModel reaskModel = toolLoopBridge != null ? toolLoopBridge : chatModel;
         var agentResult = agentOrchestrator.executeIfToolsEnabled(toolLoopBridge != null ? toolLoopBridge : chatModel, systemMessage,
                 new ArrayList<>(chatMessagesWithoutSystem), task,
                 memory, effectiveToolApprovals, llmTaskIndex, toolTranscriptMaxBytes, jsonPolicy);
@@ -3663,7 +3839,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     new FormatRetryRunner.Attempt(agentResult.response(), agentResult.responseMetadata()),
                     CascadingModelExecutor.toolTranscript(systemMessage, chatMessagesWithoutSystem, agentResult.toolExchange()),
                     (msgs, maxTokens) -> {
-                        var reply = agentOrchestrator.reaskFinalAnswer(chatModel, msgs, maxTokens, task, memory, jsonPolicy);
+                        var reply = agentOrchestrator.reaskFinalAnswer(reaskModel, msgs, maxTokens, task, memory, jsonPolicy);
                         if (reply == null) {
                             throw new LifecycleException("The tool loop cannot re-ask its final answer");
                         }
@@ -3691,8 +3867,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // immutable Map.of(), so assigning it directly would make any later
         // metadata write throw only on the agent path, only in production.
         Map<String, Object> responseMetadata = new HashMap<>(agentResult.responseMetadata());
-        if (eventSink != null && responseContent != null && !addToOutputExplicitlyFalse) {
-            emitAgentResponseUnlessStreamedLive(eventSink, responseContent, responseMetadata, task, toolLoopBridge);
+        if (eventSink != null && responseContent != null && ((liveAnswer != null && liveAnswer.fieldMode()) || !addToOutputExplicitlyFalse)) {
+            emitAgentResponseUnlessStreamedLive(eventSink, responseContent, responseMetadata, task, toolLoopBridge, liveAnswer);
         }
         return new AgentModeOutcome(responseContent, trace, responseMetadata, agentResult.toolExchange());
     }
@@ -4027,9 +4203,14 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     private ToolLoopStreamingChatModel createToolLoopStreamingBridge(ConversationEventSink eventSink, boolean addToOutputExplicitlyFalse,
                                                                      String resolvedType, Map<String, String> processedParams,
-                                                                     LlmConfiguration.Task task, IConversationMemory memory)
+                                                                     LlmConfiguration.Task task, IConversationMemory memory,
+                                                                     LiveAnswerStream liveAnswer)
             throws ChatModelRegistry.UnsupportedLlmTaskException {
-        if (!toolLoopStreamingEnabled || eventSink == null || addToOutputExplicitlyFalse) {
+        // A streamTextField streams only that field, so addToOutput=false does not
+        // stop it; a buffered live answer (not live()) gets no bridge.
+        boolean fieldStreams = liveAnswer != null && liveAnswer.fieldMode();
+        if (!toolLoopStreamingEnabled || eventSink == null || (addToOutputExplicitlyFalse && !fieldStreams)
+                || (liveAnswer != null && !liveAnswer.live())) {
             return null;
         }
         var streamingModel = chatModelRegistry.getOrCreateStreaming(resolvedType, processedParams);
@@ -4040,7 +4221,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // resume, the paused cascade step's, not the task's.
         return new ToolLoopStreamingChatModel(streamingModel, eventSink,
                 streamingLegacyChatExecutor.streamPolicy(task, resolvedType, processedParams, memory), resolvedType,
-                ToolLoopStreamingChatModel.PATH_TOOL_LOOP);
+                ToolLoopStreamingChatModel.PATH_TOOL_LOOP, null, liveAnswer);
     }
 
     /**
@@ -4058,16 +4239,231 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     private void emitAgentResponseUnlessStreamedLive(ConversationEventSink eventSink, String responseContent,
                                                      Map<String, Object> responseMetadata, LlmConfiguration.Task task,
-                                                     ToolLoopStreamingChatModel toolLoopBridge) {
+                                                     ToolLoopStreamingChatModel toolLoopBridge, LiveAnswerStream liveAnswer) {
         if (toolLoopBridge != null) {
             toolLoopBridge.recordLastFinish(responseMetadata);
+        }
+        if (liveAnswer != null && liveAnswer.fieldMode()) {
+            // Only the field is ever shown, and the task emits it once the reply is
+            // parsed when it did not stream (emitFieldOf) — never the raw JSON here.
+            if (liveAnswer.fieldShown()) {
+                responseMetadata.put("streamedLive", true);
+            }
+            return;
         }
         if (toolLoopBridge != null && responseContent.equals(toolLoopBridge.lastForwardedText())) {
             responseMetadata.put("streamedLive", true);
             return;
         }
         recordStreamingDowngrade(responseMetadata, task, responseContent);
-        eventSink.onToken(responseContent);
+        emitAnswerChunk(eventSink, liveAnswer, responseContent);
+    }
+
+    // === streamTextField and retracting output guardrails ===
+
+    /**
+     * The live answer of this turn, or null when the task neither sets a
+     * {@code streamTextField} (on a {@code convertToObject} task) nor has an output
+     * guardrail set to {@code streaming: "retract"}, or nothing streams to a
+     * client.
+     * <p>
+     * Whether it may stream ({@link LiveAnswerStream#live()}): a field answer
+     * streams unless a buffering output guardrail holds it back; one that can still
+     * be replaced (a re-ask policy, a retracting guardrail) streams only to a
+     * client that can take text back. A plain-text answer keeps every rule of
+     * before (a re-ask policy, a rewriting rescue, a validation policy that can
+     * replace it with the fallback, a buffering guardrail and
+     * {@code addToOutput=false} all buffer it) and streams with a retracting
+     * guardrail only to a client that can take text back.
+     */
+    private LiveAnswerStream openLiveAnswer(Task task, ConversationEventSink sink, boolean convertObject, boolean mayReask,
+                                            boolean validationBuffering, boolean guardrailBuffering, boolean guardrailRetracts,
+                                            boolean addToOutputExplicitlyFalse) {
+        if (sink == null) {
+            return null;
+        }
+        String field = convertObject && !AnswerTool.enabled(task) ? task.getStreamTextField() : null;
+        if (field != null && field.isBlank()) {
+            field = null;
+        }
+        if (field == null && !guardrailRetracts) {
+            return null;
+        }
+        boolean canRetract = sink.canRetractStreamedText();
+        boolean live;
+        if (field != null) {
+            // A field preview is provisional even without a re-ask or a retracting
+            // guardrail: a fallback (responseValidation, onError) can still replace
+            // it after it streamed. Only a client that can take text back gets it
+            // live; any other gets the field once, when the reply is final.
+            live = !guardrailBuffering && canRetract;
+        } else {
+            live = !mayReask && !RescueOptions.of(task).rewritesReply() && !validationBuffering && !guardrailBuffering && !addToOutputExplicitlyFalse
+                    && canRetract;
+        }
+        var stream = new LiveAnswerStream(sink, task.getId(), field, live, meterRegistry);
+        // addToOutput "false": postResponse decides what the user gets, and a tool
+        // round's commentary never streamed on such a task — the field opt-in streams
+        // the field only, not that prose
+        return field != null && addToOutputExplicitlyFalse ? stream.holdingProse() : stream;
+    }
+
+    /**
+     * The listener told before each re-ask: it retracts what the earlier attempt
+     * showed (a live answer), then sends {@code llm_retry}.
+     */
+    private static FormatRetryRunner.ReaskListener retryListener(IConversationMemory memory, LiveAnswerStream liveAnswer) {
+        return LlmRecoveryLog.reaskListener(memory.getConversationId(), memory.getAgentId(), (trigger, attempt) -> {
+            if (liveAnswer != null) {
+                liveAnswer.retract(LiveAnswerStream.RETRACT_RETRY, trigger.label());
+            }
+            if (memory.getEventSink() != null) {
+                memory.getEventSink().onLlmRetry(trigger.label(), attempt);
+            }
+        });
+    }
+
+    /**
+     * One single-chunk emission of a model answer on a path that could not stream
+     * it: unchanged without a live answer; through it (so it counts as shown) for a
+     * plain-text one; nothing in field mode, where the field is emitted once the
+     * reply is parsed and the raw JSON is never sent.
+     */
+    private static void emitAnswerChunk(ConversationEventSink eventSink, LiveAnswerStream liveAnswer, String text) {
+        if (liveAnswer == null) {
+            eventSink.onToken(text);
+        } else if (!liveAnswer.fieldMode()) {
+            liveAnswer.emitWhole(text);
+        }
+    }
+
+    /**
+     * A live preview of an answer on a turn that now fails without an
+     * {@code onError} fallback — validation rejected the answer ({@code cause}
+     * {@code rejected}) or the model call failed ({@code failed}): withdrawn
+     * ({@code stream_retracted}, reason {@code replaced}), so the client is not
+     * left with an unscreened or incomplete answer and an error notice under it. A
+     * cancel or other control flow leaves it as it is, except a pause for tool
+     * approval ({@code cause} {@code paused}): the resumed turn streams its answer
+     * on a new stream that does not know what this one showed.
+     */
+    private static void withdrawPreviewOfFailedTurn(LiveAnswerStream liveAnswer, IConversationMemory memory, Exception failure,
+                                                    String cause) {
+        if (liveAnswer == null || !liveAnswer.live() || memory.isCancelled()) {
+            return;
+        }
+        if (isApprovalPause(failure)) {
+            liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, LiveAnswerStream.CAUSE_PAUSED);
+            return;
+        }
+        if (LlmFallbackHandler.isControlFlow(failure)) {
+            return;
+        }
+        liveAnswer.retract(LiveAnswerStream.RETRACT_REPLACED, cause);
+    }
+
+    private static boolean isApprovalPause(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            if (current instanceof ToolApprovalRequiredException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    /**
+     * What a live answer's client sees once the answer is final: a fallback (also a
+     * guardrail's block message) first retracts whatever streamed and then shows
+     * its text unless {@code addToOutput} is false; a plain-text answer that is not
+     * on screen (buffered, or retracted by a guardrail's rewrite) is shown once. A
+     * field answer is completed after the parse ({@link #finishFieldStream}).
+     */
+    private static void emitFinalAnswer(LiveAnswerStream liveAnswer, LlmFallbackHandler.Fallback fallbackServed, String responseContent,
+                                        boolean addToOutputExplicitlyFalse) {
+        if (fallbackServed != null) {
+            liveAnswer.retract(LiveAnswerStream.RETRACT_FALLBACK, LiveAnswerStream.RETRACT_FALLBACK);
+            // A client that cannot take text back keeps what streamed (retract left it
+            // shown): appending the fallback would read as one answer — the old
+            // modelTextStreamed rule. The final snapshot carries the fallback.
+            if (!addToOutputExplicitlyFalse && !liveAnswer.shown()) {
+                liveAnswer.emitWhole(fallbackServed.text());
+            }
+            return;
+        }
+        if (!liveAnswer.fieldMode() && !addToOutputExplicitlyFalse && !liveAnswer.shown()) {
+            liveAnswer.emitWhole(responseContent);
+        }
+    }
+
+    /**
+     * Field mode, once the reply is parsed: shows the field from the parsed (and
+     * rescued) object when it did not stream, and counts the outcome.
+     */
+    private static void finishFieldStream(LiveAnswerStream liveAnswer, LlmFallbackHandler.Fallback fallbackServed, Object parsed) {
+        if (liveAnswer == null || !liveAnswer.fieldMode()) {
+            return;
+        }
+        if (fallbackServed == null) {
+            liveAnswer.emitFieldOf(parsed);
+        }
+        liveAnswer.recordFieldOutcome();
+    }
+
+    /**
+     * After the output guardrails: when they blocked or changed a live answer, what
+     * it showed is retracted — the replacement follows.
+     */
+    private static void retractIfScreenedOut(LiveAnswerStream liveAnswer, String before, String after, boolean blocked, String changedBy) {
+        if (liveAnswer == null || (!blocked && Objects.equals(before, after))) {
+            return;
+        }
+        // Field mode: the client saw only the field (and, in a tool round without a
+        // JSON format, the prose around the JSON — visibleText reads the reply as that
+        // round streamed it), so a change elsewhere in the JSON (a redaction inside
+        // "analysis") changes nothing on screen — no flicker, no retraction counted. A
+        // block always retracts.
+        if (!blocked && liveAnswer.fieldMode() && Objects.equals(liveAnswer.visibleText(before), liveAnswer.visibleText(after))) {
+            return;
+        }
+        liveAnswer.retract(LiveAnswerStream.RETRACT_GUARDRAIL, changedBy);
+    }
+
+    /**
+     * Remembers the type of the last guardrail that did more than warn — the
+     * {@code cause} tag of the retraction metric. Only a registered type (a bounded
+     * set) is used as a tag; anything else is {@code other}.
+     */
+    private GuardrailOutcome noteTextChange(GuardrailOutcome outcome, AtomicReference<String> changedBy) {
+        if (outcome != null && outcome.action() != GuardrailAction.WARN) {
+            changedBy.set(guardrailService != null && guardrailService.types().contains(outcome.type()) ? outcome.type() : "other");
+        }
+        return outcome;
+    }
+
+    /**
+     * Streamed chat with the same-model recovery of {@code responseValidation}
+     * (R5), for a live {@code streamTextField} answer: every attempt streams its
+     * field through the live answer, and the listener retracts it before a re-ask.
+     * A truncation re-ask raises the output cap on the request.
+     */
+    private LegacyChatExecutor.ChatResult executeStreamingWithRecovery(FormatRetryRunner.Policy policy, StreamingChatModel streamingModel,
+                                                                       List<ChatMessage> messages, Task task, JsonResponseFormatPolicy jsonPolicy,
+                                                                       FormatRetryRunner.ContextShrinker shrinker,
+                                                                       FormatRetryRunner.ReaskListener listener,
+                                                                       IWritableConversationStep currentStep, FormatRetryRunner.ReaskGate gate,
+                                                                       IConversationMemory memory, String resolvedType,
+                                                                       Map<String, String> processedParams, LiveAnswerStream liveAnswer)
+            throws LifecycleException {
+        var outcome = formatRetryRunner.run(policy, messages, (msgs, maxTokens) -> {
+            liveAnswer.startRound(false);
+            var result = streamingLegacyChatExecutor.execute(streamingModel, msgs, liveAnswer.liveSink(), task, jsonPolicy, memory, resolvedType,
+                    processedParams, maxTokens);
+            return new FormatRetryRunner.Attempt(result.response() != null ? result.response() : "", result.metadata());
+        }, shrinker, turnBudget(memory.getTurnDeadline()), gate, listener);
+        recordRetry(currentStep, task, outcome);
+        return new LegacyChatExecutor.ChatResult(outcome.attempt().text(), outcome.attempt().metadata());
     }
 
     /**
@@ -4137,6 +4533,17 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
             for (ApiCall apiCall : httpCallsConfig.getHttpCalls()) {
                 if (httpCallName.equals(apiCall.getName())) {
+                    // The email approval gate (email plan v3 §8.1): a retrieval call is a
+                    // rule-driven httpcall like any other — a mail turn whose target has an
+                    // approval policy sends it only when readOnlyTools names it.
+                    var request = apiCall.getRequest();
+                    if (EmailApprovalGate.refusesRuleCall(memory, EmailApprovalGate.httpCallAddresses(apiCall.getName(),
+                            request != null ? request.getMethod() : null,
+                            request != null && request.getPath() != null ? HttpCallToolsProvider.normalizeEndpointPath(request.getPath()) : null))) {
+                        LOGGER.warnf("httpCall RAG '%s' not executed: the mail turn's approvalPolicy refuses httpcalls readOnlyTools does "
+                                + "not name", httpCallName);
+                        return null;
+                    }
                     // Found the named httpCall — execute it
                     try {
                         // Make current user input available to httpCall templates

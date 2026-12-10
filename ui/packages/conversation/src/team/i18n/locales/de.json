@@ -189,6 +189,32 @@
       "olderVersion": "Das ist eine frühere Version (v{{shown}}). Die aktuelle ist v{{current}}.",
       "showCurrent": "Aktuelle Version zeigen",
       "historyTrimmed": "Versionen vor v{{oldest}} werden nicht mehr aufbewahrt."
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "Beantwortet, aber vorzeitig beendet",
+        "noAnswer": "Keine Antwort",
+        "roundFailed": "Diese Runde ist fehlgeschlagen",
+        "failed": "Die Diskussion ist fehlgeschlagen"
+      },
+      "continuable": "Eine frühere Runde hat geantwortet; Sie können die Diskussion fortsetzen.",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "Kein Mitglied hat geantwortet.",
+        "NO_DECISION": "Abstimmung oder Urteil endete ohne Entscheidung, und es folgte keine Synthese.",
+        "SYNTHESIS_FAILED": "Der Synthese-Zug ist fehlgeschlagen, daher gibt es keine abschließende Antwort.",
+        "SYNTHESIS_NOT_RUN": "Die Synthesephase lief nie, daher gibt es keine abschließende Antwort.",
+        "TURN_LIMIT_REACHED": "Das Zuglimit hat die Diskussion vorzeitig beendet.",
+        "COST_CEILING_REACHED": "Die Kostenobergrenze hat die Diskussion vorzeitig beendet.",
+        "DISCUSSION_ERROR": "Die Diskussion wurde mit einem Fehler abgebrochen.",
+        "REJECTED_BY_HUMAN": "Ein Prüfer hat das Ergebnis abgelehnt.",
+        "APPROVAL_TIMED_OUT": "Die Freigabe ist abgelaufen und das Ergebnis wurde abgelehnt.",
+        "NO_PROGRESS": "Die Aufgabenfreigaben kamen nicht voran, daher wurde die Diskussion beendet."
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "Übersprungen",
+      "FAILED": "Fehlgeschlagen",
+      "TIMED_OUT": "Zeitüberschreitung"
     }
   },
   "taskBoard": {

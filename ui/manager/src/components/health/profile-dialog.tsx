@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import type { HealthProfile, MeasureUnit, ProfileViolation } from "@eddi/app-kit/lib/api/health";
 import { normalizeProfile, profileViolations } from "@eddi/app-kit/lib/api/health";
-import { useHealthPresets, useHealthProfile, useResetHealthProfile, useSaveHealthProfile } from "./use-agent-health";
+import { healthKeys, useHealthPresets, useHealthProfile, useResetHealthProfile, useSaveHealthProfile } from "./use-agent-health";
 import { AccessibleDialog, Button, Skeleton, getErrorMessage } from "./deps";
 import { measureLabel } from "./format";
 import { Field, NumberField, OverrideRows, ThresholdRows, Violations } from "./profile-fields";
@@ -16,14 +17,14 @@ export interface ProfileMeasureInfo {
 
 type SloKey = "agentTurnSuccess" | "apdexTMs" | "minTurnsForBurnAlert";
 
-/** A field holding text that is not a number blocks the save: NaN would serialise as null. */
+/** A field holding text that is not a finite number blocks the save: NaN and Infinity would serialise as null. */
 function hasInvalidNumber(p: HealthProfile): boolean {
   const nums = [
     ...Object.values(p.thresholds).flatMap((t) => [t.green, t.red]),
     ...Object.values(p.budgets),
     ...Object.values(p.slo),
   ];
-  return nums.some((n) => typeof n === "number" && Number.isNaN(n));
+  return nums.some((n) => typeof n === "number" && !Number.isFinite(n));
 }
 
 /** The profile editor: preset, critical measures, thresholds, cost budget, SLO and overrides, plus server-side violations shown inline at their path. Mounted only while the dialog is open so its draft always starts from the stored profile. */
@@ -42,6 +43,8 @@ function ProfileForm({
   const presets = useHealthPresets();
   const save = useSaveHealthProfile(agentId);
   const reset = useResetHealthProfile(agentId);
+  /** A save or a reset is in flight: both buttons stay disabled and both handlers refuse a second write. */
+  const busy = save.isPending || reset.isPending;
   const [draft, setDraft] = useState<HealthProfile>(() => normalizeProfile(initial));
   const [violations, setViolations] = useState<ProfileViolation[]>([]);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -60,6 +63,8 @@ function ProfileForm({
 
   /** Saves the draft. Unparseable numbers block the save client-side; otherwise a 400 from the server fills `violations` instead of closing the dialog. */
   const submit = () => {
+    // One write at a time: a second submit, or a save while the reset runs, is ignored.
+    if (busy) return;
     setViolations([]);
     if (hasInvalidNumber(draft)) {
       setBadNumber(true);
@@ -202,9 +207,12 @@ function ProfileForm({
             type="button"
             variant={confirmReset ? "destructive" : "outline"}
             size="sm"
-            // Save and reset never overlap: unordered, a save could land after the reset it raced.
-            disabled={reset.isPending || save.isPending}
-            onClick={() => (confirmReset ? reset.mutate(undefined, { onSuccess: onDone }) : setConfirmReset(true))}
+            disabled={busy}
+            onClick={() => {
+              if (busy) return;
+              if (confirmReset) reset.mutate(undefined, { onSuccess: onDone });
+              else setConfirmReset(true);
+            }}
             data-testid="health-profile-reset"
           >
             {confirmReset ? t("health.profile.confirmReset", "Confirm: back to defaults") : t("health.profile.reset", "Reset to defaults")}
@@ -213,8 +221,8 @@ function ProfileForm({
           <span />
         )}
         <div className="flex gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={onDone}>{t("common.cancel", "Cancel")}</Button>
-          <Button type="submit" size="sm" disabled={save.isPending || reset.isPending} data-testid="health-profile-save">{t("common.save", "Save")}</Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onDone} data-testid="health-profile-cancel">{t("common.cancel", "Cancel")}</Button>
+          <Button type="submit" size="sm" disabled={busy} data-testid="health-profile-save">{t("common.save", "Save")}</Button>
         </div>
       </div>
     </form>
@@ -235,11 +243,42 @@ export function ProfileDialog({
 }) {
   const { t } = useTranslation();
   const profile = useHealthProfile(agentId, open);
+  // The profile the editor opened on: the answer to a request this opening started. Held
+  // until the dialog closes, so a background refetch (window focus, a save elsewhere)
+  // never unmounts the form and throws away what is being typed; closing clears it, so
+  // the next opening waits for the server again.
+  const [opened, setOpened] = useState<HealthProfile | null>(null);
+  if (!open && opened !== null) setOpened(null);
+  const { refetch } = profile;
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    // A new request, after cancelling any still in flight: a GET that started before
+    // this opening may have read the profile before someone saved over it, and neither
+    // the cache nor an earlier request's late answer may start the draft. Cancelled
+    // explicitly, because a refetch on a query with no data yet joins the GET in flight
+    // rather than replacing it.
+    void (async () => {
+      await queryClient.cancelQueries({ queryKey: healthKeys.profile(agentId) });
+      const result = await refetch();
+      if (current && result.isSuccess && result.data !== undefined) setOpened(result.data);
+    })();
+    return () => {
+      current = false;
+    };
+  }, [open, refetch, queryClient, agentId]);
   return (
     <AccessibleDialog open={open} onClose={onClose} title={t("health.profile.title", "Health profile")} maxWidth="max-w-2xl" testId="health-profile-dialog">
-      {profile.isLoading && <Skeleton className="h-40 w-full" />}
-      {profile.isError && <p className="text-sm text-destructive" role="alert">{getErrorMessage(profile.error)}</p>}
-      {profile.data && <ProfileForm agentId={agentId} initial={profile.data} info={info} onDone={onClose} />}
+      {/* The draft starts from the profile as the server has it now: a reopened dialog
+          waits for its refetch, so a save cannot overwrite a newer profile with a cached one.
+          A failed refetch keeps the cached profile in `data`, so the editor needs the latest
+          fetch to have succeeded, not merely some data to show. */}
+      {opened === null && profile.isFetching && <Skeleton className="h-40 w-full" />}
+      {opened === null && profile.isError && !profile.isFetching && (
+        <p className="text-sm text-destructive" role="alert" data-testid="health-profile-load-error">{getErrorMessage(profile.error)}</p>
+      )}
+      {opened !== null && <ProfileForm agentId={agentId} initial={opened} info={info} onDone={onClose} />}
     </AccessibleDialog>
   );
 }

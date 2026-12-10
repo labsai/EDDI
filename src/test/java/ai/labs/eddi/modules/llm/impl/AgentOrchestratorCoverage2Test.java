@@ -332,6 +332,25 @@ class AgentOrchestratorCoverage2Test {
         assertTrue(recordedArgs.contains("<REDACTED>"));
     }
 
+    /**
+     * A later turn's tool context matches its pin / exclude patterns against the
+     * call's source (and an http tool's endpoint), which the trace must therefore
+     * carry once the run ends.
+     */
+    @Test
+    void trace_recordsTheCallsSource() throws Exception {
+        var task = twoToolTask();
+        ChatModel chatModel = mock(ChatModel.class);
+        var calcReq = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"1+1\"}").build();
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(calcReq)).thenReturn(text("done"));
+
+        var result = orchestrator.executeIfToolsEnabled(chatModel, "sys", List.of(UserMessage.from("calc")), task, memory);
+
+        var callStep = result.trace().stream().filter(e -> "tool_call".equals(e.get("type"))).findFirst().orElseThrow();
+        assertEquals("builtin", callStep.get("source"));
+        assertFalse(callStep.containsKey("endpoint"), "only an httpcall tool has an endpoint");
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     // maxPausesPerTurn — clamping arms (private static, reflection)
     // ═══════════════════════════════════════════════════════════════════

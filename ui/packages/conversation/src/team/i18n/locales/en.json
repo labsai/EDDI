@@ -189,6 +189,32 @@
       "olderVersion": "This is an earlier version (v{{shown}}). The current one is v{{current}}.",
       "showCurrent": "Show the current version",
       "historyTrimmed": "Versions before v{{oldest}} are no longer kept."
+    },
+    "outcome": {
+      "title": {
+        "cutShort": "Answered, but cut short",
+        "noAnswer": "No answer",
+        "roundFailed": "This round failed",
+        "failed": "The discussion failed"
+      },
+      "continuable": "An earlier round answered; you can continue the discussion.",
+      "reason": {
+        "NO_MEMBER_ANSWERED": "No member answered.",
+        "NO_DECISION": "The vote or verdict ended without a decision, and no synthesis followed.",
+        "SYNTHESIS_FAILED": "The synthesis turn failed, so there is no final answer.",
+        "SYNTHESIS_NOT_RUN": "The synthesis phase never ran, so there is no final answer.",
+        "TURN_LIMIT_REACHED": "The turn limit ended the discussion early.",
+        "COST_CEILING_REACHED": "The cost ceiling ended the discussion early.",
+        "DISCUSSION_ERROR": "The discussion stopped with an error.",
+        "REJECTED_BY_HUMAN": "A reviewer rejected the result.",
+        "APPROVAL_TIMED_OUT": "The approval timed out and the result was rejected.",
+        "NO_PROGRESS": "The task approvals made no progress, so the discussion was ended."
+      }
+    },
+    "turnOutcome": {
+      "SKIPPED": "Skipped",
+      "FAILED": "Failed",
+      "TIMED_OUT": "Timed out"
     }
   },
   "taskBoard": {
