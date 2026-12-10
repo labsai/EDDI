@@ -59,7 +59,7 @@ class OrgHandOffGuardTest {
      * A variable, field or parameter typed as an executor, whatever it is called.
      */
     private static final Pattern EXECUTOR_DECLARATION = Pattern
-            .compile("\b(?:Scheduled)?(?:ExecutorService|Executor|ManagedExecutor)\s+(\w+)\s*[;=,)]");
+            .compile("\\b(?:Scheduled)?(?:ExecutorService|Executor|ManagedExecutor)\\s+(\\w+)\\s*[;=,)]");
     private static final Pattern PROPAGATES = Pattern.compile("\\bOrgPropagation\\b|\\bOrgCapturedTask\\b");
 
     /**
@@ -67,20 +67,28 @@ class OrgHandOffGuardTest {
      * deciding the hand-off needs no org (and then say so in the class instead).
      */
     private static final Set<String> NOT_YET_PROPAGATING = Set.of(
-            "A2AInFlightLimiter", "AgentDeploymentManagement", "AgentTestRunner", "AgentTestService", "AlertDispatcher",
-            "ApiCallsTask", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader", "BoundedFanOut", "BoundedHostResolver",
-            "BoundedLogStore", "CascadingModelExecutor", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
-            "ClusterPresence", "ClusterWatcher", "ConversationTitleService", "EmailReplyComposer", "EmailReplySender",
+            "A2AInFlightLimiter", "AgentDeploymentManagement", "AgentTestRunner", "AgentTestService",
+            "AlertDeliveryStage", "AlertDispatcher", "AlertEngine", "ApiCallsTask",
+            "AttachmentGrantBackfill", "AuditKeyring", "AuditLedgerService", "BoundedBodyReader",
+            "BoundedFanOut", "BoundedHostResolver", "BoundedListingMcpTransport", "BoundedLogStore",
+            "CascadingModelExecutor", "ClusterActivityLog", "ClusterAdminService", "ClusterHitlRecovery",
+            "ClusterPresence", "ClusterWatcher", "ConversationHitlService", "ConversationMemoryStore",
+            "ConversationTitleService", "DrainBarrier", "EmailReplyComposer", "EmailReplySender",
             "GroupApprovedResultActions", "GroupConversationService", "GroupHitlCoordinator", "GroupTieBreakPauses",
-            "GuardrailModelClient", "HitlCrashRecoveryObserver", "HttpCallToolsProvider", "HttpClientModule", "JetStreamEventBus",
-            "KvLeaseManager", "LlmConfiguration", "LlmTask", "McpCallsTask", "MetricsScrapeRoute", "NatsClusterRpc",
-            "NatsConnectionManager", "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler",
-            "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook", "PhaseExecutionEngine", "PostgresAuditStore",
+            "GuardrailModelClient", "HealthTurnRecorder", "HitlCrashRecoveryObserver", "HttpCallToolsProvider",
+            "HttpClientModule", "JetStreamEventBus", "KnowledgeBaseReembedService", "KvLeaseManager",
+            "LlmConfiguration", "LlmTask", "McpCallsTask", "McpToolProviderManager",
+            "MetricsScrapeRoute", "MongoEmailMessageLedger", "NatsClusterRpc", "NatsConnectionManager",
+            "NatsLeaseManager", "OAuthTokenService", "ObservableChatModel", "OffloadingScheduler",
+            "OpenAiConversationBridge", "OperatorRevisionCheck", "OutboundHttp", "OutputMatchHook",
+            "PhaseExecutionEngine", "PostgresAuditStore", "PostgresConversationMemoryStore", "PostgresEmailMessageLedger",
             "PostgresFieldIndexSwaps", "PostgresSubstringSearchIndexes", "ProgressLogger", "RagSourceIngestionService",
-            "RestAgentEngineStreaming", "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload", "RestClusterAdmin",
-            "RestCoordinatorAdmin", "RestGroupConversation", "RestLogAdmin", "RestRagIngestion", "RetryConfiguration",
-            "SampledAuditRecorder", "SchedulePollerService", "ServiceConvergenceJudge", "SlackEventHandler",
-            "SlackInteractivityHandler", "TaskForceEngine", "ToolExecutionService", "ToolLoopRunner", "UnrestrictedSecretsCheck",
+            "RestAlertEvents", "RestApprovalAnalytics", "RestAttachmentUpload",
+            "RestClusterAdmin", "RestCoordinatorAdmin", "RestGroupConversation", "RestLogAdmin",
+            "RestRagIngestion", "RestTeamsWebhook", "RetryConfiguration", "SampledAuditRecorder",
+            "SchedulePollerService", "ServiceConvergenceJudge", "SlackEventHandler", "SlackInteractivityHandler",
+            "SseChannel", "SseStreams", "StreamingLegacyChatExecutor", "TaskForceEngine",
+            "TeamsActivityHandler", "ToolExecutionService", "ToolLoopRunner", "UnrestrictedSecretsCheck",
             "UserEventHub", "WebScraperTool", "WorkspaceNotifications");
 
     /**
@@ -94,8 +102,8 @@ class OrgHandOffGuardTest {
         }
         Matcher declaration = EXECUTOR_DECLARATION.matcher(text);
         while (declaration.find()) {
-            Pattern call = Pattern.compile("\b" + Pattern.quote(declaration.group(1))
-                    + "(?:\(\))?\s*\.\s*(?:execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay|invokeAll|invokeAny)\(");
+            Pattern call = Pattern.compile("\\b" + Pattern.quote(declaration.group(1))
+                    + "(?:\\(\\))?\\s*\\.\\s*(?:execute|submit|schedule|scheduleAtFixedRate|scheduleWithFixedDelay|invokeAll|invokeAny)\\(");
             if (call.matcher(text).find()) {
                 return true;
             }

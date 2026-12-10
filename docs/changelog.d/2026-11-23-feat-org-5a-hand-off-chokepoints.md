@@ -76,3 +76,4 @@ chokepoints. `OrgHandOffGuardTest` pins them, and the later packages work throug
   - either coordinator's submit-under;
   - any of the three marker reads from the original task.
 - **Guard follow-up:** the guard also catches `submit`, `execute` and `schedule*` calls on any variable declared as an executor, whatever its name or argument (`worker.submit(task)`), with fixtures for it.
+- **Guard fix:** the two regex literals in `OrgHandOffGuardTest` now escape their backslashes (they did not compile). With the guard actually running, 18 classes it newly sees (alert, conversation-store, SSE, Teams, email-ledger and similar hand-offs this PR does not touch) are listed in `NOT_YET_PROPAGATING` as known leftovers for a later package; `RestAgentEngineStreaming` no longer hands work off and left the list.
