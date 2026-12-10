@@ -485,10 +485,10 @@ describe("ChannelDetailPage — email integration", () => {
     defaultTargetName: "default",
   };
 
-  // Registered in the same call, so it wins over a per-test `:id` handler, which
+  // Listed first: msw tries handlers in the order given, and a per-test `:id` handler
   // would otherwise answer the descriptors request with the channel itself.
   function installHandlers(...handlers: Parameters<typeof server.use>) {
-    server.use(...handlers, http.get("*/channelstore/channels/descriptors", () => HttpResponse.json([])));
+    server.use(http.get("*/channelstore/channels/descriptors", () => HttpResponse.json([])), ...handlers);
   }
 
   function useEmailChannel() {
