@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.health.postgres;
 
 import ai.labs.eddi.engine.health.HealthStoreException;
 import ai.labs.eddi.engine.health.IHealthTurnStore;
+import ai.labs.eddi.engine.health.model.ConversationActivity;
 import ai.labs.eddi.engine.health.model.HealthFailure;
 import ai.labs.eddi.engine.health.model.HealthDeletedRows;
 import ai.labs.eddi.engine.health.model.HealthPortfolioSessions;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -108,6 +110,7 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
                 actions TEXT[],
                 discarded BOOLEAN NOT NULL DEFAULT FALSE,
                 discarded_at_ms BIGINT,
+                self_reported_outcome VARCHAR(32),
                 written_at_ms BIGINT,
                 PRIMARY KEY (conversation_id, execution_id)
             )
@@ -130,14 +133,32 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
             // Late rows only: the self-heal finds them by when they were written.
             "CREATE INDEX IF NOT EXISTS idx_health_turns_written_late ON health_turns (written_at_ms) WHERE written_at_ms IS NOT NULL"};
 
-    /** Columns added after the table first shipped on development branches. */
-    static final String[] ADD_COLUMNS = {"ALTER TABLE health_turns ADD COLUMN IF NOT EXISTS written_at_ms BIGINT"};
+    /**
+     * The late-write stamp, added after the table first shipped on development
+     * branches; checked in the catalog first, like
+     * {@link #HAS_SELF_REPORTED_COLUMN}.
+     */
+    static final String HAS_WRITTEN_AT_COLUMN = "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('health_turns') "
+            + "AND attname = 'written_at_ms' AND NOT attisdropped";
+    static final String ADD_WRITTEN_AT_COLUMN = "ALTER TABLE health_turns ADD COLUMN IF NOT EXISTS written_at_ms BIGINT";
+
+    /**
+     * Added in H3; a table created before lacks it. Checked in the catalog first:
+     * even with {@code IF NOT EXISTS} an {@code ALTER TABLE} takes an ACCESS
+     * EXCLUSIVE lock, on every node start. The table checked is the one the search
+     * path resolves {@code health_turns} to — the one the statements use — not a
+     * namesake in another schema.
+     */
+    static final String HAS_SELF_REPORTED_COLUMN = "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('health_turns') "
+            + "AND attname = 'self_reported_outcome' AND NOT attisdropped";
+    static final String ADD_SELF_REPORTED_COLUMN = "ALTER TABLE health_turns ADD COLUMN IF NOT EXISTS self_reported_outcome VARCHAR(32)";
 
     /** The columns a row write binds, in bind order. */
     static final List<String> WRITTEN = List.of("conversation_id", "execution_id", "step_index", "agent_id", "agent_version",
             "previous_agent_version", "user_id", "origin", "day", "recorded_at_ms", "updated_at_ms", "cost_usd", "discarded_cost_usd",
             "input_tokens", "output_tokens", "total_tokens", "duration_ms", "error_kind", "paused", "failures", "fallback_served", "tool_calls",
-            "tool_failures", "tool_refusals", "guardrail_trips", "user_input", "agent_output", "last_output_question", "actions", "discarded");
+            "tool_failures", "tool_refusals", "guardrail_trips", "user_input", "agent_output", "last_output_question", "actions", "discarded",
+            "self_reported_outcome");
 
     /** Columns a replace does not overwrite with the written value. */
     private static final Set<String> NOT_REPLACED = Set.of("conversation_id", "execution_id", "day", "recorded_at_ms", "discarded");
@@ -170,17 +191,50 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
 
     static final String BY_CONVERSATION = SELECT
             + "WHERE conversation_id = ? AND recorded_at_ms IS NOT NULL ORDER BY step_index, recorded_at_ms LIMIT ?";
+    static final String BY_CONVERSATION_STEPS = SELECT
+            + "WHERE conversation_id = ? AND step_index >= ? AND step_index < ? AND recorded_at_ms IS NOT NULL ORDER BY step_index, recorded_at_ms "
+            + "LIMIT ?";
+    static final String CONVERSATIONS_UPDATED_BETWEEN = "SELECT conversation_id, MAX(updated_at_ms) AS last FROM health_turns "
+            + "WHERE updated_at_ms >= ? AND updated_at_ms < ? AND recorded_at_ms IS NOT NULL GROUP BY conversation_id "
+            + "ORDER BY last, conversation_id LIMIT ?";
+    /** As above, after the pair (since, conversation id) in its order. */
+    static final String CONVERSATIONS_UPDATED_AFTER = "SELECT conversation_id, MAX(updated_at_ms) AS last FROM health_turns "
+            + "WHERE updated_at_ms >= ? AND updated_at_ms < ? AND recorded_at_ms IS NOT NULL GROUP BY conversation_id "
+            + "HAVING MAX(updated_at_ms) > ? OR (MAX(updated_at_ms) = ? AND conversation_id > ?) ORDER BY last, conversation_id LIMIT ?";
     static final String BY_AGENT_DAYS = SELECT + "WHERE agent_id = ? AND day >= ? AND day <= ? ORDER BY day, recorded_at_ms LIMIT ?";
     static final String BY_AGENT_DAY = SELECT + "WHERE agent_id = ? AND day = ?";
     static final String BY_USER = SELECT + "WHERE user_id = ? AND recorded_at_ms IS NOT NULL ORDER BY recorded_at_ms DESC LIMIT ?";
     static final String CONVERSATIONS_UPDATED_SINCE = "SELECT DISTINCT conversation_id FROM health_turns "
             + "WHERE updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?) LIMIT ?";
+    /**
+     * The (conversation, agent) pairs of at most {@code limit} conversations: the
+     * limit counts conversations, so a conversation with two agents does not take
+     * the room of another.
+     */
     static final String CONVERSATION_AGENTS_UPDATED_SINCE = "SELECT DISTINCT conversation_id, agent_id FROM health_turns "
-            + "WHERE updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?) LIMIT ?";
+            + "WHERE (updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?)) AND conversation_id IN (SELECT DISTINCT conversation_id "
+            + "FROM health_turns WHERE (updated_at_ms >= ? OR (day IS NULL AND discarded_at_ms >= ?)) AND conversation_id IS NOT NULL LIMIT ?)";
     /** The delete and the days of what it deleted, in one statement. */
     static final String DELETE_CONVERSATION_RETURNING = "DELETE FROM health_turns WHERE conversation_id = ? RETURNING agent_id, day";
     static final String DELETE_USER_RETURNING = "DELETE FROM health_turns WHERE user_id = ? RETURNING agent_id, day";
     static final String DELETE_OLDER = "DELETE FROM health_turns WHERE day < ? OR (day IS NULL AND discarded_at_ms < ?)";
+
+    /**
+     * The longest a turn-row write (and a discard batch) may run, lock waits
+     * included, before PostgreSQL cancels it — and with it the uncommitted row. The
+     * rollup's self-heal scans for rows by their capture or write time, one minute
+     * ({@code HealthRollupService.SELF_HEAL_GRACE}) behind the clock; the recorder
+     * treats a row more than half that old as late and stamps it with the time its
+     * write starts. A write that waited on a row lock for longer than the rest of
+     * the grace would commit a row whose time the self-heal had already scanned
+     * past, and if the node then stopped before its dirty mark was flushed, the
+     * day's counts would stay stale. Bounded here, such a write fails instead
+     * (counted in {@code eddi_health_dropped_total}). The first ingestion write
+     * after a start also runs the schema DDL, which has its own budget of the same
+     * length, so such a write is bounded at twice that (plus a wait on another
+     * thread's DDL): still inside the rest of the grace.
+     */
+    static final int WRITE_TIMEOUT_SECONDS = 15;
 
     /** Rows fetched per round trip while a rollup streams an agent-day. */
     static final int STREAM_FETCH_SIZE = 500;
@@ -193,17 +247,54 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         this.dataSourceInstance = dataSourceInstance;
     }
 
-    private synchronized void ensureSchema() {
+    /**
+     * Adds a column only when the catalog lacks it: even with {@code IF NOT EXISTS}
+     * an {@code ALTER TABLE} waits for an ACCESS EXCLUSIVE lock, and a node
+     * starting during a long streaming read would queue every later reader behind
+     * it. The {@code ALTER} is bounded like the other schema statements.
+     */
+    private static void addColumnIfMissing(Statement statement, String hasColumn, String addColumn, boolean bounded, long deadlineNanos)
+            throws SQLException {
+        boolean present;
+        try (ResultSet column = statement.executeQuery(hasColumn)) {
+            present = column != null && column.next();
+        }
+        if (!present) {
+            executeDdl(statement, addColumn, bounded, deadlineNanos);
+        }
+    }
+
+    /**
+     * Creates the schema if this node has not, with no time bound: reads, deletes
+     * and the erasure verification counts must reach their statement even on a
+     * replica whose index build or DDL lock wait is slow, so they wait for the DDL
+     * as they did before the ingestion bound existed.
+     */
+    private void ensureSchema() {
+        ensureSchema(false);
+    }
+
+    /**
+     * The schema step of an ingestion write (a turn row or a discard batch): the
+     * DDL shares a budget of {@link #WRITE_TIMEOUT_SECONDS}, so a first write stays
+     * inside the self-heal grace. Only these writes carry the bound.
+     */
+    private void ensureSchemaBounded() {
+        ensureSchema(true);
+    }
+
+    private synchronized void ensureSchema(boolean bounded) {
         if (schemaInitialized) {
             return;
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            for (String column : ADD_COLUMNS) {
-                statement.execute(column);
-            }
+            long deadline = bounded ? System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_TIMEOUT_SECONDS) : 0L;
+            executeDdl(statement, CREATE_TABLE, bounded, deadline);
+            // Before the indexes: one of them is on written_at_ms.
+            addColumnIfMissing(statement, HAS_WRITTEN_AT_COLUMN, ADD_WRITTEN_AT_COLUMN, bounded, deadline);
+            addColumnIfMissing(statement, HAS_SELF_REPORTED_COLUMN, ADD_SELF_REPORTED_COLUMN, bounded, deadline);
             for (String index : CREATE_INDEXES) {
-                statement.execute(index);
+                executeDdl(statement, index, bounded, deadline);
             }
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -211,6 +302,22 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
             // schemaInitialized stays false so the next call retries the DDL.
             throw new HealthStoreException("Could not create the " + TABLE + " schema", e);
         }
+    }
+
+    /**
+     * One schema statement. On an ingestion write it is bounded by what is left of
+     * the schema budget, so a lock wait in the first write's DDL cannot outlast
+     * {@link #WRITE_TIMEOUT_SECONDS}; on every other path it is unbounded.
+     */
+    private static void executeDdl(Statement statement, String sql, boolean bounded, long deadlineNanos) throws SQLException {
+        if (bounded) {
+            long remaining = deadlineNanos - System.nanoTime();
+            if (remaining <= 0) {
+                throw new SQLException("The " + TABLE + " schema setup exceeded " + WRITE_TIMEOUT_SECONDS + "s");
+            }
+            statement.setQueryTimeout((int) Math.max(1, TimeUnit.NANOSECONDS.toSeconds(remaining)));
+        }
+        statement.execute(sql);
     }
 
     @Override
@@ -224,8 +331,9 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
     }
 
     private void write(String sql, HealthTurn turn, Instant lateWrittenAt) {
-        ensureSchema();
+        ensureSchemaBounded();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
             bind(connection, statement, turn);
             setLong(statement, WRITTEN.size() + 1, millis(lateWrittenAt));
             statement.executeUpdate();
@@ -265,7 +373,8 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         s.setBoolean(i++, turn.agentOutput());
         s.setBoolean(i++, turn.lastOutputWasQuestion());
         s.setArray(i++, connection.createArrayOf("text", turn.actions().toArray(new String[0])));
-        s.setBoolean(i, turn.discarded());
+        s.setBoolean(i++, turn.discarded());
+        s.setString(i, turn.selfReportedOutcome());
     }
 
     private static Long millis(Instant instant) {
@@ -307,10 +416,11 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
         if (replacing == null || replacing.conversationId() == null || executionIds == null || executionIds.isEmpty()) {
             return 0L;
         }
-        ensureSchema();
+        ensureSchemaBounded();
         long at = (lateWrittenAt != null ? lateWrittenAt : replacing.updatedAt() != null ? replacing.updatedAt() : Instant.now()).toEpochMilli();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(MARK_DISCARDED)) {
+            statement.setQueryTimeout(WRITE_TIMEOUT_SECONDS);
             Set<String> ids = new LinkedHashSet<>(executionIds);
             for (String executionId : ids) {
                 statement.setString(1, replacing.conversationId());
@@ -333,6 +443,43 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
             s.setString(1, conversationId);
             s.setInt(2, Math.max(1, limit));
         });
+    }
+
+    @Override
+    public List<HealthTurn> findByConversationSteps(String conversationId, int fromStep, Integer toStep, int limit) {
+        return query(BY_CONVERSATION_STEPS, "Could not read the health turns of a conversation", s -> {
+            s.setString(1, conversationId);
+            s.setInt(2, fromStep);
+            s.setInt(3, toStep == null ? Integer.MAX_VALUE : toStep);
+            s.setInt(4, Math.max(1, limit));
+        });
+    }
+
+    @Override
+    public List<ConversationActivity> conversationsUpdatedBetween(Instant since, String afterConversationId, Instant until, int limit) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection
+                        .prepareStatement(afterConversationId == null ? CONVERSATIONS_UPDATED_BETWEEN : CONVERSATIONS_UPDATED_AFTER)) {
+            int i = 1;
+            statement.setLong(i++, since.toEpochMilli());
+            statement.setLong(i++, until.toEpochMilli());
+            if (afterConversationId != null) {
+                statement.setLong(i++, since.toEpochMilli());
+                statement.setLong(i++, since.toEpochMilli());
+                statement.setString(i++, afterConversationId);
+            }
+            statement.setInt(i, Math.max(1, limit));
+            List<ConversationActivity> found = new ArrayList<>();
+            try (ResultSet r = statement.executeQuery()) {
+                while (r.next()) {
+                    found.add(new ConversationActivity(r.getString(1), Instant.ofEpochMilli(r.getLong(2))));
+                }
+            }
+            return found;
+        } catch (SQLException e) {
+            throw new HealthStoreException("Could not read the conversations of recent health turns", e);
+        }
     }
 
     @Override
@@ -648,7 +795,9 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
                 PreparedStatement statement = connection.prepareStatement(CONVERSATION_AGENTS_UPDATED_SINCE)) {
             statement.setLong(1, at);
             statement.setLong(2, at);
-            statement.setInt(3, Math.max(1, limit));
+            statement.setLong(3, at);
+            statement.setLong(4, at);
+            statement.setInt(5, Math.max(1, limit));
             try (ResultSet r = statement.executeQuery()) {
                 while (r.next()) {
                     consumer.accept(r.getString(1), r.getString(2));
@@ -811,7 +960,8 @@ public class PostgresHealthTurnStore implements IHealthTurnStore {
                 longValue(r, "input_tokens"), longValue(r, "output_tokens"), longValue(r, "total_tokens"), longValue(r, "duration_ms"),
                 r.getString("error_kind"), r.getBoolean("paused"), failuresOf(r.getString("failures")), r.getBoolean("fallback_served"),
                 r.getInt("tool_calls"), r.getInt("tool_failures"), r.getInt("tool_refusals"), r.getInt("guardrail_trips"), r.getBoolean("user_input"),
-                r.getBoolean("agent_output"), r.getBoolean("last_output_question"), actions, r.getBoolean("discarded"));
+                r.getBoolean("agent_output"), r.getBoolean("last_output_question"), actions, r.getBoolean("discarded"),
+                r.getString("self_reported_outcome"));
     }
 
     private static Integer integer(ResultSet r, String column) throws SQLException {

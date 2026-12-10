@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.exception;
 
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.engine.org.OrgNeutral;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
@@ -22,6 +23,7 @@ import jakarta.ws.rs.ext.Provider;
  * reference and the asker, never from a value.
  */
 @Provider
+@OrgNeutral("maps an exception to an HTTP response; reads no org data")
 public class SecretNotGrantedExceptionMapper implements ExceptionMapper<SecretResolver.SecretNotGrantedException> {
 
     @Override

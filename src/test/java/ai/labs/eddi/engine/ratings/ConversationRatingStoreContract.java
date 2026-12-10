@@ -73,6 +73,18 @@ public interface ConversationRatingStoreContract {
     }
 
     @Test
+    default void committedReadSeesWhatWasJustSaved() {
+        IConversationRatingStore store = store();
+        store.upsert(stars("c1", "a1", 1, 1, "u1"));
+        store.upsert(rating("c1", 2, "a1", 1, Scale.THUMBS, 0, "u1", List.of(), null, "chat-ui"));
+        store.upsert(stars("c2", "a1", 1, 5, "u1"));
+
+        assertEquals(store.readByConversation("c1"), store.readByConversationCommitted("c1"));
+        assertEquals(List.of(-1, 2), store.readByConversationCommitted("c1").stream().map(ConversationRating::stepIndex).toList());
+        assertTrue(store.readByConversationCommitted("none").isEmpty());
+    }
+
+    @Test
     default void conversationAndStepRatingsAreSeparateRows() {
         IConversationRatingStore store = store();
         store.upsert(stars("c1", "a1", 1, 4, "u1"));
