@@ -263,6 +263,8 @@ Phase G1 of [`rag-ingestion-source-types-plan.md`](../../planning/rag-ingestion-
   - `rag.md`: a `cannotDownloadFile` / `cannotExportFile` 403 is permanent and is not preserved by the
     unreachable rule.
 
+- **Merge of `main` on 2026-12-10 (#1452, #1521), operator revision 107.** The prompt keeps its one-line Drive pointer into `rag.md`; the lineage file is the union of both sides' lines (the Manager UI Unit shard failed because `throughRevision` lagged the bumped revision).
+
 ### Not done
 
 - No save-time check of the connection's binding or allowlist (the run refuses, naming the rule);
