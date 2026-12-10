@@ -384,7 +384,7 @@ spec:
         - name: grafana-dashboard-provider
           configMap:
             name: grafana-dashboard-provider
-        # One ConfigMap per dashboard (the Full Metrics Reference is two, see
+        # One ConfigMap per dashboard (the Full Metrics Reference is three, see
         # the kustomization), projected into the single directory the provider reads.
         - name: grafana-dashboards
           projected:
@@ -395,6 +395,8 @@ spec:
                   name: grafana-dashboard-full-metrics-1
               - configMap:
                   name: grafana-dashboard-full-metrics-2
+              - configMap:
+                  name: grafana-dashboard-full-metrics-3
               - configMap:
                   name: grafana-dashboard-observability
 ---
