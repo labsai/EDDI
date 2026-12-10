@@ -175,6 +175,17 @@ public interface IHealthOutcomeStore {
     Map<String, HealthPortfolioSessions> portfolioSessions(Collection<String> agentIds, LocalDate baselineFrom, LocalDate windowFrom, LocalDate to,
                                                            Collection<String> interactive, Collection<String> origins);
 
+    /**
+     * What an outcome event is matched by: per conversation of one agent, its
+     * earliest session that carries any of the given business references (stored
+     * forms, {@code HealthRefs}) — the session that set the reference, chosen
+     * before any cap so that recency never cuts it off; of those, the ones that
+     * started at or before {@code startedBy} ({@code null}: every one; a session
+     * without a start counts as started), newest start first, at most
+     * {@code limit}.
+     */
+    List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, Instant startedBy, int limit);
+
     /** A user's sessions, newest first, at most {@code limit} — GDPR export. */
     List<HealthOutcome> findByUserId(String userId, int limit);
 
