@@ -34,6 +34,7 @@ import ai.labs.eddi.engine.mail.SenderAuthenticator;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.InputData;
@@ -554,16 +555,64 @@ public class EmailInboundProcessor {
             return defer(ctx, row, startOfUtcDay(now).plus(Duration.ofDays(1)), "throttled", EmailMetrics.THROTTLED, now);
         }
 
-        // 13. The claim. Nothing has left EDDI yet: a claim whose node dies is given
+        // 13. The email approval gate (email plan v3 §8.1). A GROUP target never has
+        // one
+        // (refused at save). firstContact asks the ledger, so it is decided only for
+        // that policy; a mail whose conversation start an approver already let through
+        // does not wait a second time.
+        // The gate is the conversation's own target's, never this mail's routing:
+        // the plus-tag and the subject word are the sender's to choose, and a reply
+        // continues its thread's conversation whatever target it routes to. Unknown
+        // (the conversation's agent cannot be read, or no single target names it):
+        // fail closed. Every tool call waits, and the mail is held before the agent
+        // runs whenever any agent target would hold one.
+        ChannelTarget gateTarget = existingConversation == null
+                ? target
+                : gateTargetOf(ctx.integration(), target, existingConversation);
+        if (gateTarget == null) {
+            LOGGER.warnf("Email integration %s: mail %s continues conversation %s, whose target could not be determined; the strictest "
+                    + "approval gate of its agent targets applies", sanitize(id), row.id(), sanitize(existingConversation));
+        } else if (gateTarget != target) {
+            LOGGER.infof("Email integration %s: mail %s was routed to target '%s' but continues a conversation of target '%s', whose "
+                    + "approval gate applies", sanitize(id), row.id(), sanitize(target.getName()), sanitize(gateTarget.getName()));
+        }
+        ChannelTarget.ApprovalPolicy approvalPolicy = existingConversation == null && target.getType() == ChannelTarget.TargetType.GROUP
+                ? ChannelTarget.ApprovalPolicy.NONE
+                : gateTarget == null ? strictestPolicy(ctx.integration()) : gateTarget.effectiveApprovalPolicy();
+        // The approval binds the mail that was held, not its Message-ID (which any mail
+        // can carry): only a mail hashing as the held one did runs without a second
+        // hold. Kept in its own field, so a deferral or a retry in between keeps it.
+        String rawHash = sha256Hex(raw);
+        boolean startApproved = EmailApprovalNotes.START_APPROVED.equals(row.approvalState())
+                || EmailApprovalNotes.START_REOPENING.equals(row.approvalState());
+        boolean approvedMail = startApproved && rawHash.equalsIgnoreCase(String.valueOf(row.contentHash()));
+        if (startApproved && !approvedMail) {
+            LOGGER.warnf("Email integration %s: mail %s carries the Message-ID of a mail an approver let through, but not its content; it "
+                    + "waits for approval again", sanitize(id), row.id());
+        }
+        boolean preRun = !approvedMail && (approvalPolicy == ChannelTarget.ApprovalPolicy.EVERY_TURN
+                || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT
+                        && (gateTarget == null || isFirstContact(id, sender, authenticated, gateTarget, row)));
+        ChannelTarget gateSource = gateTarget != null ? gateTarget : target;
+        Context approvalGate = EmailApprovalGate.contextValue(approvalPolicy.json(), gateTarget == null ? List.of() : gateTarget.getReadOnlyTools(),
+                preRun, rejectedReply(gateSource, settings), preRunReason(gateSource, authenticated), preRun ? heldMailView(parsed) : null);
+
+        // 14. The claim. Nothing has left EDDI yet: a claim whose node dies is given
         // back and the (unmarked) mail processed again.
         Instant deadline = now.plus(strandedAfter);
         if (!ledger.transition(row.id(), State.RECEIVED, State.CLAIMED, null, deadline, null, true, now)) {
             count(ctx, EmailMetrics.DEFERRED);
             return Disposition.DEFERRED;
         }
+        // An approval whose reopening was not finished is finished by the claim: from
+        // here the mail runs, so a row still marked "being reopened" must not be
+        // reopened (and run) a second time by the sweep.
+        if (EmailApprovalNotes.START_REOPENING.equals(row.approvalState())) {
+            ledger.transitionApproval(row.id(), EmailApprovalNotes.START_REOPENING, EmailApprovalNotes.START_APPROVED, null, now);
+        }
         int attempt = row.attempts() + 1;
         String input = renderInput(settings.inputTemplate(), mailData(parsed, List.of(), true, addressed));
-        // 14. The point of no return, immediately before the first side effect (a
+        // 15. The point of no return, immediately before the first side effect (a
         // conversation's CONVERSATION_START turn, a group discussion, the turn). From
         // here on the mail runs at most once.
         if (!ledger.transition(row.id(), State.CLAIMED, State.TURN_SUBMITTED, null, deadline, null, false, now)) {
@@ -590,7 +639,14 @@ public class EmailInboundProcessor {
             String conversationId = existingConversation;
             double costBefore = owner != null ? owner.cost() : 0.0;
             if (conversationId == null) {
-                conversationId = startConversation(target.getTargetId(), userId, id, intent);
+                // A mail that waits before the agent runs pauses the new conversation
+                // before CONVERSATION_START: the start context then also carries the mail,
+                // so the sender's in-thread notice and the approver see what it is about.
+                conversationId = startConversation(target.getTargetId(), userId, id, intent, approvalGate,
+                        preRun ? mailData(parsed, List.of(), false, addressed) : null);
+                if (preRun && stateOf(conversationId) == ConversationState.AWAITING_HUMAN) {
+                    return heldBeforeStart(ctx, row, conversationId, rawHash, now);
+                }
             }
             ledger.transition(row.id(), State.TURN_SUBMITTED, State.TURN_SUBMITTED, conversationId, deadline, null, false, now);
             List<Map<String, Object>> attachmentData = new ArrayList<>();
@@ -602,6 +658,9 @@ public class EmailInboundProcessor {
             // Every mail turn re-asserts the taint, also on a conversation that is older
             // than the stored taint.
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
+            if (approvalGate != null) {
+                context.put(EmailApprovalGate.CONTEXT_KEY, approvalGate);
+            }
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true, addressed));
             InputData inputData = new InputData(input, context);
             // The turn carries the mail's ledger key: a turn submitted again for the same
@@ -736,11 +795,273 @@ public class EmailInboundProcessor {
         return known;
     }
 
-    private String startConversation(String agentId, String userId, String integrationId, String intent) throws Exception {
+    /** The most of a held mail's text the approver is shown. */
+    static final int HELD_MAIL_EXCERPT_CHARS = 2000;
+    /** The most attachment names the approver is shown. */
+    static final int HELD_MAIL_MAX_ATTACHMENTS = 20;
+
+    /**
+     * What the approver of a held mail is shown of it (email plan v3 §8.1): sender,
+     * subject, whether the sender was authenticated, the attachment names and the
+     * start of the text. It travels in the gate's context value
+     * ({@code EmailApprovalGate}) and lands in the pause's approval context, which
+     * every approval surface shows — never in the pause reason, which reaches the
+     * write-once audit ledger.
+     */
+    static Map<String, Object> heldMailView(InboundMail mail) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("from", mail.fromAddress());
+        view.put("fromName", mail.fromName());
+        view.put("subject", mail.subject());
+        view.put("authenticated", mail.authentication() != null && mail.authentication().isAuthenticated());
+        List<String> attachments = new ArrayList<>();
+        for (var attachment : mail.attachments()) {
+            if (attachments.size() >= HELD_MAIL_MAX_ATTACHMENTS) {
+                break;
+            }
+            attachments.add(attachment.filename() == null ? "(unnamed)" : attachment.filename());
+        }
+        view.put("attachments", attachments);
+        String text = mail.text() == null ? "" : mail.text();
+        boolean cut = text.length() > HELD_MAIL_EXCERPT_CHARS;
+        int end = cut && Character.isHighSurrogate(text.charAt(HELD_MAIL_EXCERPT_CHARS - 1)) ? HELD_MAIL_EXCERPT_CHARS - 1 : HELD_MAIL_EXCERPT_CHARS;
+        view.put("excerpt", cut ? text.substring(0, end) : text);
+        view.put("excerptTruncated", cut);
+        return view;
+    }
+
+    /** What a rejected mail is answered with in conversation mode by default. */
+    static final String DEFAULT_REJECTED_REPLY = "Your request was not approved.";
+
+    /** Earlier rows of a sender {@link #isFirstContact} looks up at most. */
+    static final int MAX_FIRST_CONTACT_LOOKUPS = 20;
+
+    /**
+     * The new conversation of a mail the email approval gate holds was started
+     * paused, before {@code CONVERSATION_START} ran (email plan v3 §8.1): the
+     * mail's turn cannot go into a paused conversation, so the row is closed as
+     * {@link EmailApprovalNotes#AWAITING_START} with the conversation named. The
+     * approval puts it back for the next poll ({@code EmailReplySender}); the
+     * sender gets the pause notice now, in conversation mode.
+     */
+    private Disposition heldBeforeStart(IntegrationContext ctx, LedgerEntry row, String conversationId, String rawHash, Instant now) {
+        // The conversation first, then the hold, then the close. A node that dies
+        // after the hold leaves a submitted row that names its conversation: the
+        // stranded sweep closes it, still held, and the held-mail sweep then settles
+        // it. One that dies before the hold leaves a row whose mail is only on the
+        // conversation's start step: the stranded sweep hands it back, and its turn
+        // waits for approval in its own right. (A hold on a row without a
+        // conversation was refused as lost, with the approval left behind.)
+        // nextAttemptAt is when the held-mail sweep looks at it first.
+        ledger.transition(row.id(), State.TURN_SUBMITTED, State.TURN_SUBMITTED, conversationId, now.plus(strandedAfter), null, false, now);
+        String approvalNow = ledger.findById(row.id()).map(LedgerEntry::approvalState).orElse(row.approvalState());
+        if (!ledger.transitionApproval(row.id(), approvalNow, EmailApprovalNotes.AWAITING_START, rawHash, now)) {
+            LOGGER.warnf("Email integration %s: the hold of mail %s could not be recorded", sanitize(ctx.integrationId()), row.id());
+        }
+        ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, conversationId, now.plus(strandedAfter), EmailApprovalNotes.AWAITING_START,
+                false, now);
+        // An approver may have decided in the moment between the hold and this close:
+        // the
+        // approval was recorded, but the row could not be reopened while still
+        // submitted.
+        // It is closed now, so the approved mail goes back to the poll (the sweep does
+        // the
+        // same if this node stops before it gets here).
+        if (ledger.findById(row.id()).map(LedgerEntry::approvalState).filter(EmailApprovalNotes.START_REOPENING::equals).isPresent()) {
+            try {
+                replies.completeApprovedStart(row.id(), now);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: approved mail %s could not be handed back yet: %s", sanitize(ctx.integrationId()), row.id(),
+                        e.getMessage());
+            }
+        }
+        count(ctx, EmailMetrics.PROCESSED);
+        LOGGER.infof("Email integration %s: mail %s waits for approval before conversation %s starts", sanitize(ctx.integrationId()), row.id(),
+                sanitize(conversationId));
+        if (ctx.settings().replies()) {
+            try {
+                // The pause event may have been handled before the row named the
+                // conversation; the notice is idempotent, so asking again is safe.
+                LedgerEntry current = ledger.findById(row.id()).orElse(row);
+                SimpleConversationMemorySnapshot snapshot = conversationService.readConversation(conversationId, true, false, List.of());
+                replies.ensureFor(ctx.settings(), current, snapshot, now);
+            } catch (Exception e) {
+                LOGGER.warnf("Email integration %s: the pause notice for mail %s could not be queued: %s", sanitize(ctx.integrationId()),
+                        row.id(), e.getMessage());
+            }
+        }
+        return Disposition.SETTLED;
+    }
+
+    /**
+     * Whether this mail is the sender's first contact with {@code target}: no
+     * earlier {@code DONE} row from that address on this integration whose
+     * conversation belongs to the target's agent and that ran to an answer. An
+     * unauthenticated sender is always a first contact — its From proves nothing.
+     * Rows expire with the ledger's retention, after which a sender counts as new
+     * again. A row that cannot be checked does not count as a contact.
+     */
+    boolean isFirstContact(String integrationId, String sender, boolean authenticated, ChannelTarget target, LedgerEntry current) {
+        if (!authenticated || sender == null) {
+            return true;
+        }
+        List<LedgerEntry> rows;
+        try {
+            rows = ledger.findByRecipient(sender);
+        } catch (RuntimeException e) {
+            return true;
+        }
+        int lookups = 0;
+        for (LedgerEntry earlier : rows) {
+            if (!integrationId.equals(earlier.integrationId()) || earlier.kind() != Kind.TRIGGER || earlier.direction() != Direction.IN
+                    || earlier.state() != State.DONE || earlier.id().equals(current.id()) || earlier.conversationId() == null
+                    || earlier.lastError() != null && EmailApprovalNotes.NOT_A_CONTACT.contains(earlier.lastError())
+                    || EmailApprovalNotes.AWAITING_START.equals(earlier.approvalState())
+                    || EmailApprovalNotes.START_REOPENING.equals(earlier.approvalState())) {
+                continue;
+            }
+            if (++lookups > MAX_FIRST_CONTACT_LOOKUPS) {
+                break;
+            }
+            try {
+                var snapshot = conversationService.readConversation(earlier.conversationId(), false, true, List.of());
+                if (snapshot != null && target.getTargetId().equals(snapshot.getAgentId())) {
+                    return false;
+                }
+            } catch (Exception e) {
+                // gone or unreadable: not a contact
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The target whose approval gate governs a mail that continues
+     * {@code conversationId}: the target of the conversation's own agent, not the
+     * one this mail was routed to. Routing is the sender's choice (a plus-tag, a
+     * word of the subject, or neither), while the conversation a reply continues is
+     * decided by the thread — so without this a reply routed to a target with a
+     * weaker policy would run that policy on another target's agent, and record it
+     * on the conversation for its later turns.
+     * <ul>
+     * <li>every agent target carries the same gate: the routed one (nothing to
+     * confuse, and no read);</li>
+     * <li>the conversation's agent is the routed target's: the routed one;</li>
+     * <li>exactly one other target names the conversation's agent: that one;</li>
+     * <li>otherwise — the agent cannot be read, or no single target names it —
+     * {@code null}: the caller fails closed.</li>
+     * </ul>
+     * Two targets of the <em>same</em> agent are not told apart: either may run
+     * that agent, which is what the integration's configuration says.
+     */
+    ChannelTarget gateTargetOf(ChannelIntegrationConfiguration integration, ChannelTarget routed, String conversationId) {
+        List<ChannelTarget> agentTargets = new ArrayList<>();
+        if (integration != null && integration.getTargets() != null) {
+            for (ChannelTarget candidate : integration.getTargets()) {
+                if (candidate != null && candidate.getType() != ChannelTarget.TargetType.GROUP && candidate.getTargetId() != null) {
+                    agentTargets.add(candidate);
+                }
+            }
+        }
+        // No agent target left (a GROUP-only configuration) is not "all the same gate":
+        // allMatch is vacuously true there, and the routed GROUP target would then
+        // govern a reply on an earlier AGENT conversation. Fall through to the lookup.
+        if (!agentTargets.isEmpty() && agentTargets.stream().allMatch(candidate -> sameGate(candidate, routed))) {
+            return routed;
+        }
+        String agentId;
+        try {
+            var snapshot = conversationService.readConversation(conversationId, false, true, List.of());
+            agentId = snapshot == null ? null : snapshot.getAgentId();
+        } catch (Exception e) {
+            agentId = null;
+        }
+        if (agentId == null) {
+            return null;
+        }
+        if (agentId.equals(routed.getTargetId())) {
+            return routed;
+        }
+        ChannelTarget own = null;
+        for (ChannelTarget candidate : agentTargets) {
+            if (agentId.equals(candidate.getTargetId())) {
+                if (own != null && !sameGate(own, candidate)) {
+                    return null;
+                }
+                own = candidate;
+            }
+        }
+        return own;
+    }
+
+    /**
+     * The policy for a mail whose conversation's target is unknown: it may be any
+     * agent target's, so the one that holds the most; never less than
+     * {@code actions}.
+     */
+    private static ChannelTarget.ApprovalPolicy strictestPolicy(ChannelIntegrationConfiguration integration) {
+        var strictest = ChannelTarget.ApprovalPolicy.ACTIONS;
+        for (ChannelTarget candidate : integration.getTargets()) {
+            if (candidate == null || candidate.getType() == ChannelTarget.TargetType.GROUP) {
+                continue;
+            }
+            var policy = candidate.effectiveApprovalPolicy();
+            if (policy == ChannelTarget.ApprovalPolicy.EVERY_TURN) {
+                return policy;
+            }
+            if (policy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT) {
+                strictest = policy;
+            }
+        }
+        return strictest;
+    }
+
+    /** Whether two targets carry the same approval policy and read-only tools. */
+    private static boolean sameGate(ChannelTarget first, ChannelTarget second) {
+        List<String> firstTools = first.getReadOnlyTools() == null ? List.of() : first.getReadOnlyTools();
+        List<String> secondTools = second.getReadOnlyTools() == null ? List.of() : second.getReadOnlyTools();
+        return first.effectiveApprovalPolicy() == second.effectiveApprovalPolicy() && firstTools.equals(secondTools);
+    }
+
+    /**
+     * What a rejected held mail is answered with: the target's text, else the
+     * default in conversation mode; nothing in trigger mode, which never replies.
+     */
+    static String rejectedReply(ChannelTarget target, EmailChannelSettings settings) {
+        if (!settings.replies()) {
+            return null;
+        }
+        return target.getRejectedReply() != null && !target.getRejectedReply().isBlank() ? target.getRejectedReply() : DEFAULT_REJECTED_REPLY;
+    }
+
+    /**
+     * What the approver is shown for a held mail: the target and whether the sender
+     * was authenticated — never the address or the subject, because a pause reason
+     * reaches the write-once audit ledger and the sender's own pause notice. The
+     * mail itself is on the paused step (input and {@code context.mail}).
+     */
+    static String preRunReason(ChannelTarget target, boolean authenticated) {
+        String text = "A mail to target '" + target.getName() + "' from " + (authenticated ? "an authenticated" : "an unauthenticated")
+                + " sender waits for approval before the agent runs. The approval shows the mail.";
+        return text.length() > 500 ? text.substring(0, 497) + "..." : text;
+    }
+
+    private String startConversation(String agentId, String userId, String integrationId, String intent, Context approvalGate,
+                                     Map<String, Object> heldMail)
+            throws Exception {
         // The taint (email plan v3 §5.3): this conversation, and every one it starts,
         // cannot change channel integrations or decide approvals.
-        Map<String, Context> startContext = Map.of(INTEGRATION_CONTEXT_KEY, new Context(Context.ContextType.string, integrationId),
-                TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
+        Map<String, Context> startContext = new LinkedHashMap<>();
+        startContext.put(INTEGRATION_CONTEXT_KEY, new Context(Context.ContextType.string, integrationId));
+        startContext.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL));
+        // The email approval gate covers the CONVERSATION_START turn too: it can call
+        // tools like any other.
+        if (approvalGate != null) {
+            startContext.put(EmailApprovalGate.CONTEXT_KEY, approvalGate);
+        }
+        if (heldMail != null) {
+            startContext.put(MAIL_CONTEXT_KEY, new Context(Context.ContextType.object, heldMail));
+        }
         String conversationId = conversationService.startConversation(Deployment.Environment.production, agentId, userId, startContext)
                 .conversationId();
         if (intent == null) {
