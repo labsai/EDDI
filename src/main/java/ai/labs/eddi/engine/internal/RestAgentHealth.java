@@ -93,6 +93,25 @@ public class RestAgentHealth implements IRestAgentHealth {
         this.exports = exports;
     }
 
+    /** The health profiles (H4); field-injected so the test constructors stay. */
+    @Inject
+    HealthProfiles profiles;
+
+    /** The owner report links (H4b); field-injected like the profiles. */
+    @Inject
+    HealthReportLinks reportLinks;
+
+    /**
+     * Tells a permanently deleted agent from a soft-deleted one, for the fence
+     * after a profile save.
+     */
+    @Inject
+    IAgentStore agentStore;
+
+    /** Audit-ledger records of profile saves and deletes. */
+    @Inject
+    HealthAdminAudit audit;
+
     @Override
     public Response export(String agentId, String format, String kind, String period, String from, String to, Integer version,
                            List<String> origins) {
@@ -116,25 +135,6 @@ public class RestAgentHealth implements IRestAgentHealth {
         return Response.ok(stream, "csv".equals(f) ? "text/csv; charset=utf-8" : "application/json")
                 .header("Content-Disposition", "attachment; filename=\"" + file + "\"").header("Cache-Control", "no-store").build();
     }
-
-    /** The health profiles (H4); field-injected so the test constructors stay. */
-    @Inject
-    HealthProfiles profiles;
-
-    /** The owner report links (H4b); field-injected like the profiles. */
-    @Inject
-    HealthReportLinks reportLinks;
-
-    /**
-     * Tells a permanently deleted agent from a soft-deleted one, for the fence
-     * after a profile save.
-     */
-    @Inject
-    IAgentStore agentStore;
-
-    /** Audit-ledger records of profile saves and deletes. */
-    @Inject
-    HealthAdminAudit audit;
 
     @Override
     public AgentHealth readHealth(String agentId, String period, String from, String to, Integer version, List<String> origins) {

@@ -341,6 +341,13 @@ stored per agent over `PUT /agents/{agentId}/health/profile` and not part of age
 `quarkus.http.auth.permission.health-report.*` (`GET`/`HEAD` of `/health/reports/*` only) in `application.properties` —
 see [security.md](security.md#agent-health-owner-reports).
 
+Thresholds, critical measures, budgets, the SLO (including a per-agent Apdex T, which overrides `eddi.health.apdex-t` for that
+agent) and overrides are **not** properties: they are each agent's [health profile](agent-health.md#health-profiles-and-presets),
+stored per agent over `PUT /agents/{agentId}/health/profile` and not part of agent export or sync. `HEALTH` alerts follow
+`eddi.alerts.enabled`. The unauthenticated owner report endpoint is opened by the permit rule
+`quarkus.http.auth.permission.health-report.*` (`GET`/`HEAD` of `/health/reports/*` only) in `application.properties` —
+see [security.md](security.md#agent-health-owner-reports).
+
 ---
 
 ## Knowledge bases (RAG)
