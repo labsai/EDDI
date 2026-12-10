@@ -225,7 +225,10 @@ public class DiscordGroupThreads {
         // or another: the cache is shared) cannot start a second discussion. Both are
         // compare-and-set on the shared cache: a free thread with putIfAbsent, a stale
         // claim or a stopped discussion with replace against the value read above.
-        String claim = newClaim(null);
+        // A replacement's claim names the discussion it replaces, so that when the
+        // link cannot be put back (restore below during a cache outage) the next
+        // command can still judge, and reach, that discussion once the claim is stale.
+        String claim = newClaim(linked);
         boolean claimed = existing == null
                 ? threadDiscussions.putIfAbsent(threadKey, claim) == null
                 : threadDiscussions.replace(threadKey, existing, claim);
@@ -304,7 +307,8 @@ public class DiscordGroupThreads {
         try {
             threadDiscussions.replace(threadKey, claim, previous);
         } catch (ClusterUnavailableException e) {
-            // The claim goes stale; the next command judges the old discussion again.
+            // The claim goes stale; it names the old discussion (see newClaim at the
+            // replacement), so the next command judges that discussion again.
             LOGGER.warnf("[DISCORD] Could not restore a group thread link: %s", e.getMessage());
         }
     }

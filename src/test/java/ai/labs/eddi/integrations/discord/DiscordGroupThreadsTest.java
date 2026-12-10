@@ -510,6 +510,27 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    @DisplayName("when the link cannot be put back during an outage, the replacement's claim still names the waiting discussion")
+    void aFailedRestoreKeepsTheOldDiscussionReachable() throws Exception {
+        mapping.put(THREAD, "gc-1");
+        doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.COMPLETED))
+                .doReturn(conversation("gc-1", "other-group", USER, GroupConversationState.AWAITING_APPROVAL)).when(groups)
+                .readGroupConversation("gc-1");
+        doAnswer(inv -> {
+            if ("gc-1".equals(inv.getArgument(2))) {
+                throw new ClusterUnavailableException("NATS is down (test)");
+            }
+            return mapping.replace(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+        }).when(cache).replace(any(), any(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        verifyNoStart();
+        String left = mapping.get(THREAD);
+        assertEquals(true, left.startsWith(DiscordGroupThreads.CLAIM_PREFIX), "the claim is still in the mapping");
+        assertEquals("gc-1", DiscordGroupThreads.claimedDiscussion(left), "and it names the discussion that was replaced");
+        assertEquals(List.of(DiscordGroupThreads.STILL_RUNNING), posted);
+    }
+
+    @Test
     @DisplayName("a replacement whose discussion is still finished after the claim replaces it, as before")
     void aReplacementStillHappensWhenNothingChanged() throws Exception {
         linked("other-group", USER, GroupConversationState.COMPLETED);
