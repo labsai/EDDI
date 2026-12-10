@@ -116,6 +116,16 @@ public class HealthTurnRetention {
     @Inject
     Instance<IHealthOutcomeStore> outcomeStore;
 
+    /**
+     * The business events (H5), which share the retention; null when built by hand.
+     */
+    @Inject
+    Instance<IHealthEventStore> eventStore;
+
+    private IHealthEventStore events() {
+        return eventStore != null && eventStore.isResolvable() ? eventStore.get() : null;
+    }
+
     private IHealthOutcomeStore outcomes() {
         return outcomeStore != null && outcomeStore.isResolvable() ? outcomeStore.get() : null;
     }
@@ -169,6 +179,17 @@ public class HealthTurnRetention {
                 }
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Failed to delete expired Agent Health session outcomes; the next daily sweep retries");
+            }
+        }
+        IHealthEventStore businessEvents = events();
+        if (businessEvents != null) {
+            try {
+                long deleted = businessEvents.deleteOlderThan(cutoff);
+                if (deleted > 0) {
+                    LOGGER.infof("Deleted %d Agent Health business event(s) from before %s", deleted, cutoff);
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Failed to delete expired Agent Health business events; the next daily sweep retries");
             }
         }
         LocalDate dailyCutoff = dailyCutoff();
@@ -325,6 +346,18 @@ public class HealthTurnRetention {
                 continue;
             }
             removed += turnRows;
+            // Business events go before the sessions: a session row is the sweeps' only
+            // way back to the conversation, so it stays until the events are gone and a
+            // failed delete here is retried by the next sweep.
+            IHealthEventStore businessEvents = events();
+            if (businessEvents != null) {
+                try {
+                    removed += businessEvents.deleteByConversationId(conversationId);
+                } catch (RuntimeException e) {
+                    counts[FAILED_DELETES]++;
+                    continue;
+                }
+            }
             if (sessions != null) {
                 // Session outcomes are not rolled up into daily rows: deleting them
                 // marks no day, and a failure here cannot skip the turn rows' marks.
