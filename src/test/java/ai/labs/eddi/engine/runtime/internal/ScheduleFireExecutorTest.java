@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.engine.userevents.UserEvent;
@@ -252,6 +253,69 @@ class ScheduleFireExecutorTest {
         ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(input.getValue().getContext()));
+    }
+
+    private ArgumentCaptor<Map<String, Context>> fireNewConversationWithMetadata(Map<String, Object> metadata) throws Exception {
+        var schedule = makeCronSchedule("sched-gate", "new");
+        schedule.setMetadata(new HashMap<>(metadata));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-gate", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        return startContext;
+    }
+
+    /**
+     * A check-back a mail-started turn booked starts its new conversation under the
+     * gate of that turn - the tool overlay and the rule-call refusal apply from
+     * CONVERSATION_START on - without a start-turn pause (the scheduled message is
+     * the turn that waits, see ConversationEmailPreRunTest).
+     */
+    @Test
+    void fire_taintedCheckBack_startsTheNewConversationUnderTheCarriedEmailGate() throws Exception {
+        var startContext = fireNewConversationWithMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL,
+                EmailApprovalGate.SCHEDULE_METADATA_KEY,
+                Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup"), "rejectedReply", "No.")));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) startContext.getValue().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+        assertEquals("everyTurn", gate.get("policy"));
+        assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+        assertEquals("No.", gate.get("rejectedReply"));
+        assertEquals(false, gate.get("preRun"), "the start holds nothing a mail wrote: the message turn waits, not the start");
+    }
+
+    @Test
+    void fire_taintedCheckBackWithAnUnreadableGate_failsClosed() throws Exception {
+        var startContext = fireNewConversationWithMetadata(
+                Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, "garbage"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) startContext.getValue().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+        assertEquals("actions", gate.get("policy"));
+        assertEquals(List.of(), gate.get("readOnlyTools"));
+    }
+
+    @Test
+    void fire_taintedCheckBackWithoutAGate_startsWithNone() throws Exception {
+        assertFalse(fireNewConversationWithMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL)).getValue()
+                .containsKey(EmailApprovalGate.CONTEXT_KEY));
+    }
+
+    @Test
+    void fire_gateWithoutTheTaint_isNotArmed() throws Exception {
+        assertFalse(fireNewConversationWithMetadata(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "everyTurn"))).getValue()
+                .containsKey(EmailApprovalGate.CONTEXT_KEY), "the gate is armed only for a tainted turn");
     }
 
     @Test
