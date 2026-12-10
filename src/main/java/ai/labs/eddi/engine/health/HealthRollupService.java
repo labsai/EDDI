@@ -155,6 +155,12 @@ public class HealthRollupService {
     static final Duration OUTCOME_BUDGET = Duration.ofSeconds(45);
 
     /**
+     * How much of a pass the business-event matcher may take (before the outcome
+     * evaluation).
+     */
+    static final Duration EVENT_BUDGET = Duration.ofSeconds(15);
+
+    /**
      * How long the drain may run from its own start, however long the outcome
      * evaluation took before it — unless the fire timeout's bound
      * ({@link #FIRE_TIMEOUT_MARGIN}) comes first: the part of {@link #TIME_BUDGET}
@@ -209,6 +215,13 @@ public class HealthRollupService {
     @Inject
     Instance<HealthOutcomeEvaluator> outcomeEvaluator;
 
+    /**
+     * The business-event matcher (H5), run right before the outcome evaluation so a
+     * matched session is judged in the same pass. Field-injected and null-checked
+     * like the evaluator.
+     */
+    @Inject
+    Instance<HealthEventMatcher> eventMatcher;
     /** The budgets; package-private so a test can shorten them. */
     Duration outcomeBudget = OUTCOME_BUDGET;
     Duration drainMinBudget = DRAIN_MIN_BUDGET;
@@ -312,6 +325,9 @@ public class HealthRollupService {
         Instant started = clock.instant();
         Instant bound = passBound(started, fireTimeout);
         int sessions = 0;
+        if (eventMatcher != null && eventMatcher.isResolvable()) {
+            eventMatcher.get().run(started.plus(EVENT_BUDGET));
+        }
         if (outcomeEvaluator != null && outcomeEvaluator.isResolvable()) {
             Instant outcomeDeadline = outcomeDeadline(started, bound, outcomeBudget);
             Instant waitUntil = outcomeWaitUntil(started, outcomeDeadline, bound, outcomeWaitSlack, drainMinBudget);

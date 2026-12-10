@@ -53,6 +53,7 @@ import ai.labs.eddi.engine.health.IHealthAlertStateStore;
 import ai.labs.eddi.engine.health.IHealthDailyStore;
 import ai.labs.eddi.engine.health.IHealthDirtyDayStore;
 import ai.labs.eddi.engine.health.IHealthMarkerStore;
+import ai.labs.eddi.engine.health.IHealthEventStore;
 import ai.labs.eddi.engine.health.IHealthOutcomeStore;
 import ai.labs.eddi.engine.health.IHealthProfileStore;
 import ai.labs.eddi.engine.health.IHealthReportLinkStore;
@@ -61,6 +62,7 @@ import ai.labs.eddi.engine.health.mongo.MongoHealthAlertStateStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthDailyStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthDirtyDayStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthMarkerStore;
+import ai.labs.eddi.engine.health.mongo.MongoHealthEventStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthOutcomeStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthProfileStore;
 import ai.labs.eddi.engine.health.mongo.MongoHealthReportLinkStore;
@@ -69,6 +71,7 @@ import ai.labs.eddi.engine.health.postgres.PostgresHealthAlertStateStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthDailyStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthDirtyDayStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthMarkerStore;
+import ai.labs.eddi.engine.health.postgres.PostgresHealthEventStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthOutcomeStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthProfileStore;
 import ai.labs.eddi.engine.health.postgres.PostgresHealthReportLinkStore;
@@ -580,6 +583,12 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IHealthOutcomeStore healthOutcomeStore(Instance<MongoHealthOutcomeStore> mongo, Instance<PostgresHealthOutcomeStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IHealthEventStore healthEventStore(Instance<MongoHealthEventStore> mongo, Instance<PostgresHealthEventStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

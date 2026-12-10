@@ -501,6 +501,54 @@ public interface HealthOutcomeStoreContract {
     }
 
     @Test
+    @DisplayName("findByRefs finds an agent's conversations carrying any of the references, newest start first (H5)")
+    default void findByRefs() {
+        HealthOutcome a = withRefs(closed("c1", 0, T0, "RESOLVED", "agent_action"), List.of("orderId=A-1"));
+        HealthOutcome b = withRefs(closed("c2", 0, T0.plusSeconds(3_600), "RESOLVED", "agent_action"), List.of("orderId#ff", "ticketId=9"));
+        HealthOutcome other = withRefs(session("c3", 0, "other", "user", T0, "api", true, "RESOLVED", "agent_action", false, null),
+                List.of("orderId=A-1"));
+        upsert(List.of(a, b, other, closed("c4", 0, T0, "RESOLVED", "agent_action")));
+        assertEquals(List.of("orderId=A-1"), store().findByConversation("c1").get(0).refs(), "round-trips");
+        assertTrue(store().findByConversation("c4").get(0).refs().isEmpty());
+        assertEquals(List.of("c2", "c1"),
+                store().findByRefs("agent", List.of("orderId=A-1", "orderId#ff"), null, 10).stream().map(HealthOutcome::conversationId).toList());
+        assertEquals(List.of("c2"),
+                store().findByRefs("agent", List.of("ticketId=9"), null, 10).stream().map(HealthOutcome::conversationId).toList());
+        assertTrue(store().findByRefs("agent", List.of("orderId=nope"), null, 10).isEmpty());
+        assertTrue(store().findByRefs("agent", List.of(), null, 10).isEmpty());
+        // A re-evaluation without refs removes them.
+        upsert(List.of(closed("c1", 0, T0, "RESOLVED", "agent_action")));
+        assertTrue(store().findByRefs("agent", List.of("orderId=A-1"), null, 10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("findByRefs returns each conversation's earliest carrying session — the one that set it — whatever the cap, bounded by start")
+    default void findByRefsKeepsTheSettingSession() {
+        List<HealthOutcome> rows = new ArrayList<>();
+        // c1 set the reference in session 0 and carried it into five later ones.
+        for (int i = 0; i < 6; i++) {
+            rows.add(withRefs(closed("c1", i * 10, T0.plusSeconds(i * 3_600L), "RESOLVED", "agent_action"), List.of("orderId=A-1")));
+        }
+        rows.add(withRefs(closed("c2", 0, T0.plusSeconds(1_800), "RESOLVED", "agent_action"), List.of("orderId=A-1")));
+        upsert(rows);
+        List<HealthOutcome> found = store().findByRefs("agent", List.of("orderId=A-1"), null, 2);
+        assertEquals(List.of("c2:0", "c1:0"), found.stream().map(o -> o.conversationId() + ":" + o.sessionNo()).toList(),
+                "one row per conversation, its first carrying session, newest start first");
+        assertEquals(List.of("c2:0"), store().findByRefs("agent", List.of("orderId=A-1"), null, 1).stream()
+                .map(o -> o.conversationId() + ":" + o.sessionNo()).toList(), "the cap counts conversations, newest first");
+        assertEquals(List.of("c1:0"), store().findByRefs("agent", List.of("orderId=A-1"), T0.plusSeconds(60), 10).stream()
+                .map(o -> o.conversationId() + ":" + o.sessionNo()).toList(), "c2 started after the bound");
+        assertTrue(store().findByRefs("agent", List.of("orderId=A-1"), T0.minusSeconds(601), 10).isEmpty());
+    }
+
+    private static HealthOutcome withRefs(HealthOutcome o, List<String> refs) {
+        return new HealthOutcome(o.conversationId(), o.sessionNo(), o.agentId(), o.agentVersion(), o.userId(), o.origin(), o.engaged(), o.startedAt(),
+                o.endedAt(), o.turns(), o.costUsd(), o.failures(), o.outcome(), o.evidence(), o.provisional(), o.day(), o.dueAt(),
+                o.firstOutputStep(),
+                o.lastActions(), o.evaluatedAt(), refs);
+    }
+
+    @Test
     @DisplayName("the feed cursor is a compare-and-set: a pass that read an older cursor cannot set it back, nor a first cursor replace "
             + "one stored meanwhile")
     default void feedCursorIsCompareAndSet() {
