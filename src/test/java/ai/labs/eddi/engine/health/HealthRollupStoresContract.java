@@ -195,6 +195,27 @@ public interface HealthRollupStoresContract {
     }
 
     @Test
+    @DisplayName("earliestPendingFrom: bounded below, so an older pending day does not hide a newer one; a failed (deferred) day still counts")
+    default void dirtyEarliestPendingFrom() {
+        dirty().mark("agent", List.of(DAY.minusDays(20), DAY.minusDays(2), DAY));
+        Instant later = Instant.now().plusSeconds(60);
+        assertEquals(DAY.minusDays(20), dirty().earliestPending("agent", later).orElseThrow(), "unbounded: the oldest");
+        assertEquals(DAY.minusDays(2), dirty().earliestPendingFrom("agent", DAY.minusDays(13), later).orElseThrow(),
+                "bounded: the oldest inside the window");
+        assertEquals(DAY.minusDays(2), dirty().earliestPendingFrom("agent", DAY.minusDays(2), later).orElseThrow(), "from is inclusive");
+        assertEquals(DAY, dirty().earliestPendingFrom("agent", DAY.minusDays(1), later).orElseThrow());
+        assertTrue(dirty().earliestPendingFrom("agent", DAY.plusDays(1), later).isEmpty());
+        assertTrue(dirty().earliestPendingFrom("nobody", DAY.minusDays(30), later).isEmpty());
+
+        Instant passStarted = Instant.now().minusSeconds(3600);
+        assertTrue(dirty().earliestPendingFrom("agent", DAY.minusDays(13), passStarted).isEmpty(), "marked after the pass started");
+        HealthDirtyDay failed = dirty().oldest(10).stream().filter(d -> d.day().equals(DAY.minusDays(2))).findFirst().orElseThrow();
+        assertEquals(1, dirty().defer(failed, Instant.now().plusSeconds(120)));
+        assertEquals(DAY.minusDays(2), dirty().earliestPendingFrom("agent", DAY.minusDays(13), passStarted).orElseThrow(),
+                "a deferred day is marked later, but its rows are still stale");
+    }
+
+    @Test
     @DisplayName("defer moves an entry to the back and counts the attempt; a re-mark resets it; a stale token defers nothing")
     default void dirtyDefer() {
         dirty().mark("agent", List.of(DAY));

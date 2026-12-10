@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
 import ai.labs.eddi.engine.health.HealthPeriods.Window;
 import ai.labs.eddi.engine.health.HealthReportService.Scope;
 import ai.labs.eddi.engine.health.model.HealthMarker;
+import ai.labs.eddi.engine.health.model.HealthProfile;
+import ai.labs.eddi.engine.health.model.HealthProfile.MeasureOverride;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.model.HealthUsagePoint;
@@ -111,7 +113,7 @@ class HealthReportServiceTest {
     }
 
     @Test
-    @DisplayName("the report: interactive default origins, both periods counted, quality read only when permitted, no status yet")
+    @DisplayName("the report: interactive default origins, both periods counted, quality read only when permitted, a status")
     void report() {
         when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(row(TODAY, 2, "api", 50), row(TODAY, 2, "schedule", 500)));
 
@@ -119,7 +121,7 @@ class HealthReportServiceTest {
 
         assertEquals("support", report.preset());
         assertEquals(HealthOrigins.INTERACTIVE, report.origins());
-        assertNull(report.status());
+        assertEquals(HealthDefaults.STATUS_HEALTHY, report.status(), "50 clean interactive turns: nothing to flag");
         assertTrue(report.reasons().isEmpty());
         assertEquals(TODAY.toString(), report.dataThrough());
         assertEquals(TODAY.minusDays(59).toString(), report.baseline().from());
@@ -136,6 +138,73 @@ class HealthReportServiceTest {
         // A fixed 30-day look-back before each window.
         assertEquals(List.of(TODAY.minusDays(59), TODAY.minusDays(89)), lookback.getAllValues());
         assertEquals(HealthOrigins.INTERACTIVE, query.getAllValues().get(0).origins());
+    }
+
+    @Test
+    @DisplayName("shared report: status and reasons over the link's sections only; no hints, no marker ids; checks only with reliability")
+    void sharedReportJudgesOnlyItsSections() {
+        List<Long> buckets = new ArrayList<>();
+        for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+            buckets.add(0L);
+        }
+        // 500 turns, a quarter failed by the agent: reliability is RED and critical.
+        HealthTurnAggregate failing = new HealthTurnAggregate("agent", 2, "api", TODAY, 500, 500, 500, 125, Map.of(), 0, 0, Map.of(), 0, 0.0, 0, 0,
+                0, 0, 0, 0, 0, 125, 0, 0, 0, buckets, 4000, 0, 0);
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(failing));
+        Scope scope = new Scope("agent", last(30), null, null);
+
+        AgentHealth full = service.report(scope, "Support", false);
+        assertEquals(HealthDefaults.STATUS_NEEDS_ATTENTION, full.status(), "the full report sees the failures");
+
+        AgentHealth adoptionOnly = service.sharedReport(scope, "Support", List.of(HealthDefaults.ADOPTION));
+        assertEquals(List.of(HealthDefaults.ADOPTION), List.copyOf(adoptionOnly.sections().keySet()));
+        assertTrue(!HealthDefaults.STATUS_NEEDS_ATTENTION.equals(adoptionOnly.status()), "a link without reliability does not leak its status");
+        assertTrue(adoptionOnly.reasons().stream().noneMatch(r -> "agentFailureRate".equals(r.measureId())));
+        assertTrue(adoptionOnly.checks().isEmpty());
+
+        AgentHealth reliability = service.sharedReport(scope, "Support", List.of(HealthDefaults.RELIABILITY));
+        assertEquals(HealthDefaults.STATUS_NEEDS_ATTENTION, reliability.status());
+        assertEquals(1, reliability.checks().size());
+        assertTrue(reliability.reasons().stream().allMatch(r -> r.markerId() == null));
+        for (Object section : reliability.sections().values()) {
+            assertTrue(((Section) section).measures().stream().allMatch(m -> m.hint() == null), "no free-text hints");
+        }
+    }
+
+    @Test
+    @DisplayName("shared report: a marker id and a private override reason the full report carries are both removed")
+    void sharedReportRedactsPopulatedPrivateData() {
+        List<Long> buckets = new ArrayList<>();
+        for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+            buckets.add(0L);
+        }
+        // Clean in the baseline, a quarter failed today: a significant change for the
+        // worse, explained by yesterday's deployment.
+        HealthTurnAggregate before = new HealthTurnAggregate("agent", 2, "api", TODAY.minusDays(40), 500, 500, 500, 0, Map.of(), 0, 0, Map.of(),
+                0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, buckets, 4000, 0, 0);
+        HealthTurnAggregate failing = new HealthTurnAggregate("agent", 2, "api", TODAY, 500, 500, 500, 125, Map.of(), 0, 0, Map.of(), 0, 0.0, 0, 0,
+                0, 0, 0, 0, 0, 125, 0, 0, 0, buckets, 4000, 0, 0);
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(before, failing));
+        when(markers.findForAgent(eq("agent"), any(), any(), anyInt())).thenReturn(List.of(new HealthMarker("dep-1", "agent",
+                NOW.minusSeconds(86_400), HealthMarker.KIND_DEPLOYMENT, "Deployed v2", 2)));
+        String secret = "PRIVATE-CRM-CONTRACT-DISPUTE";
+        HealthProfile withOverride = new HealthProfile("agent", "support", null, null, null, null,
+                List.of(new MeasureOverride("apdex", null, MeasureOverride.IGNORED, secret, "2026-12-01")), true, null, null);
+        HealthProfiles profiles = mock(HealthProfiles.class);
+        when(profiles.effective(eq("agent"), any())).thenReturn(EffectiveHealthProfile.of(withOverride, "support", TODAY));
+        service.withProfiles(profiles);
+        Scope scope = new Scope("agent", last(30), null, null);
+
+        AgentHealth full = service.report(scope, "Support", false);
+        assertTrue(full.reasons().stream().anyMatch(r -> "dep-1".equals(r.markerId())), "the full report names the marker: " + full.reasons());
+        assertTrue(((Section) full.sections().get(HealthDefaults.RELIABILITY)).measures().stream()
+                .anyMatch(m -> m.hint() != null && m.hint().contains(secret)), "the full report carries the override reason");
+
+        AgentHealth shared = service.sharedReport(scope, "Support", List.of(HealthDefaults.RELIABILITY));
+        assertTrue(shared.reasons().stream().allMatch(r -> r.markerId() == null), "no marker id");
+        assertTrue(((Section) shared.sections().get(HealthDefaults.RELIABILITY)).measures().stream().allMatch(m -> m.hint() == null),
+                "no hint, so no override reason");
+        assertFalse(shared.toString().contains(secret), "the reason is nowhere in the shared report");
     }
 
     @Test

@@ -222,6 +222,37 @@ public class HealthRollupService {
     /** The latest outcome evaluation, possibly still running. */
     private Future<HealthOutcomeEvaluator.Result> evaluation;
     private boolean stopped;
+    /**
+     * The health profiles — an agent's Apdex threshold T (H4). Field-injected and
+     * null-checked like the evaluator.
+     */
+    @Inject
+    Instance<HealthProfiles> profiles;
+
+    /**
+     * The {@code HEALTH} alert evaluation, run at the end of every pass (H4).
+     * Field-injected and null-checked like the evaluator.
+     */
+    @Inject
+    Instance<HealthAlertEvaluator> alertEvaluator;
+
+    /** The owner report links (H4b), whose expired rows each pass deletes. */
+    @Inject
+    Instance<HealthReportLinks> reportLinks;
+
+    /**
+     * The agent's Apdex T: its profile's, else {@code eddi.health.apdex-t} - read
+     * from the store, not the profile cache: a recount runs on whichever node
+     * claims the day, and a cached profile there may predate the change that marked
+     * the days, which would recount them under the old T and mark them clean. A
+     * store that cannot answer fails the day (it is retried).
+     */
+    long apdexTMs(String agentId) {
+        if (profiles != null && profiles.isResolvable()) {
+            return profiles.get().apdexTMsUncached(agentId);
+        }
+        return settings.apdexTMs();
+    }
 
     private final IHealthTurnStore turnStore;
     private final IHealthDailyStore dailyStore;
@@ -328,6 +359,14 @@ public class HealthRollupService {
     /** One duration sample per pass, covering both drains and the self-heal. */
     private Result recorded(Instant started, Result result) {
         metrics.rolledUp(result.days(), result.rows(), result.failed(), Duration.between(started, clock.instant()));
+        if (alertEvaluator != null && alertEvaluator.isResolvable()) {
+            // After the daily rows are fresh: HEALTH alerts read them. Never throws.
+            alertEvaluator.get().evaluate(started);
+        }
+        if (reportLinks != null && reportLinks.isResolvable()) {
+            // Expired owner report links already answer 404; this drops their rows.
+            reportLinks.get().purgeExpired();
+        }
         return result;
     }
 
@@ -655,7 +694,7 @@ public class HealthRollupService {
      */
     public OptionalInt rollUp(String agentId, LocalDate day) {
         long generation = dailyStore.claimDay(agentId, day);
-        HealthTurnAggregator aggregator = new HealthTurnAggregator(settings.apdexTMs());
+        HealthTurnAggregator aggregator = new HealthTurnAggregator(apdexTMs(agentId));
         turnStore.forEachByAgentAndDay(agentId, day, aggregator);
         if (expired(day)) {
             LOGGER.debugf("Agent Health rollup of agent %s, day %s: its turn rows expired while they were read; the daily rows stay",

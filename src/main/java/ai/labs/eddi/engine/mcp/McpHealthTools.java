@@ -9,16 +9,21 @@ import ai.labs.eddi.engine.api.IRestAgentHealth;
 import ai.labs.eddi.engine.api.IRestHealthPortfolio;
 import ai.labs.eddi.engine.health.HealthDrillDownAccess;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.health.model.HealthProfile;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.ClientErrorException;
+import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,6 +53,7 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.requireAnyRole;
 @ApplicationScoped
 @OrgBound
 @McpErrorResults
+@McpAuditBinding
 public class McpHealthTools {
 
     private static final Logger LOGGER = Logger.getLogger(McpHealthTools.class);
@@ -190,6 +196,113 @@ public class McpHealthTools {
         } catch (Exception e) {
             return codedFailure(LOGGER, "suggest_outcome_mappings", e);
         }
+    }
+
+    @Tool(name = "read_agent_health_profile", description = "Read an agent's health profile — how its health is judged: the preset "
+            + "(support, sales, assistant, task), the critical measures (a red one makes the status NEEDS_ATTENTION), band thresholds per "
+            + "measure, budgets (costPerResolvedUsd, costPerSessionUsd, tokensPerTurn), the SLO (agentTurnSuccess, apdexTMs, "
+            + "minTurnsForBurnAlert) and overrides that leave a measure or section out of the status until a day. stored=false means "
+            + "nothing is stored and these are the preset's defaults. Use it to explain why an agent's status is what it is.")
+    public String readAgentHealthProfile(@ToolArg(description = "Agent id (required)") String agentId) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("read_agent_health_profile"));
+        if (agentId == null || agentId.isBlank()) {
+            return errorJson("agentId is required", "BAD_REQUEST", null);
+        }
+        try {
+            return jsonSerialization.serialize(health.readProfile(agentId.trim()));
+        } catch (Exception e) {
+            return codedFailure(LOGGER, "read_agent_health_profile", e);
+        }
+    }
+
+    @Tool(name = "list_health_presets", description = "List the Agent Health presets — support, sales, assistant, task — with their "
+            + "critical measures and band thresholds. A health profile picks one and overrides any part of it.")
+    public String listHealthPresets() {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("list_health_presets"));
+        try {
+            return jsonSerialization.serialize(portfolio.listPresets());
+        } catch (Exception e) {
+            return codedFailure(LOGGER, "list_health_presets", e);
+        }
+    }
+
+    @McpAudited(target = 0)
+    @Tool(name = "update_agent_health_profile", description = "Store an agent's health profile (replaces the stored one; every field is "
+            + "optional and falls back to the preset). Changes the bands and the status at once and leaves a PROFILE_CHANGE marker on the "
+            + "charts. Needs EDIT on the agent. Invalid fields come back as violations with a dotted path (thresholds.resolutionRate.red, "
+            + "overrides[0].reason). Example: {\"preset\":\"support\",\"critical\":[\"agentFailureRate\",\"resolutionRate\"],"
+            + "\"thresholds\":{\"resolutionRate\":{\"green\":0.7,\"red\":0.4}},\"budgets\":{\"costPerResolvedUsd\":0.5},"
+            + "\"slo\":{\"agentTurnSuccess\":0.99},\"overrides\":[{\"section\":\"business\",\"state\":\"IGNORED\",\"reason\":\"CRM outage\","
+            + "\"until\":\"2026-11-14\"}]}. The stored profile is replaced: to change one field of a stored profile, read it and "
+            + "send back what is stored with your change, but leave out the fields its 'defaulted' list names - those come from the "
+            + "preset, and sending them would pin today's defaults. To return to the preset entirely, the profile is deleted (REST "
+            + "DELETE /agents/{agentId}/health/profile).")
+    public String updateAgentHealthProfile(@ToolArg(description = "Agent id (required)") String agentId,
+                                           @ToolArg(description = "The profile as JSON (required)") String profile) {
+        requireAnyRole(identity, authEnabled, McpToolTiers.of("update_agent_health_profile"));
+        if (agentId == null || agentId.isBlank()) {
+            return errorJson("agentId is required", "BAD_REQUEST", null);
+        }
+        if (profile == null || profile.isBlank()) {
+            return errorJson("profile is required", "BAD_REQUEST", null);
+        }
+        try {
+            HealthProfile body = jsonSerialization.deserialize(profile, HealthProfile.class);
+            Response response = health.updateProfile(agentId.trim(), body);
+            if (response.getStatus() >= 300) {
+                return refused(response);
+            }
+            return jsonSerialization.serialize(response.getEntity());
+        } catch (JsonMappingException e) {
+            // Valid JSON with a field of the wrong type: name the field (its path, never
+            // its value or the parser's text), so the caller can fix it.
+            String path = fieldPath(e);
+            return errorJson(path.isEmpty()
+                    ? "profile does not match the health profile shape"
+                    : "profile field '" + path + "' has the wrong type or is not a known field", "BAD_REQUEST", null);
+        } catch (IOException e) {
+            return errorJson("profile is not valid JSON", "BAD_REQUEST", null);
+        } catch (Exception e) {
+            return codedFailure(LOGGER, "update_agent_health_profile", e);
+        }
+    }
+
+    /**
+     * The dotted path of the field Jackson rejected
+     * ({@code budgets.costPerSessionUsd}, {@code overrides[0].until}) - field names
+     * and indexes only, capped and stripped of anything but path characters.
+     */
+    static String fieldPath(JsonMappingException e) {
+        StringBuilder path = new StringBuilder();
+        for (JsonMappingException.Reference reference : e.getPath()) {
+            if (reference.getFieldName() != null) {
+                if (path.length() > 0) {
+                    path.append('.');
+                }
+                path.append(reference.getFieldName());
+            } else if (reference.getIndex() >= 0) {
+                path.append('[').append(reference.getIndex()).append(']');
+            }
+        }
+        String safe = path.toString().replaceAll("[^A-Za-z0-9_.\\[\\]-]", "?");
+        return safe.length() > 120 ? safe.substring(0, 120) : safe;
+    }
+
+    /**
+     * A refused profile save as an MCP error: {@code error} first (what marks the
+     * result as one), the {@code errorCode}, and the {@code violations} with their
+     * dotted paths, so the caller can fix the fields named.
+     */
+    private String refused(Response response) throws IOException {
+        Object entity = response.getEntity();
+        Map<?, ?> body = entity instanceof Map<?, ?> m ? m : Map.of();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("error", body.get("message") instanceof String message ? message : "The health profile was not stored");
+        out.put("errorCode", response.getStatus() == Response.Status.BAD_REQUEST.getStatusCode() ? "BAD_REQUEST" : "HTTP_" + response.getStatus());
+        if (body.get("violations") != null) {
+            out.put("violations", body.get("violations"));
+        }
+        return jsonSerialization.serialize(out);
     }
 
     private static List<String> list(String commaSeparated) {
