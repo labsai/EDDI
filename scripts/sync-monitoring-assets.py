@@ -15,7 +15,7 @@ This script writes those copies. The alert rules are copied byte for byte. The
 dashboards are re-serialised without indentation: a ConfigMap applied with
 client-side `kubectl apply` must fit the 256 KiB last-applied-configuration
 annotation. The Full Metrics Reference does not fit in one, so its
-Kubernetes copy is SPLIT into two dashboards (see `split_dashboard`), each in a
+Kubernetes copy is SPLIT into three dashboards (see `split_dashboard`), each in a
 ConfigMap of its own. docs/monitoring/ keeps the single dashboard; Compose and a
 manual import use that.
 
@@ -36,6 +36,7 @@ Usage (from the repository root):
 DeploymentManifestsTest runs the same comparison, so a stale copy fails the build.
 """
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -46,8 +47,9 @@ ALERTS = "eddi-alerts.yml"
 # cluster mode; the kustomize monitoring component serves single-node EDDI.
 CLUSTER_ALERTS = "eddi-cluster-alerts.yml"
 DASHBOARDS = ("eddi-operations-dashboard.json", "eddi-grafana-dashboard.json")
-# Copied to Kubernetes in two parts; see split_dashboard.
+# Copied to Kubernetes in PARTS parts; see split_dashboard.
 SPLIT_DASHBOARD = "eddi-full-metrics-dashboard.json"
+PARTS = 3
 
 K8S = Path("k8s/overlays/monitoring")
 HELM_FILES = Path("helm/eddi/files")
@@ -130,35 +132,37 @@ def part_name(index: int) -> str:
 
 
 def split_dashboard(data: dict) -> list:
-    """Split a dashboard into two at the row boundary that best balances their size.
+    """Split a dashboard into PARTS at the row boundaries that best balance their size.
 
     Only a top-level row starts a part, so a row and the panels it holds stay
-    together. Part 1 keeps the source uid, so links and bookmarks to the
-    dashboard still land; part 2 gets `<uid>-2`. Each part links to the other.
-    Everything else is copied unchanged, so concatenating the parts' panels gives
-    back the source's panels exactly — DeploymentManifestsTest checks that.
+    together. The cuts minimise the largest part. Part 1 keeps the source uid, so
+    links and bookmarks to the dashboard still land; part N gets `<uid>-N`. Each
+    part links to the others. Everything else is copied unchanged, so concatenating
+    the parts' panels gives back the source's panels exactly --
+    DeploymentManifestsTest checks that.
     """
     panels = data["panels"]
-    cuts = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
+    candidates = [i for i, p in enumerate(panels) if p.get("type") == "row" and i > 0]
     sizes = [compact_size({"p": p}) for p in panels]
-    cut = min(cuts, key=lambda i: abs(sum(sizes[:i]) - sum(sizes[i:])))
+    best = min(itertools.combinations(candidates, PARTS - 1),
+               key=lambda cuts: max(sum(sizes[a:b]) for a, b in zip((0,) + cuts, cuts + (len(panels),))))
+    bounds = (0,) + best + (len(panels),)
     uid, title = data["uid"], data["title"]
-    uids = [uid, f"{uid}-2"]
+    uids = [uid] + [f"{uid}-{n}" for n in range(2, PARTS + 1)]
     parts = []
-    for index, chunk in enumerate((panels[:cut], panels[cut:]), start=1):
+    for index in range(1, PARTS + 1):
         part = dict(data)
-        part["panels"] = chunk
+        part["panels"] = panels[bounds[index - 1]:bounds[index]]
         part["uid"] = uids[index - 1]
-        part["title"] = f"{title} ({index}/2)"
-        other = 2 if index == 1 else 1
+        part["title"] = f"{title} ({index}/{PARTS})"
         part["links"] = list(data.get("links") or []) + [{
-            "title": f"{title} ({other}/2)",
+            "title": f"{title} ({other}/{PARTS})",
             "type": "link",
             "url": f"/d/{uids[other - 1]}",
             "icon": "dashboard",
             "keepTime": True,
             "includeVars": True,
-        }]
+        } for other in range(1, PARTS + 1) if other != index]
         parts.append(part)
     return parts
 
