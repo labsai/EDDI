@@ -65,3 +65,4 @@ and gives up tool calls on those models.
 - **CodeRabbit follow-up:** the Responses request now sends `store: false` when `store` is unset, instead of leaving the field out (the Responses API stores by default, which the Chat Completions path never did). Covered on the wire, sync and streaming.
 - **CodeRabbit follow-up:** `include: ["reasoning.encrypted_content"]` is now sent for the reasoning families with `store: true` too, because the tool loop never continues a stored response; `reasoningInclude` no longer looks at `store`.
 - **Merge with main:** the Platform Operator revision moved to 106; the unused `store` column was removed from the `includeRule` test.
+- **CodeRabbit follow-up:** the operator prompt no longer implies every `gpt-6*` model is auto-routed to the Responses API; it points at the model list in `llm-parameters` instead (`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions under `auto`).
