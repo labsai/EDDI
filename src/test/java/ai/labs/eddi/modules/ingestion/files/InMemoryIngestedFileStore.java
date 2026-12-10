@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 
 /**
  * An {@link IIngestedFileStore} that keeps everything in a map.
@@ -79,6 +80,27 @@ public class InMemoryIngestedFileStore implements IIngestedFileStore {
         }
         files.remove(listed.fileId());
         return true;
+    }
+
+    /**
+     * Whether a claim is held, as the real stores ask their database: {@code null}
+     * (the default) means every claim is held. A test wires it to the state store
+     * (or a flag) to lose a claim.
+     */
+    private volatile BiPredicate<String, String> claimHeld;
+
+    public void useClaimCheck(BiPredicate<String, String> claimHeld) {
+        this.claimHeld = claimHeld;
+    }
+
+    /** The claim check and the delete under one lock, as the real stores do. */
+    @Override
+    public synchronized boolean deleteVersionUnderClaim(String sourceKey, StoredFile listed, String claimId) {
+        BiPredicate<String, String> check = claimHeld;
+        if (check != null && !check.test(sourceKey, claimId)) {
+            throw new ClaimNotHeldException(sourceKey, claimId);
+        }
+        return deleteVersion(sourceKey, listed);
     }
 
     @Override

@@ -514,7 +514,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
      * the reaper cannot fail it — and no replacement can claim the source — until
      * the purge has committed or rolled back; the per-source row is locked before
      * its generation is compared. The statements are the same, and in the same
-     * order, as on MongoDB.
+     * order, as on MongoDB. Because both rows are locked until the commit, no run
+     * can write the per-source row between the checks and its delete, so unlike
+     * MongoDB this needs no ownership token on the row.
      */
     @Override
     public PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {

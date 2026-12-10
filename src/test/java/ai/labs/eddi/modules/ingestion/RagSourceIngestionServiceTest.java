@@ -2063,6 +2063,79 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("a node that lost its claim to a handoff deletes no file version: the store refuses, and the files stay owed")
+        void aStaleHoldersFileDeletesAreRefusedAfterALeaseHandoff() throws Exception {
+            var source = uploadSource("src-files");
+            String key = keyOf(source);
+            var handedOff = new AtomicBoolean(false);
+            var refusals = new AtomicInteger();
+            var stale = new InMemoryIngestedFileStore() {
+                @Override
+                public synchronized boolean deleteVersionUnderClaim(String sourceKey, StoredFile listed, String claimId) {
+                    try {
+                        return super.deleteVersionUnderClaim(sourceKey, listed, claimId);
+                    } catch (ClaimNotHeldException e) {
+                        refusals.incrementAndGet();
+                        throw e;
+                    }
+                }
+
+                @Override
+                public synchronized List<StoredFile> list(String sourceKey) {
+                    var listed = super.list(sourceKey);
+                    if (handedOff.compareAndSet(false, true)) {
+                        // The lease is reaped while the holder works through its list, and
+                        // another node claims the source — after the holder's last lease check.
+                        stateStore.reapStaleRuns(key, Instant.now().plusSeconds(60));
+                        stateStore.startRun(key).orElseThrow();
+                    }
+                    return listed;
+                }
+            };
+            stale.useClaimCheck((sourceKey, claimId) -> stateStore.activeRun(sourceKey).map(run -> run.runId().equals(claimId))
+                    .orElse(false));
+            fileStore = stale;
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            service.useHeartbeat(heartbeats);
+            stale.store(key, "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            stale.store(key, "manual.pdf", "application/pdf", "y".getBytes(UTF_8));
+            stateStore.recordPendingCleanup(new IIngestionStateStore.PendingCleanup(key + "@dest:default", KB_ID,
+                    JSON.serialize(RagSourceIngestionService.deletionTarget(knowledgeBase())),
+                    JSON.serialize(RagSourceIngestionService.sourceIdentity(source)), Instant.now(), "dest:default", 0, null, true));
+            currentIs(knowledgeBase());
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertTrue(handedOff.get());
+            assertEquals(1, refusals.get(), "the store refused the stale holder's first delete, and it stopped there");
+            assertEquals(2, stale.list(key).size(), "the stale holder deleted nothing");
+            assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "the removal stays owed for the new holder");
+        }
+
+        @Test
+        @DisplayName("with its claim still held, the same removal deletes the files under the store's claim check")
+        void aHeldClaimStillDeletesItsFiles() throws Exception {
+            var source = uploadSource("src-files");
+            String key = keyOf(source);
+            var store = new InMemoryIngestedFileStore();
+            store.useClaimCheck((sourceKey, claimId) -> stateStore.activeRun(sourceKey).map(run -> run.runId().equals(claimId))
+                    .orElse(false));
+            fileStore = store;
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            service.useHeartbeat(heartbeats);
+            store.store(key, "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            stateStore.recordPendingCleanup(new IIngestionStateStore.PendingCleanup(key + "@dest:default", KB_ID,
+                    JSON.serialize(RagSourceIngestionService.deletionTarget(knowledgeBase())),
+                    JSON.serialize(RagSourceIngestionService.sourceIdentity(source)), Instant.now(), "dest:default", 0, null, true));
+            currentIs(knowledgeBase());
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+
+            assertTrue(store.list(key).isEmpty());
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
         @DisplayName("a retry whose store parameters now resolve elsewhere removes nothing and stays owed (#1179)")
         void aRepointedDestinationHoldsTheRemoval() throws Exception {
             AtomicReference<String> resolvesTo = new AtomicReference<>("dest:original");

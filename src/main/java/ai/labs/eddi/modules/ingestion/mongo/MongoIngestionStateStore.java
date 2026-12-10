@@ -101,6 +101,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_SOURCE_ID = "sourceId";
     private static final String FIELD_STORE_FINGERPRINT = "storeFingerprint";
     private static final String FIELD_UPDATED_AT = "updatedAt";
+    /**
+     * On the per-source row: the ownership token {@link #purgeSourceGeneration}
+     * deletes the row under — a fresh unique value (never a counter, so a row
+     * deleted and created again cannot repeat an earlier one) set by every write to
+     * the row and by every successful claim of the source, including claims that
+     * keep the generation. A row written before the token existed has none, which
+     * reads as "never touched since" (a filter on {@code null} matches a missing
+     * field); the first claim or write gives it a value. {@link #FIELD_UPDATED_AT}
+     * is matched as well, because a node of the previous release writes the row
+     * without a token but does stamp that.
+     */
+    private static final String FIELD_REVISION = "rev";
     private static final String FIELD_DOCUMENT_ID = "documentId";
     private static final String FIELD_CONTENT_HASH = "contentHash";
     private static final String FIELD_ETAG = "etag";
@@ -349,6 +361,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(
                         Updates.set(FIELD_STORE_FINGERPRINT, fingerprint),
+                        Updates.set(FIELD_REVISION, newToken()),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
     }
@@ -371,6 +384,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.combine(
                         Updates.set(FIELD_STATE_GENERATION, generation.generation()),
                         Updates.set(FIELD_STATE_DESTINATION, generation.destination()),
+                        Updates.set(FIELD_REVISION, newToken()),
                         Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now()))),
                 new UpdateOptions().upsert(true)));
     }
@@ -384,12 +398,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
      * The claim is read first and again before the last statement. A claim reaped
      * in between costs nothing a newer claim owns: the document delete carries the
      * claim in its filter and the run delete stops below the claim's sequence
-     * number. The one thing such a race can take is the per-source record of a
-     * replacement run that claimed the source in that window <em>at the same
-     * location</em> and kept the generation — its fingerprint and generation go,
-     * which makes its next run treat its state as unrecorded: an in-memory store
-     * re-embeds, an external one adopts the state as it is. The window is between
-     * two statements of one call, after the claim's deadline has passed.
+     * number. The per-source row is deleted under an ownership token: the unique
+     * value every write to it and every successful claim of the source sets, read
+     * together with the generation at the start and part of the delete's filter. A
+     * replacement run that claimed the source after the final claim check — or
+     * recorded its fingerprint or generation — changes the row, so the conditional
+     * delete matches nothing and the purge answers {@link PurgeOutcome#CLAIM_LOST}:
+     * nothing of the replacement is removed, the caller's removal stays owed and is
+     * decided again under a claim of its own. A row written before the token
+     * existed has none and is deleted only while it still has none (and while its
+     * {@code updatedAt} is as read, which a previous-release node's write changes).
+     * What stays open: the instant between a replacement claim's insert and its
+     * re-stamp of the row, which must coincide with the gap between this method's
+     * last claim check and its delete.
      */
     @Override
     public PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId) {
@@ -403,6 +424,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             if (!Objects.equals(current, expectedGeneration)) {
                 return PurgeOutcome.NOT_CURRENT;
             }
+            // Read with the generation: the token the row is deleted under. Null for a
+            // row without a token (or no row), which the delete's filter matches only
+            // while the row still has none.
+            Object revision = row == null ? null : row.get(FIELD_REVISION);
+            Object updatedAt = row == null ? null : row.get(FIELD_UPDATED_AT);
             Number claimSequence = claim.get(FIELD_GENERATION, Number.class);
             documents.deleteMany(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, claimId)));
             // A row from before claims were numbered has no sequence, and counts as 0 —
@@ -413,10 +439,26 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             if (runningClaim(sourceId, claimId) == null) {
                 return PurgeOutcome.CLAIM_LOST;
             }
-            // Matches a missing field too, which is what a null generation means.
-            sources.deleteOne(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_STATE_GENERATION, expectedGeneration)));
-            return PurgeOutcome.PURGED;
+            beforeSourceRowDelete();
+            // Matches a missing field too, which is what a null generation (or a missing
+            // revision) means. Nothing matched although a row was read: a run wrote to it
+            // since, so it is no longer the row this purge owns.
+            long deleted = sources.deleteOne(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Filters.eq(FIELD_STATE_GENERATION, expectedGeneration), Filters.eq(FIELD_REVISION, revision),
+                    Filters.eq(FIELD_UPDATED_AT, updatedAt))).getDeletedCount();
+            return deleted == 0 && row != null ? PurgeOutcome.CLAIM_LOST : PurgeOutcome.PURGED;
         });
+    }
+
+    private static String newToken() {
+        return UUID.randomUUID().toString();
+    }
+
+    /**
+     * Seam for tests to interleave a replacement run's write between the last claim
+     * check and the delete of the per-source row; does nothing.
+     */
+    protected void beforeSourceRowDelete() {
     }
 
     private Document runningClaim(String sourceId, String claimId) {
@@ -597,6 +639,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 throw e;
             }
             takeOwnership(sourceId, runId, generation);
+            // Every successful claim re-stamps the source row (never creating one), so a
+            // purge under an earlier claim that has not yet deleted the row finds it
+            // changed — also when the new run keeps the generation and records nothing.
+            sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId), Updates.set(FIELD_REVISION, newToken()));
             return Optional.of(runId);
         });
     }

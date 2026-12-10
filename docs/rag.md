@@ -1051,7 +1051,10 @@ operator removes them from the vector store by hand.
   files are deleted only in the version the retry listed, and the version check is part of the
   delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
   MongoDB): a file of the same name uploaded to a source re-added meanwhile — identical bytes
-  included — is a version of its own and is kept, however close to the delete it lands. Uploads are
+  included — is a version of its own and is kept, however close to the delete it lands. Each of those
+  deletes is also made under the retry's claim, which the store checks (PostgreSQL: a row lock on the
+  claim held until the commit; MongoDB: the claim is read right before each copy is deleted), so a
+  retry whose claim was reaped and taken over deletes no further file. Uploads are
   therefore not refused while a cleanup is owed. (PostgreSQL adds a `version` column to
   `rag_ingested_files` automatically; a file stored before it has none and is matched by having
   none.)

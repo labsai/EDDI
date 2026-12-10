@@ -8,6 +8,7 @@ import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileIds;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileStoreContract;
 import ai.labs.eddi.modules.ingestion.mongo.MongoIngestedFileStore;
+import ai.labs.eddi.modules.ingestion.mongo.MongoIngestionStateStore;
 import com.mongodb.client.gridfs.GridFSBuckets;
 import com.mongodb.client.gridfs.model.GridFSUploadOptions;
 import com.mongodb.client.model.Filters;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Date;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The shared {@link IngestedFileStoreContract} against MongoDB GridFS. */
@@ -37,7 +40,7 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
 
     @BeforeEach
     void setUp() {
-        dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq");
+        dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq", "rag_ingestion_runs");
         // Rebuilt per test: the constructor creates the index the queries rely on,
         // and dropping the collections drops it with them.
         store = new MongoIngestedFileStore(getDatabase());
@@ -180,7 +183,7 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
     @DisplayName("an upload that started before a listing survives the removal of the listed version, whichever side of it it publishes")
     void aSlowUploadSurvivesTheRemovalInBothPublicationOrders() throws Exception {
         for (boolean publishesBeforeRemoval : new boolean[]{true, false}) {
-            dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq");
+            dropCollections("rag_ingested_files.files", "rag_ingested_files.chunks", "rag_ingested_files.seq", "rag_ingestion_runs");
             var slowGate = new CountDownLatch(1);
             var publishedGate = new CountDownLatch(1);
             var uploadedSeen = new CountDownLatch(1);
@@ -230,6 +233,61 @@ class MongoIngestedFileStoreTest extends MongoTestBase implements IngestedFileSt
             assertEquals("slow".length(), gated.find(SOURCE, slow.get().fileId()).orElseThrow().sizeBytes(),
                     "the upload that reported success must still be there (publishes before removal: " + publishesBeforeRemoval + ")");
         }
+    }
+
+    @Test
+    @DisplayName("a delete under a held claim removes the listed version")
+    void aHeldClaimDeletesTheListedVersion() {
+        var state = new MongoIngestionStateStore(getDatabase());
+        String claim = state.startRun(SOURCE).orElseThrow();
+        var stored = store.store(SOURCE, "handbook.pdf", "application/pdf", "one".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(store.deleteVersionUnderClaim(SOURCE, store.list(SOURCE).get(0), claim));
+
+        assertTrue(store.find(SOURCE, stored.fileId()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a delete under a claim that was reaped and taken over is refused and removes nothing")
+    void aLostClaimDeletesNothing() {
+        var state = new MongoIngestionStateStore(getDatabase());
+        String stale = state.startRun(SOURCE).orElseThrow();
+        var stored = store.store(SOURCE, "handbook.pdf", "application/pdf", "one".getBytes(StandardCharsets.UTF_8));
+        var listed = store.list(SOURCE).get(0);
+        state.reapStaleRuns(SOURCE, Instant.now().plusSeconds(60));
+        state.startRun(SOURCE).orElseThrow();
+
+        assertThrows(IIngestedFileStore.ClaimNotHeldException.class, () -> store.deleteVersionUnderClaim(SOURCE, listed, stale));
+
+        assertTrue(store.find(SOURCE, stored.fileId()).isPresent(), "the new holder's file is untouched");
+    }
+
+    @Test
+    @DisplayName("a claim of another source does not authorise a delete, and neither does an unknown one")
+    void aClaimOfAnotherSourceOrNoneIsRefused() {
+        var state = new MongoIngestionStateStore(getDatabase());
+        String other = state.startRun(OTHER_SOURCE).orElseThrow();
+        store.store(SOURCE, "handbook.pdf", "application/pdf", "one".getBytes(StandardCharsets.UTF_8));
+        var listed = store.list(SOURCE).get(0);
+
+        assertThrows(IIngestedFileStore.ClaimNotHeldException.class, () -> store.deleteVersionUnderClaim(SOURCE, listed, other));
+        assertThrows(IIngestedFileStore.ClaimNotHeldException.class, () -> store.deleteVersionUnderClaim(SOURCE, listed, "nope"));
+        assertEquals(1, store.list(SOURCE).size());
+    }
+
+    @Test
+    @DisplayName("a claim that is no longer RUNNING stops the delete before any copy, spare or listed, is removed")
+    void aClaimThatEndedDeletesNoCopy() {
+        var state = new MongoIngestionStateStore(getDatabase());
+        String claim = state.startRun(SOURCE).orElseThrow();
+        var older = store.store(SOURCE, "handbook.pdf", "application/pdf", "older".getBytes(StandardCharsets.UTF_8));
+        uploadRaw(older.fileId(), "newer", 2L, null);
+        var listed = store.list(SOURCE).get(0);
+        getDatabase().getCollection("rag_ingestion_runs").updateOne(Filters.eq("runId", claim), Updates.set("status", "FAILED"));
+
+        assertThrows(IIngestedFileStore.ClaimNotHeldException.class, () -> store.deleteVersionUnderClaim(SOURCE, listed, claim));
+
+        assertEquals(2, getDatabase().getCollection("rag_ingested_files.files").countDocuments(), "no copy was deleted");
     }
 
     private void uploadRaw(String fileId, String content, long seq, Date uploadDate) {

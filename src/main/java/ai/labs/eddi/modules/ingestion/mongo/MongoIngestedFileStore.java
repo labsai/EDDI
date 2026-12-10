@@ -89,17 +89,24 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
     protected static final String STEP_UPLOADED = "uploaded";
     protected static final String STEP_PUBLISHED = "published";
     private static final String VERSION_SEPARATOR = ":";
+    /** The fields of a run row {@link MongoIngestionStateStore} writes. */
+    private static final String RUN_ID = "runId";
+    private static final String RUN_SOURCE_ID = "sourceId";
+    private static final String RUN_STATUS = "status";
     private static final Bson ORDER = Sorts.ascending(SEQ_FIELD, "uploadDate", "_id");
 
     private final GridFSBucket bucket;
     private final MongoCollection<Document> files;
     private final MongoCollection<Document> counters;
+    /** The ingestion runs, whose running row is a source's claim. */
+    private final MongoCollection<Document> runs;
 
     @Inject
     public MongoIngestedFileStore(MongoDatabase database) {
         this.bucket = GridFSBuckets.create(database, BUCKET_NAME);
         this.files = database.getCollection(BUCKET_NAME + ".files");
         this.counters = database.getCollection(BUCKET_NAME + ".seq");
+        this.runs = database.getCollection(MongoIngestionStateStore.RUNS_COLLECTION);
         // Every query here filters on these two. Without the index each one is a
         // collection scan of every file every knowledge base has ever been given.
         this.files.createIndex(
@@ -226,6 +233,45 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
      */
     @Override
     public boolean deleteVersion(String sourceKey, StoredFile listed) {
+        return deleteVersion(sourceKey, listed, () -> {
+        });
+    }
+
+    /**
+     * GridFS cannot make a delete conditional on a row of another collection, so
+     * the claim is read — one indexed lookup — immediately before every copy this
+     * call deletes (each spare, then the listed copy), never once up front. A claim
+     * reaped in the one round trip between that read and its delete still costs one
+     * copy at most, and only one the removal was entitled to delete a moment
+     * earlier: the version check keeps every copy stored since the listing. The
+     * stronger, atomic form is PostgreSQL's.
+     */
+    @Override
+    public boolean deleteVersionUnderClaim(String sourceKey, StoredFile listed, String claimId) {
+        if (claimId == null) {
+            throw new IllegalArgumentException("A delete under a claim needs the claim's id");
+        }
+        return deleteVersion(sourceKey, listed, () -> {
+            if (!claimHeld(sourceKey, claimId)) {
+                throw new ClaimNotHeldException(sourceKey, claimId);
+            }
+        });
+    }
+
+    private boolean claimHeld(String sourceKey, String claimId) {
+        try {
+            return runs.find(Filters.and(Filters.eq(RUN_ID, claimId), Filters.eq(RUN_SOURCE_ID, sourceKey),
+                    Filters.eq(RUN_STATUS, "RUNNING"))).first() != null;
+        } catch (RuntimeException e) {
+            throw new IngestedFileStoreException("Could not read the claim " + claimId + " of source " + sourceKey, e);
+        }
+    }
+
+    /**
+     * @param fence
+     *            run immediately before each destructive step; throws to stop
+     */
+    private boolean deleteVersion(String sourceKey, StoredFile listed, Runnable fence) {
         if (listed == null || listed.version() == null) {
             return false;
         }
@@ -254,20 +300,27 @@ public class MongoIngestedFileStore implements IIngestedFileStore {
             if (listedSeq != null) {
                 // The store's own number proves the copies below it superseded; a copy
                 // without one predates sequences and is older than every sequenced copy.
-                deleteCopies(bucket.find(Filters.and(visibleByFileId(sourceKey, listed.fileId()),
-                        Filters.or(Filters.lt(SEQ_FIELD, listedSeq), noSeq))));
+                for (GridFSFile spare : bucket.find(Filters.and(visibleByFileId(sourceKey, listed.fileId()),
+                        Filters.or(Filters.lt(SEQ_FIELD, listedSeq), noSeq))).into(new ArrayList<>())) {
+                    fence.run();
+                    deleteIfPresent(spare.getObjectId());
+                }
             } else {
                 // A listed legacy copy: only legacy copies sorting before it are provably
                 // superseded. A copy being uploaded now is staged, so it is not mistaken
                 // for one.
                 for (GridFSFile older : bucket.find(Filters.and(visibleByFileId(sourceKey, listed.fileId()), noSeq))
-                        .sort(ORDER)) {
+                        .sort(ORDER).into(new ArrayList<>())) {
                     if (isOlder(older, targetFile)) {
+                        fence.run();
                         deleteIfPresent(older.getObjectId());
                     }
                 }
             }
+            fence.run();
             return deleteIfPresent(target);
+        } catch (ClaimNotHeldException e) {
+            throw e;
         } catch (RuntimeException e) {
             throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);
         }

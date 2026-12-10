@@ -96,6 +96,20 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
              WHERE source_key = ? AND file_id = ? AND version IS NULL AND content_hash IS NOT DISTINCT FROM ?
             """;
 
+    /**
+     * For a caller under an ingestion claim: locks the claim's run row for the
+     * transaction the delete runs in, as the state store's generation purge does.
+     * The reaper fails a claim with an {@code UPDATE} of that row, which waits for
+     * the lock, so a claim cannot be reaped — and the source cannot be handed over
+     * — between this check and the delete's commit; a claim already reaped finds no
+     * {@code RUNNING} row. The lock is a statement apart from the delete but in the
+     * same transaction, so there is no interval in which the claim could be lost
+     * unnoticed. Run ids are unique per source; both are matched.
+     */
+    private static final String LOCK_CLAIM = """
+            SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR UPDATE
+            """;
+
     /** Never selects {@code content}: listing a source must not read its bytes. */
     private static final String SELECT_METADATA = """
             SELECT source_key, file_id, file_name, mime_type, content_hash, size_bytes, uploaded_at, version
@@ -223,12 +237,61 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
 
     @Override
     public boolean deleteVersion(String sourceKey, StoredFile listed) {
+        return deleteVersion(sourceKey, listed, null);
+    }
+
+    /**
+     * One transaction: the claim's run row is locked ({@link #LOCK_CLAIM}), then
+     * the version-checked delete runs, then the commit releases the lock. A claim
+     * that is not the source's running one throws {@link ClaimNotHeldException} and
+     * deletes nothing.
+     */
+    @Override
+    public boolean deleteVersionUnderClaim(String sourceKey, StoredFile listed, String claimId) {
+        if (claimId == null) {
+            throw new IllegalArgumentException("A delete under a claim needs the claim's id");
+        }
+        return deleteVersion(sourceKey, listed, claimId);
+    }
+
+    private boolean deleteVersion(String sourceKey, StoredFile listed, String claimId) {
         if (listed == null) {
             return false;
         }
+        try (Connection connection = connection()) {
+            if (claimId == null) {
+                return deleteListed(connection, sourceKey, listed);
+            }
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                try (PreparedStatement lock = connection.prepareStatement(LOCK_CLAIM)) {
+                    lock.setString(1, claimId);
+                    lock.setString(2, sourceKey);
+                    try (ResultSet results = lock.executeQuery()) {
+                        if (!results.next()) {
+                            connection.rollback();
+                            throw new ClaimNotHeldException(sourceKey, claimId);
+                        }
+                    }
+                }
+                boolean deleted = deleteListed(connection, sourceKey, listed);
+                connection.commit();
+                return deleted;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);
+        }
+    }
+
+    private static boolean deleteListed(Connection connection, String sourceKey, StoredFile listed) throws SQLException {
         boolean versioned = listed.version() != null;
-        try (Connection connection = connection();
-                PreparedStatement statement = connection.prepareStatement(versioned ? DELETE_VERSION : DELETE_UNVERSIONED)) {
+        try (PreparedStatement statement = connection.prepareStatement(versioned ? DELETE_VERSION : DELETE_UNVERSIONED)) {
             statement.setString(1, sourceKey);
             statement.setString(2, listed.fileId());
             if (versioned) {
@@ -238,8 +301,6 @@ public class PostgresIngestedFileStore implements IIngestedFileStore {
                 statement.setString(3, listed.contentHash());
             }
             return statement.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new IngestedFileStoreException("Could not delete uploaded file " + listed.fileId(), e);
         }
     }
 

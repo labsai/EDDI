@@ -76,6 +76,32 @@ public interface IIngestedFileStore {
      */
     boolean deleteVersion(String sourceKey, StoredFile listed);
 
+    /**
+     * {@link #deleteVersion} for a caller that deletes under a source's ingestion
+     * claim — an owed removal — and so must not delete once it has lost that claim.
+     *
+     * <p>
+     * A node whose claim was reaped (its heartbeat stalled) may still be midway
+     * through its list of files while another node has taken the source over, and
+     * that node's re-added source may own files of the same names. Checking the
+     * lease before each delete leaves a window between the check and the delete, so
+     * the store makes the claim part of the delete: on PostgreSQL one conditional
+     * {@code DELETE} in a transaction that holds a row lock on {@code claimId}'s
+     * {@code RUNNING} run row, so the claim cannot be reaped before the commit; on
+     * MongoDB, which cannot condition a GridFS delete on another collection, the
+     * claim is read immediately before each copy is deleted (a window of one round
+     * trip, with the version check still deciding which copy goes).
+     *
+     * @param claimId
+     *            the run id of the claim the caller holds on {@code sourceKey}
+     * @return whether the listed version was removed — false when it was gone
+     *         already or has been replaced
+     * @throws ClaimNotHeldException
+     *             when {@code claimId} is not the source's running claim; nothing
+     *             was deleted (on MongoDB, nothing after the point it was noticed)
+     */
+    boolean deleteVersionUnderClaim(String sourceKey, StoredFile listed, String claimId);
+
     /** Removes every file of a source. */
     long deleteAll(String sourceKey);
 
@@ -120,6 +146,18 @@ public interface IIngestedFileStore {
 
         public static Usage empty() {
             return new Usage(0, 0L);
+        }
+    }
+
+    /**
+     * A delete under an ingestion claim that is no longer held — a lease handoff
+     * happened. Not a store failure: the caller stops and leaves the removal owed
+     * for the claim's new holder.
+     */
+    class ClaimNotHeldException extends RuntimeException {
+
+        public ClaimNotHeldException(String sourceKey, String claimId) {
+            super("The claim " + claimId + " on source " + sourceKey + " is no longer held");
         }
     }
 

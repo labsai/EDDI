@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The shared {@link IngestionStateStoreContract} against MongoDB.
@@ -62,5 +63,70 @@ class MongoIngestionStateStoreTest extends MongoTestBase implements IngestionSta
 
         assertEquals(List.of(claim), store.listRuns(SOURCE, 10).stream().map(IngestionRun::runId).toList(),
                 "the unnumbered row goes; the claim stays");
+    }
+
+    @Test
+    @DisplayName("a replacement run that records its fingerprint after the last claim check keeps its source row: the purge answers CLAIM_LOST")
+    void aSourceRowWrittenAfterTheLastClaimCheckIsNotDeleted() {
+        store.recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        String claim = store.startRun(SOURCE).orElseThrow();
+        var racing = new MongoIngestionStateStore(getDatabase()) {
+            @Override
+            protected void beforeSourceRowDelete() {
+                // The claim was reaped after its last check and a replacement run, at the
+                // same location, kept the generation and recorded its fingerprint.
+                recordStoreFingerprint(SOURCE, "replacement-fingerprint");
+            }
+        };
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.CLAIM_LOST, racing.purgeSourceGeneration(SOURCE, "gen-1", claim));
+
+        assertEquals("replacement-fingerprint", store.storeFingerprint(SOURCE).orElseThrow(), "the replacement's row is kept");
+        assertEquals("gen-1", store.stateGeneration(SOURCE).orElseThrow().generation());
+    }
+
+    @Test
+    @DisplayName("a replacement claim that keeps the generation and records nothing still protects the source row")
+    void aReplacementClaimThatRecordsNothingProtectsTheRow() {
+        store.recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        store.recordStoreFingerprint(SOURCE, "fp");
+        String claim = store.startRun(SOURCE).orElseThrow();
+        var racing = new MongoIngestionStateStore(getDatabase()) {
+            @Override
+            protected void beforeSourceRowDelete() {
+                // Reaped, and a run of the re-added source claims the slot at the same
+                // location; it records nothing yet.
+                reapStaleRuns(SOURCE, Instant.now().plusSeconds(60));
+                startRun(SOURCE).orElseThrow();
+            }
+        };
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.CLAIM_LOST, racing.purgeSourceGeneration(SOURCE, "gen-1", claim));
+
+        assertEquals("fp", store.storeFingerprint(SOURCE).orElseThrow());
+        assertEquals("gen-1", store.stateGeneration(SOURCE).orElseThrow().generation());
+    }
+
+    @Test
+    @DisplayName("a source row written before revisions existed is purged, and a write after the read still protects it")
+    void aRowWithoutARevisionIsPurgedUnlessWrittenSince() {
+        store.recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        // A claim stamps the row, so it is taken first; the token is removed after.
+        String claim = store.startRun(SOURCE).orElseThrow();
+        getDatabase().getCollection("rag_ingestion_sources").updateOne(Filters.eq("sourceId", SOURCE), Updates.unset("rev"));
+
+        assertEquals(IIngestionStateStore.PurgeOutcome.PURGED, store.purgeSourceGeneration(SOURCE, "gen-1", claim));
+        assertTrue(store.stateGeneration(SOURCE).isEmpty());
+
+        store.recordStateGeneration(SOURCE, new StateGeneration("gen-1", "sha256:a"));
+        getDatabase().getCollection("rag_ingestion_sources").updateOne(Filters.eq("sourceId", SOURCE), Updates.unset("rev"));
+        var racing = new MongoIngestionStateStore(getDatabase()) {
+            @Override
+            protected void beforeSourceRowDelete() {
+                recordStoreFingerprint(SOURCE, "written-since");
+            }
+        };
+        assertEquals(IIngestionStateStore.PurgeOutcome.CLAIM_LOST, racing.purgeSourceGeneration(SOURCE, "gen-1", claim));
+        assertEquals("written-since", store.storeFingerprint(SOURCE).orElseThrow());
     }
 }

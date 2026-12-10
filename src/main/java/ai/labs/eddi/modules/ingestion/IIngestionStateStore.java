@@ -344,7 +344,10 @@ public interface IIngestionStateStore {
      *         exactly as it is; {@link PurgeOutcome#CLAIM_LOST} when
      *         {@code claimId} is no longer the source's running claim, in which
      *         case nothing at all is removed (or, on MongoDB, which cannot make the
-     *         statements one transaction, nothing a newer claim owns)
+     *         statements one transaction, nothing a newer claim owns: the
+     *         per-source record is deleted under an ownership token that every
+     *         write to it and every claim sets, and a record a newer run touched
+     *         meanwhile is kept and answered {@code CLAIM_LOST} as well)
      */
     PurgeOutcome purgeSourceGeneration(String sourceId, String expectedGeneration, String claimId);
 

@@ -1177,7 +1177,7 @@ public class RagSourceIngestionService {
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
-        if (listingFailed || !deleteFiles(ragConfigId, source, listed)) {
+        if (listingFailed || !deleteFiles(ragConfigId, source, listed, null)) {
             if (removed) {
                 // The vectors are gone and the files are not. Recorded with the vectors
                 // acknowledged, so a retry deletes the files — the file store used to fail
@@ -1683,7 +1683,7 @@ public class RagSourceIngestionService {
             LOGGER.warnf(e, "Could not note that the owed removal %s has removed its vectors",
                     LogSanitizer.sanitize(owed.cleanupKey()));
         }
-        if (!deleteFiles(ragConfigId, source, files)) {
+        if (!deleteFiles(ragConfigId, source, files, lease.claimId())) {
             return owed;
         }
         LOGGER.infof("Removed what source %s had put into knowledge base %s, a removal owed since %s",
@@ -1765,7 +1765,7 @@ public class RagSourceIngestionService {
         if (!lease.held()) {
             return cleanup;
         }
-        if (!deleteFiles(ragConfigId, source, files)) {
+        if (!deleteFiles(ragConfigId, source, files, lease.claimId())) {
             return cleanup;
         }
         LOGGER.infof("Deleted the uploaded files of removed source %s of knowledge base %s, owed since %s",
@@ -1920,9 +1920,17 @@ public class RagSourceIngestionService {
      * @param files
      *            what was listed, or {@code null} when the listing failed (they
      *            stay owed)
+     * @param claimId
+     *            the source's maintenance claim the caller holds, or {@code null}
+     *            for the immediate removal, which holds none. With a claim every
+     *            delete is fenced by the store on that claim still being the
+     *            source's running one
+     *            ({@link IIngestedFileStore#deleteVersionUnderClaim}): a node that
+     *            lost its lease while it worked through the list deletes nothing
+     *            more, and the files stay owed for the new holder.
      * @return whether they are all gone
      */
-    private boolean deleteFiles(String ragConfigId, IngestionSource source, List<StoredFile> files) {
+    private boolean deleteFiles(String ragConfigId, IngestionSource source, List<StoredFile> files, String claimId) {
         if (files == null) {
             // The listing failed: which files are owed is not known, so they stay owed.
             return false;
@@ -1931,12 +1939,20 @@ public class RagSourceIngestionService {
         int deleted = 0;
         for (StoredFile file : files) {
             try {
-                if (fileStore.deleteVersion(sourceKey, file)) {
+                boolean removed = claimId == null
+                        ? fileStore.deleteVersion(sourceKey, file)
+                        : fileStore.deleteVersionUnderClaim(sourceKey, file, claimId);
+                if (removed) {
                     deleted++;
                 } else {
                     LOGGER.infof("An uploaded file of source %s was gone or replaced after the owed removal listed it; a "
                             + "replacement is kept", LogSanitizer.sanitize(source.getName()));
                 }
+            } catch (IIngestedFileStore.ClaimNotHeldException e) {
+                // A lease handoff: the new holder of the source decides what is still owed.
+                LOGGER.warnf("The claim on source %s of knowledge base %s was lost while its uploaded files were deleted; "
+                        + "the rest stay owed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+                return false;
             } catch (RuntimeException e) {
                 LOGGER.errorf(e, "Could not delete an uploaded file of removed source %s of knowledge base %s; the removal "
                         + "stays owed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
