@@ -53,6 +53,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 
@@ -258,7 +259,7 @@ class ConversationServiceQueuedTurnTest {
     @DisplayName("a turn under a tool ceiling whose refresh fails is answered busy, not run on the wider ceiling it was submitted with")
     void ceilingRefreshFailureIsAnsweredBusy() throws Exception {
         var atRequest = snapshot(ConversationState.READY, 1L, 1);
-        atRequest.setToolCeiling(java.util.Set.of("a", "b"));
+        atRequest.setToolCeiling(Set.of("a", "b"));
         doReturn(atRequest).doThrow(new IllegalStateException("pool timeout")).when(conversationMemoryStore)
                 .loadConversationMemorySnapshot(CONVERSATION_ID);
         storeHolds(ConversationState.READY, 2L);
