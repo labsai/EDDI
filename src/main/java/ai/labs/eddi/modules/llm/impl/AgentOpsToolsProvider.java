@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
 import ai.labs.eddi.modules.llm.tools.impl.AgentOpsScope;
@@ -139,7 +140,8 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         }
         if (ctx.isWhitelisted(AgentOpsConfig.SLUG_FOLLOW_UP) && scheduleStore != null) {
             tools.add(new FollowUpTools(new FollowUpTools.Booker(ctx.agentId(), memory.getUserId(), memory.getConversationId(),
-                    ctx.groupConversationId() != null, creatorTeams()), AgentOpsConfig.followUpOf(config), scheduleStore, clock));
+                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory)), AgentOpsConfig.followUpOf(config),
+                    scheduleStore, clock));
         }
         if (tools.isEmpty()) {
             return ToolContribution.empty();
