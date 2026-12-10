@@ -7,6 +7,8 @@ package ai.labs.eddi.integrations.discord;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -19,8 +21,13 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -78,6 +85,23 @@ class DiscordAppEventHandlerTest {
     private double count(String event, String outcome) {
         var counter = meters.find("eddi_discord_app_events_total").tags("event", event, "outcome", outcome).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    @DisplayName("the async hand-off carries the submitter's org binding onto the worker thread")
+    void handleAsyncCarriesTheOrg() throws Exception {
+        OrgId acme = OrgId.DEFAULT;
+        var seen = new AtomicReference<Optional<OrgId>>();
+        var done = new CountDownLatch(1);
+        when(router.integrationsDeclaringApplication("discord", APP)).thenAnswer(inv -> {
+            seen.set(OrgContext.current());
+            done.countDown();
+            return List.of();
+        });
+        var handler = handler(false);
+        OrgContext.runAs(acme, () -> handler.handleAsync(APP, KEY, mapper.createObjectNode().put("type", "APPLICATION_AUTHORIZED")));
+        assertTrue(done.await(10, TimeUnit.SECONDS));
+        assertEquals(Optional.of(acme), seen.get());
     }
 
     @Test

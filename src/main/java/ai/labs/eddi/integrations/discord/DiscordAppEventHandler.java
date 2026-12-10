@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.discord;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.discord.DiscordRestTransport.DiscordResponse;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -96,13 +97,13 @@ public class DiscordAppEventHandler {
      *            the public key that verified the request
      */
     public void handleAsync(String applicationId, String verifyingKey, JsonNode event) {
-        executor.submit(() -> {
+        executor.submit(OrgPropagation.wrap(() -> {
             try {
                 handle(applicationId, verifyingKey, event);
             } catch (Exception e) {
                 LOGGER.errorf(e, "[DISCORD] Error handling a webhook event for application %s", sanitize(applicationId));
             }
-        });
+        }));
     }
 
     void handle(String applicationId, String verifyingKey, JsonNode event) {

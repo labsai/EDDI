@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
 import ai.labs.eddi.integrations.discord.DiscordApiClient.InteractionRef;
@@ -335,13 +336,13 @@ public class DiscordHitlSupport {
         InteractionRef ref = refOf(verifiedApplicationId, interaction);
         String cardId = action.cardId();
         try {
-            executor.submit(() -> {
+            executor.submit(OrgPropagation.wrap(() -> {
                 try {
                     resume(integration, ref, key, subject, cardId, decision, release);
                 } finally {
                     release.run();
                 }
-            });
+            }));
         } catch (RuntimeException e) {
             release.run();
             LOGGER.warnf("[DISCORD] Could not schedule the decision for %s: %s", sanitize(subject), e.getMessage());

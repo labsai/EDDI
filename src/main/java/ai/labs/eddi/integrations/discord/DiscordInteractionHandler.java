@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter.ResolvedTarget;
 import ai.labs.eddi.integrations.channels.ChatThreadConversations;
@@ -366,7 +367,7 @@ public class DiscordInteractionHandler {
             return false;
         }
         try {
-            executor.submit(() -> {
+            executor.submit(OrgPropagation.wrap(() -> {
                 try {
                     handle(accepted);
                 } catch (Exception e) {
@@ -376,7 +377,7 @@ public class DiscordInteractionHandler {
                 } finally {
                     turns.release();
                 }
-            });
+            }));
         } catch (RuntimeException e) {
             turns.release();
             throw e;

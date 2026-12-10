@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.discord.DiscordGroupPauseNotices.Poster;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -457,7 +458,7 @@ public class DiscordGroupThreads {
             return;
         }
         AtomicBoolean fencedOut = new AtomicBoolean();
-        Future<GroupConversation> round = executor.submit(() -> {
+        Future<GroupConversation> round = executor.submit(OrgPropagation.wrap(() -> {
             try {
                 // Fence: a claim that went stale while this round waited for its turn may
                 // have been taken over by a command that replaces the discussion. Only a
@@ -478,7 +479,7 @@ public class DiscordGroupThreads {
             } finally {
                 link(threadKey, claim, groupConversationId);
             }
-        });
+        }));
         try {
             round.get(completionTimeoutSeconds, TimeUnit.SECONDS);
             if (fencedOut.get()) {
