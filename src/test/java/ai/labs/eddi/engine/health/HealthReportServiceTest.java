@@ -12,15 +12,19 @@ import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
 import ai.labs.eddi.engine.health.HealthPeriods.Window;
 import ai.labs.eddi.engine.health.HealthReportService.Scope;
 import ai.labs.eddi.engine.health.model.HealthMarker;
+import ai.labs.eddi.engine.health.model.HealthProfile;
+import ai.labs.eddi.engine.health.model.HealthProfile.MeasureOverride;
 import ai.labs.eddi.engine.health.model.HealthTurnAggregate;
 import ai.labs.eddi.engine.health.model.HealthUsage;
 import ai.labs.eddi.engine.health.model.HealthUsagePoint;
 import ai.labs.eddi.engine.health.model.HealthUsageQuery;
 import ai.labs.eddi.engine.health.report.HealthReports.AgentHealth;
 import ai.labs.eddi.engine.health.report.HealthReports.Check;
+import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
 import ai.labs.eddi.engine.health.report.HealthReports.HealthCompare;
 import ai.labs.eddi.engine.health.report.HealthReports.HealthSeries;
 import ai.labs.eddi.engine.health.report.HealthReports.Marker;
+import ai.labs.eddi.engine.health.report.HealthReports.Measure;
 import ai.labs.eddi.engine.health.report.HealthReports.Section;
 import ai.labs.eddi.engine.health.report.HealthReports.Series;
 import ai.labs.eddi.engine.health.report.HealthReports.SeriesPoint;
@@ -29,6 +33,8 @@ import ai.labs.eddi.engine.ratings.IConversationRatingStore;
 import ai.labs.eddi.engine.ratings.model.RatingGroupBy;
 import ai.labs.eddi.engine.ratings.model.RatingSummary;
 import org.junit.jupiter.api.BeforeEach;
+import ai.labs.eddi.engine.health.model.HealthOutcomeCount;
+import ai.labs.eddi.engine.health.report.HealthReports;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -36,18 +42,25 @@ import org.mockito.ArgumentCaptor;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -100,7 +113,7 @@ class HealthReportServiceTest {
     }
 
     @Test
-    @DisplayName("the report: interactive default origins, both periods counted, quality read only when permitted, no status yet")
+    @DisplayName("the report: interactive default origins, both periods counted, quality read only when permitted, a status")
     void report() {
         when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(row(TODAY, 2, "api", 50), row(TODAY, 2, "schedule", 500)));
 
@@ -108,7 +121,7 @@ class HealthReportServiceTest {
 
         assertEquals("support", report.preset());
         assertEquals(HealthOrigins.INTERACTIVE, report.origins());
-        assertNull(report.status());
+        assertEquals(HealthDefaults.STATUS_HEALTHY, report.status(), "50 clean interactive turns: nothing to flag");
         assertTrue(report.reasons().isEmpty());
         assertEquals(TODAY.toString(), report.dataThrough());
         assertEquals(TODAY.minusDays(59).toString(), report.baseline().from());
@@ -125,6 +138,73 @@ class HealthReportServiceTest {
         // A fixed 30-day look-back before each window.
         assertEquals(List.of(TODAY.minusDays(59), TODAY.minusDays(89)), lookback.getAllValues());
         assertEquals(HealthOrigins.INTERACTIVE, query.getAllValues().get(0).origins());
+    }
+
+    @Test
+    @DisplayName("shared report: status and reasons over the link's sections only; no hints, no marker ids; checks only with reliability")
+    void sharedReportJudgesOnlyItsSections() {
+        List<Long> buckets = new ArrayList<>();
+        for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+            buckets.add(0L);
+        }
+        // 500 turns, a quarter failed by the agent: reliability is RED and critical.
+        HealthTurnAggregate failing = new HealthTurnAggregate("agent", 2, "api", TODAY, 500, 500, 500, 125, Map.of(), 0, 0, Map.of(), 0, 0.0, 0, 0,
+                0, 0, 0, 0, 0, 125, 0, 0, 0, buckets, 4000, 0, 0);
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(failing));
+        Scope scope = new Scope("agent", last(30), null, null);
+
+        AgentHealth full = service.report(scope, "Support", false);
+        assertEquals(HealthDefaults.STATUS_NEEDS_ATTENTION, full.status(), "the full report sees the failures");
+
+        AgentHealth adoptionOnly = service.sharedReport(scope, "Support", List.of(HealthDefaults.ADOPTION));
+        assertEquals(List.of(HealthDefaults.ADOPTION), List.copyOf(adoptionOnly.sections().keySet()));
+        assertTrue(!HealthDefaults.STATUS_NEEDS_ATTENTION.equals(adoptionOnly.status()), "a link without reliability does not leak its status");
+        assertTrue(adoptionOnly.reasons().stream().noneMatch(r -> "agentFailureRate".equals(r.measureId())));
+        assertTrue(adoptionOnly.checks().isEmpty());
+
+        AgentHealth reliability = service.sharedReport(scope, "Support", List.of(HealthDefaults.RELIABILITY));
+        assertEquals(HealthDefaults.STATUS_NEEDS_ATTENTION, reliability.status());
+        assertEquals(1, reliability.checks().size());
+        assertTrue(reliability.reasons().stream().allMatch(r -> r.markerId() == null));
+        for (Object section : reliability.sections().values()) {
+            assertTrue(((Section) section).measures().stream().allMatch(m -> m.hint() == null), "no free-text hints");
+        }
+    }
+
+    @Test
+    @DisplayName("shared report: a marker id and a private override reason the full report carries are both removed")
+    void sharedReportRedactsPopulatedPrivateData() {
+        List<Long> buckets = new ArrayList<>();
+        for (int i = 0; i <= HealthTurnAggregator.DURATION_BOUNDS_MS.length; i++) {
+            buckets.add(0L);
+        }
+        // Clean in the baseline, a quarter failed today: a significant change for the
+        // worse, explained by yesterday's deployment.
+        HealthTurnAggregate before = new HealthTurnAggregate("agent", 2, "api", TODAY.minusDays(40), 500, 500, 500, 0, Map.of(), 0, 0, Map.of(),
+                0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, buckets, 4000, 0, 0);
+        HealthTurnAggregate failing = new HealthTurnAggregate("agent", 2, "api", TODAY, 500, 500, 500, 125, Map.of(), 0, 0, Map.of(), 0, 0.0, 0, 0,
+                0, 0, 0, 0, 0, 125, 0, 0, 0, buckets, 4000, 0, 0);
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(before, failing));
+        when(markers.findForAgent(eq("agent"), any(), any(), anyInt())).thenReturn(List.of(new HealthMarker("dep-1", "agent",
+                NOW.minusSeconds(86_400), HealthMarker.KIND_DEPLOYMENT, "Deployed v2", 2)));
+        String secret = "PRIVATE-CRM-CONTRACT-DISPUTE";
+        HealthProfile withOverride = new HealthProfile("agent", "support", null, null, null, null,
+                List.of(new MeasureOverride("apdex", null, MeasureOverride.IGNORED, secret, "2026-12-01")), true, null, null);
+        HealthProfiles profiles = mock(HealthProfiles.class);
+        when(profiles.effective(eq("agent"), any())).thenReturn(EffectiveHealthProfile.of(withOverride, "support", TODAY));
+        service.withProfiles(profiles);
+        Scope scope = new Scope("agent", last(30), null, null);
+
+        AgentHealth full = service.report(scope, "Support", false);
+        assertTrue(full.reasons().stream().anyMatch(r -> "dep-1".equals(r.markerId())), "the full report names the marker: " + full.reasons());
+        assertTrue(((Section) full.sections().get(HealthDefaults.RELIABILITY)).measures().stream()
+                .anyMatch(m -> m.hint() != null && m.hint().contains(secret)), "the full report carries the override reason");
+
+        AgentHealth shared = service.sharedReport(scope, "Support", List.of(HealthDefaults.RELIABILITY));
+        assertTrue(shared.reasons().stream().allMatch(r -> r.markerId() == null), "no marker id");
+        assertTrue(((Section) shared.sections().get(HealthDefaults.RELIABILITY)).measures().stream().allMatch(m -> m.hint() == null),
+                "no hint, so no override reason");
+        assertFalse(shared.toString().contains(secret), "the reason is nowhere in the shared report");
     }
 
     @Test
@@ -190,6 +270,61 @@ class HealthReportServiceTest {
         assertNull(none.at());
     }
 
+    @Test
+    @DisplayName("golden suite: runs are filtered before the page limit — 50 newer runs of another version do not hide the deployed one's")
+    void goldenSuitePagesPastOtherVersions() throws Exception {
+        DeploymentInfo info = new DeploymentInfo();
+        info.setAgentId("agent");
+        info.setAgentVersion(8);
+        info.setEnvironment(Deployment.Environment.production);
+        when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+        long recent = NOW.minusSeconds(3600).toEpochMilli();
+        List<AgentTestRun> newer = new ArrayList<>();
+        for (int i = 0; i < HealthReportService.TEST_RUNS_SCANNED; i++) {
+            newer.add(run(9, AgentTestRun.Status.PASSED, recent));
+        }
+        when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(newer);
+        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+                .thenReturn(List.of(run(8, AgentTestRun.Status.FAILED, recent - 1000)));
+
+        Check check = service.goldenSuite("agent");
+        assertEquals("FAIL", check.state());
+        assertEquals(8, check.version());
+    }
+
+    @Test
+    @DisplayName("golden suite: a page short because the store omitted an unreadable run is not the last page")
+    void goldenSuiteShortPageIsNotTheLast() throws Exception {
+        DeploymentInfo info = new DeploymentInfo();
+        info.setAgentId("agent");
+        info.setAgentVersion(8);
+        info.setEnvironment(Deployment.Environment.production);
+        when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(info));
+        long recent = NOW.minusSeconds(3600).toEpochMilli();
+        List<AgentTestRun> shortPage = new ArrayList<>();
+        for (int i = 0; i < HealthReportService.TEST_RUNS_SCANNED - 1; i++) {
+            shortPage.add(run(9, AgentTestRun.Status.PASSED, recent));
+        }
+        when(testRuns.listByAgent("agent", 0, HealthReportService.TEST_RUNS_SCANNED)).thenReturn(shortPage);
+        when(testRuns.listByAgent("agent", HealthReportService.TEST_RUNS_SCANNED, HealthReportService.TEST_RUNS_SCANNED))
+                .thenReturn(List.of(run(8, AgentTestRun.Status.PASSED, recent - 1000)));
+
+        assertEquals("PASS", service.goldenSuite("agent").state());
+    }
+
+    @Test
+    @DisplayName("golden suite: a failed deployment lookup is UNKNOWN, never a pass of whatever version ran last")
+    void goldenSuiteDeploymentLookupFails() throws Exception {
+        when(deployments.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenThrow(new IllegalStateException("store down"));
+        when(testRuns.listByAgent(eq("agent"), anyInt(), anyInt()))
+                .thenReturn(List.of(run(9, AgentTestRun.Status.PASSED, NOW.minusSeconds(60).toEpochMilli())));
+
+        Check check = service.goldenSuite("agent");
+        assertEquals("UNKNOWN", check.state());
+        assertNull(check.version());
+        verify(testRuns, never()).listByAgent(any(), anyInt(), anyInt());
+    }
+
     private static AgentTestRun run(int version, AgentTestRun.Status status, long finishedAt) {
         return new AgentTestRun("r", "s", 1, "suite", "agent", version, status, "u", finishedAt - 1000, finishedAt, 1000L, 0.0, null, false,
                 List.of(), 1, 1, 0, List.of(), false, null, null, null);
@@ -238,6 +373,67 @@ class HealthReportServiceTest {
     }
 
     @Test
+    @DisplayName("portfolio traffic: a baseline that falls out of retention at UTC midnight is not served from the batch read made the day before")
+    void portfolioSessionsBatchKeyCarriesTheReadRange() throws Exception {
+        AtomicReference<Instant> now = new AtomicReference<>(NOW);
+        Clock moving = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+        service = new HealthReportService(turns, daily, dirty, markers, ratings, testRuns, deployments, HealthSettings.defaults(), moving);
+        CountDownLatch lookingUp = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Map<String, HealthPortfolioSessions> slow = new HashMap<>(Map.of("a", new HealthPortfolioSessions(5, 6, 3, 4))) {
+            @Override
+            public HealthPortfolioSessions getOrDefault(Object key, HealthPortfolioSessions defaultValue) {
+                lookingUp.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.getOrDefault(key, defaultValue);
+            }
+        };
+        when(turns.portfolioSessions(any(), any(), any(), any(), any(), any())).thenReturn(slow);
+        // [TODAY-45, TODAY-1] is 45 days, so its baseline starts at TODAY-90: on the
+        // retention cutoff today, and one day past it tomorrow.
+        Window window = new Window(TODAY.minusDays(45), TODAY.minusDays(1));
+        AtomicReference<HealthPortfolioSessions> today = new AtomicReference<>();
+        AtomicReference<HealthPortfolioSessions> tomorrow = new AtomicReference<>();
+        Thread first = new Thread(() -> today.set(service.portfolioSessions(List.of("a"), window).get("a")));
+        first.start();
+        assertTrue(lookingUp.await(5, TimeUnit.SECONDS));
+        // UTC midnight passes while the first read is still in flight.
+        now.set(NOW.plusSeconds(24 * 3600));
+        Thread second = new Thread(() -> tomorrow.set(service.portfolioSessions(List.of("a"), window).get("a")));
+        second.start();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (second.getState() != Thread.State.WAITING && second.getState() != Thread.State.TIMED_WAITING
+                && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
+        }
+        release.countDown();
+        first.join(5_000);
+        second.join(5_000);
+
+        assertEquals(3L, today.get().interactiveBefore());
+        assertNull(tomorrow.get().interactiveBefore(), "the baseline is past the retention tomorrow, so it is not counted");
+    }
+
+    @Test
     @DisplayName("series pick the preset from the report's rows (window and baseline), and draw points from the window only")
     void seriesPresetMatchesTheReport() {
         Window window = last(3);
@@ -254,6 +450,24 @@ class HealthReportServiceTest {
         // baseline's api row is not a point.
         assertEquals(3, failures.points().size());
         assertTrue(failures.points().stream().allMatch(p -> p.value() == null && p.n() == 0));
+        verify(daily, never()).find("agent", window.from(), TODAY);
+    }
+
+    @Test
+    @DisplayName("the session views' default origins come from the report's rows (window and baseline)")
+    void effectiveOriginsMatchTheReport() {
+        Window window = last(3);
+        LocalDate inBaseline = window.baseline().from();
+        // Interactive traffic in the baseline only, automated traffic in the window.
+        when(daily.find("agent", inBaseline, TODAY)).thenReturn(List.of(row(inBaseline, 1, "api", 10), row(TODAY, 1, "schedule", 30)));
+
+        AgentHealth report = service.report(new Scope("agent", window, null, null), "Support", false);
+        List<String> origins = service.effectiveOrigins("agent", window, null);
+
+        assertEquals("support", report.preset());
+        assertEquals(report.origins(), origins);
+        assertFalse(origins.contains("schedule"));
+        assertEquals(List.of("schedule"), service.effectiveOrigins("agent", window, List.of("schedule")));
         verify(daily, never()).find("agent", window.from(), TODAY);
     }
 
@@ -304,5 +518,107 @@ class HealthReportServiceTest {
         when(daily.firstDayByVersion(eq("agent"), any())).thenReturn(Map.of());
         HealthCompare unknown = service.compare("agent", 3, 4, 14, null, false);
         assertEquals(TODAY.toString(), unknown.to().window().from());
+    }
+
+    @Test
+    @DisplayName("M4: while the outcome evaluation has not reached the period's end, outcome measures say so and the hint names the day")
+    void outcomesStillEvaluating() {
+        IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+        when(outcomes.counts(any(), anyBoolean(), any()))
+                .thenReturn(List.of(new HealthOutcomeCount(null, null, "ASSUMED_RESOLVED", "silence", true, false, 40, 80)));
+        when(outcomes.watermark()).thenReturn(Optional.of(Instant.parse("2026-10-20T08:00:00Z")));
+        service.withOutcomes(outcomes);
+        HealthPeriods.Window window = new HealthPeriods.Window(TODAY.minusDays(6), TODAY);
+        assertEquals("Outcomes are still being evaluated (through 2026-10-20)", service.outcomesPendingHint(window));
+        HealthReports.AgentHealth report = service.report(new HealthReportService.Scope("agent", window, null, null), "A", false);
+        HealthReports.EffectivenessSection effectiveness = (HealthReports.EffectivenessSection) report.sections().get("effectiveness");
+        HealthReports.Measure resolution = effectiveness.measures().get(0);
+        assertEquals(1.0, resolution.value(), "the value so far is shown");
+        assertEquals("Outcomes are still being evaluated (through 2026-10-20)", resolution.hint());
+
+        // A window that ended before the watermark is complete.
+        assertEquals(null, service.outcomesPendingHint(new HealthPeriods.Window(LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 18))));
+    }
+
+    @Test
+    @DisplayName("M4: caught up within the slack, or never run, are told apart")
+    void outcomesCaughtUp() {
+        IHealthOutcomeStore outcomes = mock(IHealthOutcomeStore.class);
+        when(outcomes.watermark()).thenReturn(Optional.of(NOW.minusSeconds(120)));
+        service.withOutcomes(outcomes);
+        assertEquals(null, service.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)));
+        IHealthOutcomeStore never = mock(IHealthOutcomeStore.class);
+        when(never.watermark()).thenReturn(Optional.empty());
+        HealthReportService fresh = new HealthReportService(turns, daily, dirty, markers, ratings, testRuns, deployments, HealthSettings.defaults(),
+                Clock.fixed(NOW, ZoneOffset.UTC)).withOutcomes(never);
+        assertEquals("Outcomes are still being evaluated", fresh.outcomesPendingHint(new HealthPeriods.Window(TODAY.minusDays(6), TODAY)));
+    }
+
+    @Test
+    @DisplayName("compare: the side of a version without turns is all null — no zero sessions, no -100 % delta — the other keeps its values")
+    void compareVersionWithoutTurns() {
+        when(daily.firstDayByVersion(eq("agent"), any())).thenReturn(Map.of(7, TODAY.minusDays(60)));
+        when(daily.find(eq("agent"), any(), any())).thenReturn(List.of(row(TODAY.minusDays(3), 7, "api", 100)));
+        when(turns.usage(argThat(q -> q != null && Integer.valueOf(8).equals(q.version())), any())).thenReturn(HealthUsage.EMPTY);
+
+        HealthCompare compare = service.compare("agent", 7, 8, 14, null, false);
+
+        Measure v8Sessions = measureOf(compare.to().sections(), "sessions");
+        assertNull(v8Sessions.value());
+        assertEquals(HealthMeasures.HINT_NO_TURNS, v8Sessions.hint());
+        assertNull(measureOf(compare.to().sections(), "agentFailureRate").value());
+        assertEquals(10.0, measureOf(compare.from().sections(), "sessions").value());
+        assertTrue(compare.deltas().isEmpty(), "no delta against a side without values");
+    }
+
+    private static Measure measureOf(Map<String, Object> sections, String id) {
+        for (Object section : sections.values()) {
+            List<Measure> measures = section instanceof Section s
+                    ? s.measures()
+                    : section instanceof EffectivenessSection e ? e.measures() : List.of();
+            for (Measure m : measures) {
+                if (m.id().equals(id)) {
+                    return m;
+                }
+            }
+        }
+        throw new AssertionError("no measure " + id);
+    }
+
+    @Test
+    @DisplayName("portfolio: each agent's entry is published before the shared read is released, so a request in that gap reads nothing again")
+    void sharedBatchPublishesBeforeRelease() throws Exception {
+        CountDownLatch lookingUp = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Map<String, HealthPortfolioSessions> slow = new HashMap<>(Map.of("a", new HealthPortfolioSessions(5, 6, 0, 0))) {
+            @Override
+            public HealthPortfolioSessions getOrDefault(Object key, HealthPortfolioSessions defaultValue) {
+                lookingUp.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.getOrDefault(key, defaultValue);
+            }
+        };
+        when(turns.portfolioSessions(any(), any(), any(), any(), any(), any())).thenReturn(slow);
+
+        Thread first = new Thread(() -> service.portfolioSessions(List.of("a"), last(7)));
+        first.start();
+        assertTrue(lookingUp.await(5, TimeUnit.SECONDS));
+        Thread second = new Thread(() -> service.portfolioSessions(List.of("a"), last(7)));
+        second.start();
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (second.getState() != Thread.State.WAITING && second.getState() != Thread.State.TIMED_WAITING
+                && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
+        }
+        release.countDown();
+        first.join(5_000);
+        second.join(5_000);
+
+        verify(turns, times(1)).portfolioSessions(any(), any(), any(), any(), any(), any());
+        assertEquals(5L, service.portfolioSessions(List.of("a"), last(7)).get("a").interactiveNow());
     }
 }

@@ -82,6 +82,17 @@ class HealthAccessTest {
         verify(descriptors, never()).readCurrentDescriptor("secret");
     }
 
+    @Test
+    @DisplayName("requireView answers 404 for the id of a resource that is not an agent, never its name")
+    void requireViewOfANonAgent() throws Exception {
+        HealthAccess access = access(true, Set.of("eddi-viewer"));
+        DocumentDescriptor workflow = new DocumentDescriptor();
+        workflow.setName("Order workflow");
+        workflow.setResource(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/w1?version=1"));
+        when(descriptors.readCurrentDescriptor("w1")).thenReturn(workflow);
+        assertThrows(NotFoundException.class, () -> access.requireView("w1"));
+    }
+
     @ParameterizedTest(name = "roles {0}, seesEverything {1}, EDIT {2} -> {3}")
     @CsvSource({"eddi-admin, true, false, true", "eddi-editor, false, true, true", "eddi-editor, false, false, false",
             "eddi-viewer, true, true, false", "eddi-user, true, true, false"})

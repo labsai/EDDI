@@ -54,13 +54,39 @@ class SchedulePollerServiceBranchTest {
     }
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         scheduleStore = mock(IScheduleStore.class);
         fireExecutor = mock(ScheduleFireExecutor.class);
         poller = new SchedulePollerService(scheduleStore, fireExecutor, new SimpleMeterRegistry(),
                 true, Duration.ofMinutes(5), 3, 15, 4,
                 Optional.of("test-instance"), "UTC", Duration.ofDays(90));
         poller.init();
+        // The resolution of a fire reads its row back: the row still holds the claim.
+        when(scheduleStore.readSchedule(anyString())).thenAnswer(inv -> {
+            ScheduleConfiguration row = dueRows.get((String) inv.getArgument(0));
+            return row == null ? null : claimedCopy(row);
+        });
+        // The completion is conditional on the timing it was computed from; the
+        // stored timing here is the one it read, so it matches.
+        when(scheduleStore.completeIfTimingUnchanged(any(), any(), any(), any(), any())).thenReturn(true);
+    }
+
+    /** The row as the store holds it while the dispatched fire holds its claim. */
+    private static ScheduleConfiguration claimedCopy(ScheduleConfiguration dispatched) {
+        var stored = new ScheduleConfiguration();
+        stored.setId(dispatched.getId());
+        stored.setName(dispatched.getName());
+        stored.setTriggerType(dispatched.getTriggerType());
+        stored.setCronExpression(dispatched.getCronExpression());
+        stored.setHeartbeatIntervalSeconds(dispatched.getHeartbeatIntervalSeconds());
+        stored.setOneTimeAt(dispatched.getOneTimeAt());
+        stored.setTimeZone(dispatched.getTimeZone());
+        stored.setMetadata(dispatched.getMetadata());
+        stored.setFailCount(dispatched.getFailCount());
+        stored.setNextFire(dispatched.getNextFire());
+        stored.setFireId(dispatched.getFireId());
+        stored.setFireStatus(FireStatus.CLAIMED);
+        return stored;
     }
 
     @Nested
@@ -147,9 +173,13 @@ class SchedulePollerServiceBranchTest {
             when(scheduleStore.tryClaim(any(), any(), any(), any(), any())).thenAnswer(claimedAsRead());
             when(fireExecutor.fire(any(), any(), anyInt()))
                     .thenReturn(makeFireLog("sched-1", FireStatus.COMPLETED.name()));
-            doThrow(new RuntimeException("mark error")).when(scheduleStore).markCompleted(any(), any(), any());
+            when(scheduleStore.completeIfTimingUnchanged(any(), any(), any(), any(), any())).thenThrow(new RuntimeException("mark error"))
+                    .thenReturn(true);
 
             assertDoesNotThrow(() -> poller.pollAndAwait());
+
+            // The failed write is retried, not given up on.
+            verify(scheduleStore, times(2)).completeIfTimingUnchanged(eq("sched-1"), any(), any(), any(), any());
         }
     }
 
@@ -169,7 +199,7 @@ class SchedulePollerServiceBranchTest {
 
             poller.pollAndAwait();
 
-            verify(scheduleStore).markCompleted(eq("sched-1"), any(), any());
+            verify(scheduleStore).completeIfTimingUnchanged(eq("sched-1"), any(), argThat(next -> next != null), any(), any());
         }
 
         @Test
@@ -183,7 +213,7 @@ class SchedulePollerServiceBranchTest {
 
             poller.pollAndAwait();
 
-            verify(scheduleStore).markCompleted(eq("sched-1"), any(), isNull());
+            verify(scheduleStore).completeIfTimingUnchanged(eq("sched-1"), any(), isNull(), any(), any());
         }
 
         @Test
@@ -197,7 +227,7 @@ class SchedulePollerServiceBranchTest {
 
             poller.pollAndAwait();
 
-            verify(scheduleStore).markCompleted(eq("sched-1"), any(), isNull());
+            verify(scheduleStore).completeIfTimingUnchanged(eq("sched-1"), any(), isNull(), any(), any());
         }
 
         @Test
@@ -212,7 +242,7 @@ class SchedulePollerServiceBranchTest {
 
             poller.pollAndAwait();
 
-            verify(scheduleStore).markCompleted(eq("hb-1"), any(), isNull());
+            verify(scheduleStore).completeIfTimingUnchanged(eq("hb-1"), any(), isNull(), any(), any());
         }
 
         @Test
@@ -228,7 +258,7 @@ class SchedulePollerServiceBranchTest {
             poller.pollAndAwait();
 
             // nextFire should be non-null (from cron parser)
-            verify(scheduleStore).markCompleted(eq("hb-1"), any(), argThat(next -> next != null));
+            verify(scheduleStore).completeIfTimingUnchanged(eq("hb-1"), any(), argThat(next -> next != null), any(), any());
         }
 
         @Test
@@ -243,7 +273,7 @@ class SchedulePollerServiceBranchTest {
 
             poller.pollAndAwait();
 
-            verify(scheduleStore).markCompleted(eq("hb-1"), any(), isNull());
+            verify(scheduleStore).completeIfTimingUnchanged(eq("hb-1"), any(), isNull(), any(), any());
         }
     }
 
