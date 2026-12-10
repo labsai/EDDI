@@ -4051,7 +4051,7 @@
     "reviewerEdit": "Alteração do revisor",
     "showOriginal": "Mostrar o original",
     "replyReviewTitle": "Resposta por e-mail a aguardar revisão",
-    "replyReviewHint": "Esta é a resposta completa que o EDDI enviará ao remetente do e-mail. Aprove-a, edite-a e aprove-a, ou rejeite-a; uma revisão rejeitada ou expirada não envia nada. O destinatário e o assunto não podem ser alterados."
+    "replyReviewHint": "Esta é a resposta completa que o {{productName}} enviará ao remetente do e-mail. Aprove-a, edite-a e aprove-a, ou rejeite-a; uma revisão rejeitada ou expirada não envia nada. O destinatário e o assunto não podem ser alterados."
   },
   "chatDrawer": {
     "deploying": "Implantando agente…",

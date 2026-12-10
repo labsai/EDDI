@@ -4015,7 +4015,7 @@
     "reviewerEdit": "审核人修改",
     "showOriginal": "显示原文",
     "replyReviewTitle": "等待审核的邮件回复",
-    "replyReviewHint": "这是 EDDI 将发送给邮件发件人的完整回复。批准、编辑后批准或拒绝；被拒绝或过期的审核不会发送任何内容。收件人和主题无法更改。"
+    "replyReviewHint": "这是 {{productName}} 将发送给邮件发件人的完整回复。批准、编辑后批准或拒绝；被拒绝或过期的审核不会发送任何内容。收件人和主题无法更改。"
   },
   "chatDrawer": {
     "deploying": "正在部署智能体…",

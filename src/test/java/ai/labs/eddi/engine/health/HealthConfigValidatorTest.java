@@ -183,6 +183,25 @@ class HealthConfigValidatorTest {
         }
 
         @Test
+        @DisplayName("currentOrThrow: a store that cannot be read throws (an inbound event is retried); a missing agent gives the defaults")
+        void currentOrThrow() throws Exception {
+            IAgentStore store = mock(IAgentStore.class);
+            when(store.getCurrentResourceId("down")).thenThrow(new IllegalStateException("store down"));
+            when(store.getCurrentResourceId("gone")).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            IResourceStore.IResourceId v1 = mock(IResourceStore.IResourceId.class);
+            when(v1.getVersion()).thenReturn(1);
+            when(store.getCurrentResourceId("unreadable")).thenReturn(v1);
+            when(store.read("unreadable", 1)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+            HealthConfigPolicy policy = new HealthConfigPolicy(store, HealthSettings.defaults());
+            assertThrows(HealthStoreException.class, () -> policy.currentOrThrow("down"));
+            assertThrows(HealthStoreException.class, () -> policy.currentOrThrow("unreadable"));
+            assertEquals(Resolved.DEFAULTS, policy.currentOrThrow("gone"));
+            assertEquals(Resolved.DEFAULTS, policy.currentOrThrow(null));
+            assertEquals(Resolved.DEFAULTS, policy.current("down"), "the lenient reader still answers");
+            assertEquals(Resolved.DEFAULTS, policy.current("unreadable"));
+        }
+
+        @Test
         @DisplayName("windows: the agent's override, else 72 h for e-mail and 24 h for every other origin")
         void windows() {
             HealthConfigPolicy policy = new HealthConfigPolicy(mock(IAgentStore.class), HealthSettings.defaults());

@@ -4015,7 +4015,7 @@
     "reviewerEdit": "Änderung durch Prüfer",
     "showOriginal": "Original anzeigen",
     "replyReviewTitle": "E-Mail-Antwort wartet auf Prüfung",
-    "replyReviewHint": "Dies ist die vollständige Antwort, die EDDI an den Absender der Mail sendet. Geben Sie sie frei, bearbeiten Sie sie und geben Sie sie frei, oder lehnen Sie sie ab; eine abgelehnte oder abgelaufene Prüfung sendet nichts. Empfänger und Betreff lassen sich nicht ändern."
+    "replyReviewHint": "Dies ist die vollständige Antwort, die {{productName}} an den Absender der Mail sendet. Geben Sie sie frei, bearbeiten Sie sie und geben Sie sie frei, oder lehnen Sie sie ab; eine abgelehnte oder abgelaufene Prüfung sendet nichts. Empfänger und Betreff lassen sich nicht ändern."
   },
   "chatDrawer": {
     "deploying": "Agent wird bereitgestellt…",

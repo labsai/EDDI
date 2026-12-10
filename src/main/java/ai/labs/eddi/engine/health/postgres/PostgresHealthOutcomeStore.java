@@ -94,6 +94,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 first_output_step INTEGER,
                 last_actions TEXT[],
                 evaluated_at_ms BIGINT,
+                refs TEXT[],
                 rating_mark_ms BIGINT,
                 revision BIGINT NOT NULL DEFAULT 0,
                 PRIMARY KEY (conversation_id, session_no)
@@ -117,6 +118,17 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_due ON health_outcomes (due_at_ms) WHERE due_at_ms IS NOT NULL",
             "CREATE INDEX IF NOT EXISTS idx_health_outcomes_evaluated ON health_outcomes (evaluated_at_ms)"};
 
+    /**
+     * Added in H5 (business references); checked in the catalog first, like
+     * {@code health_turns.self_reported_outcome}: an {@code ALTER TABLE} locks the
+     * table on every node start even with {@code IF NOT EXISTS}. The table checked
+     * is the one the search path resolves {@code health_outcomes} to — the one the
+     * statements use — not a namesake in another schema.
+     */
+    static final String HAS_REFS_COLUMN = "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('health_outcomes') AND attname = 'refs' "
+            + "AND NOT attisdropped";
+    static final String ADD_REFS_COLUMN = "ALTER TABLE health_outcomes ADD COLUMN IF NOT EXISTS refs TEXT[]";
+    static final String CREATE_REFS_INDEX = "CREATE INDEX IF NOT EXISTS idx_health_outcomes_refs ON health_outcomes USING GIN (refs)";
     /**
      * Rating marks a shutdown could not store, for the next pass to replay: the
      * conversation and a time, nothing else.
@@ -182,7 +194,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
 
     static final List<String> COLUMNS = List.of("conversation_id", "session_no", "agent_id", "agent_version", "user_id", "origin", "engaged",
             "started_at_ms", "ended_at_ms", "turns", "cost_usd", "failures", "outcome", "evidence", "provisional", "day", "due_at_ms",
-            "first_output_step", "last_actions", "evaluated_at_ms");
+            "first_output_step", "last_actions", "evaluated_at_ms", "refs");
 
     /** The {@link #COLUMNS} but the key, in their order. */
     static final List<String> VALUE_COLUMNS = COLUMNS.subList(2, COLUMNS.size());
@@ -241,6 +253,14 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
     static final String SCHEDULE_DUE = "UPDATE health_outcomes SET due_at_ms = ? WHERE conversation_id = ?";
     static final String SCHEDULE_DUE_SESSIONS = SCHEDULE_DUE + " AND session_no = ANY(?)";
     static final String BY_USER = SELECT + "WHERE user_id = ? ORDER BY ended_at_ms DESC LIMIT ?";
+    /**
+     * Per conversation its earliest session carrying a reference (the one that set
+     * it), chosen before the cap; of those, the ones started by the bound time (or
+     * without a start), newest start first.
+     */
+    static final String BY_REFS = SELECT + "WHERE (conversation_id, session_no) IN (SELECT DISTINCT ON (conversation_id) conversation_id, session_no "
+            + "FROM health_outcomes WHERE agent_id = ? AND refs && ? ORDER BY conversation_id, session_no) "
+            + "AND (started_at_ms IS NULL OR started_at_ms <= ?) ORDER BY started_at_ms DESC NULLS LAST, conversation_id DESC LIMIT ?";
     static final String EVALUATED_SINCE = "SELECT DISTINCT conversation_id FROM health_outcomes WHERE evaluated_at_ms >= ? LIMIT ?";
     static final String READ_CURSOR = "SELECT name, at_ms, ref FROM health_rollup_state WHERE name IN (?, ?)";
     static final String WRITE_CURSOR = "INSERT INTO health_rollup_state (name, at_ms, ref) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET "
@@ -337,9 +357,13 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 if (PostgresSchema.columnMissing(statement, TABLE, "revision")) {
                     statement.execute(ADD_REVISION_COLUMN);
                 }
+                if (PostgresSchema.columnMissing(statement, TABLE, "refs")) {
+                    statement.execute(ADD_REFS_COLUMN);
+                }
                 for (String index : CREATE_INDEXES) {
                     statement.execute(index);
                 }
+                statement.execute(CREATE_REFS_INDEX);
             });
             // The rollup's state table, shared with the dirty-day store: its own step, so
             // both stores create it under the same schema lock.
@@ -562,6 +586,7 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         setInteger(s, i++, o.firstOutputStep());
         s.setArray(i++, connection.createArrayOf("text", o.lastActions().toArray(new String[0])));
         setLong(s, i++, millis(o.evaluatedAt()));
+        s.setArray(i++, connection.createArrayOf("text", o.refs().toArray(new String[0])));
         return i;
     }
 
@@ -782,6 +807,19 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
         } catch (SQLException e) {
             throw new HealthStoreException("Could not count the sessions of agents", e);
         }
+    }
+
+    @Override
+    public List<HealthOutcome> findByRefs(String agentId, Collection<String> refs, Instant startedBy, int limit) {
+        if (agentId == null || refs == null || refs.isEmpty()) {
+            return List.of();
+        }
+        return query(BY_REFS, "Could not read the health sessions of a reference", (c, s) -> {
+            s.setString(1, agentId);
+            s.setArray(2, c.createArrayOf("text", new LinkedHashSet<>(refs).toArray(new String[0])));
+            s.setLong(3, startedBy == null ? Long.MAX_VALUE : startedBy.toEpochMilli());
+            s.setInt(4, Math.max(1, limit));
+        });
     }
 
     @Override
@@ -1187,7 +1225,20 @@ public class PostgresHealthOutcomeStore implements IHealthOutcomeStore {
                 r.getString("user_id"), r.getString("origin"), r.getBoolean("engaged"), instant(r, "started_at_ms"), instant(r, "ended_at_ms"),
                 r.getInt("turns"), r.getDouble("cost_usd"), r.getInt("failures"), r.getString("outcome"), r.getString("evidence"),
                 r.getBoolean("provisional"), r.getObject("day", LocalDate.class), instant(r, "due_at_ms"), integer(r, "first_output_step"), actions,
-                instant(r, "evaluated_at_ms"));
+                instant(r, "evaluated_at_ms"), textArray(r, "refs"));
+    }
+
+    private static List<String> textArray(ResultSet r, String column) throws SQLException {
+        List<String> values = new ArrayList<>();
+        Array array = r.getArray(column);
+        if (array != null && array.getArray() instanceof Object[] entries) {
+            for (Object value : entries) {
+                if (value != null) {
+                    values.add(String.valueOf(value));
+                }
+            }
+        }
+        return values;
     }
 
     private static Long millis(Instant instant) {
