@@ -44,6 +44,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -288,7 +289,8 @@ class HealthAlertEvaluatorTest {
             List<Fired> fired = evaluator.evaluateRules();
 
             assertEquals(1, fired.size());
-            verify(engine).fireHealth(eq(health), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq("0"));
+            verify(engine).fireHealth(eq(health), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"),
+                    eq(String.valueOf(TODAY.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())));
             ArgumentCaptor<Collection<HealthAlertState>> states = ArgumentCaptor.forClass(Collection.class);
             verify(stateStore).write(states.capture());
             assertEquals("NEEDS_ATTENTION", states.getValue().iterator().next().status());
@@ -339,6 +341,43 @@ class HealthAlertEvaluatorTest {
             run(rule, assessment("NEEDS_ATTENTION"), before);
             String from = String.valueOf(before.evaluatedAt().toEpochMilli());
             verify(engine, times(2)).fireHealth(eq(rule), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq(from));
+        }
+
+        @Test
+        @DisplayName("a first sighting is keyed by its evaluation day, never a constant: a re-enabled rule on a later day is a new transition")
+        void firstSightIdentityIsNotConstant() {
+            AlertRule rule = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            ArgumentCaptor<String> identity = ArgumentCaptor.forClass(String.class);
+            run(rule, assessment("NEEDS_ATTENTION"), null);
+            // the edge state expired: the rule sees the agent for the first time again, a
+            // day later
+            evaluator.evaluate(rule, assessment("NEEDS_ATTENTION"), null, TODAY.plusDays(3), NOW.plusSeconds(3 * 86400L), new ArrayList<>());
+            verify(engine, times(2)).fireHealth(eq(rule), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), identity.capture());
+            assertNotEquals("0", identity.getAllValues().get(0));
+            assertNotEquals(identity.getAllValues().get(0), identity.getAllValues().get(1));
+        }
+
+        @Test
+        @DisplayName("a fire that failed after the insert keeps the transition identity: the retry recomputes the same one")
+        void failedFireKeepsIdentity() {
+            AlertRule rule = rule(List.of(HealthTrigger.STATUS_CHANGE), null);
+            when(engine.fireHealth(any(), any(), anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("enqueue failed"));
+            HealthAlertState before = state("WATCH", List.of());
+            run(rule, assessment("NEEDS_ATTENTION"), before);
+            assertEquals(before.evaluatedAt(), lastState.evaluatedAt(), "an unrecorded alert leaves the starting point of the transition");
+            HealthAlertState kept = lastState;
+            run(rule, assessment("NEEDS_ATTENTION"), kept);
+            String from = String.valueOf(before.evaluatedAt().toEpochMilli());
+            verify(engine, times(2)).fireHealth(eq(rule), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq(from));
+
+            // a first sighting too: the written state starts at the evaluation day, so the
+            // retry is keyed alike
+            reset(engine);
+            when(engine.fireHealth(any(), any(), anyString(), anyString(), anyString())).thenThrow(new IllegalStateException("enqueue failed"));
+            run(rule, assessment("NEEDS_ATTENTION"), null);
+            run(rule, assessment("NEEDS_ATTENTION"), lastState);
+            String day = String.valueOf(TODAY.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli());
+            verify(engine, times(2)).fireHealth(eq(rule), any(AlertMatch.class), eq("a"), eq("status:NEEDS_ATTENTION"), eq(day));
         }
 
         @Test

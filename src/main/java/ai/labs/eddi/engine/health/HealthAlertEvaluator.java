@@ -239,7 +239,15 @@ public class HealthAlertEvaluator {
         // What this evaluation starts from: a retry after an interruption reads the
         // same
         // stored state, so its alerts carry the same transition identity and dedupe.
-        String from = before == null || before.evaluatedAt() == null ? "0" : String.valueOf(before.evaluatedAt().toEpochMilli());
+        // A rule seen for the first time (or whose state was swept and re-enabled)
+        // starts from the evaluation day, never a constant: its first-observation event
+        // must not collide with an older one.
+        Instant start = before == null || before.evaluatedAt() == null ? today.atStartOfDay(ZoneOffset.UTC).toInstant() : before.evaluatedAt();
+        String from = String.valueOf(start.toEpochMilli());
+        // Whether an alert was not recorded: the state then keeps its starting point,
+        // so the retry computes the same transition identity as this attempt (an
+        // insert that succeeded before the failure is then a duplicate).
+        boolean[] unrecorded = {false};
 
         if (triggers.contains(HealthTrigger.STATUS_CHANGE)) {
             List<String> statuses = rule.condition().healthStatuses() == null
@@ -253,15 +261,20 @@ public class HealthAlertEvaluator {
                 if (!fire(rule, AlertMatch.health(matched, status, previous, null), agentId, "status:" + status, from, fired)) {
                     // Not recorded: keep what the rule saw, so the next pass fires again.
                     status = previous;
+                    unrecorded[0] = true;
                 }
             }
         }
         if (triggers.contains(HealthTrigger.BURN_RATE)) {
             Burn burn = burn(a.rows(), today, a.profile());
-            if (burn.active() && (wasActive.contains(CONDITION_BURN) || fire(rule,
-                    AlertMatch.health(List.of(burn.describe(a.profile())), a.verdict().status(), null, "agentFailureRate"), agentId,
-                    CONDITION_BURN, from, fired))) {
-                active.add(CONDITION_BURN);
+            if (burn.active()) {
+                if (wasActive.contains(CONDITION_BURN) || fire(rule,
+                        AlertMatch.health(List.of(burn.describe(a.profile())), a.verdict().status(), null, "agentFailureRate"), agentId,
+                        CONDITION_BURN, from, fired)) {
+                    active.add(CONDITION_BURN);
+                } else {
+                    unrecorded[0] = true;
+                }
             }
         }
         if (triggers.contains(HealthTrigger.CRITICAL_TREND)) {
@@ -278,10 +291,12 @@ public class HealthAlertEvaluator {
                 if (fire(rule, AlertMatch.health(List.of("critical measure worse: " + text), a.verdict().status(), null, m.id()), agentId, key,
                         from, fired)) {
                     active.add(key);
+                } else {
+                    unrecorded[0] = true;
                 }
             }
         }
-        return new HealthAlertState(rule.id(), agentId, status, active, now);
+        return new HealthAlertState(rule.id(), agentId, status, active, unrecorded[0] ? start : now);
     }
 
     /**
