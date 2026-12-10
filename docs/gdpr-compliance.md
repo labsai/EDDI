@@ -442,8 +442,7 @@ each of their conversations, and every node drains its asynchronous writers — 
     and amounts, no user id, and are kept. The participant has no in-flight work of its own to stop.
     Nothing charges the buckets yet; once the background document jobs do, a job still running when the
     user is erased could write a new bucket for the erased id, so those jobs ship with their own
-    participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, by the next charge on
-    PostgreSQL). The export carries the user's
+    participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
 

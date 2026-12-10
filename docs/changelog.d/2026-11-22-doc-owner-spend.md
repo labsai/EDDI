@@ -25,8 +25,8 @@ Model calls that document work makes **outside a conversation turn** (the large-
 - **`SpendOwner` is a top-level record** in `engine/pricing` rather than nested in `SystemSpendMeter`, so the gate and later callers import it by its simple name.
 - **The meter takes the gate through a new `@Inject` constructor**; the two-argument constructor stays for the group-path tests, so `SystemSpendMeterTest` is unchanged.
 - **Admission is a pre-flight check, not a reservation.** The plan specifies `admit(owner, estimate)` with no release, so concurrent work admitted at the same moment can together pass a ceiling by what it then spends. The per-document ceiling and the per-user job limits bound what is in flight. Documented.
-- **Buckets are charged before the tenant and whatever the tenant answers**, and never again from the carry-over replay, so the daily ceilings see every charge exactly once.
-- **A call count is kept per bucket** so that WP-4b.2's per-document-per-day call limit can reuse the ledger's day buckets.
+- **Buckets are charged before the tenant and whatever the tenant answers**, and never again from the carry-over replay, so no charge is counted twice. It is not guaranteed that every charge is recorded: if a bucket write fails, the gate logs it and does not replay that bucket, so the daily total can read understated until later charges accumulate.
+- **A call count is kept per bucket** (per user per day, shared by all of that user's documents), so it cannot by itself enforce WP-4b.2's per-document-per-day call limit; that limit needs its own document-keyed counter.
 - **No new meter.** The plan's metrics list (§3.2) names none for this package; `docs/metrics.md` only gains the `document` site value.
 - **Platform Operator, MCP, UI: no change.** No endpoint, tool or designer key is added, and nothing charges the counters yet, so there is nothing for an admin to act on through the operator. `operator-revision.json` is not bumped.
 
@@ -50,6 +50,6 @@ WP-4b.2 (`SUMMARY` stage and `summarizeDocument`) admits through `DocumentSpendG
 ### Review fixes (2026-12-10, retargeted to `main`)
 
 - **`DocumentSettings.spendLimits()` follows `explicit`, not `bounds`.** `DocumentSettings.of(defaults, null)` (null bounds, meaning "read the deployment's bounds") used to read the deployment's `eddi.documents.spend.*` properties, so its documented built-in limits (no ceiling, 35 days) were replaced by deployment values, and a malformed deployment value could throw. Explicit settings now always return the built-in limits, as `derivedCaps()` does. Test: `explicitSettingsWithNullBoundsReturnBuiltInSpendLimits`.
-- **`gdpr-compliance.md` says when spend buckets go.** On PostgreSQL old buckets are removed when the next charge is written (no TTL index), so with no new charge an old bucket stays and is still exported; MongoDB also has a TTL index.
+- **`gdpr-compliance.md` says when spend buckets go.** On PostgreSQL there is no TTL index: a charge removes the expired buckets of its own subject, other subjects' expired buckets go only when the periodic global sweep is due (so a bucket that expires just after a sweep can stay until the next one), and until then it is still exported; MongoDB also has a TTL index.
 - The PR now targets `main`: `origin/main` was merged in over the squash-merged #1509 and #1511, which left only this PR's own package (29 files).
 - **`document_spend_days` is listed in `StoreParameterChecks.EDDI_TABLES`**, so a knowledge base can never be pointed at the spend table (fixes `StoreParameterChecksTablesTest`); `origin/main` (with #1521) was merged in, keeping both sides of `DocumentSettings`, its defaults test and the docs.
