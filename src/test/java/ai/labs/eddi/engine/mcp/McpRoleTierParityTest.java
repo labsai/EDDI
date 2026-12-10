@@ -210,6 +210,7 @@ class McpRoleTierParityTest {
         List.of(Map.entry(McpRoles.HITL, HITL_TOOLS), Map.entry(McpRoles.ADMIN_ONLY, ADMIN_ONLY_TOOLS),
                 Map.entry(McpRoles.CONVERSE, CONVERSE_TOOLS), Map.entry(McpRoles.OBSERVE, OBSERVE_TOOLS),
                 Map.entry(McpRoles.DOCS, DOCS_TOOLS), Map.entry(McpRoles.OVERSIGHT, OVERSIGHT_TOOLS),
+                Map.entry(McpRoles.HELD_MAIL, HELD_MAIL_TOOLS),
                 Map.entry(McpRoles.BUDGET_READ, BUDGET_READ_TOOLS), Map.entry(McpRoles.HEALTH_READ, HEALTH_READ_TOOLS),
                 Map.entry(McpRoles.AUTHOR, AUTHOR_TOOLS))
                 .forEach(e -> record.merge(e.getKey(), e.getValue(), (a, b) -> {

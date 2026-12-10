@@ -6100,7 +6100,7 @@
       "smimeCertificateUnusable": "Enregistré, mais le certificat S/MIME ne peut pas signer les messages de cette boîte (mauvaise adresse, usage de clé manquant, expiré ou chaîne incomplète) : les messages partent donc sans signature.",
       "smimeCertificateExpiring": "Enregistré. Le certificat S/MIME expire dans moins de 30 jours : renouvelez-le et mettez à jour la connexion SMIME_SIGNING.",
       "smimeUntrustedChain": "Enregistré, mais le certificat S/MIME ne mène pas à une racine de confiance publique : les logiciels de messagerie des destinataires afficheront la signature comme non fiable.",
-      "anonymousTools": "Enregistré. Les courriels non authentifiés sont traités : ils s'exécutent anonymement avec tous les outils de l'agent cible. Un courriel libéré après examen jamais — il est limité aux outils en lecture seule."
+      "anonymousTools": "Enregistré. Les courriels non authentifiés sont traités : ils s'exécutent anonymement avec tous les outils de l'agent cible. Un courriel non authentifié libéré après examen jamais — il est limité aux outils en lecture seule."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
     "triggerLabel": "Plus-tags ou mots de l'objet",
@@ -6595,6 +6595,9 @@
     "downloadAppPackage": "Télécharger le package d'application"
   },
   "heldEmail": {
+    "loadFailed": "Les courriels retenus n'ont pas pu être lus :",
+    "retry": "Réessayer",
+    "moreWaiting": "D'autres courriels retenus attendent : seuls les plus anciens sont listés. Décidez-les pour voir les autres.",
     "title": "Courriels retenus",
     "subtitle": "Courriels qu'une intégration e-mail aurait rejetés : l'expéditeur n'est pas sur sa liste d'autorisation ou ne s'est pas authentifié. Décidez s'ils sont traités.",
     "integration": "Intégration",

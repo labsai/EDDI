@@ -227,7 +227,7 @@ export function channelWarningMessage(code: string, t: TFunction): string {
     case "email.anonymous-tools":
       return t(
         "emailChannel.warning.anonymousTools",
-        "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Mail released from review never does — it is limited to Read-only tools.",
+        "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
       );
     case "email.read-only-everything":
       return t(

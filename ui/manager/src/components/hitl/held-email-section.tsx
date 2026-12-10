@@ -22,9 +22,24 @@ interface Selected {
  */
 export function HeldEmailSection() {
   const { t } = useTranslation();
-  const { queues } = useAllHeldEmail();
+  const { queues, error, refetch } = useAllHeldEmail();
   const [selected, setSelected] = useState<Selected | null>(null);
   const rows = queues.flatMap((q) => q.items.map((item) => ({ integrationId: q.integrationId, integrationName: q.integrationName, item })));
+  const truncated = queues.some((q) => q.truncated);
+  // A failed read must not look like "no mail needs review".
+  if (error && rows.length === 0) {
+    return (
+      <section className="space-y-2" data-testid="held-email-error">
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-warn-600">
+          <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+          {t("heldEmail.loadFailed", "Held mail could not be read:")} {getErrorMessage(error)}
+          <Button size="sm" variant="outline" onClick={() => void refetch()} data-testid="held-email-retry">
+            {t("heldEmail.retry", "Retry")}
+          </Button>
+        </p>
+      </section>
+    );
+  }
   if (rows.length === 0) return null;
 
   return (
@@ -32,8 +47,16 @@ export function HeldEmailSection() {
       <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
         <Mail className="h-5 w-5 text-primary" aria-hidden="true" />
         {t("heldEmail.title", "Held mail")}
-        <span className="rounded-full bg-warn-500/10 px-2 py-0.5 text-xs font-medium text-warn-600">{rows.length}</span>
+        <span className="rounded-full bg-warn-500/10 px-2 py-0.5 text-xs font-medium text-warn-600">
+          {rows.length}
+          {truncated ? "+" : ""}
+        </span>
       </h2>
+      {truncated && (
+        <p className="text-xs text-warn-600" data-testid="held-email-truncated">
+          {t("heldEmail.moreWaiting", "More held mail is waiting: only the oldest are listed. Decide these to see the rest.")}
+        </p>
+      )}
       <p className="text-sm text-muted-foreground">
         {t(
           "heldEmail.subtitle",

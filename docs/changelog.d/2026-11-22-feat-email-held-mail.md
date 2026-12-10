@@ -90,3 +90,13 @@ cluster, upgrade every node before setting any `emailControl.onRefused` value to
   thread-aware `LedgerEntry` and the late-index lists of both stores, a released mail's temporary-verdict grace and
   read-only-only gate sit beside the loop guard and the gate target of `main`, and the operator prompt keeps a
   four-line pointer to the docs (operator revision 104).
+
+- **Review round after the merge with `main` (revision 107).** A run marked anonymous stays anonymous on a retried turn
+  start whatever the live verdict says; a check-back booked by such a run keeps `readOnlyOnly` (`startContextValue`); a
+  held row outlives its review deadline by the retention (a late hold could be swept before anyone decided it); the
+  preview search stops at the copy whose hash it wants and fetches at most 8 same-Message-ID copies; the held-mail notice
+  keeps its watermark across skipped hours and mails each owner once however the address is cased; the cap notice no
+  longer says that deciding mail frees the cap. The MCP tools `list_held_email` and `decide_held_email` are classified in
+  the audit and tier tests (`decide_held_email` is `@McpAudited(refusalsOnly = true)`), the URI-tag cap is 600 for the
+  larger API, the Manager shows a failed or truncated held-mail read with a retry, and the reviewers field counts as
+  an unsaved change while focused.

@@ -422,6 +422,12 @@ public class EmailInboundProcessor {
         if (released && !EmailReviewState.alignedPass(row.authVerdict())) {
             authenticated = false;
         }
+        // Once a run was marked anonymous, every retry of the row stays anonymous: a
+        // later live pass must not give the retry full tools while the reply door
+        // (which reads the marker) stays shut.
+        if (released && EmailReviewState.anonymousReleaseMarked(row.review())) {
+            authenticated = false;
+        }
         boolean anonymousRelease = released && !authenticated;
         List<String> failing = new ArrayList<>();
         if (!settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())
@@ -909,7 +915,7 @@ public class EmailInboundProcessor {
         String review = EmailReviewState.held(failing);
         if (!ledger.transitionReview(row.id(), State.RECEIVED, State.HELD, review, verdictId(authentication), rawHash,
                 now.plus(reviewExpiry(settings)),
-                review, now)) {
+                review, now.plus(reviewExpiry(settings)).plus(retention), now)) {
             count(ctx, EmailMetrics.DEFERRED);
             return Disposition.DEFERRED;
         }
@@ -923,7 +929,7 @@ public class EmailInboundProcessor {
      * Tells the reviewers once that a poll held mail: one notice per batch, at most
      * one per hour per integration ({@link EmailOwnerNotifier#notifyHeld}).
      */
-    public void notifyHeld(IntegrationContext ctx, int heldThisPoll, Instant now) {
+    public void notifyHeld(IntegrationContext ctx, Instant now) {
         try {
             // Asked on every poll, not only one that held mail: a mail held just after
             // this hour's notice is announced on a poll of the next hour.

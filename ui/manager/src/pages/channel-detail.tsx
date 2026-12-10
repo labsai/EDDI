@@ -824,7 +824,6 @@ export function ChannelDetailPage() {
                 platformConfig: platformConfigForType(channelType, draft.channelType, draft.platformConfig),
                 emailControl: channelType === "email" ? draft.emailControl : undefined,
                 ...(channelType !== "email" && draft.targets ? { targets: draft.targets.map(withoutEmailApproval) } : {}),
-                emailControl: channelType === "email" ? draft.emailControl : undefined,
               });
             }}>
               {CHANNEL_TYPES.map((ct) => (<option key={ct} value={ct}>{ct.charAt(0).toUpperCase() + ct.slice(1)}</option>))}

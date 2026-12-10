@@ -91,6 +91,32 @@ describe("HeldEmailSection", () => {
     expect(screen.getByTestId("held-email-anonymous-warning")).toBeInTheDocument();
   });
 
+  it("says so when a queue is truncated, so a partial queue is not read as the whole", async () => {
+    server.use(
+      http.get("*/channelstore/channels/email-held", () =>
+        HttpResponse.json([{ integrationId: "mail1", integrationName: "Invoices", items: [item({})], truncated: true }]),
+      ),
+    );
+    renderWithProviders(<HeldEmailSection />);
+    await waitFor(() => expect(screen.getByTestId("held-email-truncated")).toBeInTheDocument());
+  });
+
+  it("shows a failed read with a retry, never as an empty queue", async () => {
+    let calls = 0;
+    server.use(
+      http.get("*/channelstore/channels/email-held", () => {
+        calls += 1;
+        return calls === 1
+          ? HttpResponse.json({ error: "unavailable" }, { status: 503 })
+          : HttpResponse.json([{ integrationId: "mail1", integrationName: "Invoices", items: [item({})], truncated: false }]);
+      }),
+    );
+    renderWithProviders(<HeldEmailSection />);
+    await waitFor(() => expect(screen.getByTestId("held-email-error")).toBeInTheDocument());
+    await userEvent.setup().click(screen.getByTestId("held-email-retry"));
+    await waitFor(() => expect(screen.getByTestId("held-email-row-row-1")).toBeInTheDocument());
+  });
+
   it("renders nothing when no integration holds mail", async () => {
     renderWithProviders(<HeldEmailSection />);
     await new Promise((resolve) => setTimeout(resolve, 50));

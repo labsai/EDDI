@@ -263,7 +263,7 @@ public class EmailMailboxPoller {
             }
             stateStore.saveCursor(id, settings.folder(), settledUpTo, since, Instant.now());
             // One notice for the batch, not one per held mail.
-            processor.notifyHeld(context, held, Instant.now());
+            processor.notifyHeld(context, Instant.now());
             return new PollReport(false,
                     processed + " processed, " + marked + " marked, " + deferred + " deferred" + (held > 0 ? ", " + held + " held" : "")
                             + (resubmitted > 0 ? ", " + resubmitted + " resubmitted" : ""));

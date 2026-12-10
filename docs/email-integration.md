@@ -871,7 +871,7 @@ Both modes.
 ```json
 "emailControl": {
   "onRefused": { "notAllowlisted": "review", "unauthenticated": "review" },
-  "review": { "expiry": "P7D", "maxHeldPerDay": 50, "maxHeldPerSenderDomainPerDay": 5, "reviewers": ["role:mail-desk"] }
+  "review": { "expiry": "P7D", "maxHeldPerDay": 50, "maxHeldPerSenderDomainPerDay": 5, "reviewers": ["role:eddi-approver"] }
 }
 ```
 
@@ -924,8 +924,10 @@ names a sender or a subject. The reviewer principals' own addresses are not used
   GROUP target has no `readOnlyTools`, so such a release to a group is refused.
 - A released mail still meets the target's [`approvalPolicy`](#the-approval-gate-of-a-target): releasing means
   "process it", not "do what it asks".
-- Every decision leaves an audit entry (`taskId: email.held`): who, which row, what, the reasons, the verdict, and the
-  sender only as domain plus pseudonym.
+- Every decision is audited on a best-effort basis (`taskId: email.held`): who, which row, what, the reasons, the
+  verdict, and the sender only as domain plus pseudonym. The decision is committed first and the entry written after it,
+  so an integration with auditing disabled, or an audit write that fails, leaves the decision in place with no entry: a
+  successful decision is not proof that its actor and reason were recorded.
 - Who may decide: the integration's editors, plus `emailControl.review.reviewers` (default `eddi-approver`). A listed user id or role reaches the endpoints only if the caller also holds `eddi-admin`, `eddi-editor` or `eddi-approver` — the roles the held-mail endpoints admit. A
   conversation an email started can never decide held mail, nor read it: `decide_held_email`, `list_held_email`, the
   decision endpoint and the held-mail reads refuse it ([escalation guard](#a-mail-cannot-change-its-own-rules)) — held

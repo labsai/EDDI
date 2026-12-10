@@ -46,11 +46,19 @@ export function EmailHeldMailFields({
     onChange(withHeldMailSettings(emailControl, { ...onRefused, [key]: value }, review));
   const setReview = (patch: NonNullable<EmailControl["review"]>) => onChange(withHeldMailSettings(emailControl, onRefused, { ...review, ...patch }));
   const numberOrUndefined = (value: string) => (value.trim() === "" ? undefined : Number(value));
-  // The reviewers field is edited as text and committed as a list on blur, so a
-  // comma typed mid-entry is not swallowed; it follows a reload of the document.
+  // The reviewers field is edited as text and committed as a list on every
+  // change, so the form is dirty (and the unsaved-changes guard armed) while the
+  // field still has focus. The draft keeps what was typed, so a comma typed
+  // mid-entry is not swallowed; it follows the document only when the document
+  // holds something the draft does not already say (a reload, a reset).
+  const parseReviewers = (text: string) =>
+    text
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
   const reviewersText = (review.reviewers ?? []).join(", ");
   const [reviewersDraft, setReviewersDraft] = useState(reviewersText);
-  useEffect(() => setReviewersDraft(reviewersText), [reviewersText]);
+  useEffect(() => setReviewersDraft((draft) => (parseReviewers(draft).join(", ") === reviewersText ? draft : reviewersText)), [reviewersText]);
 
   return (
     <div className="space-y-3 border-t border-border/50 pt-3" data-testid="email-held-settings">
@@ -100,8 +108,12 @@ export function EmailHeldMailFields({
         <div className="space-y-1">
           <label htmlFor={`${uid}-rev`} className={labelClass}>{t("emailHeld.reviewers", "Reviewers")}</label>
           <Input id={`${uid}-rev`} value={reviewersDraft}
-            onChange={(e) => setReviewersDraft(e.target.value)} placeholder="role:eddi-approver, alice" data-testid="email-held-reviewers"
-            onBlur={(e) => setReview({ reviewers: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} />
+            onChange={(e) => {
+              setReviewersDraft(e.target.value);
+              setReview({ reviewers: parseReviewers(e.target.value) });
+            }}
+            placeholder="role:eddi-approver, alice" data-testid="email-held-reviewers"
+            onBlur={(e) => setReviewersDraft(parseReviewers(e.target.value).join(", "))} />
           <p className={hintClass}>
             {t("emailHeld.reviewersHint", "Besides this integration's editors: role:eddi-approver, role:eddi-editor or role:eddi-admin, or user ids of people who hold one of those roles. Empty: eddi-approver. Run and allow always needs edit access.")}
           </p>

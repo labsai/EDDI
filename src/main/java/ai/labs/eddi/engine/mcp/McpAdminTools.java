@@ -1813,6 +1813,7 @@ public class McpAdminTools {
         }
     }
 
+    @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "decide_held_email", description = "Decide one mail an email integration held for review. decision: 'discard' drops it; "
             + "'runOnce' runs it at the next poll (it still meets the target's approvalPolicy); 'runAndAllow' also adds the exact sender "
             + "address to the allowlist (a new version of the integration, audited, the note as reason) and needs edit access and an "

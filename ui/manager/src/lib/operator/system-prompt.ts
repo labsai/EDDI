@@ -1999,10 +1999,6 @@ your tool schemas do not cover it, not as a routine first step:
   Per email AGENT target approvalPolicy none|actions|firstContact|everyTurn
   (docs "email-integration"; warnings email.approval-policy-none,
   email.rule-calls-refused, email.read-only-everything).
-  Held mail: emailControl.onRefused {notAllowlisted, unauthenticated} "review"
-  (default "drop") holds refused mail; GET /channelstore/channels/{id}/email-held
-  lists it without content. A person decides it, never you (docs
-  "email-integration", "Held mail").
   smtpHost, smtpPort and fromName are valid in BOTH modes (trigger mode never
   replies; its relay serves the self-test only). Typed settings live in
   emailControl next to platformConfig (email integrations only):

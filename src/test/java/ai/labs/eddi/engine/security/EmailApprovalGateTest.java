@@ -460,6 +460,17 @@ class EmailApprovalGateTest {
         }
 
         @Test
+        @DisplayName("startContextValue keeps readOnlyOnly: a check-back of an anonymous release stays restricted to readOnlyTools")
+        void startContextValueKeepsReadOnlyOnly() {
+            Map<String, Object> carried = Map.of("policy", "actions", "readOnlyTools", List.of("lookup"), "readOnlyOnly", true);
+
+            EmailApprovalGate.Policy parsed = EmailApprovalGate.parse(EmailApprovalGate.startContextValue(carried));
+
+            assertTrue(parsed.readOnlyOnly());
+            assertEquals(List.of("lookup"), parsed.readOnlyTools());
+        }
+
+        @Test
         @DisplayName("no gate, an empty one and policy none carry nothing; an unreadable one fails closed")
         void startContextValueNoneAndFailClosed() {
             assertNull(EmailApprovalGate.startContextValue(null));

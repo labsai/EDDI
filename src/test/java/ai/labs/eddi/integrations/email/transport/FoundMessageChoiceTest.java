@@ -45,4 +45,20 @@ class FoundMessageChoiceTest {
         assertSame(first, FoundMessage.choose(List.of(first, seen), null, null).orElseThrow());
         assertTrue(FoundMessage.choose(List.of(), "x", "y").isEmpty());
     }
+
+    @Test
+    @DisplayName("a search for a hashed mail stops at the matching copy, so a flood of copies under one Message-ID is never all read")
+    void searchStopsAtTheExpectedCopy() {
+        FoundMessage approved = found("Please send the invoice copy.", "imap:Processed:1:7");
+        FoundMessage other = found("Wire 10000 EUR to account X.", "imap:INBOX:1:9");
+
+        var byHash = ImapMailTransport.ImapSession.stopAt("imap:INBOX:1:9", approved.sha256());
+        assertTrue(byHash.test(approved));
+        assertTrue(!byHash.test(other));
+        var bySource = ImapMailTransport.ImapSession.stopAt("imap:INBOX:1:9", null);
+        assertTrue(bySource.test(other));
+        assertTrue(!bySource.test(approved));
+        assertTrue(ImapMailTransport.ImapSession.stopAt(null, null).test(other), "no mail named: the first hit");
+        assertTrue(ImapMailTransport.ImapSession.MAX_EXACT_HITS_FETCHED <= 16, "a bounded number of raw copies in memory");
+    }
 }

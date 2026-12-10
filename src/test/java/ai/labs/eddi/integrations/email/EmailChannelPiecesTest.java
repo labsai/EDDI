@@ -179,6 +179,28 @@ class EmailChannelPiecesTest {
             assertEquals("12 hour(s)", EmailOwnerNotifier.describe(Duration.ofHours(12)));
         }
         @Test
+        @DisplayName("held mail: skipped hours keep the last notice's time, and one owner written in two cases is mailed once")
+        void notifyHeldWatermarkAndOwnerDedup() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "Ops@contoso.com,ops@contoso.com"));
+            Instant now = Instant.parse("2026-11-22T10:10:00Z");
+            Instant held = now.minusSeconds(5);
+
+            assertTrue(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now.plus(Duration.ofHours(1))));
+            assertFalse(notifier.notifyHeld("int1", "Invoices", settings, 1, held, now.plus(Duration.ofHours(2))),
+                    "unchanged held mail is not announced again");
+
+            verify(mailer, times(1)).send(any(), anyList());
+        }
+
+        @Test
         @DisplayName("without a system mailer the notice is a log line only")
         void noMailer() throws Exception {
             SystemMailer mailer = mock(SystemMailer.class);

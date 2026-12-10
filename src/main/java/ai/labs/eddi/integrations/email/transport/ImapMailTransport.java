@@ -50,6 +50,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -550,8 +551,8 @@ public class ImapMailTransport implements MailTransport {
             }
             try {
                 MailboxException[] oversized = new MailboxException[1];
-                List<FoundMessage> candidates = new ArrayList<>(
-                        search(folder, messageId, maxBytes, expectedSha256 == null && preferredSourceRef == null, oversized));
+                Predicate<FoundMessage> stopAt = stopAt(preferredSourceRef, expectedSha256);
+                List<FoundMessage> candidates = new ArrayList<>(search(folder, messageId, maxBytes, stopAt, oversized));
                 boolean settled = expectedSha256 != null
                         ? candidates.stream().anyMatch(c -> expectedSha256.equalsIgnoreCase(c.sha256()))
                         : !candidates.isEmpty() && (preferredSourceRef == null
@@ -565,7 +566,7 @@ public class ImapMailTransport implements MailTransport {
                         if (moved.exists()) {
                             moved.open(Folder.READ_ONLY);
                             try {
-                                candidates.addAll(search((IMAPFolder) moved, messageId, maxBytes, false, oversized));
+                                candidates.addAll(search((IMAPFolder) moved, messageId, maxBytes, stopAt, oversized));
                             } finally {
                                 moved.close(false);
                             }
@@ -586,11 +587,16 @@ public class ImapMailTransport implements MailTransport {
         /**
          * {@code SEARCH HEADER Message-ID} is a substring match, so every hit is
          * compared with the id exactly before it is fetched. Every exact hit is
-         * fetched, so the caller can choose; {@code firstOnly} stops at the first.
+         * fetched, so the caller can choose; the scan stops at the first one
+         * {@code stopAt} accepts, and after {@link #MAX_EXACT_HITS_FETCHED} fetches:
+         * the Message-ID is the sender's to choose, so any number of large copies of it
+         * can sit in a mailbox, and each fetched one is a raw array in memory.
          */
-        private static List<FoundMessage> search(IMAPFolder in, String messageId, long maxBytes, boolean firstOnly, MailboxException[] oversized)
+        private static List<FoundMessage> search(IMAPFolder in, String messageId, long maxBytes, Predicate<FoundMessage> stopAt,
+                                                 MailboxException[] oversized)
                 throws MessagingException, MailboxException {
             List<FoundMessage> found = new ArrayList<>();
+            int fetched = 0;
             for (Message candidate : in.search(new HeaderTerm("Message-ID", messageId))) {
                 String[] ids = candidate.getHeader("Message-ID");
                 if (ids == null || Arrays.stream(ids).noneMatch(id -> id != null && id.strip().equalsIgnoreCase(messageId))) {
@@ -598,6 +604,7 @@ public class ImapMailTransport implements MailTransport {
                 }
                 ImapMessage message = new ImapMessage((IMAPMessage) candidate, in.getUID(candidate), in.getUIDValidity(), in.getFullName());
                 try {
+                    fetched++;
                     found.add(new FoundMessage(message.fetchRaw(maxBytes), message.internalDate(), message.sourceRef()));
                 } catch (MailboxException e) {
                     if (e.getCategory() != MailboxException.Category.TOO_LARGE) {
@@ -609,11 +616,29 @@ public class ImapMailTransport implements MailTransport {
                     }
                     continue;
                 }
-                if (firstOnly) {
+                if (stopAt.test(found.get(found.size() - 1)) || fetched >= MAX_EXACT_HITS_FETCHED) {
                     break;
                 }
             }
             return found;
+        }
+
+        /** Most exact Message-ID matches one search fetches. */
+        static final int MAX_EXACT_HITS_FETCHED = 8;
+
+        /**
+         * When the scan can stop: at the first message when the caller named no mail;
+         * at the one whose content hash is the one asked for; else at the one whose
+         * source reference is.
+         */
+        static Predicate<FoundMessage> stopAt(String preferredSourceRef, String expectedSha256) {
+            if (expectedSha256 != null) {
+                return m -> expectedSha256.equalsIgnoreCase(m.sha256());
+            }
+            if (preferredSourceRef != null) {
+                return m -> preferredSourceRef.equals(m.sourceRef());
+            }
+            return m -> true;
         }
 
         @Override

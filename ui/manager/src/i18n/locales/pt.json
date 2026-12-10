@@ -6100,7 +6100,7 @@
       "smimeCertificateUnusable": "Salvo, mas o certificado S/MIME não pode assinar os e-mails desta caixa (endereço errado, uso de chave ausente, expirado ou cadeia incompleta), então os e-mails saem sem assinatura.",
       "smimeCertificateExpiring": "Salvo. O certificado S/MIME expira em até 30 dias: renove-o e atualize a conexão SMIME_SIGNING.",
       "smimeUntrustedChain": "Salvo, mas o certificado S/MIME não leva a uma raiz publicamente confiável, então os clientes de e-mail dos destinatários mostrarão a assinatura como não confiável.",
-      "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails liberados da revisão nunca — ficam limitados às ferramentas somente leitura."
+      "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails não autenticados liberados da revisão nunca — ficam limitados às ferramentas somente leitura."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
     "triggerLabel": "Plus-tags ou palavras do assunto",
@@ -6595,6 +6595,9 @@
     "downloadAppPackage": "Baixar pacote do aplicativo"
   },
   "heldEmail": {
+    "loadFailed": "Não foi possível ler os e-mails retidos:",
+    "retry": "Tentar novamente",
+    "moreWaiting": "Há mais e-mails retidos aguardando: só os mais antigos são listados. Decida estes para ver o restante.",
     "title": "E-mails retidos",
     "subtitle": "E-mails que uma integração de e-mail teria descartado: o remetente não está na lista de permitidos ou não se autenticou. Decida se serão processados.",
     "integration": "Integração",

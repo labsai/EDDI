@@ -6100,7 +6100,7 @@
       "smimeCertificateUnusable": "Guardado, pero el certificado S/MIME no puede firmar el correo de este buzón (dirección incorrecta, falta el uso de clave, caducado o cadena incompleta), así que el correo sale sin firmar.",
       "smimeCertificateExpiring": "Guardado. El certificado S/MIME caduca en menos de 30 días: renuévelo y actualice la conexión SMIME_SIGNING.",
       "smimeUntrustedChain": "Guardado, pero el certificado S/MIME no conduce a una raíz de confianza pública, así que los clientes de correo de los destinatarios mostrarán la firma como no fiable.",
-      "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo liberado desde revisión nunca: se limita a herramientas de solo lectura."
+      "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo no autenticado liberado desde revisión nunca: se limita a herramientas de solo lectura."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -6595,6 +6595,9 @@
     "downloadAppPackage": "Descargar paquete de aplicación"
   },
   "heldEmail": {
+    "loadFailed": "No se pudo leer el correo retenido:",
+    "retry": "Reintentar",
+    "moreWaiting": "Hay más correo retenido esperando: solo se listan los más antiguos. Decida estos para ver el resto.",
     "title": "Correo retenido",
     "subtitle": "Correo que una integración de correo habría descartado: el remitente no está en su lista de permitidos o no se autenticó. Decida si se procesa.",
     "integration": "Integración",

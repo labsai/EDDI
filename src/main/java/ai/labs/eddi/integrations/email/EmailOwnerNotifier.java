@@ -116,7 +116,8 @@ public class EmailOwnerNotifier {
          * ({@code emailControl.review.maxHeldPerDay}) is reached (v3 phase C3).
          */
         REVIEW_FULL("review_full", "its held-mail review queue reached emailControl.review.maxHeldPerDay for today, so further mail "
-                + "that would have been held is dropped until the next UTC day; decide the held mail, or raise the cap");
+                + "that would have been held is dropped until the next UTC day; deciding the held mail does not free the cap "
+                + "(it counts mail by the day it was held), so raise the cap or wait for the next UTC day");
 
         private final String id;
         private final String text;
@@ -483,6 +484,9 @@ public class EmailOwnerNotifier {
             Instant last = later(stateStore.noticeClaimedAt(integrationId, hour).orElse(null),
                     stateStore.noticeClaimedAt(integrationId, heldNoticeKey(now.minus(Duration.ofHours(1)))).orElse(null));
             if (last != null && !newestHeldAt.isAfter(last)) {
+                // Carry the watermark into this hour: the next hour looks back one hour
+                // only, and would otherwise find none and announce the same mail again.
+                stateStore.claimNotice(integrationId, hour, last);
                 return false;
             }
             claimed = stateStore.claimNotice(integrationId, hour, now);
@@ -509,16 +513,9 @@ public class EmailOwnerNotifier {
                 + " are waiting for a decision.\n\nDecide them (discard, run once, or run and allow the sender) in the EDDI Manager"
                 + (link == null ? ", on the Approvals page." : ": " + link) + "\nUndecided mail is dropped after " + describe(settings.reviewExpiry())
                 + ". No content of any mail is included here.\n";
-        for (String address : settings.ownerNotifyAddresses()) {
-            Optional<String> recipient = AddressNormalizer.tryNormalize(address);
-            if (recipient.isEmpty()) {
-                continue;
-            }
-            if (!recipientPolicy.allows(recipient.get())) {
-                count("not_allowed");
-                continue;
-            }
-            deliver(integrationId, "held", hour, from, recipient.get(), subject, text, now);
+        // Normalized, deduplicated and policy-checked: Ops@x and ops@x are one owner.
+        for (String recipient : allowedOwners(settings, true)) {
+            deliver(integrationId, "held", hour, from, recipient, subject, text, now);
         }
         return true;
     }

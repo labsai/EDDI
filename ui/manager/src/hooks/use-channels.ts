@@ -178,10 +178,15 @@ export function useAllHeldEmail(enabled = true) {
     queryFn: () => getAllHeldEmail(),
     enabled: enabled && (isAdmin || isEditor || isApprover),
     retry: false,
-    refetchInterval: (q) => (q.state.error ? false : 30_000),
+    // Only a refusal (401/403) stops the polling: a transient failure is retried
+    // on the next tick, and shown meanwhile, never as an empty queue.
+    refetchInterval: (q) => {
+      const status = (q.state.error as { status?: number } | null)?.status;
+      return status === 401 || status === 403 ? false : 30_000;
+    },
   });
   const queues: HeldEmailQueue[] = query.data ?? [];
-  return { queues, isLoading: query.isLoading };
+  return { queues, isLoading: query.isLoading, error: query.error, refetch: query.refetch };
 }
 export function useHeldEmailPreview(id: string, rowId: string, enabled = true) {
   return useQuery({

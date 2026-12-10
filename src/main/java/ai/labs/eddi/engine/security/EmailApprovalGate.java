@@ -437,7 +437,7 @@ public final class EmailApprovalGate {
         if (gate == null) {
             return null;
         }
-        return contextValue(gate.policy(), gate.readOnlyTools(), false, gate.rejectedReply(), gate.pauseReason());
+        return contextValue(gate.policy(), gate.readOnlyTools(), false, gate.rejectedReply(), gate.pauseReason(), null, gate.readOnlyOnly());
     }
 
     /** The sticky form of {@code policy}: null (no gate) is {@code none}. */

@@ -376,7 +376,7 @@ class EmailMailboxPollerTest {
 
         assertEquals(List.of("ledger:10", "hold:10", "ledger:11", "hold:11", "ledger:12", "mark:12"), events);
         assertEquals(12, state.read(ID).orElseThrow().lastUid(), "the cursor passes held mail");
-        verify(processor).notifyHeld(argThat(ctx -> ID.equals(ctx.integrationId())), eq(2), any());
+        verify(processor).notifyHeld(argThat(ctx -> ID.equals(ctx.integrationId())), any());
         assertTrue(report.message().contains("2 held"), report.message());
     }
 
@@ -415,7 +415,7 @@ class EmailMailboxPollerTest {
 
         var report = poller.poll(ID);
 
-        verify(processor).notifyHeld(argThat(ctx -> ID.equals(ctx.integrationId())), eq(1), any());
+        verify(processor).notifyHeld(argThat(ctx -> ID.equals(ctx.integrationId())), any());
         assertTrue(report.message().contains("1 held"), report.message());
     }
 

@@ -6045,7 +6045,7 @@
       "smimeCertificateUnusable": "Gespeichert, aber das S/MIME-Zertifikat kann die Mail dieses Postfachs nicht signieren (falsche Adresse, fehlende Schlüsselverwendung, abgelaufen oder unvollständige Kette), daher geht Mail unsigniert hinaus.",
       "smimeCertificateExpiring": "Gespeichert. Das S/MIME-Zertifikat läuft innerhalb von 30 Tagen ab: erneuern Sie es und aktualisieren Sie die SMIME_SIGNING-Verbindung.",
       "smimeUntrustedChain": "Gespeichert, aber das S/MIME-Zertifikat führt zu keiner öffentlich vertrauenswürdigen Stammzertifizierungsstelle, daher zeigen die Mailprogramme der Empfänger die Signatur als nicht vertrauenswürdig an.",
-      "anonymousTools": "Gespeichert. Nicht authentifizierte Mails werden verarbeitet: sie laufen anonym mit allen Tools des Ziel-Agenten. Aus der Prüfung freigegebene Mails nie – sie sind auf schreibgeschützte Tools beschränkt."
+      "anonymousTools": "Gespeichert. Nicht authentifizierte Mails werden verarbeitet: sie laufen anonym mit allen Tools des Ziel-Agenten. Nicht authentifizierte, aus der Prüfung freigegebene Mails nie – sie sind auf schreibgeschützte Tools beschränkt."
     },
     "defaultTargetHint": "Das Standardziel erhält jede E-Mail, deren Plus-Tag (invoices+urgent@…) oder Betreff zu keinem Trigger eines anderen Ziels passt. Weitere Ziele können Sie nach dem Erstellen hinzufügen.",
     "triggerLabel": "Plus-Tags oder Betreffwörter",
@@ -6540,6 +6540,9 @@
     "downloadAppPackage": "App-Paket herunterladen"
   },
   "heldEmail": {
+    "loadFailed": "Zurückgehaltene Mails konnten nicht gelesen werden:",
+    "retry": "Erneut versuchen",
+    "moreWaiting": "Weitere zurückgehaltene Mails warten: nur die ältesten sind aufgelistet. Entscheiden Sie diese, um den Rest zu sehen.",
     "title": "Zurückgehaltene Mails",
     "subtitle": "Mails, die eine E-Mail-Integration verworfen hätte – der Absender steht nicht auf der Positivliste oder hat sich nicht authentifiziert. Entscheiden Sie, ob sie überhaupt verarbeitet werden.",
     "integration": "Integration",

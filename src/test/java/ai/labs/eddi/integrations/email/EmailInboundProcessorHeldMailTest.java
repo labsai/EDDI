@@ -355,6 +355,42 @@ class EmailInboundProcessorHeldMailTest {
     }
 
     @Test
+    @DisplayName("a mail held late keeps its row past the review deadline, so the retention sweep cannot drop it undecided")
+    void heldRowOutlivesItsReviewDeadline() {
+        EmailTestMail mail = EmailTestMail.mail().from(STRANGER);
+        IntegrationContext ctx = context(review("review", null), Map.of());
+        // Arrival sets expiresAt = arrival + retention; the review deadline is later
+        // than that only by a late hold.
+        assertEquals(Disposition.HELD, processor.process(ctx, once(mail), Instant.now()));
+
+        LedgerEntry held = row(mail);
+        assertTrue(held.expiresAt().isAfter(held.nextAttemptAt().plus(Duration.ofDays(29))),
+                "expiresAt " + held.expiresAt() + " must outlive the deadline " + held.nextAttemptAt() + " by the retention");
+    }
+
+    @Test
+    @DisplayName("a run marked anonymous stays anonymous and read-only when its turn start is retried after the live verdict passes")
+    void markedAnonymousRunStaysAnonymousOnRetry() throws Exception {
+        EmailTestMail mail = EmailTestMail.mail().from(STRANGER);
+        IntegrationContext ctx = context(review("review", null), Map.of("requireAuthentication", "false"));
+        processor.process(ctx, once(mail), Instant.now());
+        release(mail, EmailReviewState.RUN_ONCE);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        processor.process(ctx, once(mail), Instant.now());
+        assertTrue(EmailReviewState.anonymousReleaseMarked(row(mail).review()), row(mail).review());
+        // The turn start failed: the row goes back to RECEIVED, keeping its marker.
+        LedgerEntry marked = row(mail);
+        assertTrue(ledger.transitionReview(marked.id(), marked.state(), State.RECEIVED, marked.review(), null, null, Instant.now().minusSeconds(1),
+                "turn_start_failed", Instant.now()));
+        verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "partner.com");
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        assertEquals(2, inputs.size());
+        assertEquals(true, gateOf(inputs.get(1).getContext()).get("readOnlyOnly"), "the retry is read-only like the run the row was marked for");
+    }
+
+    @Test
     @DisplayName("held as forged, passing on the run: the stored verdict decides - still anonymous and read-only (fail closed)")
     void storedFailVerdictWins() throws Exception {
         verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
@@ -423,10 +459,10 @@ class EmailInboundProcessorHeldMailTest {
     @DisplayName("the poll's batch notice counts the waiting rows; nothing held, nothing sent")
     void notifyHeld() {
         IntegrationContext ctx = context(review("review", null), Map.of());
-        processor.notifyHeld(ctx, 0, Instant.now());
+        processor.notifyHeld(ctx, Instant.now());
         verify(notifier, never()).notifyHeld(anyString(), any(), any(), any(Integer.class), any(), any());
         processor.process(ctx, EmailTestMail.mail().from(STRANGER).polled(1), Instant.now());
-        processor.notifyHeld(ctx, 0, Instant.now());
+        processor.notifyHeld(ctx, Instant.now());
         verify(notifier).notifyHeld(eq(INTEGRATION), eq("Invoices"), any(), eq(1), any(Instant.class), any());
     }
 }
